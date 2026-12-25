@@ -89,7 +89,7 @@ x11rb = { version = "0.13", default-features = false, optional = true }
 # Also its file locks (`fs`): a schedule is run by one process at a time. Its limits (`resource`): a diagram drawn
 # in a process of its own may take only so much time and memory. `poll`: whether anybody reads a pipe still. `hostname`: whose
 # backup one is.
-nix = { workspace = true, features = ["fs", "hostname", "poll", "resource"] }
+nix = { workspace = true, features = ["fs", "hostname", "poll", "resource", "user"] }
 
 [dev-dependencies]
 # The fake browser, for the Browser view's tests.

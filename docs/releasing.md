@@ -48,6 +48,34 @@ machine they run on (2.9.0), is completed from that tag without its tests:
 It adds what is missing, the .deb and .rpm files and the manifests with it, replaces no published file but `SHA256SUMS`,
 does not make the release the latest, and publishes the package repositories again.
 
+## The release key (once, and only the owner can)
+
+The release's `SHA256SUMS` is signed with a key, and Code Arena installs a newer version of itself without a click
+(`update.auto`) only when that signature is right. Until there is a key the releases are unsigned, and every update from GitHub waits
+for a click. It is one command, on a computer of your own with `openssl` and with `gh` signed in as an owner of the repository:
+
+    sh scripts/make-release-key.sh            # or: ... BACKUP_FILE
+
+It makes an ECDSA P-256 key, tries it as the release uses it, and puts
+
+- the **private half** into the GitHub secret `CODE_ARENA_RELEASE_SIGNING_KEY` of the environment `release` (Settings,
+  Environments; `release.yml` and `complete-release.yml` run in it, and required reviewers can be set there), and into
+  `~/code-arena-release-key.pem`, readable by you alone. **Keep that file** in a password manager or on a stick in a
+  drawer, and take it off the computer. It is not printed, and must never be committed.
+- the **public half** into `keys/release-keys.pem`. Commit it to `main` before the next tag:
+
+      git add keys/release-keys.pem && git commit -m "build(release): the key the releases are signed with"
+
+From that tag on the release is signed, the programs carry the public half, and a program of that release takes only
+signed ones after it. The programs released before have no key: they still ask for a click, the last time. A release with
+a key in the file and no secret, or another key's, stops before it is published.
+
+Changing the key takes two releases, because a program believes only the keys it was built with: add the new public half
+below the old one, release that (signed with the old key), and only then change the secret; take the old one out in a
+later release. If the private half is lost with GitHub's copy, nobody's Code Arena takes a new release by itself or by a click any
+more: everybody has to install once by hand. If somebody else got it, take it out of the file and the secret, release
+with a new key, and say so: whoever has it can give every Code Arena a program of their own.
+
 ## Versions to bump (all the same number, before the tag)
 
 - `Cargo.toml` (`[workspace.package] version`) and `Cargo.lock` (the workspace's crates)

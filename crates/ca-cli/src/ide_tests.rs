@@ -90,7 +90,7 @@ struct Program {
 
 impl Program {
     fn own() -> Program {
-        Program { path: std::env::current_exe().unwrap_or_else(|_| "code-arena".into()), first: Vec::new() }
+        Program { path: crate::own::path().unwrap_or_else(|| "code-arena".into()), first: Vec::new() }
     }
 }
 

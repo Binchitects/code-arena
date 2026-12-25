@@ -18,6 +18,7 @@ use super::guard::{self, Joins, Verb};
 use super::ides::{self, Do, Ide, Up};
 use super::page::Person;
 use crate::ide_helper::{self, reminders};
+use crate::ide_update::auto;
 use crate::{ide_pets, ide_places, ide_trust};
 
 /// How long things that ended are kept.
@@ -59,6 +60,15 @@ enum Event {
     Reminder(reminders::Told),
     /// The desktop could not say one.
     Unsaid,
+}
+
+/// Runs what says a notice on the desktop: whether it did.
+fn on_the_desktop(program: &str, args: Vec<String>) -> bool {
+    let mut c = Command::new(program);
+    c.args(args).stdin(std::process::Stdio::null());
+    c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    children::quiet(&mut c);
+    c.status().is_ok_and(|s| s.success())
 }
 
 /// The PET is on, and stays when the IDE closes. The program inside the VS Code extension starts none that stays.
@@ -130,7 +140,7 @@ struct Program {
 
 impl Program {
     fn new() -> Program {
-        let path = std::env::current_exe().unwrap_or_else(|_| ide_pets::program());
+        let path = crate::own::path().unwrap_or_else(ide_pets::program);
         Program { was: stamp(&path), path }
     }
 
@@ -259,6 +269,8 @@ struct Stay {
     told: Value,
     /// The reminders whose time came, until the person has said on the card that they saw them.
     due: Vec<Value>,
+    /// When it next asks whether the day's update is due: of a small file, not over the network.
+    looks: Instant,
     /// Wakes the thread that tells them: somebody may have kept another.
     bell: reminders::Bell,
     _open: guard::Open,
@@ -310,6 +322,7 @@ impl Stay {
             at_login: None,
             told: Value::Null,
             due: Vec::new(),
+            looks: Instant::now(),
             bell,
             _open: open,
         };
@@ -352,7 +365,7 @@ impl Stay {
     fn due(&self) -> Option<Instant> {
         let card = self.card.as_ref().and_then(|c| Some(c.hidden? + self.waits.card));
         let driver = self.driver.as_ref().and_then(|d| d.goes(self.waits.driver));
-        [card, driver, self.tray_until].into_iter().flatten().min()
+        [card, driver, self.tray_until, Some(self.looks)].into_iter().flatten().min()
     }
 
     fn moment(&mut self) {
@@ -370,6 +383,32 @@ impl Stay {
             self.tray_until = None;
             self.show();
         }
+        if self.looks <= now {
+            self.looks = now + auto::EVERY;
+            self.keep_up_to_date();
+        }
+    }
+
+    /// The day's update (`update.auto`) begun when it is due, and what came of it said on the desktop: who never opens
+    /// the window is brought up to date too. It is handed over to when the PET is used next, as to any newer one.
+    fn keep_up_to_date(&self) {
+        let person = self.person.clone();
+        std::thread::spawn(move || {
+            let data = &person.paths.data;
+            let mut unsaid = Vec::new();
+            for n in auto::look(&person.settings(), data) {
+                let said = ca_core::desktop::command(std::env::consts::OS, "Code Arena", &n.said);
+                if said.is_some_and(|(program, args)| on_the_desktop(&program, args)) {
+                    continue;
+                }
+                if !n.left {
+                    crate::log::line(&n.said);
+                }
+                unsaid.push(n);
+            }
+            // Where the desktop cannot say it, the next face does.
+            auto::leave(data, unsaid);
+        });
     }
 
     /// Whether it is to end now, and how.
@@ -479,13 +518,7 @@ impl Stay {
         }
         let (notice, to) = (ide_helper::notice(&t.one.text, t.late.is_some()), self.to.clone());
         std::thread::spawn(move || {
-            let said = notice.is_some_and(|(program, args)| {
-                let mut c = Command::new(program);
-                c.args(args).stdin(std::process::Stdio::null());
-                c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-                children::quiet(&mut c);
-                c.status().is_ok_and(|s| s.success())
-            });
+            let said = notice.is_some_and(|(program, args)| on_the_desktop(&program, args));
             if !said {
                 let _ = to.send(Event::Unsaid);
             }
@@ -542,7 +575,7 @@ impl Stay {
             working: if now.state == State::Working { now.count as usize } else { 0 },
             failed: now.state == State::Failed,
             at_login: self.at_login,
-            newer: None,
+            newer: auto::waiting(&self.person.paths.data),
         }
     }
 

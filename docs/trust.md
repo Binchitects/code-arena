@@ -36,6 +36,8 @@ said at the start and left out):
   ends with it; [reliability.md](reliability.md#remote-window-ssh)).
 - `phone.enabled`: `false` keeps phones from being connected to this computer, whatever the person sets (the Android
   app is not there yet: in this version nothing answers phones either way).
+- `update.auto`: whether Code Arena puts a newer version of itself in place without a click (`false` locks that off). It
+  changes nothing in how the system updates its packages ([install.md](install.md#updates-by-themselves)).
 - `telemetry.otlp`: the key being there at all (`{}`) keeps numbers from being sent to a collector
   ([telemetry.md](telemetry.md)); an address in it is not used.
 - `mcp.allowedServers`: the names of the MCP servers that may start (the person's own, a plugin's, the Context7

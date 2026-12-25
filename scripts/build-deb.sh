@@ -7,7 +7,8 @@
 #
 # The package holds /usr/bin/code-arena (and code-arena-ide, when the archive has it), the man page, the copyright
 # file (the archive's LICENSE), changelog.Debian.gz and /usr/share/code-arena/installed-by (apt), which makes the
-# program say "update with apt" and not replace itself. dpkg-deb builds it when it is installed; otherwise ar and tar
+# program say "update with apt" and not replace itself. /etc/apt/apt.conf.d/51code-arena, a conffile, lets
+# unattended-upgrades take Code Arena's repository where the administrator has that on. dpkg-deb builds it when it is installed; otherwise ar and tar
 # do (the same layout; CODE_ARENA_DEB_TOOL=ar forces that). Set CODE_ARENA_DEB_MAINTAINER ("Name <mail>") to the
 # maintainer's own: the default is a placeholder. SOURCE_DATE_EPOCH, when set, is the files' time (default: the
 # archive's newest file's, else now), so the same inputs give the same files.
@@ -97,6 +98,10 @@ build_one() {
   [ -f "$src/README.txt" ] && install -m 0644 "$src/README.txt" "$root/usr/share/doc/code-arena/README.txt"
   printf 'apt\n' >"$root/usr/share/code-arena/installed-by"
   chmod 0644 "$root/usr/share/code-arena/installed-by"
+  # Never another text than the last version's without need: dpkg asks an administrator who changed the file about a
+  # new one, and unattended-upgrades holds such an update back.
+  mkdir -p "$root/etc/apt/apt.conf.d"
+  install -m 0644 "$here/../packaging/deb/51code-arena" "$root/etc/apt/apt.conf.d/51code-arena"
 
   # The copyright file, in the machine-readable format: the licence text as the archive has it.
   {
@@ -146,6 +151,9 @@ This program was installed by apt: update it with \\fBsudo apt update && sudo ap
 \\fBcode-arena update\\fR does not replace files that apt owns.
 .SH FILES
 .TP
+.I /etc/apt/apt.conf.d/51code-arena
+Lets unattended\-upgrades update Code Arena, where this system updates its packages by itself. It turns nothing on.
+.TP
 .I ~/.config/code-arena
 The person's settings.
 .SH SEE ALSO
@@ -183,14 +191,16 @@ CONTROL
   (cd "$root" && find . -type f | sort | sed 's|^\./||' | while IFS= read -r f; do
     printf '%s  %s\n' "$(md5sum "$f" | cut -d' ' -f1)" "$f"
   done) >"$ctl/md5sums"
-  chmod 0644 "$ctl/control" "$ctl/md5sums"
+  # Without this dpkg would write over what an administrator changed, and leave the file at a purge.
+  printf '/etc/apt/apt.conf.d/51code-arena\n' >"$ctl/conffiles"
+  chmod 0644 "$ctl/control" "$ctl/md5sums" "$ctl/conffiles"
 
   deb=$out/code-arena_${debver}_$arch.deb
   rm -f "$deb"
   case $tool in
     dpkg-deb)
       mkdir -p "$root/DEBIAN"
-      cp "$ctl/control" "$ctl/md5sums" "$root/DEBIAN/"
+      cp "$ctl/control" "$ctl/md5sums" "$ctl/conffiles" "$root/DEBIAN/"
       chmod 0755 "$root/DEBIAN"
       # xz: every apt since 0.9 reads it; the default (zstd) is newer than some Ubuntu and Debian releases still in use.
       dpkg-deb --root-owner-group -Zxz -b "$root" "$deb" >/dev/null
@@ -199,7 +209,7 @@ CONTROL
     ar)
       printf '2.0\n' >"$work/debian-binary"
       # (GNU tar, as every Linux has: the files are owned by root in the package.)
-      ctar -czf "$work/control.tar.gz" -C "$ctl" ./control ./md5sums
+      ctar -czf "$work/control.tar.gz" -C "$ctl" ./control ./md5sums ./conffiles
       ctar -czf "$work/data.tar.gz" -C "$root" .
       (cd "$work" && ar rc "$deb" debian-binary control.tar.gz data.tar.gz)
       ;;

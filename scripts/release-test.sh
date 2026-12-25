@@ -325,5 +325,39 @@ check "nor one without a signature" fails arch osx-arm64 "$work/mac/bare"
 check "an Intel one is Intel's" arch osx-x64 "$work/mac/intel"
 check "and one that is not there is neither" fails arch osx-x64 "$work/mac/none"
 
+# ---- the owner's release key ----
+# A stand-in for gh that keeps the secret it is given; the key is made up here and goes with the folder.
+mkdir "$work/owner"
+cat >"$work/owner/gh" <<'GH'
+#!/bin/sh
+echo "$*" >>"$GH_OWNER/log"
+[ "$1" = secret ] || exit 0
+[ ! -e "$GH_OWNER/refuses" ] && cat >"$GH_OWNER/secret"
+GH
+chmod +x "$work/owner/gh"
+export GH_OWNER="$work/owner"
+make_key() { PATH="$work/owner:$PATH" sh "$here/make-release-key.sh" "$work/owner/key.pem" "$work/owner/keys.pem" >"$work/owner/said" 2>&1; }
+: >"$work/owner/keys.pem"
+: >"$GH_OWNER/refuses"
+check "a release key GitHub does not take" fails make_key
+check "  leaves the program's keys as they were" is "$(cat "$work/owner/keys.pem")" ""
+rm -f "$GH_OWNER/refuses" "$work/owner/key.pem"
+check "the owner's release key is made" make_key
+check "  its private half is the secret of the release's environment" cmp -s "$work/owner/key.pem" "$work/owner/secret"
+check "  by its name" grep -q "^secret set CODE_ARENA_RELEASE_SIGNING_KEY .*--env release" "$GH_OWNER/log"
+check "  and a file for the owner alone" is "$(stat -c %a "$work/owner/key.pem" 2>/dev/null || stat -f %Lp "$work/owner/key.pem")" 600
+check "  neither half is printed" fails grep -q "BEGIN" "$work/owner/said"
+mkdir "$work/owner/dist"
+echo "a list" >"$work/owner/dist/SHA256SUMS"
+sign_with_it() {
+  CODE_ARENA_RELEASE_SIGNING_KEY=$(cat "$work/owner/secret") sh "$here/release-keys.sh" sign "$work/owner/keys.pem" "$work/owner/dist" >/dev/null
+}
+check "  the release signs with the one half" sign_with_it
+check "  and the other takes it" sh "$here/release-keys.sh" check "$work/owner/keys.pem" "$work/owner/dist"
+cp "$work/owner/keys.pem" "$work/owner/was"
+rm "$work/owner/key.pem"
+check "a second one is not made over it" fails make_key
+check "  and nothing is changed" cmp -s "$work/owner/was" "$work/owner/keys.pem"
+
 [ "$failed" -eq 0 ] || { printf '%s checks failed\n' "$failed" >&2; exit 1; }
 echo "All checks passed."

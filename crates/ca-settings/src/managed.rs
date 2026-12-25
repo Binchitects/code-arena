@@ -11,6 +11,7 @@
 //!   sandbox's settings.
 //! - `tools.hideSecrets`: whether secrets in a tool's output are hidden.
 //! - `telemetry.otlp`: there at all (`{}`), nobody's numbers are exported; an address in it is not used.
+//! - `update.auto`: whether Code Arena puts newer versions in place by itself.
 //! - `remote.keepAfterDrop`: how long a session on this host goes on without its window (0: not at all).
 //! - `phone.enabled`: whether phones can connect to this computer (`false`: they cannot, whatever the person sets).
 //! - `mcp.allowedServers`: the names of the MCP servers that may start (the person's own and a plugin's). The key
@@ -51,6 +52,7 @@ pub const LOCKABLE: &[&str] = &[
     "tools.codeSafe",
     "tools.hideSecrets",
     "telemetry.otlp",
+    "update.auto",
     "remote.keepAfterDrop",
     "phone.enabled",
     MCP_ALLOWED,

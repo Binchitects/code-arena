@@ -33,7 +33,7 @@ it goes on when the last one closes, until its Quit. There is one of it, however
   window back.
 - With `pet.background` off the PET is a window of the IDE's and goes with it. While it is shown, closing the main window
   hides that window and the IDE goes on, until the PET's Quit.
-- What it costs: at rest it waits, without a timer; while a reminder waits it looks at the clock once a minute. Measured on Linux: 25 MB for the process that stays and 53 MB for the
+- What it costs: at rest it waits, and once an hour it reads from a small file whether the day's look for a newer Code Arena is due (`update.auto`; only that look goes over the network: once a day, and up to three times more within the hours when nobody was reached); while a reminder waits it looks at the clock once a minute. Measured on Linux: 25 MB for the process that stays and 53 MB for the
   character's window, and neither did anything for a minute (`scripts/pet-budget.sh` measures it on your machine). The
   window's process ends two minutes after it was hidden.
 
@@ -83,6 +83,10 @@ question.
 
 ## Updates
 
+The PET that stays looks once a day for a newer Code Arena, as the window and the terminal chat do, so that you get one
+though you never open them, and says on the desktop what came of it (`update.auto`, in the [README](../README.md)).
+Where the desktop cannot say it, the next Code Arena that is opened does.
+
 The PET runs the program's file for as long as it stays. On Linux and macOS a new version takes its place when the PET is
-next used, once nothing is at work in it. On Windows a file that runs cannot be replaced: see
+next used, once nothing is at work in it. On Windows Scoop and winget cannot replace a program that runs: the PET's menu then offers to quit and update. See
 [install.md](install.md#updates-when-a-package-manager-installed-it).

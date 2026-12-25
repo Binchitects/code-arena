@@ -2252,7 +2252,7 @@ pub fn command(
     args: &[String],
 ) -> anyhow::Result<i32> {
     use std::io::Write as _;
-    let exe = std::env::current_exe().context("this program's own path")?;
+    let exe = crate::own::path().context("this program's own path")?;
     let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--window \"mon-fri 09:00-17:00\"]… [--holiday 2026-12-25]… [--power ac|battery] [--idle 10m] [--if-unmet skip|wait] [--tools read_file,grep,…] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] [--issues-per-hour N] [--on TRIGGER]… [--then WHEN:ACTION[:ARG]]… PROMPT…; --when \"every weekday at 9\" instead of --every/--cron; triggers are files:GLOB, git:commit, git:tag, after:NAME, ci:FILE, issue:LABEL, signal; actions are success|failure|always:run:NAME, prompt:TEXT, write:FILE, notify, webhook:URL, pr[:TITLE], chat; trigger NAME; history NAME [--json]; when WORDS…; templates; confirm NAME; list; run NAME [--data FILE]; stop NAME (or the id of a run kept going, as list shows it); on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install [--files-only] [--at-boot]; uninstall";
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {

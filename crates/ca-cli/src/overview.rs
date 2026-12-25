@@ -464,7 +464,7 @@ pub fn may_open(r: &Row) -> Result<(), String> {
 
 /// A native window of its own opened on a session, which [`may_open`] allowed.
 pub fn open_window(r: &Row) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("This program's own path is not known: {e}"))?;
+    let exe = crate::own::path().ok_or("This program's own path is not known.")?;
     open_with(&exe, r)
 }
 

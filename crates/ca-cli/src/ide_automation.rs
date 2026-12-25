@@ -183,7 +183,7 @@ impl Area for Here {
             });
         }
         let (config, out) = (sh.paths.config.clone(), sh.out.clone());
-        let Ok(exe) = std::env::current_exe() else { return };
+        let Some(exe) = crate::own::path() else { return };
         RESIDENT.store(true, Ordering::SeqCst);
         tokio::spawn(async move {
             // Runs left marked running by a process that ended are recorded interrupted.
@@ -243,7 +243,7 @@ impl Area for Here {
                 });
             }
             "schedule_run" => {
-                let Ok(exe) = std::env::current_exe() else {
+                let Some(exe) = crate::own::path() else {
                     send(&out, notice("schedule_run", &key, Err("This program's own path is not known.".into())));
                     return true;
                 };
@@ -263,7 +263,7 @@ impl Area for Here {
                 send(&out, keyed(v, &key));
             }
             "schedule_trigger" => {
-                let Ok(exe) = std::env::current_exe() else {
+                let Some(exe) = crate::own::path() else {
                     send(&out, notice("schedule_trigger", &key, Err("This program's own path is not known.".into())));
                     return true;
                 };
@@ -765,7 +765,7 @@ pub(crate) fn answer_run(
             if waited.session.as_deref() == Some(sh.session.as_str()) {
                 return answered(Err("That run's session is open here: open another session, then allow it.".into()));
             }
-            let Ok(exe) = std::env::current_exe() else {
+            let Some(exe) = crate::own::path() else {
                 return answered(Err("This program's own path is not known.".into()));
             };
             let mut answered = Some(answered);

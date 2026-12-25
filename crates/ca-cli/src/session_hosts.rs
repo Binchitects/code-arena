@@ -75,7 +75,7 @@ pub fn held_to(sandbox: Sandbox, settings: &Settings) -> Result<(Sandbox, Vec<St
     let Some((rules, wrong)) = rules(settings).filter(|_| sandbox.network) else { return Ok((sandbox, vec![])) };
     let mut said: Vec<String> =
         wrong.into_iter().map(|w| format!("{SETTING}: {w}. It lets nothing through.")).collect();
-    let made = std::env::current_exe().map_err(|e| e.to_string()).and_then(|me| {
+    let made = crate::own::path().ok_or("this program's own path is not known".to_string()).and_then(|me| {
         let held = sandbox.clone().reaching(Hosts::start(&sandbox.kind, rules, &me)?);
         Hosts::try_out(&held).map(|()| held)
     });

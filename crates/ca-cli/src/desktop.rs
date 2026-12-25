@@ -106,7 +106,7 @@ pub fn command(install: bool) -> anyhow::Result<i32> {
 
 /// `code-arena-ide`, beside this program.
 pub(crate) fn ide_program() -> anyhow::Result<PathBuf> {
-    let me = std::env::current_exe().context("this program's own path")?;
+    let me = crate::own::started().context("this program's own path")?;
     let name = if cfg!(windows) { "code-arena-ide.exe" } else { "code-arena-ide" };
     // A link to code-arena is followed on Unix. Windows' canonical form (`\\?\C:\…`) is not one Explorer and
     // shortcuts take, so there the path is kept as it is, unless the program is a link with nothing beside it
@@ -121,22 +121,7 @@ pub(crate) fn ide_program() -> anyhow::Result<PathBuf> {
     } else {
         me.canonicalize().unwrap_or(me)
     };
-    Ok(lasting(&me.with_file_name(name)))
-}
-
-/// Homebrew's `Cellar/code-arena/VERSION/bin` goes at the next upgrade: the same program by `opt/code-arena/bin`,
-/// which stays.
-fn lasting(program: &Path) -> PathBuf {
-    let text = program.to_string_lossy();
-    if let Some((prefix, rest)) = text.split_once("/Cellar/code-arena/")
-        && let Some((_, inside)) = rest.split_once('/')
-    {
-        let opt = PathBuf::from(format!("{prefix}/opt/code-arena/{inside}"));
-        if opt.is_file() {
-            return opt;
-        }
-    }
-    program.to_path_buf()
+    Ok(crate::own::lasting(&me.with_file_name(name)))
 }
 
 /// A program and its arguments as a desktop entry's `Exec` reads them: quoted where the specification says, with

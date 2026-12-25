@@ -95,15 +95,27 @@ pub enum Origin {
 pub struct Failure {
     pub said: String,
     pub elsewhere: bool,
+    /// The new program does not run here: this version is not tried again by itself.
+    pub unfit: bool,
 }
 
 impl Failure {
-    fn here(said: impl Into<String>) -> Self {
-        Self { said: said.into(), elsewhere: false }
+    pub(super) fn here(said: impl Into<String>) -> Self {
+        Self { said: said.into(), elsewhere: false, unfit: false }
     }
 
     fn fetch(said: impl Into<String>) -> Self {
-        Self { said: said.into(), elsewhere: true }
+        Self { said: said.into(), elsewhere: true, unfit: false }
+    }
+
+    pub(super) fn unfit(said: impl Into<String>) -> Self {
+        Self { said: said.into(), elsewhere: false, unfit: true }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(said: String) -> Self {
+        Self::here(said)
     }
 }
 
@@ -150,6 +162,16 @@ impl Releases {
     pub fn with_signing(mut self, signing: Signing) -> Self {
         self.signing = signing;
         self
+    }
+
+    /// Whether a server of this computer's stands in for GitHub (a test's).
+    pub fn stands_in(&self) -> bool {
+        self.local && self.origin == Origin::GitHub
+    }
+
+    /// Whether a release's signature is checked: there is a key (or a key file that cannot be read, which refuses all).
+    pub fn has_keys(&self) -> bool {
+        self.signing != Signing::Absent
     }
 
     /// Which releases these are.
@@ -613,9 +635,16 @@ fn single(_meta: &std::fs::Metadata) -> bool {
     true
 }
 
+/// The system's own tar, from where the system keeps it: an update that nobody clicked for runs no program that
+/// merely comes first on the search path. By name only where it is in neither place.
+fn tar() -> PathBuf {
+    let own = ["/usr/bin/tar", "/bin/tar"].into_iter().map(PathBuf::from).find(|p| p.is_file());
+    own.unwrap_or_else(|| PathBuf::from("tar"))
+}
+
 /// A .tar.gz, with the system's tar: its names listed and checked first, then unpacked as this person.
 fn untar(archive: &Path, into: &Path, version: &str, rid: &str) -> Result<(), String> {
-    let listed = std::process::Command::new("tar")
+    let listed = std::process::Command::new(tar())
         .arg("-tzf")
         .arg(archive)
         .output()
@@ -629,7 +658,7 @@ fn untar(archive: &Path, into: &Path, version: &str, rid: &str) -> Result<(), St
             return Err(format!("holds {}, which is not a file of Code Arena's package", one_line(name)));
         }
     }
-    let done = std::process::Command::new("tar")
+    let done = std::process::Command::new(tar())
         .args(["-x", "-z", "-o", "-f"])
         .arg(archive)
         .arg("-C")
@@ -694,11 +723,14 @@ fn ide_name(rid: &str) -> &'static str {
     if rid.starts_with("win-") { "code-arena-ide.exe" } else { "code-arena-ide" }
 }
 
+/// The programs put in place, each with where the one before is kept (none: there was none).
+pub type Placed = Vec<(PathBuf, Option<PathBuf>)>;
+
 /// The unpacked package's programs (and, on macOS, its app) put in place of those in `dir`, together: the app, the
 /// IDE's launcher and the program, as `install.sh` swaps them. Each one there is kept aside (`code-arena.old`) and
 /// the new one moved in, the program last ([`swap_one`]); when any step fails, every one already moved is put back
-/// as it was. The ones kept aside are then removed (a running program on Windows stays as `code-arena.exe.old`).
-pub fn replace(from: &Path, dir: &Path, rid: &str) -> Result<(), String> {
+/// as it was. The ones kept aside stay until the next update.
+pub fn replace(from: &Path, dir: &Path, rid: &str) -> Result<Placed, String> {
     let mut names: Vec<&str> = Vec::new();
     if rid.starts_with("osx-") && from.join(APP).is_dir() {
         names.push(APP);
@@ -707,21 +739,16 @@ pub fn replace(from: &Path, dir: &Path, rid: &str) -> Result<(), String> {
         names.push(ide_name(rid));
     }
     names.push(program_name(rid));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        for name in [program_name(rid), ide_name(rid), "Code Arena.app/Contents/MacOS/code-arena-launcher"] {
-            let p = from.join(name);
-            if p.is_file() {
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
-                    .map_err(|e| format!("{name} could not be made runnable ({e}): nothing changed."))?;
-            }
-        }
+    runnable(from, rid)?;
+    // On the disk before they take the programs' names: a computer that goes off just after is not left with a
+    // program that is there by name and empty.
+    for name in &names {
+        written_through(&from.join(name));
     }
-    let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut done = Placed::new();
     for name in names {
         let target = dir.join(name);
-        let aside = super::with_suffix(&target, ".old");
+        let aside = aside_of(&target);
         let had = std::fs::symlink_metadata(&target).is_ok();
         if let Err((e, this_one)) = swap_one(&from.join(name), &target, &aside, had) {
             let back = match (this_one, put_back(&done)) {
@@ -733,19 +760,69 @@ pub fn replace(from: &Path, dir: &Path, rid: &str) -> Result<(), String> {
         }
         done.push((target, had.then_some(aside)));
     }
-    for (_, aside) in done {
-        if let Some(a) = aside {
-            remove(&a);
+    Ok(done)
+}
+
+/// The file at `path`, or every file under that folder, written through to the disk. A file system that cannot do
+/// that is no reason not to update.
+fn written_through(path: &Path) {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => {
+            for e in std::fs::read_dir(path).into_iter().flatten().flatten() {
+                written_through(&e.path());
+            }
+        }
+        Ok(m) if m.is_file() => {
+            let _ = std::fs::File::open(path).and_then(|f| f.sync_all());
+        }
+        _ => {}
+    }
+}
+
+/// The package's programs made runnable (on Unix).
+fn runnable(from: &Path, rid: &str) -> Result<(), String> {
+    for name in [program_name(rid), ide_name(rid), "Code Arena.app/Contents/MacOS/code-arena-launcher"] {
+        let p = from.join(name);
+        if p.is_file() {
+            super::runnable(&p).map_err(|e| format!("{name} could not be made runnable ({e}): nothing changed."))?;
         }
     }
     Ok(())
+}
+
+/// Where the one at `target` is kept: `code-arena.old`. On Windows a program that still runs from there cannot be
+/// taken away, and the next free name is used.
+fn aside_of(target: &Path) -> PathBuf {
+    let of = |n: u8| super::with_suffix(target, &if n == 1 { ".old".into() } else { format!(".old-{n}") });
+    if !cfg!(windows) {
+        return of(1);
+    }
+    let busy = |p: &PathBuf| {
+        clear(p, target);
+        std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+    };
+    let free = (1..=9).map(of).filter(|p| !busy(p)).collect::<Vec<_>>();
+    free.into_iter().next().unwrap_or_else(|| of(1))
+}
+
+/// What is said when a new program that ran before it was put in place does not run there; `back` as [`put_back`] says.
+pub fn did_not_start(version: &str, why: &str, back: Result<(), String>) -> String {
+    match back {
+        Ok(()) => format!("Code Arena {version} did not start once in place ({why}): the one before is back."),
+        Err(b) => format!("Code Arena {version} did not start once in place ({why}), and {b}."),
+    }
 }
 
 /// `new` moved in at `target`, the one there (when it `had` one) kept as `aside`. On Unix a file is never missing
 /// from its path: it is linked (or copied) aside, and the new one renamed over it in one step. A folder (the macOS
 /// app), and any on Windows (where the running program cannot be renamed over), is moved aside first. Why not, with
 /// whether the one there is as it was (Err: why it is not, and where the old one is).
-fn swap_one(new: &Path, target: &Path, aside: &Path, had: bool) -> Result<(), (std::io::Error, Result<(), String>)> {
+pub fn swap_one(
+    new: &Path,
+    target: &Path,
+    aside: &Path,
+    had: bool,
+) -> Result<(), (std::io::Error, Result<(), String>)> {
     let mut still_there = false;
     if had {
         clear(aside, target);
@@ -768,12 +845,26 @@ fn set_aside(target: &Path, aside: &Path) -> std::io::Result<bool> {
     #[cfg(unix)]
     if std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file()) {
         if std::fs::hard_link(target, aside).is_err() {
-            std::fs::copy(target, aside)?;
+            copy_new(target, aside)?;
         }
         return Ok(true);
     }
     std::fs::rename(target, aside)?;
     Ok(false)
+}
+
+/// `from` copied to `to`, which must not be there: never through a link somebody left under that name, and never over
+/// another file.
+#[cfg(unix)]
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut source = std::fs::File::open(from)?;
+    let mut copy = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let copied = std::io::copy(&mut source, &mut copy).and_then(|_| copy.sync_all());
+    let copied = copied.and_then(|()| std::fs::set_permissions(to, source.metadata()?.permissions()));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    copied
 }
 
 /// The one kept `aside` put back at `target`: a file renamed over what is there in one step, a folder once what
@@ -813,7 +904,7 @@ fn remove(path: &Path) {
 }
 
 /// What is said when `target` could not be replaced (`e`): "nothing changed" only when every one is back as it was.
-fn failed_said(target: &Path, e: &std::io::Error, back: Result<(), String>) -> String {
+pub fn failed_said(target: &Path, e: &std::io::Error, back: Result<(), String>) -> String {
     match back {
         Ok(()) => format!("{} could not be replaced ({e}): nothing changed.", target.display()),
         Err(b) => format!("{} could not be replaced ({e}), and {b}.", target.display()),
@@ -822,7 +913,7 @@ fn failed_said(target: &Path, e: &std::io::Error, back: Result<(), String>) -> S
 
 /// The ones already replaced, put back as they were (in the reverse order): those that could not be, and where
 /// their old ones are.
-fn put_back(done: &[(PathBuf, Option<PathBuf>)]) -> Result<(), String> {
+pub fn put_back(done: &[(PathBuf, Option<PathBuf>)]) -> Result<(), String> {
     let mut failed = Vec::new();
     for (target, aside) in done.iter().rev() {
         match aside {
@@ -860,18 +951,56 @@ pub async fn install(
     rid: &str,
     progress: impl FnMut(&str, u8),
 ) -> Result<super::Installed, String> {
-    install_or_say(releases, version, exe, current, rid, progress).await.map_err(|f| f.said)
+    let how = super::How { untried: true, ..Default::default() };
+    let to = super::Target { exe, ca: None, current, rid, how };
+    install_or_say(releases, version, &to, progress).await.map_err(|f| f.said)
+}
+
+/// Release `version`'s archive for `rid` fetched into `into` and checked as an update checks it, to be put in place by a
+/// click: nothing in it is unpacked or run. One already there that matches is left; any other there is taken away.
+pub async fn fetch_ahead(releases: &Releases, version: &str, rid: &str, into: &Path) -> Result<(), String> {
+    let name = asset(version, rid);
+    let (sums, _) = releases.sums(version).await?;
+    let want = listed(&sums, &name)?;
+    let there = into.join(&name);
+    if sum_of(&there).is_some_and(|s| s == want) {
+        return Ok(());
+    }
+    let unwritten = |e: std::io::Error| format!("{} could not be written ({e}).", into.display());
+    let _ = std::fs::remove_dir_all(into);
+    std::fs::create_dir_all(into).map_err(unwritten)?;
+    let part = into.join("part");
+    let (_, sum) = releases.download(version, &name, &part, |_| {}).await?;
+    if sum != want {
+        let _ = std::fs::remove_file(&part);
+        return Err(unlike(&name, &sum, &want));
+    }
+    std::fs::rename(&part, &there).map_err(unwritten)
+}
+
+/// A file's SHA-256; none when it cannot be read.
+fn sum_of(file: &Path) -> Option<String> {
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(file).ok()?, &mut hash).ok()?;
+    Some(hex(&hash.finalize()))
+}
+
+fn unlike(name: &str, sum: &str, want: &str) -> String {
+    format!(
+        "{name} does not match the release's SHA256SUMS (its SHA-256 is {}…, the list's {}…): nothing changed.",
+        &sum[..12],
+        &want[..12]
+    )
 }
 
 /// As [`install`], saying whether the other place may still serve the release.
 pub async fn install_or_say(
     releases: &Releases,
     version: &str,
-    exe: &Path,
-    current: &str,
-    rid: &str,
+    to: &super::Target<'_>,
     mut progress: impl FnMut(&str, u8),
 ) -> Result<super::Installed, Failure> {
+    let super::Target { exe, current, rid, how, .. } = *to;
     super::replaceable(exe).map_err(Failure::here)?;
     let version = version.to_string();
     if !super::version_ok(&version) || !super::newer(&version, current) {
@@ -880,6 +1009,12 @@ pub async fn install_or_say(
     let name = asset(&version, rid);
     let (sums, signed) = releases.sums(&version).await.map_err(Failure::fetch)?;
     let want = listed(&sums, &name).map_err(Failure::fetch)?;
+    if how.alone && !signed {
+        return Err(Failure::here(format!(
+            "Code Arena {version} is not signed with a release key this program has: it is not put in place without a \
+             click, and nothing changed."
+        )));
+    }
     let dir = exe.parent().ok_or(Failure::here("This program's folder is not known: nothing changed."))?;
     let staging = Staging(dir.join(format!(".code-arena-update-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&staging.0);
@@ -887,19 +1022,31 @@ pub async fn install_or_say(
         |e: std::io::Error| Failure::here(format!("{} could not be written ({e}): nothing changed.", dir.display()));
     std::fs::create_dir(&staging.0).map_err(unwritten)?;
     let archive = staging.0.join(&name);
-    let (_, sum) =
-        releases.download(&version, &name, &archive, |pct| progress(&version, pct)).await.map_err(Failure::fetch)?;
+    let ready = how.ready.map(|d| d.join(&name)).filter(|f| sum_of(f).is_some_and(|s| s == want));
+    let sum = match ready.is_some_and(|f| std::fs::copy(f, &archive).is_ok()) {
+        // Read again where it is unpacked from.
+        true => sum_of(&archive).unwrap_or_else(|| "0".repeat(64)),
+        false => {
+            let got = releases.download(&version, &name, &archive, |pct| progress(&version, pct)).await;
+            got.map_err(Failure::fetch)?.1
+        }
+    };
     if sum != want {
-        return Err(Failure::fetch(format!(
-            "{name} does not match the release's SHA256SUMS (its SHA-256 is {}…, the list's {}…): nothing changed.",
-            &sum[..12],
-            &want[..12]
-        )));
+        return Err(Failure::fetch(unlike(&name, &sum, &want)));
     }
     let into = staging.0.join("unpacked");
     std::fs::create_dir(&into).map_err(unwritten)?;
     let folder = unpack(&archive, &into, &version, rid).map_err(Failure::fetch)?;
-    replace(&folder, dir, rid).map_err(Failure::here)?;
+    runnable(&folder, rid).map_err(Failure::here)?;
+    if let Err(e) = how.starts(&folder.join(program_name(rid)), &version) {
+        return Err(Failure::unfit(format!(
+            "Code Arena {version} does not run on this computer ({e}): nothing changed."
+        )));
+    }
+    let placed = replace(&folder, dir, rid).map_err(Failure::here)?;
+    if let Err(e) = how.starts(exe, &version) {
+        return Err(Failure::unfit(did_not_start(&version, &e, put_back(&placed))));
+    }
     let said = match (releases.origin, signed) {
         (Origin::GitHub, false) => format!(
             "Code Arena {current} → {version}, from GitHub, checked against the release's SHA256SUMS (it is not \

@@ -105,6 +105,7 @@ mod index_cli;
 mod installed;
 mod memory_cmds;
 mod overview;
+mod own;
 mod pet_cli;
 mod pet_login;
 mod phone;
@@ -626,6 +627,9 @@ enum Command {
         /// Only say whether there is a newer Code Arena, and where from; change nothing.
         #[arg(long)]
         check: bool,
+        /// What Code Arena starts by itself once a day (update.auto): no window, nothing said.
+        #[arg(long, hide = true, conflicts_with = "check")]
+        background: bool,
     },
     /// The version, the licence and the source.
     Version,
@@ -650,6 +654,7 @@ enum Command {
 }
 
 fn main() {
+    own::remember();
     // This program run again to draw one diagram (ide_media's own drawer): no command line, no runtime.
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == ide_media::native::CHILD) {
@@ -673,6 +678,9 @@ fn main() {
     if let Some(Command::Pet { what: Some(sub) }) = &cli.command
         && let Some(code) = pet_cli::first_thread(sub)
     {
+        if cfg!(windows) {
+            ide_update::auto::at_end(&app::paths());
+        }
         std::process::exit(code);
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
@@ -700,6 +708,9 @@ fn main() {
     });
     telemetry::finish();
     end_started();
+    if cfg!(windows) {
+        ide_update::auto::at_end(&app::paths());
+    }
     std::process::exit(code);
 }
 
@@ -1185,7 +1196,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Pet { what: None }) => pet_cli::toggle(&app),
         Some(Command::Pet { what: Some(sub) }) => Ok(pet_cli::run(&app, &sub)),
         Some(Command::Phone { what }) => Ok(phone_cli::run(&what)),
-        Some(Command::Update { check }) => ide_update::command(&app, check).await,
+        Some(Command::Update { background: true, .. }) => Ok(ide_update::auto::background(&app).await),
+        Some(Command::Update { check, .. }) => ide_update::command(&app, check).await,
         Some(Command::Install) => {
             if !ca_core::inside::vscode() {
                 pet_cli::back(&app.paths.data);

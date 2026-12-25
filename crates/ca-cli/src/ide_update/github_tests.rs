@@ -87,12 +87,23 @@ fn read(p: &Path) -> String {
     std::fs::read_to_string(p).unwrap_or_else(|e| format!("({e})"))
 }
 
-/// The folder holds nothing but what it held before the update (no staging, nothing aside).
-fn only_programs(dir: &Path) {
+fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> =
         std::fs::read_dir(dir).expect("dir").map(|e| e.expect("e").file_name().to_string_lossy().into()).collect();
     names.sort();
-    assert_eq!(names, ["code-arena", "code-arena-ide"]);
+    names
+}
+
+/// The folder holds nothing but what it held before the update (no staging, nothing aside).
+fn only_programs(dir: &Path) {
+    assert_eq!(names(dir), ["code-arena", "code-arena-ide"]);
+}
+
+/// The folder holds the programs and the ones before them, as `old` says.
+fn programs_and_the_ones_before(dir: &Path, old: &str) {
+    assert_eq!(names(dir), ["code-arena", "code-arena-ide", "code-arena-ide.old", "code-arena.old"]);
+    assert_eq!(read(&dir.join("code-arena.old")), format!("{old} code-arena"));
+    assert_eq!(read(&dir.join("code-arena-ide.old")), format!("{old} code-arena-ide"));
 }
 
 #[test]
@@ -237,7 +248,7 @@ async fn the_latest_release_replaces_the_program_and_the_ide_together() {
     let dir = exe.parent().expect("dir");
     assert_eq!(read(&dir.join("code-arena")), "new code-arena");
     assert_eq!(read(&dir.join("code-arena-ide")), "new code-arena-ide");
-    only_programs(dir);
+    programs_and_the_ones_before(dir, "old");
     assert_eq!((seen.first(), seen.last()), (Some(&0), Some(&100)));
     #[cfg(unix)]
     {
@@ -420,13 +431,13 @@ fn a_failed_replace_puts_every_one_back() {
     assert_eq!(read(&dir.join("code-arena-ide")), "old code-arena-ide", "the IDE is put back");
     assert!(!dir.join("code-arena-ide.old").exists());
     assert!(dir.join("code-arena.old").join("kept").is_dir(), "what was there is left");
-    // Once it is gone, the same replace goes through, and leaves nothing aside.
+    // Once it is gone, the same replace goes through, and the ones before are kept.
     std::fs::remove_dir_all(dir.join("code-arena.old")).expect("rm");
     let new = package(&s.join("again"), RID, "new");
     replace(&new, dir, RID).expect("replaced");
     assert_eq!(read(&dir.join("code-arena")), "new code-arena");
     assert_eq!(read(&dir.join("code-arena-ide")), "new code-arena-ide");
-    only_programs(dir);
+    programs_and_the_ones_before(dir, "old");
 }
 
 #[cfg(unix)]
@@ -459,7 +470,7 @@ fn the_programs_are_at_their_paths_throughout_a_replace() {
     watcher.join().expect("watcher");
     assert_eq!(missing.load(Ordering::Relaxed), 0, "a moment came with no program at its path");
     assert_eq!(read(&dir.join("code-arena")), "new code-arena");
-    only_programs(&dir);
+    programs_and_the_ones_before(&dir, "new");
 }
 
 #[test]
@@ -501,7 +512,7 @@ fn on_macos_the_app_is_swapped_with_the_programs() {
     assert_eq!(read(&dir.join("Code Arena.app/Contents/MacOS/code-arena-launcher")), "new launcher");
     assert_eq!(read(&dir.join("code-arena")), "new code-arena");
     assert_eq!(read(&dir.join("code-arena-ide")), "new code-arena-ide");
-    assert!(!dir.join("Code Arena.app.old").exists());
+    assert_eq!(read(&dir.join("Code Arena.app.old/Contents/MacOS/code-arena-launcher")), "old launcher");
 }
 
 /// A release's files for linux-x64, version `version`: its archive, and its SHA256SUMS listing it (and the installers).
@@ -584,7 +595,9 @@ async fn with_a_release_key_githubs_release_must_be_signed_with_it() {
         let s = github_signed(&archive, &sums, sig.as_deref()).await;
         let exe = installed(&scratch.path().join(why.replace(' ', "-")));
         let releases = Releases::local(&s.uri()).expect("local").with_signing(key.signing());
-        let f = install_or_say(&releases, V, &exe, "1.5.0", RID, |_, _| {}).await.expect_err(why);
+        let how = super::super::How { untried: true, ..Default::default() };
+        let to = super::super::Target { exe: &exe, ca: None, current: "1.5.0", rid: RID, how };
+        let f = install_or_say(&releases, V, &to, |_, _| {}).await.expect_err(why);
         assert!(f.said.contains(says) && f.elsewhere, "{why}: {f:?}");
         assert_eq!(read(&exe), "old code-arena", "{why}");
         only_programs(exe.parent().expect("dir"));
@@ -616,7 +629,7 @@ async fn the_mirrors_version_comes_from_its_signed_list_and_it_installs_as_githu
     assert!(done.said.contains("from your Arena's mirror of the releases, signed"), "{}", done.said);
     assert_eq!(read(&exe), "new code-arena");
     assert_eq!(read(&exe.with_file_name("code-arena-ide")), "new code-arena-ide");
-    only_programs(exe.parent().expect("dir"));
+    programs_and_the_ones_before(exe.parent().expect("dir"), "old");
     assert_eq!(seen.last(), Some(&100));
     // Nothing of the person's goes with any request: no key, no cookie, the plain agent.
     for r in server.received_requests().await.expect("kept") {
@@ -730,4 +743,35 @@ fn the_release_is_the_one_version_its_archives_are_of() {
     let two = format!("{s}  code-arena-1.8.0-linux-x64.tar.gz\n{s}  code-arena-1.7.0-linux-arm64.tar.gz\n");
     assert!(one_version(&two).expect_err("two").contains("more than one version"));
     assert!(one_version(&format!("{s}  code-arena-next-linux-x64.tar.gz\n")).is_err());
+}
+
+/// Where the one before cannot be linked aside it is copied: to a new file, never through a link left under its name.
+#[cfg(unix)]
+#[test]
+fn the_one_before_is_never_copied_through_a_link_or_over_a_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("dir");
+    let (program, aside, theirs) =
+        (dir.path().join("code-arena"), dir.path().join("code-arena.old"), dir.path().join("theirs"));
+    std::fs::write(&program, "the program").expect("program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::write(&theirs, "kept").expect("theirs");
+    std::os::unix::fs::symlink(&theirs, &aside).expect("link");
+    let e = copy_new(&program, &aside).expect_err("a link is there");
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(read(&theirs), "kept");
+    std::fs::remove_file(&aside).expect("link gone");
+    copy_new(&program, &aside).expect("copied");
+    assert_eq!(read(&aside), "the program");
+    assert_eq!(std::fs::metadata(&aside).expect("meta").permissions().mode() & 0o777, 0o755);
+    assert!(copy_new(&program, &aside).is_err(), "nor over a file");
+}
+
+/// A `tar` that comes first on the search path is not the one an update unpacks with.
+#[cfg(unix)]
+#[test]
+fn the_archive_is_unpacked_by_the_systems_own_tar_not_by_one_on_the_search_path() {
+    let own = super::tar();
+    assert!(own.is_absolute() && own.is_file(), "{}", own.display());
+    assert!(["/usr/bin", "/bin"].iter().any(|d| own.parent() == Some(Path::new(d))), "{}", own.display());
 }

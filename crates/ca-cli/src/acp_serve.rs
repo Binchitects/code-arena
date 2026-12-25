@@ -55,7 +55,9 @@ pub fn config() -> anyhow::Result<String> {
     if let Some(why) = crate::installed::not_inside("another editor's settings") {
         anyhow::bail!("{why}");
     }
-    let program = crate::ide_files::person_path(&std::env::current_exe()?);
+    let program = crate::ide_files::person_path(
+        &crate::own::path().ok_or_else(|| anyhow::anyhow!("this program's own path is not known"))?,
+    );
     let v = json!({"agent_servers": {ca_core::PRODUCT: {
         "type": "custom", "command": program, "args": ["acp"], "env": {},
     }}});
