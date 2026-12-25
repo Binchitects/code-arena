@@ -203,5 +203,7 @@ mod tests {
         let c = listen(&[("way out", "192.168.1.20"), ("", "172.29.0.1"), ("", "8.8.8.8")], &[]);
         assert_eq!((c.listen, c.left), (vec![ip("192.168.1.20")], vec!["172.29.0.1".to_string()]));
         assert!(ways_out().iter().all(|(name, ip)| !name.is_empty() && !ip.is_unspecified()));
+        // This computer's own, by whichever way its system has: each an address one can listen on.
+        assert!(super::here().iter().all(|(_, ip)| !ip.is_unspecified() && !ip.is_multicast()));
     }
 }

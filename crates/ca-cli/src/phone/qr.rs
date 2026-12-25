@@ -51,6 +51,7 @@ impl Squares {
     }
 
     /// Row by row a sign for each square, `1` for a dark one: how the window's dialog is given them.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub fn signs(&self) -> String {
         self.dark.iter().map(|d| if *d { '1' } else { '0' }).collect()
     }
