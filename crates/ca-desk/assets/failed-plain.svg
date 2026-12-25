@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<!-- Code Arena in the tray. Made by scripts/make-tray-icons.py -->
+<defs>
+<mask id="m"><rect width="1024" height="1024" fill="#ffffff"/><polyline points="530,530 886,886" fill="none" stroke="#000000" stroke-width="322" stroke-linecap="round" stroke-linejoin="round"/><polyline points="886,530 530,886" fill="none" stroke="#000000" stroke-width="322" stroke-linecap="round" stroke-linejoin="round"/></mask>
+<mask id="i"><rect width="1024" height="1024" fill="#ffffff"/></mask>
+</defs>
+<g mask="url(#m)"><polyline points="400,200 190,432 400,664" fill="none" stroke="#000000" stroke-width="128" stroke-linecap="round" stroke-linejoin="round"/><polyline points="604,200 814,432 604,664" fill="none" stroke="#000000" stroke-width="128" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g mask="url(#i)"><polyline points="530,530 886,886" fill="none" stroke="#000000" stroke-width="170" stroke-linecap="round" stroke-linejoin="round"/><polyline points="886,530 530,886" fill="none" stroke="#000000" stroke-width="170" stroke-linecap="round" stroke-linejoin="round"/></g>
+</svg>
