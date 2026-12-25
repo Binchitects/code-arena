@@ -552,23 +552,28 @@ impl Keep {
                 let mut from = page.first;
                 let mut to = end;
                 let id = |said: &Value| said["arena"].as_str().map(str::to_string);
-                let other = t
-                    .prepare_cached("SELECT seq, said FROM messages WHERE row = ?1 AND seq >= ?2 AND seq < ?3")?
+                // The first message that is another than the one kept at its place.
+                let other: Option<i64> = t
+                    .prepare_cached(
+                        "SELECT seq, said FROM messages WHERE row = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
+                    )?
                     .query_map(params![row, page.first, end], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
                     .into_iter()
-                    .any(|(seq, was)| {
-                        let was = serde_json::from_str(&was).ok().and_then(|v| id(&v));
+                    .find(|(seq, was)| {
+                        let was = serde_json::from_str(was).ok().and_then(|v| id(&v));
                         let is = usize::try_from(seq - page.first).ok().and_then(|n| id(page.messages.get(n)?));
                         was.is_some() && is.is_some() && was != is
-                    });
+                    })
+                    .map(|(seq, _)| seq);
                 let there = |seq: i64| -> rusqlite::Result<bool> {
                     t.prepare_cached("SELECT 1 FROM messages WHERE row = ?1 AND seq = ?2")?.exists(params![row, seq])
                 };
-                if other || !there(end)? {
+                if other.is_some() || !there(end)? {
                     to = SPAN;
                 }
-                if page.first > 0 && !there(page.first - 1)? {
+                // Another from its first message on: the two branches part before the page, and nobody knows where.
+                if other == Some(page.first) || page.first > 0 && !there(page.first - 1)? {
                     from = 0;
                 }
                 drop_messages(&t, &row, from, to)?;
@@ -644,18 +649,26 @@ impl Keep {
                 nth += 1;
             }
             let from = numbered.first().map_or(SPAN, |(seq, _)| seq - seq % SPAN);
-            let kept = |after: i64| -> rusqlite::Result<bool> {
-                t.prepare_cached("SELECT 1 FROM messages WHERE row = ?1 AND seq >= ?2")?.exists(params![row, after])
-            };
             let to = match before {
                 None => i64::MAX,
                 // Of a page in the middle there is only something to keep when what follows it is kept.
                 Some(b) if !meets(&t, &row, b)? => return Ok(()),
                 Some(b) => place(b, 0),
             };
-            // The turn before it is not kept: what is older has a hole after it.
-            let hole = from > SPAN && !kept(from - SPAN)?;
-            drop_messages(&t, &row, if hole { SPAN } else { from }, to)?;
+            // What is older is of the same branch only when the page's first turn is kept with the same words; the numbers
+            // alone go on without a hole in a session that was taken back, too.
+            let said_in = |all: &mut dyn Iterator<Item = &Value>| -> Vec<(String, String)> {
+                let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+                all.map(|m| (text(&m["role"]), text(&m["text"]))).collect()
+            };
+            let was: Vec<Value> = t
+                .prepare_cached("SELECT said FROM messages WHERE row = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq")?
+                .query_map(params![row, from, from + SPAN], |r| r.get::<_, String>(0))?
+                .filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok()))
+                .collect();
+            let mut is = numbered.iter().take_while(|(seq, _)| *seq < from + SPAN).map(|(_, m)| *m);
+            let same = !was.is_empty() && said_in(&mut was.iter()) == said_in(&mut is);
+            drop_messages(&t, &row, if same { from } else { SPAN }, to)?;
             let older: bool = t.query_row(
                 "SELECT EXISTS(SELECT 1 FROM messages WHERE row = ?1 AND seq >= ?2 AND seq < ?3)",
                 params![row, SPAN, from],
@@ -1218,6 +1231,107 @@ mod tests {
         let k = keep(dir.path());
         k.set_draft("s:1", "x").await.unwrap();
         assert!(dir.path().join("kept.db.broken").exists());
+    }
+
+    // ---- the copy of a thread ----
+
+    /// A page of a chat, by the ids its messages have in Arena.
+    fn ids(first: i64, ids: &[&str]) -> KeptThread {
+        let messages =
+            ids.iter().map(|id| json!({"role": "user", "text": format!("text {id}"), "arena": id})).collect();
+        KeptThread { row: "c:1".into(), facts: json!({}), first, messages, read: 5 }
+    }
+
+    async fn kept_ids(k: &Keep) -> (i64, Vec<String>) {
+        let t = k.thread("c:1", None, 100).await.unwrap().unwrap();
+        (t.first, t.messages.iter().map(|m| m["arena"].as_str().unwrap().to_string()).collect())
+    }
+
+    /// Two branches of a chat are never one thread, and what is kept has no hole.
+    #[tokio::test]
+    async fn a_copy_is_one_branch_of_a_chat_without_a_hole() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = keep(dir.path());
+        let is = |first: i64, ids: &str| (first, ids.split(' ').map(str::to_string).collect::<Vec<_>>());
+        k.set_thread(ids(0, &["a", "b", "c", "d", "e", "f"])).await.unwrap();
+        // The same once more, then the same end and more after it.
+        k.set_thread(ids(2, &["c", "d"])).await.unwrap();
+        k.set_thread(ids(4, &["e", "f", "g"])).await.unwrap();
+        assert_eq!(kept_ids(&k).await, is(0, "a b c d e f g"));
+        // Another answer in the middle: what followed the old one is not there any more.
+        k.set_thread(ids(3, &["d", "x"])).await.unwrap();
+        assert_eq!(kept_ids(&k).await, is(0, "a b c d x"));
+        // A page that differs from its first message on: where the branches part is before it, and nobody knows where.
+        k.set_thread(ids(3, &["y", "z"])).await.unwrap();
+        assert_eq!(kept_ids(&k).await, is(3, "y z"));
+        // Read back to what is known to be before it.
+        k.set_thread(ids(0, &["a", "b", "w"])).await.unwrap();
+        assert_eq!(kept_ids(&k).await, is(0, "a b w y z"));
+        // Far after the end: what is kept begins there.
+        k.set_thread(ids(9, &["p", "q"])).await.unwrap();
+        assert_eq!(kept_ids(&k).await, is(9, "p q"));
+    }
+
+    /// A session taken back to an earlier question and gone on with further than it was: its old turns are of another
+    /// branch, though their numbers go on without a hole.
+    #[tokio::test]
+    async fn a_session_that_was_taken_back_keeps_no_turn_of_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = keep(dir.path());
+        let page = |from: i64, to: i64, branch: &str| Turns {
+            source: "aa11".into(),
+            facts: json!({}),
+            first: Some(from),
+            messages: (from..=to)
+                .flat_map(|t| {
+                    let said = |role: &str, text: String| json!({"role": role, "text": text, "turn": t});
+                    [said("user", "go on".into()), said("assistant", format!("{branch}{t}"))]
+                })
+                .collect(),
+            ..Turns::default()
+        };
+        let kept = async || {
+            let all = k.turns("s:1", None, 100).await.unwrap().unwrap().messages;
+            let said = all.iter().filter(|m| m["role"] == "assistant").map(|m| m["text"].as_str().unwrap().to_string());
+            said.collect::<Vec<_>>().join(" ")
+        };
+        k.set_turns("s:1", None, page(1, 4, "a")).await.unwrap();
+        k.set_turns("s:1", None, page(4, 6, "a")).await.unwrap();
+        assert_eq!(kept().await, "a1 a2 a3 a4 a5 a6");
+        // Taken back to the second turn, and the page that is read begins after it.
+        k.set_turns("s:1", None, page(4, 7, "b")).await.unwrap();
+        assert_eq!(kept().await, "b4 b5 b6 b7");
+        // A page that begins right after the last kept turn shows nothing of it: nobody knows whether it is the same.
+        k.set_turns("s:1", None, page(8, 9, "c")).await.unwrap();
+        assert_eq!(kept().await, "c8 c9");
+    }
+
+    #[tokio::test]
+    async fn the_search_finds_a_chat_under_its_rows_new_name_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = keep(dir.path());
+        k.set_thread(page("c:7", 0, &["the coupon", "another line"])).await.unwrap();
+        k.set_rows("aa11", true, vec![session("1", Some("7"))], vec![]).await.unwrap();
+        k.renamed("c:7", "s:1").await.unwrap();
+        let hits = k.find("coupon", 0).await.unwrap();
+        assert_eq!(hits.iter().map(|h| h.row.as_str()).collect::<Vec<_>>(), ["s:1"]);
+        assert_eq!(k.thread("s:1", None, 9).await.unwrap().unwrap().messages.len(), 2);
+    }
+
+    /// A file of another make of the app, older or newer: put aside whole, and not read in halves.
+    #[tokio::test]
+    async fn a_file_with_other_tables_is_put_aside() {
+        for number in [1, NUMBER + 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Connection::open(dir.path().join("kept.db")).unwrap();
+            db.execute_batch("CREATE TABLE drafts(row TEXT PRIMARY KEY, words TEXT)").unwrap();
+            db.pragma_update(None, "user_version", number).unwrap();
+            drop(db);
+            let k = keep(dir.path());
+            k.set_draft("s:1", "x").await.unwrap();
+            assert_eq!(k.draft("s:1").await.unwrap().as_deref(), Some("x"), "{number}");
+            assert!(dir.path().join("kept.db.broken").exists(), "{number}");
+        }
     }
 
     // ---- the rules of safety ----
