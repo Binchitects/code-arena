@@ -317,7 +317,7 @@ struct Facts {
 
 impl Facts {
     /// `stand_in`: a test's server stands in for GitHub, and the test's container is no reason.
-    fn of(exe: &Path, data: &Path, stand_in: bool) -> Facts {
+    fn of(exe: &Path, stand_in: bool) -> Facts {
         let way = crate::installed::of(exe);
         let manager = way.manager();
         let is = |p: &str| Path::new(p).exists();
@@ -325,8 +325,8 @@ impl Facts {
             way,
             container: !stand_in && (is("/.dockerenv") || is("/run/.containerenv")),
             shut: match way {
-                Way::Script | Way::Archive => shut(exe, data, true),
-                Way::Package(Manager::Homebrew) => shut(exe, data, false),
+                Way::Script | Way::Archive => shut(exe, true),
+                Way::Package(Manager::Homebrew) => shut(exe, false),
                 _ => None,
             },
             chosen: manager.and_then(|m| managers::chosen(m, exe)),
@@ -338,28 +338,56 @@ impl Facts {
     }
 }
 
-/// Why this person cannot put another program in `exe`'s place; `written`: its folder is written into here.
-fn shut(exe: &Path, data: &Path, written: bool) -> Option<String> {
+/// Why another program is not put in `exe`'s place by itself; `written`: its folder is written into here. The
+/// program must be this person's own. So must its folder be, and no one else may write there: whoever can could put a
+/// link or a program of theirs where the update's files go.
+fn shut(exe: &Path, written: bool) -> Option<String> {
     let dir = exe.parent()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        // The data folder is this person's own.
-        let of = |p: &Path| std::fs::metadata(p).map(|m| m.uid()).ok();
-        if of(exe) != of(data) {
-            return Some(format!("{} belongs to another user of this computer", exe.display()));
+        let me = nix::unistd::geteuid().as_raw();
+        let anothers = |p: &Path| Some(format!("{} belongs to another user of this computer", p.display()));
+        if std::fs::metadata(exe).map(|m| m.uid()).ok() != Some(me) {
+            return anothers(exe);
+        }
+        if written {
+            let Ok(folder) = std::fs::metadata(dir) else { return anothers(dir) };
+            if folder.uid() != me {
+                return anothers(dir);
+            }
+            let mode = folder.mode();
+            if mode & 0o002 != 0 || mode & 0o020 != 0 && !own_group(folder.gid(), me) {
+                return Some(format!(
+                    "other users of this computer can write in {} (chmod go-w on it ends that)",
+                    dir.display()
+                ));
+            }
         }
     }
-    let _ = data;
     if written {
+        // Never through a link, and never over a file that is there.
         let probe = dir.join(format!(".code-arena-update-{}-try", std::process::id()));
-        let made = std::fs::File::create(&probe);
         let _ = std::fs::remove_file(&probe);
+        let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe);
         if let Err(e) = made {
             return Some(format!("{} cannot be written ({e})", dir.display()));
         }
+        let _ = std::fs::remove_file(&probe);
     }
     None
+}
+
+/// Whether the group `gid` is this person's alone: named as they are, with nobody else in it (as Fedora and Debian
+/// make one for each person, and folders that it may write).
+#[cfg(unix)]
+fn own_group(gid: u32, uid: u32) -> bool {
+    use nix::unistd::{Gid, Group, Uid, User};
+    let (Ok(Some(group)), Ok(Some(user))) = (Group::from_gid(Gid::from_raw(gid)), User::from_uid(Uid::from_raw(uid)))
+    else {
+        return false;
+    };
+    group.name == user.name && user.gid.as_raw() == gid && group.mem.iter().all(|m| *m == user.name)
 }
 
 /// What is done about a newer version.
@@ -478,7 +506,7 @@ pub fn offered_by(exe: &Path) -> Option<String> {
         // Where a click could put nothing in place, that is said with the offer.
         Way::Script | Way::Archive => {
             let releases = Releases::from_env(&ca_settings::Env::from_process());
-            match plan(&Facts::of(exe, exe.parent()?, releases.stands_in())) {
+            match plan(&Facts::of(exe, releases.stands_in())) {
                 Plan::Person(why) => Some(format!("It cannot be put in place from here: {why}.")),
                 _ => None,
             }
@@ -517,7 +545,7 @@ pub async fn background(app: &crate::app::App) -> i32 {
         return 0;
     }
     let releases = Releases::from_env(app.settings.env());
-    let facts = Facts::of(&exe, data, releases.stands_in());
+    let facts = Facts::of(&exe, releases.stands_in());
     let arena = app.arena().ok();
     let mirror = arena.as_ref().map(|a| Releases::mirror(a.base(), app.ca()));
     let rid = super::rid();
@@ -940,7 +968,7 @@ pub fn at_end(paths: &ca_core::Paths) {
 /// when it last looked, what came of it, and where that is written down.
 pub fn status(settings: &Settings, data: &Path) -> Vec<String> {
     let Some(exe) = super::own_exe() else { return vec!["This program's own path is not known.".into()] };
-    let facts = Facts::of(&exe, data, Releases::from_env(settings.env()).stands_in());
+    let facts = Facts::of(&exe, Releases::from_env(settings.env()).stands_in());
     status_of(settings, data, &exe, &facts, super::signed::Signing::compiled().has_keys())
 }
 

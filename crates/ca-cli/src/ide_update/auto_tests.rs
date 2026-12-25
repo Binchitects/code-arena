@@ -455,18 +455,54 @@ async fn nobody_is_asked_for_a_program_that_another_keeps_up_to_date() {
 fn a_folder_that_cannot_be_written_or_is_anothers_is_known() {
     use std::os::unix::fs::PermissionsExt;
     let h = Here::new();
-    assert_eq!(shut(&h.exe, &h.data(), true), None);
+    assert_eq!(shut(&h.exe, true), None);
     let bin = h.exe.parent().expect("bin");
     std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o555)).expect("chmod");
     // Root writes everywhere: the builder may be.
     if std::fs::File::create(bin.join("x")).is_err() {
-        assert!(shut(&h.exe, &h.data(), true).expect("shut").contains("cannot be written"));
+        assert!(shut(&h.exe, true).expect("shut").contains("cannot be written"));
     }
     std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     assert_eq!(
         std::fs::read_dir(bin).expect("bin").filter(|e| e.as_ref().is_ok_and(|e| e.file_name() != "x")).count(),
         2
     );
+}
+
+/// Who can write in the program's folder could put a link where the update's files go, or a program of theirs.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_others_can_write_is_not_updated_by_itself_and_no_link_in_it_is_followed() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Here::new();
+    let bin = h.exe.parent().expect("bin");
+    let mode = |m| std::fs::set_permissions(bin, std::fs::Permissions::from_mode(m)).expect("chmod");
+    let theirs = h.dir.path().join("theirs");
+    std::fs::write(&theirs, "kept").expect("theirs");
+    let probe = bin.join(format!(".code-arena-update-{}-try", std::process::id()));
+    std::os::unix::fs::symlink(&theirs, &probe).expect("link");
+    for open in [0o757, 0o1777, 0o777] {
+        mode(open);
+        let why = shut(&h.exe, true).expect("shut");
+        assert!(why.contains("other users of this computer can write"), "{open:o}: {why}");
+        assert!(probe.is_symlink(), "{open:o}: nothing was written there");
+        let facts = Facts::of(&h.exe, true);
+        assert!(matches!(plan(&Facts { way: Way::Script, ..facts }), Plan::Person(_)), "{open:o}");
+    }
+    // One left where only this person writes is taken away, never written through.
+    mode(0o755);
+    assert_eq!(shut(&h.exe, true), None);
+    assert_eq!(std::fs::read_to_string(&theirs).expect("theirs"), "kept");
+    assert!(!probe.exists() && !probe.is_symlink());
+    // Homebrew writes its own folders, which a group may share: there only the program must be this person's.
+    mode(0o777);
+    assert_eq!(shut(&h.exe, false), None);
+    assert!(probe.symlink_metadata().is_err(), "nothing is written there for it");
+    // A group's folder: only when the group is this person's alone, which a test's is not known to be.
+    mode(0o775);
+    let group = std::os::unix::fs::MetadataExt::gid(&std::fs::metadata(bin).expect("bin"));
+    assert_eq!(shut(&h.exe, true).is_none(), own_group(group, nix::unistd::geteuid().as_raw()));
+    mode(0o755);
 }
 
 #[test]

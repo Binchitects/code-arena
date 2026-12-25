@@ -1345,8 +1345,13 @@ async fn fetch(
     to: &Path,
     mut progress: impl FnMut(u8),
 ) -> Result<(u64, String), String> {
-    let mut file =
-        std::fs::File::create(to).map_err(|e| format!("The download could not be written ({e}): nothing changed."))?;
+    // A new file: never through a link somebody left under that name.
+    let _ = std::fs::remove_file(to);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|e| format!("The download could not be written ({e}): nothing changed."))?;
     let (mut hash, mut length, mut failed) = (Sha256::new(), 0u64, None);
     progress(0);
     let whole = arena

@@ -744,3 +744,25 @@ fn the_release_is_the_one_version_its_archives_are_of() {
     assert!(one_version(&two).expect_err("two").contains("more than one version"));
     assert!(one_version(&format!("{s}  code-arena-next-linux-x64.tar.gz\n")).is_err());
 }
+
+/// Where the one before cannot be linked aside it is copied: to a new file, never through a link left under its name.
+#[cfg(unix)]
+#[test]
+fn the_one_before_is_never_copied_through_a_link_or_over_a_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("dir");
+    let (program, aside, theirs) =
+        (dir.path().join("code-arena"), dir.path().join("code-arena.old"), dir.path().join("theirs"));
+    std::fs::write(&program, "the program").expect("program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::write(&theirs, "kept").expect("theirs");
+    std::os::unix::fs::symlink(&theirs, &aside).expect("link");
+    let e = copy_new(&program, &aside).expect_err("a link is there");
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(read(&theirs), "kept");
+    std::fs::remove_file(&aside).expect("link gone");
+    copy_new(&program, &aside).expect("copied");
+    assert_eq!(read(&aside), "the program");
+    assert_eq!(std::fs::metadata(&aside).expect("meta").permissions().mode() & 0o777, 0o755);
+    assert!(copy_new(&program, &aside).is_err(), "nor over a file");
+}

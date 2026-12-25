@@ -811,12 +811,26 @@ fn set_aside(target: &Path, aside: &Path) -> std::io::Result<bool> {
     #[cfg(unix)]
     if std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file()) {
         if std::fs::hard_link(target, aside).is_err() {
-            std::fs::copy(target, aside)?;
+            copy_new(target, aside)?;
         }
         return Ok(true);
     }
     std::fs::rename(target, aside)?;
     Ok(false)
+}
+
+/// `from` copied to `to`, which must not be there: never through a link somebody left under that name, and never over
+/// another file.
+#[cfg(unix)]
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut source = std::fs::File::open(from)?;
+    let mut copy = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let copied = std::io::copy(&mut source, &mut copy).and_then(|_| copy.sync_all());
+    let copied = copied.and_then(|()| std::fs::set_permissions(to, source.metadata()?.permissions()));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    copied
 }
 
 /// The one kept `aside` put back at `target`: a file renamed over what is there in one step, a folder once what
