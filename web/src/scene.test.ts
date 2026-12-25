@@ -54,7 +54,14 @@ test("a scene keeps its distance to the words, and there is none where it has no
     }
   }
   assert.equal(stripIn(299, 900), undefined);
-  assert.equal(stripIn(500, 265, { x: 0, y: 175, width: 200, height: 80 }), undefined);
+  // A low room has it smaller, down to six tenths, whole and at its distance; under that there is none.
+  const low = (h: number) => stripIn(500, h, { x: 0, y: h - 90, width: 200, height: 80 });
+  assert.equal(low(201), undefined);
+  for (const [h, share] of [[202, 0.6], [230, 0.75], [265, 0.95], [266, 1], [900, 1]] as const) {
+    const s = low(h);
+    assert.equal(s?.share, share, `${h}`);
+    assert.ok(s && s.y >= 4 && s.y + 160 * s.share <= h - 90 - 12, `${h}`);
+  }
   assert.equal(stripIn(0, 0), undefined, "a place put away");
 });
 

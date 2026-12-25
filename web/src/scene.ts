@@ -52,13 +52,14 @@ export type Box = { x: number; y: number; width: number; height: number };
 export type Strip = { x: number; y: number; share: number };
 
 /** Where the scene stands in a place of this size whose words are at `words`: at the foot of the larger room over or
- * under them, in the middle. None where neither has room. */
+ * under them, in the middle, smaller where the room is narrow or low. None where neither has room for the smallest. */
 export function stripIn(width: number, height: number, words?: Box): Strip | undefined {
   const above = words?.y ?? 0;
   const below = height - (words ? words.y + words.height : 0);
   const [room, foot] = below >= above ? [below, height] : [above, above - APART];
-  if (room < HEIGHT + APART + 4 || width < 300) return undefined;
-  const share = Math.floor(Math.min(1, width / WIDTH) * 20 + 1e-9) / 20;
+  if (width < 300) return undefined;
+  const share = Math.floor(Math.min(1, width / WIDTH, (room - APART - 4) / HEIGHT) * 20 + 1e-9) / 20;
+  if (share < SMALLEST) return undefined;
   return { x: Math.round((width - WIDTH * share) / 2), y: Math.round(foot - HEIGHT * share), share };
 }
 
@@ -74,6 +75,9 @@ export function moved(r: Run, ticks: number, press: boolean): Run {
 
 export function ticked(r: Run): Run {
   if (r.left <= 1) return REST;
+/** The smallest share of its own size a scene is drawn at, where the room is low. */
+const SMALLEST = 0.6;
+
   return { gone: r.gone + 1, left: r.left - 1, came: Math.min(r.came + 1, ARRIVE), press: Math.max(0, r.press - 1) };
 }
 

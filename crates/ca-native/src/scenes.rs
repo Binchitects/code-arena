@@ -49,8 +49,12 @@ pub const OFF: &str = "codeArena.scenes.off";
 
 /// A scene's size in its own pixels.
 const SIZE: Size = Size::new(420.0, 160.0);
-/// The least free room one is shown in.
-const LEAST: Size = Size::new(300.0, 176.0);
+/// The least free room one is shown in: as wide as this, and high enough for the smallest it is drawn at.
+const LEAST: Size = Size::new(300.0, 112.0);
+/// The smallest share of its own size a scene is drawn at, where the room is low: under it nothing can be made out.
+const SMALLEST: f64 = 0.6;
+/// What stays free at the room's far end, beside [`APART`].
+const EDGE: f64 = 4.0;
 /// What stays free between a scene and the words.
 const APART: f64 = 12.0;
 /// The ticks (tenths of a second) it moves while the pointer is over it, at most.
@@ -139,7 +143,8 @@ impl Strip {
 }
 
 /// The strip in a place of this size whose words are at `words`: at the foot of the larger room over or under them,
-/// in the middle. None where neither has room.
+/// in the middle, smaller where the room is narrow or low (a laptop's window, an editor over a terminal). None where
+/// neither has room for the smallest.
 fn strip_in(place: Size, words: Option<Rect>) -> Option<Strip> {
     let words = words.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
     let (above, below) = (words.y0, place.height - words.y1);
@@ -149,7 +154,11 @@ fn strip_in(place: Size, words: Option<Rect>) -> Option<Strip> {
         return None;
     }
     // By twentieths, so that a pane being made wider does not have it drawn again at every pixel.
-    let share = ((place.width / SIZE.width).min(1.0) * 20.0).floor() / 20.0;
+    let fits = (place.width / SIZE.width).min((room - APART - EDGE) / SIZE.height).min(1.0);
+    let share = (fits * 20.0 + 1e-9).floor() / 20.0;
+    if share < SMALLEST {
+        return None;
+    }
     let x = ((place.width - SIZE.width * share) / 2.0).round();
     Some(Strip { x, y: (foot - SIZE.height * share).round(), share })
 }
@@ -1023,8 +1032,15 @@ mod tests {
         // Too narrow, too low, or filled by its words: none.
         let words = |h: f64| Some(Rect::new(0.0, h - 90.0, 200.0, h - 10.0));
         assert_eq!(strip_in(Size::new(299.0, 900.0), words(900.0)), None);
-        assert_eq!(strip_in(Size::new(500.0, 265.0), words(265.0)), None);
-        assert!(strip_in(Size::new(500.0, 266.0), words(266.0)).is_some());
+        assert_eq!(strip_in(Size::new(500.0, 201.0), words(201.0)), None);
+        assert_eq!(strip_in(Size::new(500.0, 202.0), words(202.0)).map(|s| s.share), Some(SMALLEST));
+        // A low room has it smaller, whole and at its distance; one high enough has it at its own size.
+        for (h, share) in [(202.0, 0.6), (230.0, 0.75), (265.0, 0.95), (266.0, 1.0), (900.0, 1.0)] {
+            let strip = strip_in(Size::new(500.0, h), words(h)).unwrap_or_else(|| panic!("{h}: no room"));
+            let r = strip.rect();
+            assert_eq!(strip.share, share, "{h}");
+            assert!(r.y0 >= EDGE && r.y1 <= h - 90.0 - APART, "{h}: {r:?}");
+        }
         assert_eq!(strip_in(Size::new(500.0, 300.0), Some(Rect::new(0.0, -20.0, 500.0, 320.0))), None);
     }
 

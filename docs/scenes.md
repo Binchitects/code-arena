@@ -6,8 +6,9 @@ place you are in. It changes no colour of the window and no words, makes no soun
 the tip under the pointer and in the picker.
 
 It is there while the place is empty and has room for it: a strip of 420 by 160 beside the words, never nearer to them than
-12 pixels, and nothing at all in a place that is less than 300 wide or 176 high beside them. If an empty editor and an
-empty chat are both in sight, the editor has it.
+12 pixels. Where the room is narrow or low (a small window, an editor over a terminal) it is drawn smaller, down to six tenths
+of that; there is nothing at all in a place that is less than 300 wide or 112 high beside the words. If an empty editor and
+an empty chat are both in sight, the editor has it.
 
 ## Playing with it
 
