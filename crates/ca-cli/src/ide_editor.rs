@@ -170,6 +170,11 @@ impl Area for Here {
         if sent.meanwhile || !matches!(kind(&sent.msg), "send" | "again") {
             return;
         }
+        // One that waited in the queue was about what the editor showed as it was sent.
+        if let Some(note) = sent.msg[crate::ide_chat::queue::NOTE].as_str() {
+            sent.attached.section.push_str(note);
+            return;
+        }
         let share = sh.settings.bool(&ca_settings::schema::EDITOR_SHARE_CONTEXT);
         // `again` is read by the model without the message it repeats (and so without its note): the text goes in.
         let again = kind(&sent.msg) == "again";
@@ -342,6 +347,17 @@ fn parse_diagnostics(m: &Value) -> Diagnostics {
         })
         .collect();
     Diagnostics { file: path_of(&m["file"]).unwrap_or_default(), items }
+}
+
+/// What the editor shows now, for a message put in the queue: the model reads it when its turn begins.
+pub(crate) fn queued_note(sh: &Shared, words: &str) -> Option<String> {
+    let share = sh.settings.bool(&ca_settings::schema::EDITOR_SHARE_CONTEXT);
+    let editor = sh.kept.of::<Editor>();
+    let told = editor.with(|h| h.told.clone());
+    let note = section(&editor, share, crate::remote_face::editor(), words, &sh.session, true);
+    // It is not told yet: the next message says what is selected as if this one had not been.
+    editor.with(|h| h.told = told);
+    note
 }
 
 /// The note the model reads after the person's words, when the editor client is there, the person shares it and the

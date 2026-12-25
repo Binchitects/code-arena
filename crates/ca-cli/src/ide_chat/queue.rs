@@ -1,16 +1,29 @@
-//! The messages the person sent while a turn ran, as the faces show them waiting: each numbered, changed or taken
-//! back until it is read, and said to be read when it is.
+//! What the person sent while a turn ran, as the faces show it waiting: each message numbered, changed or taken back
+//! until it is read, and said to be read when it is. It waits in one of three ways:
 //!
-//! - A message sent meanwhile is `queued{id, text, later?, ...}`: the turn reads it at its next step (it is put in
-//!   the session's inbox), or, `later`, it waits whole for the turn's end (a command).
-//! - `queue_edit{id, text}` → `queue{id, items}`, or `queue_error{id}` when it is read already (or the words are
-//!   none). `queue_cancel{id}` → `queue{id, items}` or `queue_error{id}`; `queue_clear` → `queue{items: []}`.
-//!   `items` is every message still waiting, in the order sent: `{id, text, later, ...}`.
-//! - Read by the turn at its next step: `took_in{id, q, text}` just before the notice that says so (the notice
+//! - **For this run**, `queued{id, text, ...}`: the turn reads it at its next step (it is put in the session's inbox).
+//! - **For the turn's end**, `queued{id, text, later: true, ...}`: whole, what a running turn cannot read (a command,
+//!   files), whatever else is to come of the work.
+//! - **In the queue** (`send{when: "after"}`), `queued{id, text, later: true, after: true, ...}`: until the work is over,
+//!   then as a turn of its own, one after the other (`session::line` decides when, and what holds it).
+//!
+//! The faces are told:
+//!
+//! - `queue{items, held?, waits?, says, id?}`: every message still waiting, in the order sent, the queue's last and in
+//!   its own order: `{id, text, later, after?, again?, files_gone?, ...}`. `held`: nothing of the queue begins by itself,
+//!   and why (`person`, `stopped`, `failed`, `left`, `refused`). `waits`: it waits for the `goal`, the `plan` or the
+//!   `models`. `says`: how the queue stands, in words. `state` has `queued: items` and `queue: {held?, waits?, says}`.
+//! - `took_in{id, q, text}` as the turn reads one at its next step, just before the notice that says so (the notice
 //!   gains `took_in: id`, so a face that reads `took_in` does not take it in twice).
-//! - Read as a turn of its own after the turn's end: that turn's `user{late: true}` gains `queued: [id]`.
-//! - A face that comes in while the turn runs is sent `queue{items}` after the turn so far, and `state` has
-//!   `queued: items`.
+//! - Read as a turn of its own: that turn's `user{late: true}` has `queued: [id]`.
+//!
+//! They ask (each answered by `queue`, with the message's `id`, or by `queue_error{id, reason}`):
+//!
+//! - `queue_edit{id, text}`, `queue_cancel{id}`: until it is read.
+//! - `queue_clear`: everything that waits; `{only: "after"}`: the queue alone.
+//! - `queue_move{id, before}`: in the queue, before that one (null: last).
+//! - `queue_now{id}`: of the queue. While a turn runs, into that run (words only); at rest, its turn begins.
+//! - `queue_hold`, `queue_continue`.
 //!
 //! The inbox is the session's and may hold more than was sent here (what Arena's web chat queued), so a message
 //! is found in it by its words, never by its place.
@@ -21,11 +34,14 @@ use serde_json::{Map, Value, json};
 
 use crate::ide_ext::{Sent, Shared, kind, send};
 use crate::session::left;
+use crate::session::line::{Held, Item, Line, Waits};
 
-/// One message waiting.
+/// One message waiting for the running turn, or its end.
 #[derive(Debug, Clone, PartialEq)]
 struct Waiting {
     id: u64,
+    /// The message as the face sent it.
+    msg: Value,
     /// What the thread shows.
     shown: String,
     /// What the model reads (what is in the inbox, for one read at the next step).
@@ -54,6 +70,19 @@ struct List {
     waiting: Vec<Waiting>,
     /// The running turn's question number.
     q: usize,
+    /// A turn runs.
+    busy: bool,
+    /// The messages that wait for the work to be over.
+    line: Line,
+    /// How the queue stood when the faces were told last.
+    told: String,
+}
+
+impl List {
+    fn number(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
 }
 
 /// What waits, kept by the driver (`sh.kept.of::<Queue>()`).
@@ -69,15 +98,20 @@ impl Queue {
     /// turn's next step. Its number.
     fn wait(&self, inbox: &Mutex<Vec<String>>, sent: &Sent, later: bool) -> u64 {
         let mut l = self.list();
-        l.next += 1;
-        let id = l.next;
+        let id = l.number();
         if !later && let Ok(mut i) = inbox.lock() {
             i.push(sent.model.clone());
         }
         let mut fields = sent.fields.clone();
         fields.remove("id");
-        l.waiting.push(Waiting { id, shown: sent.shown.clone(), model: sent.model.clone(), later, fields });
+        let (msg, shown, model) = (sent.msg.clone(), sent.shown.clone(), sent.model.clone());
+        l.waiting.push(Waiting { id, msg, shown, model, later, fields });
         id
+    }
+
+    /// The message of this number as it was sent, when it waits for the running turn.
+    fn sent(&self, id: u64) -> Option<Value> {
+        self.list().waiting.iter().find(|w| !w.later && w.id == id).map(|w| w.msg.clone())
     }
 
     /// The words of all that waits, as the model is to read them.
@@ -87,7 +121,8 @@ impl Queue {
 
     /// What still waits, as the faces are told it.
     fn items(&self) -> Vec<Value> {
-        self.list().waiting.iter().map(Waiting::item).collect()
+        let l = self.list();
+        l.waiting.iter().map(Waiting::item).chain(l.line.items().iter().map(Item::json)).collect()
     }
 
     /// The first message waiting for the next step with these words, taken out: the turn has read it.
@@ -112,8 +147,9 @@ impl Queue {
         Some(l.waiting.remove(at).model)
     }
 
-    /// Changes a waiting message's words, or (`None`) takes it back. `false`: it waits no more (it was read).
-    fn change(&self, inbox: &Mutex<Vec<String>>, id: u64, text: Option<&str>) -> bool {
+    /// Changes a waiting message's words (as the thread shows them, and as the model reads them), or (`None`) takes it
+    /// back. `false`: it waits no more (it was read).
+    fn change(&self, inbox: &Mutex<Vec<String>>, id: u64, text: Option<(&str, &str)>) -> bool {
         let mut l = self.list();
         let Some(at) = l.waiting.iter().position(|w| w.id == id) else { return false };
         if !l.waiting[at].later {
@@ -123,16 +159,19 @@ impl Queue {
                 return false;
             };
             match text {
-                Some(t) => i[inbox_at] = t.to_string(),
+                Some((_, model)) => i[inbox_at] = model.to_string(),
                 None => {
                     i.remove(inbox_at);
                 }
             }
         }
         match text {
-            Some(t) => {
+            Some((shown, model)) => {
                 let w = &mut l.waiting[at];
-                (w.shown, w.model) = (t.to_string(), t.to_string());
+                (w.shown, w.model) = (shown.to_string(), model.to_string());
+                if w.msg.is_object() {
+                    w.msg["text"] = json!(shown);
+                }
             }
             None => {
                 l.waiting.remove(at);
@@ -141,7 +180,7 @@ impl Queue {
         true
     }
 
-    /// Takes back everything that waits.
+    /// Takes back everything that waits for the running turn or its end.
     fn clear(&self, inbox: &Mutex<Vec<String>>) {
         let mut l = self.list();
         if let Ok(mut i) = inbox.lock() {
@@ -155,12 +194,13 @@ impl Queue {
     }
 }
 
-/// What waits is kept with the session, so that what the program ends before reading is offered again
-/// (`session::left`): the words only, not their pictures.
+/// What waits is kept with the session, so that what the program ends before reading is there again
+/// (`session::left`).
 fn keep(sh: &Shared) {
-    let words = sh.kept.of::<Queue>().words();
+    let queue = sh.kept.of::<Queue>();
+    let (words, line) = (queue.words(), queue.list().line.kept());
     if let Ok(s) = sh.store.lock() {
-        left::keep_queued(&s, &sh.session, &words);
+        left::keep_queued(&s, &sh.session, &words, &line);
     }
 }
 
@@ -172,9 +212,235 @@ pub fn wait(sh: &Shared, sent: &mut Sent, later: bool) {
     sent.fields.insert("id".into(), json!(id));
 }
 
-/// The running turn's question number, for `took_in`.
+/// A turn begins: its question number, for `took_in`.
 pub fn turn_begins(sh: &Shared, q: usize) {
-    sh.kept.of::<Queue>().list().q = q;
+    let queue = sh.kept.of::<Queue>();
+    let mut l = queue.list();
+    (l.q, l.busy) = (q, true);
+}
+
+/// A turn is over: one the person stopped, or that failed, holds the queue. Whether the queue goes on by itself.
+pub fn turn_ends(sh: &Shared, stopped: bool, failed: bool) -> bool {
+    let queue = sh.kept.of::<Queue>();
+    let mut l = queue.list();
+    l.busy = false;
+    l.line.ended(stopped, failed);
+    l.line.ready(waits(sh))
+}
+
+/// The work the queue waits for when nothing runs.
+fn waits(sh: &Shared) -> Option<Waits> {
+    if sh.goals.get().working() {
+        Some(Waits::Goal)
+    } else if sh.plan.get().review.as_deref() == Some(ca_tools::plan::PROPOSED) {
+        Some(Waits::Plan)
+    } else {
+        None
+    }
+}
+
+/// Between turns, with nothing else to begin: whether the next of the queue does. `hinders`: why no message could be
+/// sent now (the models being asked for; or, for good, the words of why). The faces are told when how the queue stands
+/// has changed.
+pub fn ready(sh: &Shared, hinders: Option<Hinders>) -> bool {
+    let queue = sh.kept.of::<Queue>();
+    let waits = match &hinders {
+        Some(Hinders::Asking) => Some(Waits::Models),
+        _ => waits(sh),
+    };
+    let mut l = queue.list();
+    let mut ready = l.line.ready(waits);
+    if ready && let Some(Hinders::Never(why)) = hinders {
+        l.line.hold_for(Held::Refused(why));
+        ready = false;
+    }
+    if !ready && !l.line.is_empty() && l.line.says(waits, false) != l.told {
+        drop(l);
+        said_as(sh, None, waits);
+    }
+    ready
+}
+
+/// Why no message can be sent now.
+pub enum Hinders {
+    /// The models are being asked for.
+    Asking,
+    /// Until the person does something, and what.
+    Never(String),
+}
+
+/// The next of the queue begins: the message to send, `late` and numbered as one that waited for a turn's end. It is
+/// kept as begun until [`ran`].
+pub fn begin(sh: &Shared) -> Option<Value> {
+    let seq = sh.store.lock().map(|s| left::last_seq(&s, &sh.session)).unwrap_or(-1);
+    let queue = sh.kept.of::<Queue>();
+    let item = queue.list().line.begin(seq)?;
+    keep(sh);
+    said(sh, None);
+    let mut m = if item.msg.is_object() { item.msg } else { json!({"type": "send"}) };
+    m["text"] = json!(item.text);
+    m["late"] = json!(true);
+    m["queued"] = json!(item.id);
+    if let Some(note) = item.note {
+        m[NOTE] = json!(note);
+    }
+    // The face that sent it was told it is queued, and holds its words no more.
+    if let Some(o) = m.as_object_mut() {
+        o.remove("key");
+        o.remove("when");
+    }
+    Some(m)
+}
+
+/// What the editor showed as a message was queued, on that message as it is sent on: the driver's own, never a face's.
+pub const NOTE: &str = "_note";
+
+/// The one begun was sent and its turn is over, or (`refused`) it was not sent after all: it waits again, first, and
+/// the queue is held.
+pub fn ran(sh: &Shared, refused: Option<String>) {
+    let queue = sh.kept.of::<Queue>();
+    {
+        let mut l = queue.list();
+        if l.line.running().is_none() {
+            return;
+        }
+        match refused {
+            Some(why) => l.line.back(why),
+            None => l.line.ran(),
+        }
+    }
+    keep(sh);
+    said(sh, None);
+}
+
+/// A message for the queue: after what waits in it. `false`: it was refused, and the face that sent it told why.
+pub fn after(sh: &Shared, m: &Value, text: String) -> bool {
+    let mut sent = Sent::new(m, text, true);
+    crate::ide_ext::shape(sh, &mut sent);
+    let mut msg = m.clone();
+    if let Some(o) = msg.as_object_mut() {
+        o.retain(|k, _| !k.starts_with('_'));
+    }
+    let after = sh.store.lock().map(|s| left::last_seq(&s, &sh.session)).unwrap_or(-1);
+    let queue = sh.kept.of::<Queue>();
+    let mut l = queue.list();
+    let id = l.number();
+    let mut fields = sent.fields.clone();
+    // The key is the sending face's, to know its message by as it is queued: no later message carries it.
+    for k in ["id", "key"] {
+        fields.remove(k);
+    }
+    let note = crate::ide_editor::queued_note(sh, &sent.model);
+    let item = Item { msg, note, after, fields, ..Item::new(id, &sent.shown) };
+    let mut told = item.json();
+    if let Err(why) = l.line.add(item) {
+        drop(l);
+        crate::ide_ext::refuse(&sh.out, m, &why);
+        return false;
+    }
+    drop(l);
+    keep(sh);
+    told["type"] = json!("queued");
+    if !m["key"].is_null() {
+        told["key"] = m["key"].clone();
+    }
+    send(&sh.out, told);
+    said(sh, Some(id));
+    true
+}
+
+/// Whether a message for after the work waits though nothing runs: others wait before it.
+pub fn takes(sh: &Shared, m: &Value) -> bool {
+    !sh.kept.of::<Queue>().list().line.is_empty() && !is_command(sh, m["text"].as_str().unwrap_or("").trim())
+}
+
+/// `/queued` alone or with words, and no command or skill of the person's own by that name.
+fn is_command(sh: &Shared, line: &str) -> bool {
+    line.split_whitespace().next() == Some("/queued") && ca_agent::library::load(&sh.sources).slash("/queued").is_none()
+}
+
+/// `/queued` sent while a turn runs: answered at once, as it is about what waits now. `false`: it is not that.
+pub fn command(sh: &Shared, line: &str) -> bool {
+    let is = is_command(sh, line);
+    if is {
+        typed(sh, line.strip_prefix("/queued").unwrap_or("").trim());
+    }
+    is
+}
+
+/// Stop, between two turns: the queue does not go on.
+pub fn stop(sh: &Shared) {
+    let queue = sh.kept.of::<Queue>();
+    let mut l = queue.list();
+    if l.line.held().is_none() && l.line.hold_for(Held::Stopped) {
+        drop(l);
+        said(sh, None);
+    }
+}
+
+/// What an earlier run left is this one's queue, held until the person continues it.
+pub fn take_up(sh: &Shared) {
+    let left = sh.store.lock().map(|s| left::queue_left(&s, &sh.session)).unwrap_or_default();
+    let queue = sh.kept.of::<Queue>();
+    let mut l = queue.list();
+    let List { next, line, .. } = &mut *l;
+    line.take_in(left, || {
+        *next += 1;
+        *next
+    });
+}
+
+/// The session is another. The queue stays with the one it was made in, held there until that is taken up again; or,
+/// when a message of the queue itself began this one (`/clear`), what followed it was meant for here and comes along.
+pub fn moved(was: &Shared, now: &Shared) {
+    let queue = was.kept.of::<Queue>();
+    let (own, rest) = {
+        let mut l = queue.list();
+        (l.line.running().is_some(), l.line.give())
+    };
+    let stays = !own && !rest.is_empty();
+    if own {
+        keep(was);
+    }
+    take_up(now);
+    if own {
+        queue.list().line.put(rest);
+    }
+    keep(now);
+    if stays {
+        crate::ide_ext::say(
+            &now.out,
+            "The queue stays with the session it was made in: it is there when you open that one.",
+        );
+    }
+}
+
+/// What a late face is told of a queue an earlier run left, once more than its items: how to have it without a list.
+pub fn left_notice(sh: &Shared) -> Option<Value> {
+    let queue = sh.kept.of::<Queue>();
+    let l = queue.list();
+    (l.line.held() == Some(&Held::Left)).then(|| {
+        json!({"type": "notice", "of": "queued", "text": format!(
+            "These messages still waited when Code Arena ended, and were not sent:\n{}\n/queued send sends them, \
+             /queued discard drops them.",
+            l.line.words()
+        )})
+    })
+}
+
+/// `/queued`, typed.
+pub fn typed(sh: &Shared, rest: &str) {
+    let queue = sh.kept.of::<Queue>();
+    let (words, changed) = {
+        let mut l = queue.list();
+        let says = l.line.says(waits(sh), l.busy);
+        l.line.typed(rest, &says)
+    };
+    crate::ide_ext::say(&sh.out, &words);
+    if changed {
+        keep(sh);
+        said(sh, None);
+    }
 }
 
 /// The turn read a message at its step's start (its notice says so): `took_in`, and the field the notice gains.
@@ -194,9 +460,12 @@ pub fn unread(sh: &Shared) -> Vec<u64> {
 }
 
 /// A message that waited whole for the turn's end and is now sent: its words as they are now, or none when the
-/// person took it back. One that was not numbered here is sent as it is.
+/// person took it back. One that was not numbered here is sent as it is, and so is the queue's, just begun.
 pub fn due(sh: &Shared, m: &Value) -> Option<String> {
     match m["queued"].as_u64() {
+        Some(id) if sh.kept.of::<Queue>().list().line.running().is_some_and(|i| i.id == id) => {
+            Some(m["text"].as_str().unwrap_or("").to_string())
+        }
         Some(id) => {
             let words = sh.kept.of::<Queue>().due(id);
             keep(sh);
@@ -211,38 +480,139 @@ pub fn items(sh: &Shared) -> Value {
     json!(sh.kept.of::<Queue>().items())
 }
 
+/// `state` for a face that comes while a turn runs, made as that began: the queue as it is now.
+pub fn put(sh: &Shared, v: &mut Value) {
+    let mut all = match v["queued"].take() {
+        Value::Array(all) => all,
+        _ => Vec::new(),
+    };
+    all.retain(|i| i["after"] != true);
+    all.extend(sh.kept.of::<Queue>().list().line.items().iter().map(Item::json));
+    v["queued"] = json!(all);
+    v["queue"] = stands(sh);
+}
+
+/// How the queue stands: `{held?, waits?, says}`.
+pub fn stands(sh: &Shared) -> Value {
+    stands_as(sh, waits(sh))
+}
+
+fn stands_as(sh: &Shared, waits: Option<Waits>) -> Value {
+    let queue = sh.kept.of::<Queue>();
+    let l = queue.list();
+    let mut v = json!({"says": ""});
+    if l.line.is_empty() {
+        return v;
+    }
+    v["says"] = json!(l.line.says(waits, l.busy));
+    if let Some(h) = l.line.held() {
+        v["held"] = json!(h.name());
+    } else if let Some(w) = waits {
+        v["waits"] = json!(w.name());
+    }
+    v
+}
+
 /// Tells every face what waits now.
 pub fn said(sh: &Shared, id: Option<u64>) {
-    let mut v = json!({"type": "queue", "items": items(sh)});
+    said_as(sh, id, waits(sh));
+}
+
+fn said_as(sh: &Shared, id: Option<u64>, waits: Option<Waits>) {
+    let mut v = stands_as(sh, waits);
+    sh.kept.of::<Queue>().list().told = v["says"].as_str().unwrap_or("").to_string();
+    v["type"] = json!("queue");
+    v["items"] = items(sh);
     if let Some(id) = id {
         v["id"] = json!(id);
     }
     send(&sh.out, v);
 }
 
-/// `queue_edit`, `queue_cancel`, `queue_clear`.
+/// A message of the queue for the turn that runs, to read at its next step; at rest its turn begins next.
+fn now(sh: &Shared, id: u64) -> Result<(), String> {
+    const GONE: &str = "It does not wait any more.";
+    let queue = sh.kept.of::<Queue>();
+    let mut l = queue.list();
+    if !l.busy {
+        return if l.line.now(id) { Ok(()) } else { Err(GONE.into()) };
+    }
+    let item = l.line.get(id).ok_or(GONE)?;
+    if item.is_command() {
+        return Err("A command cannot go into a run: it runs when the answer is over.".into());
+    }
+    if item.has_files() {
+        return Err("A message with files cannot go into a run: it runs when the answer is over.".into());
+    }
+    let item = l.line.take(id).ok_or(GONE)?;
+    drop(l);
+    let mut msg = item.msg;
+    if msg.is_object() {
+        // Its line is in the folder's history since it was queued.
+        msg["late"] = json!(true);
+    }
+    let mut sent = Sent::new(&msg, item.text, true);
+    crate::ide_ext::shape(sh, &mut sent);
+    if let Ok(mut i) = sh.inbox.lock() {
+        i.push(sent.model.clone());
+    }
+    let (shown, model) = (sent.shown, sent.model);
+    queue.list().waiting.push(Waiting { id, msg, shown, model, later: false, fields: item.fields });
+    Ok(())
+}
+
+/// The faces' requests: `queue_edit`, `queue_cancel`, `queue_clear`, `queue_move`, `queue_now`, `queue_hold`,
+/// `queue_continue`.
 pub fn asked(sh: &Shared, m: &Value) -> bool {
+    const GONE: &str = "It does not wait any more.";
     let queue = sh.kept.of::<Queue>();
     let id = m["id"].as_u64().unwrap_or(0);
-    let changed = match kind(m) {
+    let of_line = || queue.list().line.get(id).is_some();
+    let yes = |done: bool| if done { Ok(()) } else { Err(GONE.to_string()) };
+    let done: Result<(), String> = match kind(m) {
         "queue_edit" => match m["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
-            Some(t) => queue.change(&sh.inbox, id, Some(t)),
-            None => false,
+            Some(t) if of_line() => queue.list().line.edit(id, t),
+            Some(t) => {
+                // The quote and the lines of files that go with it stay with it.
+                let mut sent = Sent::new(&queue.sent(id).unwrap_or_default(), t.to_string(), true);
+                if sent.msg.is_object() {
+                    sent.msg["late"] = json!(true);
+                    crate::ide_ext::shape(sh, &mut sent);
+                }
+                yes(queue.change(&sh.inbox, id, Some((t, &sent.model))))
+            }
+            None => Err("A message has words: remove it instead.".into()),
         },
-        "queue_cancel" => queue.change(&sh.inbox, id, None),
+        "queue_cancel" => {
+            let taken = queue.list().line.take(id).is_some();
+            yes(taken || queue.change(&sh.inbox, id, None))
+        }
         "queue_clear" => {
-            queue.clear(&sh.inbox);
-            keep(sh);
-            said(sh, None);
-            return true;
+            queue.list().line.clear();
+            if m["only"] != "after" {
+                queue.clear(&sh.inbox);
+            }
+            Ok(())
+        }
+        "queue_move" => yes(queue.list().line.put_before(id, m["before"].as_u64())),
+        "queue_now" => now(sh, id),
+        // Both are so when there is nothing to hold or to continue: another face was there first.
+        "queue_hold" => {
+            queue.list().line.hold();
+            Ok(())
+        }
+        "queue_continue" => {
+            queue.list().line.go_on();
+            Ok(())
         }
         _ => return false,
     };
-    if changed {
-        keep(sh);
-        said(sh, Some(id));
-    } else {
-        send(&sh.out, json!({"type": "queue_error", "id": m["id"]}));
+    match done {
+        Ok(()) => {
+            keep(sh);
+            said(sh, m["id"].as_u64());
+        }
+        Err(why) => send(&sh.out, json!({"type": "queue_error", "id": m["id"], "reason": why})),
     }
     true
 }
@@ -268,14 +638,14 @@ mod tests {
             ["and the tests", "from the web", "then commit"],
             "a command waits apart"
         );
-        assert!(q.change(&inbox, b, Some("then commit and push")));
+        assert!(q.change(&inbox, b, Some(("then commit and push", "then commit and push"))));
         assert_eq!(*inbox.lock().expect("inbox"), ["and the tests", "from the web", "then commit and push"]);
         assert!(q.change(&inbox, a, None));
         assert_eq!(*inbox.lock().expect("inbox"), ["from the web", "then commit and push"]);
-        assert!(q.change(&inbox, c, Some("/explain the parser")));
+        assert!(q.change(&inbox, c, Some(("/explain the parser", "/explain the parser"))));
         // The turn's next step reads the inbox: what waited is read and can no longer change.
         std::mem::take(&mut *inbox.lock().expect("inbox"));
-        assert!(!q.change(&inbox, b, Some("no")), "read already");
+        assert!(!q.change(&inbox, b, Some(("no", "no"))), "read already");
         assert!(!q.change(&inbox, 99, None), "none such");
         assert_eq!(q.read("then commit and push").map(|(w, _)| w.id), Some(b));
         assert_eq!(q.read("then commit and push"), None, "read once");

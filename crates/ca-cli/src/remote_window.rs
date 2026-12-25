@@ -1861,11 +1861,14 @@ fn follow(link: &Link, line: &str) {
 /// What the host says of the `send`s it queued behind a running turn: one queued (its key and number kept), one
 /// the turn read (`took_in`, or the `user` of a turn of its own, whose `queued` numbers it, or whose key is its), one
 /// run as a command at the turn's end (`took` with its key), and what still waits
-/// (`queue`'s items, `state`'s `queued`: the others were taken back or read).
+/// (`queue`'s items, `state`'s `queued`: the others were taken back or read). Not those of the queue
+/// (`queued{after}`): given back to the box besides, they would run twice.
 fn waits(link: &Link, v: &Value) {
     let mut queued = lock(&link.queued);
     let number = |i: &Value| i.as_u64().or_else(|| i["id"].as_u64());
     match v["type"].as_str().unwrap_or("") {
+        // One of the queue is kept with the session on the host, and is there after the link and the driver.
+        "queued" if v["after"] == true => {}
         "queued" => {
             // Once, though it is said again to a window that comes back to its running turn.
             if let (Some(key), Some(id)) = (v["key"].as_str(), v["id"].as_u64())

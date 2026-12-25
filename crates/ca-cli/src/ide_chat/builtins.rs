@@ -66,7 +66,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/btw", "Ask a question on the side: answered from the conversation, not kept in it"),
     b("/recap", "A few lines on where this session stands, not kept in the conversation"),
     b("/continue", "Go on with a turn that was cut off because Code Arena closed during it"),
-    b("/queued", "Messages that still waited when Code Arena ended: send or discard them"),
+    b("/queued", "The messages queued for when the work is over: send, hold or discard them, or now, drop, up, down N"),
     b("/clear", "Start a new session (the last stays saved)"),
     b("/new", "Start a new session (the last stays saved)"),
     b("/resume", "Show the folder's sessions, or switch to one"),
@@ -164,6 +164,8 @@ pub enum Route {
     Review(String),
     /// A turn with the conflicts under way to resolve (of this path; empty: all).
     Resolve(String),
+    /// The queue's own (`super::queue`).
+    Queued(String),
     Exit,
 }
 
@@ -226,6 +228,7 @@ pub fn route(line: &str) -> Route {
             Ok(m) => Route::Post(m),
             Err(how) => Route::Say(how),
         },
+        "/queued" => Route::Queued(rest.to_string()),
         "/exit" | "/quit" => Route::Exit,
         _ if BUILTINS.iter().any(|c| c.name == name) => Route::Text,
         _ => Route::Leave,
@@ -320,6 +323,8 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
     let coverage = line.split_whitespace().next() == Some("/coverage");
     let theirs = theirs || coverage && !crate::coverage_cli::is_ours(&line, &ctx.p.sources);
     let theirs = theirs || line.split_whitespace().next() == Some("/docs") && !crate::docs_cli::is_ours(&ctx.p.sources);
+    let theirs = theirs
+        || matches!(route, Route::Queued(_)) && ca_agent::library::load(&ctx.p.sources).slash("/queued").is_some();
     let theirs =
         theirs || line.split_whitespace().next() == Some("/trust") && !crate::ide_trust::is_ours(&ctx.p.sources);
     let theirs = theirs || matches!(route, Route::Open("backlog", _)) && !crate::ide_backlog::is_ours(&ctx.p.sources);
@@ -368,6 +373,7 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
                 sent.done = false;
             }
         }
+        Route::Queued(rest) => super::queue::typed(ctx.sh, &rest),
         Route::Exit => {
             say(&out, "To leave, close the window (File > Exit). This session is kept: /resume brings it back.")
         }

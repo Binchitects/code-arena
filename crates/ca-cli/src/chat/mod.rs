@@ -1,5 +1,6 @@
 //! `code-arena chat`: a conversation in this terminal. The prompt is edited in place; the answer streams; what is
-//! typed while a turn runs is read by the model at the turn's next step; Ctrl+C stops the turn and keeps what was said.
+//! typed while a turn runs is read by the model at the turn's next step, or queued for when the work is over; Ctrl+C
+//! stops the turn and keeps what was said.
 
 mod aside;
 mod editor;
@@ -7,6 +8,7 @@ pub(crate) mod history;
 mod image;
 mod pr;
 mod question;
+mod queue;
 mod review;
 mod watch;
 
@@ -475,7 +477,8 @@ fn help() -> &'static str {
 /btw QUESTION         ask on the side: answered from the conversation, not kept in it\n\
 /recap                a few lines on where this session stands, not kept in the conversation\n\
 /continue             go on with a turn that was cut off because Code Arena closed during it\n\
-/queued [send|discard]  messages that still waited when Code Arena ended: see them, send them or drop them\n\
+/queued [WORDS]       the messages queued for when the work is over, also while it works: hold holds them, send continues,\n\
+                      discard clears; now N runs one next, drop N removes it, up N and down N move it, edit N WORDS changes it\n\
 /clear                a new session (the last stays saved)\n\
 /resume [id]          the folder's sessions, or switch to one\n\
 /output-style [NAME]  how the agent talks: default, explanatory, learning, or one of yours\n\
@@ -545,7 +548,8 @@ fn help() -> &'static str {
 /exit                 leave (also Ctrl+D)\n\
 !command              run a command yourself, never asked about; its output goes with your next message\n\
 \n\
-Keys: Tab while the model thinks skips its thinking for that turn; Shift+Tab while it works changes the mode (ask, auto-edit, plan) from its next call, as /mode does; Enter sends; Alt+Enter (or a line ending in \\) starts a new line; ↑ ↓ bring back what you sent;\n\
+Keys: Tab while the model thinks skips its thinking for that turn; Shift+Tab while it works changes the mode (ask, auto-edit, plan) from its next call, as /mode does; Enter sends;\n\
+while the agent works Enter sends into this run and Ctrl+O queues for when it is over (chat.whileWorking: queue has it the other way); Alt+Enter (or a line ending in \\) starts a new line; ↑ ↓ bring back what you sent;\n\
 Ctrl+C stops a turn (at the prompt it clears the line; twice on an empty one leaves); Ctrl+Z stops code-arena."
 }
 
@@ -648,6 +652,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let mut first = args.first.clone();
     // Commands typed while a turn ran: they run when it ends, in order.
     let mut after_turn: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    // The messages for when the work is over.
+    let mut waiting = queue::Queue::new(enter_queues(app));
     // The watch of a pull request's checks, and what it says meanwhile.
     let mut watch = watch::Watch::new(teller.clone());
     // The conflicts `/resolve` gives to the agent.
@@ -658,9 +664,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         {
             let mut words: Vec<String> = after_turn.iter().cloned().collect();
             words.extend(first.iter().cloned());
-            if let Ok(s) = p.store.lock() {
-                session::left::keep_queued(&s, &p.session, &words);
-            }
+            waiting.enter_queues = enter_queues(app);
+            waiting.settle(&p, &words);
         }
         watch.desk.left(&p.session);
         let mut carry_on = false;
@@ -674,8 +679,14 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         } else if let Some(failure) = watch.next(&p.agent.window) {
             carry_on = true;
             failure
+        } else if let Some(l) = waiting.next(&p) {
+            ui.say(&format!("{PROMPT}{l}"));
+            l
         } else {
             teller.rests();
+            if let Some(said) = waiting.news(&p) {
+                ui.say(&ui.yellow(&said));
+            }
             // A new session (/clear, /resume, /web) is listened for too.
             if let Some(s) = &p.sync
                 && !listening.as_ref().is_some_and(|l| Arc::ptr_eq(l, s))
@@ -701,6 +712,18 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             let (told, once) = (&mut watch.told, &mut interrupted_once);
             match read_line(&mut ed, &mut keys, &mut ended, &mut news, told, &mut drawn, once, ui).await {
                 Input::Line(l) => l,
+                // With nothing in the queue there is nothing to wait for.
+                Input::Queue(l) if waiting.line.is_empty() || queue::command(&l).is_some() => l,
+                Input::Queue(l) => {
+                    match waiting.add(&l) {
+                        Ok(said) => ui.say(&ui.dim(&said)),
+                        Err(why) => {
+                            ui.say(&ui.yellow(&why));
+                            ed.set(&l);
+                        }
+                    }
+                    continue;
+                }
                 Input::News => {
                     if let Some(s) = p.sync.clone() {
                         let taken = s.take_in().await;
@@ -732,6 +755,13 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let trimmed = line.trim();
         if trimmed == "/exit" || trimmed == "/quit" {
             break;
+        }
+        if !carry_on
+            && let Some(rest) = queue::command(trimmed)
+            && ca_agent::library::load(&p.sources).slash("/queued").is_none()
+        {
+            ui.say(&waiting.typed(rest, queue::waits(&p), None));
+            continue;
         }
         if let Some(cmd) = trimmed.strip_prefix('!') {
             // The person's own: never asked about. One that runs as root runs as such, sudo's password asked here.
@@ -783,6 +813,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 inbox: &inbox,
                 typed: &mut typed,
                 after_turn: &mut after_turn,
+                queue: &mut waiting,
                 kept: Some((p.store.clone(), p.session.clone())),
                 mode: live.as_deref(),
             };
@@ -814,6 +845,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 inbox: &inbox,
                 typed: &mut typed,
                 after_turn: &mut after_turn,
+                queue: &mut waiting,
                 kept: Some((p.store.clone(), p.session.clone())),
                 mode: live.as_deref(),
             };
@@ -876,10 +908,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             match library.slash_recorded(trimmed, &p.skill_record, ca_agent::library::system_clock()) {
                 Some(expanded) => expanded,
                 None => {
-                    ui.say(&ui.yellow(&format!(
-                        "No command or skill {}: /help, /commands and /skills list them.",
-                        trimmed.split_whitespace().next().unwrap_or(trimmed)
-                    )));
+                    let name = trimmed.split_whitespace().next().unwrap_or(trimmed);
+                    ui.say(
+                        &ui.yellow(&format!("No command or skill {name}: /help, /commands and /skills list them.",)),
+                    );
+                    waiting.refused = Some(format!("No command or skill {name}."));
                     continue;
                 }
             }
@@ -899,6 +932,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         if let Some(why) = crate::projects::refusal(&p) {
             ui.say(&ui.yellow(&why));
             watch.desk.not_begun(&message, "Pick the project first.");
+            waiting.refused = Some(why);
             ui.say(&crate::projects::command("/projects", "", &mut p).await);
             continue;
         }
@@ -953,7 +987,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                         if password_key(&secret, &ev) {
                             continue;
                         }
-                        let mut working = Working { ui, pending: &pending, asked: &asked, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, kept: Some((p.store.clone(), p.session.clone())), mode: live.as_deref() };
+                        let mut working = Working { ui, pending: &pending, asked: &asked, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, queue: &mut waiting, kept: Some((p.store.clone(), p.session.clone())), mode: live.as_deref() };
                         if working.key(ev) {
                             // The turn stops, and the commands it started with no time limit; those in the background run on.
                             if let Some(j) = &jobs
@@ -1080,7 +1114,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                             if password_key(&secret, &ev) {
                                 continue;
                             }
-                            let mut working = Working { ui, pending: &pending, asked: &asked, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, kept: Some((p.store.clone(), p.session.clone())), mode: live.as_deref() };
+                            let mut working = Working { ui, pending: &pending, asked: &asked, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, queue: &mut waiting, kept: Some((p.store.clone(), p.session.clone())), mode: live.as_deref() };
                             if working.key(ev) {
                                 break None;
                             }
@@ -1117,7 +1151,12 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             (Some(o), _) => Some(What::of_turn(o, &p.goals.get())),
             (None, stopped) => (!stopped).then_some(What::Failed),
         };
-        let goes_on = p.said_next.is_some() || !after_turn.is_empty() || inbox.lock().is_ok_and(|q| !q.is_empty());
+        // A turn stopped, or that failed, holds the queue: nothing of it begins by itself.
+        waiting.line.ended(stopped, !stopped && outcome.is_none());
+        let goes_on = p.said_next.is_some()
+            || waiting.line.ready(queue::waits(&p))
+            || !after_turn.is_empty()
+            || inbox.lock().is_ok_and(|q| !q.is_empty());
         teller.ended(how, goes_on);
         // What the turn taught is kept in the background, after the commit and the goal's check (their requests are the
         // person's to wait for), and said at the next prompt.
@@ -1187,6 +1226,8 @@ struct Working<'a> {
     inbox: &'a Mutex<Vec<String>>,
     typed: &'a mut Editor,
     after_turn: &'a mut std::collections::VecDeque<String>,
+    /// The messages for when the work is over.
+    queue: &'a mut queue::Queue,
     /// Where what waits is kept with the session (`session::left`).
     kept: Option<(Arc<Mutex<ca_session::Store>>, String)>,
     /// The session's mode, which `/mode` and Shift+Tab change while it works.
@@ -1199,6 +1240,7 @@ impl Working<'_> {
         Working {
             typed: &mut *self.typed,
             after_turn: &mut *self.after_turn,
+            queue: &mut *self.queue,
             kept: self.kept.clone(),
             ui: self.ui,
             pending: self.pending,
@@ -1231,11 +1273,11 @@ fn said_mode(ui: Ui, mode: Mode) {
 impl Working<'_> {
     /// A key pressed while the agent works: `true` for Ctrl+C, which stops it. Tab stops the thinking; Shift+Tab
     /// changes the mode (in force from the next call); a key answers the question waiting; the rest is typed, and a
-    /// line sent is read at the turn's next step (`/mode` is in force at once; another command runs when the turn
-    /// ends).
+    /// line sent is read at the turn's next step (`/mode` and `/queued` are in force at once; another command runs when
+    /// the turn ends), or waits in the queue: Enter does the one, Ctrl+O the other (`chat.whileWorking`).
     fn key(&mut self, ev: Event) -> bool {
         // What it may have added to what waits, or taken back, is kept at once.
-        let changes = matches!(&ev, Event::Key(k) if matches!(k.code, KeyCode::Enter | KeyCode::Up));
+        let changes = matches!(&ev, Event::Key(k) if matches!(k.code, KeyCode::Enter | KeyCode::Up) || other_way(k));
         let stops = self.pressed(ev);
         if changes {
             self.keep();
@@ -1247,9 +1289,7 @@ impl Working<'_> {
         let Some((store, session)) = &self.kept else { return };
         let mut words = self.inbox.lock().map(|q| q.clone()).unwrap_or_default();
         words.extend(self.after_turn.iter().cloned());
-        if let Ok(s) = store.lock() {
-            session::left::keep_queued(&s, session, &words);
-        }
+        self.queue.keep(store, session, &words);
     }
 
     fn pressed(&mut self, ev: Event) -> bool {
@@ -1302,15 +1342,28 @@ impl Working<'_> {
         }
         // ↑ with nothing typed: the last line sent meanwhile, taken back before the model reads it.
         if k.code == KeyCode::Up && self.typed.text().is_empty() {
-            let back = self.inbox.lock().ok().and_then(|mut q| q.pop());
+            let back = self.inbox.lock().ok().and_then(|mut q| q.pop()).or_else(|| self.queue.take_back());
             if let Some(t) = back {
                 ui.say(&ui.dim(&format!("Took back \"{t}\": it waits at the prompt.")));
                 self.typed.set(&t);
             }
             return false;
         }
-        // Typed while it works: kept, and read at the turn's next step; a command runs when it ends.
-        if let Action::Submit(text) = self.typed.key(k) {
+        // Typed while it works: kept, and read at the turn's next step (a command runs when it ends), or queued.
+        let other = other_way(&k);
+        let sent = if other {
+            let text = self.typed.text();
+            (!text.trim().is_empty()).then(|| {
+                self.typed.set("");
+                text
+            })
+        } else {
+            match self.typed.key(k) {
+                Action::Submit(text) => Some(text),
+                _ => None,
+            }
+        };
+        if let Some(text) = sent {
             let t = text.trim_start();
             if let Some(rest) = t.strip_prefix("/mode").filter(|r| r.is_empty() || r.starts_with(' '))
                 && let Some(live) = self.mode
@@ -1326,6 +1379,16 @@ impl Working<'_> {
                         None => ui.say(&ui.red("The modes are ask, auto-edit, plan and yolo.")),
                     },
                 }
+            } else if let Some(rest) = queue::command(t) {
+                ui.say(&self.queue.typed(rest, None, Some(self.inbox)));
+            } else if other != self.queue.enter_queues {
+                match self.queue.add(&text) {
+                    Ok(said) => ui.say(&ui.dim(&said)),
+                    Err(why) => {
+                        ui.say(&ui.yellow(&why));
+                        self.typed.set(&text);
+                    }
+                }
             } else if t.starts_with('/') || t.starts_with('!') {
                 ui.say(&ui.dim(&format!("{} runs when the turn ends.", t.split_whitespace().next().unwrap_or(t))));
                 self.after_turn.push_back(text);
@@ -1337,10 +1400,21 @@ impl Working<'_> {
     }
 }
 
-/// Reads keys until a line is sent; `None` to leave.
+/// Ctrl+O: sends what is typed the other way than Enter does while the agent works.
+fn other_way(k: &KeyEvent) -> bool {
+    k.code == KeyCode::Char('o') && k.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+/// Whether Enter queues a message while the agent works (`chat.whileWorking`).
+fn enter_queues(app: &App) -> bool {
+    app.settings.string(&ca_settings::schema::WHILE_WORKING).as_deref() == Some("queue")
+}
+
 /// What the prompt gave: a line, a job that ended meanwhile, or the end.
 enum Input {
     Line(String),
+    /// A line for the queue (Ctrl+O).
+    Queue(String),
     JobEnded(ca_tools::jobs::Ended),
     /// The web chat has messages this session lacks.
     News,
@@ -1378,6 +1452,18 @@ async fn read_line(
                 return Input::News;
             }
         };
+        if let Event::Key(k) = &ev
+            && k.kind == KeyEventKind::Press
+            && other_way(k)
+        {
+            let line = ed.text();
+            if !line.trim().is_empty() {
+                finish_prompt(&line, drawn);
+                ed.set("");
+                return Input::Queue(line);
+            }
+            continue;
+        }
         let action = match ev {
             Event::Paste(s) => {
                 ed.paste(&s);
@@ -1752,14 +1838,6 @@ pub(crate) async fn command(
         "/continue" if ca_agent::library::load(&p.sources).slash("/continue").is_none() => {
             if let Err(why) = session::cut_off::go_on(p).await {
                 ui.say(&ui.dim(why));
-            }
-        }
-        "/queued" if ca_agent::library::load(&p.sources).slash("/queued").is_none() => {
-            let (said, send) = p.store.lock().map(|s| session::left::queued(&s, &p.session, rest)).unwrap_or_default();
-            ui.say(&said);
-            if let Some(words) = send {
-                p.said_words = Some(words.clone());
-                p.said_next = Some(words);
             }
         }
         "/clear" => {
@@ -2682,6 +2760,7 @@ mod tests {
             inbox: &inbox,
             typed: &mut typed,
             after_turn: &mut after_turn,
+            queue: &mut queue::Queue::new(false),
             kept: None,
             mode: Some(&live),
         };
@@ -2715,6 +2794,48 @@ mod tests {
         let said = capture.lines();
         assert!(said.iter().any(|l| l == "The mode is yolo."), "{said:?}");
         assert!(said.iter().any(|l| l == "mode: plan (from the next call)"), "{said:?}");
+    }
+
+    #[test]
+    fn enter_sends_one_way_while_it_works_and_ctrl_o_the_other_as_the_setting_says() {
+        for enter_queues in [false, true] {
+            let capture = Ui::capture();
+            let pending: Pending = Arc::new(Mutex::new(None));
+            let (skip, inbox) = (ca_agent::Skip::default(), Mutex::new(Vec::new()));
+            let mut typed = Editor::default();
+            let mut after_turn = std::collections::VecDeque::new();
+            let mut queue = queue::Queue::new(enter_queues);
+            let mut w = Working {
+                ui: capture.ui,
+                pending: &pending,
+                asked: &question::Asked::default(),
+                skip: &skip,
+                inbox: &inbox,
+                typed: &mut typed,
+                after_turn: &mut after_turn,
+                queue: &mut queue,
+                kept: None,
+                mode: None,
+            };
+            let mut send = |text: &str, code, m| {
+                for c in text.chars() {
+                    w.key(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)));
+                }
+                assert!(!w.key(Event::Key(KeyEvent::new(code, m))));
+            };
+            send("by enter", KeyCode::Enter, KeyModifiers::NONE);
+            send("by the other", KeyCode::Char('o'), KeyModifiers::CONTROL);
+            // With nothing typed it sends nothing.
+            send("", KeyCode::Char('o'), KeyModifiers::CONTROL);
+            // About what waits: at once, whichever way Enter goes.
+            send("/queued hold", KeyCode::Enter, KeyModifiers::NONE);
+            let (into, later) = if enter_queues { ("by the other", "by enter") } else { ("by enter", "by the other") };
+            assert_eq!(*inbox.lock().expect("inbox"), [into]);
+            assert_eq!(queue.line.words(), format!("1. {later}"));
+            assert_eq!(queue.line.held(), Some(&crate::session::line::Held::Person));
+            assert!(after_turn.is_empty());
+            assert!(capture.lines().iter().any(|l| l == "The queue is held."));
+        }
     }
 
     #[test]
@@ -2785,6 +2906,7 @@ mod tests {
             inbox: &inbox,
             typed: &mut typed,
             after_turn: &mut after_turn,
+            queue: &mut queue::Queue::new(false),
             kept: None,
             mode: Some(&live),
         };
@@ -2834,6 +2956,7 @@ mod tests {
             inbox: &inbox,
             typed: &mut typed,
             after_turn: &mut after_turn,
+            queue: &mut queue::Queue::new(false),
             kept: None,
             mode: Some(&live),
         };

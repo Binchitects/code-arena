@@ -132,6 +132,8 @@ impl Queued {
             return None;
         }
         match kind(&v) {
+            // The queue is kept with the session: it is not lost with the driver.
+            "queued" if v["after"] == true => {}
             "queued" => {
                 if let (Some(id), Some(key)) = (v["id"].as_u64(), v["key"].as_str()) {
                     self.0.insert(id, key.to_string());
@@ -181,6 +183,9 @@ mod tests {
         assert!(!q.waits("a"));
         q.see(&json!({"type": "queue", "items": []}).to_string());
         assert!(!q.waits("c"));
+        // One of the queue is kept with the session, whatever becomes of its driver.
+        q.see(&json!({"type": "queued", "text": "x", "id": 4, "key": "e", "later": true, "after": true}).to_string());
+        assert!(!q.waits("e"));
         // One that was refused was not taken.
         let no = json!({"type": "refused", "of": "send", "key": "d", "reason": "Pick the project first."});
         assert_eq!(q.see(&no.to_string()).as_deref(), Some("d"));
