@@ -191,6 +191,22 @@ list_deb() {
     d=$work/insp.$$; rm -rf "$d"; mkdir -p "$d"; (cd "$d" && ar x "$1" && tar -tzf data.tar.gz); rm -rf "$d"
   fi
 }
+# What the package tells dpkg besides its files: read with ar and tar, whichever made it.
+control_tar() { ar p "$1" "$(ar t "$1" | grep '^control\.tar')"; }
+control_unpacked() {
+  rm -rf "$work/ctl"
+  mkdir -p "$work/ctl"
+  control_tar "$1" >"$work/ctl.tar" && tar -xf "$work/ctl.tar" -C "$work/ctl"
+}
+# The file must name one origin, as scripts/publish-repos.sh writes it in our Release file.
+check "51code-arena names the repository as publish-repos.sh does" sh -c "
+  grep -q 'Origin: Code Arena.nLabel: Code Arena.nSuite: apt.n' '$here/publish-repos.sh' &&
+  grep -q '\"origin=Code Arena,label=Code Arena,suite=apt,site=github.com\";' '$root/packaging/deb/51code-arena'"
+if has apt-config; then
+  check "  apt reads it (and nothing in it turns updates on)" sh -c "
+    APT_CONFIG='$root/packaging/deb/51code-arena' apt-config dump | grep -q '^Unattended-Upgrade::Origins-Pattern:: \"origin=Code Arena,' &&
+    ! grep -v '^//' '$root/packaging/deb/51code-arena' | grep -q Periodic"
+fi
 for how in default ar; do
   d=$debs-$how
   if [ "$how" = ar ]; then export CODE_ARENA_DEB_TOOL=ar; else unset CODE_ARENA_DEB_TOOL || true; fi
@@ -222,6 +238,11 @@ for how in default ar; do
     check "  ($how, $arch) changelog.Debian.gz is gzip and names the version" sh -c "gzip -dc '$x/usr/share/doc/code-arena/changelog.Debian.gz' | grep -q '^code-arena ($V) stable'"
     check "  ($how, $arch) the man page is gzip troff" sh -c "gzip -dc '$x/usr/share/man/man1/code-arena.1.gz' | grep -q '^.TH CODE-ARENA 1'"
     check "  ($how, $arch) installed-by says apt" sh -c "[ \"\$(cat '$x/usr/share/code-arena/installed-by')\" = apt ]"
+    control_unpacked "$deb"
+    check "  ($how, $arch) unattended-upgrades is told of Code Arena's repository, in a file that is the administrator's" sh -c "
+      cmp -s '$x/etc/apt/apt.conf.d/51code-arena' '$root/packaging/deb/51code-arena' &&
+      [ \"\$(cat '$work/ctl/conffiles')\" = /etc/apt/apt.conf.d/51code-arena ]"
+    check "  ($how, $arch) no script of ours is run as root" sh -c "[ \"\$(ls '$work/ctl' | tr '\n' ' ')\" = 'conffiles control md5sums ' ]"
     check "  ($how, $arch) the menu's entry opens folders and text files with /usr/bin/code-arena-ide" sh -c "
       e='$x/usr/share/applications/code-arena.desktop' && grep -qx 'Exec=/usr/bin/code-arena-ide %F' \$e &&
       grep -q '^MimeType=inode/directory;text/plain;' \$e && [ -x '$x/usr/bin/code-arena-ide' ]"
