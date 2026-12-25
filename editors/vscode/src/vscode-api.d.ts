@@ -195,7 +195,12 @@ declare module "vscode" {
   export interface ConfigurationChangeEvent {
     affectsConfiguration(section: string): boolean;
   }
+  export interface Extension<T> {
+    readonly id: string;
+    readonly packageJSON: unknown;
+  }
   export interface ExtensionContext {
+    readonly extension: Extension<unknown>;
     readonly extensionUri: Uri;
     readonly extensionPath: string;
     readonly subscriptions: { dispose(): unknown }[];
@@ -251,6 +256,10 @@ declare module "vscode" {
     /** `ssh-remote`, `wsl`, `dev-container` ... when the extension runs on another machine; undefined on this computer. */
     const remoteName: string | undefined;
     const clipboard: { writeText(text: string): PromiseLike<void> };
+  }
+  export namespace extensions {
+    function getExtension(id: string): Extension<unknown> | undefined;
+    const onDidChange: Event<void>;
   }
   export namespace commands {
     function registerCommand(id: string, fn: (...a: unknown[]) => unknown): Disposable;

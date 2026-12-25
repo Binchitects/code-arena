@@ -70,7 +70,8 @@ A tag `vX.Y.Z` starts `.github/workflows/release.yml` (steps in `docs/releasing.
 2. The program's tests run in the same job, but a failing test is shown and does not stop the package from being built.
    CI on the same commit is the gate, not the release job.
 3. The release job checks that `Cargo.toml` and the extension's `package.json` carry the tag's version, collects the
-   packages and the VS Code extension packages, and writes `SHA256SUMS` over them and the two installers.
+   packages and the VS Code extension packages (the program in one is the archive's own file, not a second build:
+   `scripts/vsix-all.sh`), and writes `SHA256SUMS` over them and the two installers.
 4. When `keys/release-keys.pem` holds a public key, `SHA256SUMS` is signed with the matching private key kept in a
    repository secret (read through the protected `release` environment), and the signature is checked against the
    public key before upload. The installers check that signature.

@@ -91,12 +91,15 @@ jobs:
           # As below: a run made again whole would be refused the name.
           overwrite: true
 
-  # The VS Code extension: ONE universal package, code-arena-vscode-VERSION.vsix, with no program inside (it is a view
-  # over the code-arena installed on the machine where the folder is), so it needs no build of the program and no other
-  # job. Nothing is published to a registry here; the .vsix goes to the GitHub release with the rest (docs/releasing.md
-  # has the registries' steps).
+  # The VS Code extension: code-arena-vscode-VERSION-TARGET.vsix for each of VS Code's platforms, with the program
+  # inside that the build jobs made (taken out of their archives: nothing is built a second time), and the universal
+  # code-arena-vscode-VERSION.vsix with none. As the packages below: made of what there is, each one looked through; the
+  # job has failed when one is missing, so that it runs again with the jobs that failed. Nothing is published to a
+  # registry here (docs/vscode-publishing.md has the owner's steps).
   vsix:
     name: VS Code extension
+    needs: [build]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -107,6 +110,11 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           have=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("editors/vscode/package.json","utf8")).version)')
           [ "$have" = "$version" ] || { echo "::error::editors/vscode/package.json's version ($have) is not $version"; exit 1; }
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -115,15 +123,13 @@ jobs:
       - name: The page
         working-directory: web
         run: npm ci
-      - name: The package
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          mkdir -p vsix
-          editors/vscode/scripts/build-vsix.sh --out "vsix/code-arena-vscode-$version.vsix"
-          sh scripts/vsix-check.sh "vsix/code-arena-vscode-$version.vsix"
+      - name: The packages
+        run: mkdir -p dist && sh scripts/vsix-all.sh dist vsix
+      # What was made goes on, also when one could not be.
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
         with:
-          name: vsix-universal
+          name: vsix-all
           path: vsix/*.vsix
           if-no-files-found: error
           overwrite: true
@@ -214,9 +220,9 @@ jobs:
           pattern: package-*
           path: dist
           merge-multiple: true
-      # The extension's package (code-arena-vscode-VERSION.vsix): listed in SHA256SUMS and signed with the rest. The
-      # installers and the updater take an archive by its name (code-arena-VERSION-RID.tar.gz or .zip), so this is
-      # never taken for a Code Arena package.
+      # The extension's packages (code-arena-vscode-VERSION[-TARGET].vsix): listed in SHA256SUMS and signed with the
+      # rest. The installers and the updater take an archive by its name (code-arena-VERSION-RID.tar.gz or .zip), so
+      # these are never taken for a Code Arena package.
       - uses: actions/download-artifact@v8
         with:
           pattern: vsix-*

@@ -4,10 +4,12 @@ An editor extension (the VS Code one, `editors/vscode/`) drives Code Arena throu
 object a line each way, the same messages the in-process window speaks. The program is the agent; the editor is a
 client of it. The same driver serves a window on another computer over SSH (`ide --ssh`); `--client` says which.
 
-The extension carries no program: it runs the `code-arena` installed on the machine where the folder is (the SSH host,
-the WSL distribution or the container, in a remote window, since it runs there as a workspace extension). Install Code
-Arena on the machine where your folder is, then open the view. The extension finds the program by `codeArena.cliPath`,
-then `PATH`, then the folders the install scripts use, and declares the oldest version it works with (1.8.0): an older
+The extension runs the program on the machine where the folder is (the SSH host, the WSL distribution or the container, in
+a remote window, since it runs there as a workspace extension): `codeArena.cliPath`, else the program inside its own package
+(`bin/code-arena`), else, in the universal package that has none, the one installed there, by `PATH` and then the folders the
+install scripts use. The program inside knows itself by the file `bin/installed-by` beside it, which holds `vscode`: it says that
+VS Code updates it, looks for no update, and refuses what would leave something behind that points into the extension's folder
+(`crates/ca-core/src/inside.rs`). Nothing of that is in the protocol. The extension declares the oldest version it works with (1.8.0): an older
 program, or a driver hello that names another `protocol`, is shown as a refusal with the versions and how to update (the install command again; `code-arena update` exists from 1.8.0 on). A driver on a newer protocol than the extension is told to update the extension instead.
 
 ## Starting

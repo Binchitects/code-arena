@@ -1,7 +1,7 @@
 {
-  "name": "code-arena",
+  "name": "binchitects-code-arena",
   "displayName": "Code Arena",
-  "description": "Chat with a coding agent in the VS Code side bar. It is a view over the Code Arena program installed on the machine where your folder is; your files, models and sessions stay with that program.",
+  "description": "Chat with a coding agent in the VS Code side bar. It runs the Code Arena program on the machine where your folder is; your files, models and sessions stay with that program.",
   "preview": true,
   "icon": "resources/icon.png",
   "galleryBanner": {
@@ -779,7 +779,7 @@
           "default": "",
           "scope": "machine",
           "order": 1,
-          "markdownDescription": "Path to the `code-arena` program. Empty looks for it on your `PATH`, then in the folders the install scripts use (`~/.code-arena/bin` or `%LOCALAPPDATA%\\Programs\\code-arena`, `~/.local/bin`, `~/.cargo/bin`, `/usr/local/bin`, `/opt/homebrew/bin`). The extension carries no program: install Code Arena on the machine where your folder is, then open this view. If it cannot be found, the view shows the install command (see the [install page](https://github.com/Binchitects/code-arena#install)) and offers to copy it, type it in a terminal, or choose a program."
+          "markdownDescription": "Path to a `code-arena` program to use instead of the one that comes with this extension. Empty uses that one. A package with none inside looks for it on your `PATH`, then in the folders the install scripts use (`~/.code-arena/bin` or `%LOCALAPPDATA%\\Programs\\code-arena`, `~/.local/bin`, `~/.cargo/bin`, `/usr/local/bin`, `/opt/homebrew/bin`); if it is not there either, the view shows the install command (see the [install page](https://github.com/Binchitects/code-arena#install)) and offers to copy it, type it in a terminal, or choose a program."
         },
         "codeArena.startOnOpen": {
           "type": "boolean",
@@ -874,8 +874,18 @@
       },
       {
         "view": "codeArena.problem",
-        "contents": "Code Arena was found but cannot be run. The reason is in the status bar and the log.\n[Choose program…](command:codeArena.chooseProgram)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
-        "when": "codeArena.state == nocli && !codeArena.notInstalled"
+        "contents": "The Code Arena program cannot be run. The reason is in the status bar and the log.\n[Choose program…](command:codeArena.chooseProgram)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == nocli && !codeArena.notInstalled && !codeArena.insideGone"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "This package of the Code Arena extension is made for another system, so the program inside it cannot run here.\nInstall the extension's package for this system: the Extensions view picks it, and of a release's files it is the one named for this system. Or install Code Arena on this machine, then check again.\n[Open install page](command:codeArena.openInstallPage)\n[Choose program…](command:codeArena.chooseProgram)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == nocli && codeArena.insideGone == foreign"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "The program that came with this extension is no longer there; a virus scanner may have taken it.\nReinstall the Code Arena extension.\n[Choose program…](command:codeArena.chooseProgram)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == nocli && codeArena.insideGone == lost"
       },
       {
         "view": "codeArena.problem",
@@ -950,8 +960,8 @@
           },
           {
             "id": "codeArena.setup",
-            "title": "Install Code Arena, then sign in or set the Arena address",
-            "description": "Install Code Arena on the machine where your folder is, then open this view. The chat uses the models and sign-ins you set up in Code Arena: if something is missing, such as a provider key or your Arena address and key, it says what.\n[Focus Chat](command:codeArena.openChat)",
+            "title": "Sign in, or set the Arena address",
+            "description": "The Code Arena program comes with this extension; where a package has none inside, the view says how to install it. The chat uses the models and sign-ins you set up in Code Arena: if something is missing, such as a provider key or your Arena address and key, it says what.\n[Focus Chat](command:codeArena.openChat)",
             "completionEvents": [
               "onCommand:codeArena.openChat"
             ],
@@ -987,7 +997,7 @@
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/views.test.js test/panels.test.js test/states.test.js test/package.test.js test/program.test.js test/ask-actions.test.js test/edit-in-place.test.js test/session-state.test.js",
+    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/views.test.js test/panels.test.js test/states.test.js test/package.test.js test/program.test.js test/ask-actions.test.js test/edit-in-place.test.js test/session-state.test.js test/old-extension.test.js",
     "test:real": "tsc -p . && node test/real/run.js"
   },
   "qna": false

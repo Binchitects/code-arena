@@ -72,7 +72,13 @@ pub enum Login {
 /// verb is an ordinary one ([`run`]).
 pub fn first_thread(sub: &PetSub) -> Option<i32> {
     match sub {
-        PetSub::Stay { login } => Some(crate::resident::stay(*login)),
+        PetSub::Stay { login } => Some(match crate::installed::not_inside("a PET that stays") {
+            Some(why) => {
+                eprintln!("{why}");
+                1
+            }
+            None => crate::resident::stay(*login),
+        }),
         PetSub::Card { question } => Some(card(*question)),
         // A question of the process that stays: no session is read for it.
         PetSub::Stop => Some(stop(&crate::app::paths().data)),

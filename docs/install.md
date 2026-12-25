@@ -134,6 +134,10 @@ archive's, after checking them against the release's `SHA256SUMS`. Code Arena te
 `/usr/bin` with `/usr/share/code-arena/installed-by` (written by the .deb, .rpm and AUR packages), Homebrew's `Cellar`
 and prefixes, `/nix/store`, `\WinGet\Packages` and `\WinGet\Links`, `\scoop\apps`, `\chocolatey\lib`.
 
+The VS Code extension has a program of its own inside, with an `installed-by` beside it that holds `vscode`. VS Code
+updates it with the extension and deletes the old one, so it also refuses `code-arena install`, `pet stay`, `pet login on`,
+`schedule install` and `acp --print-config`: these are for a Code Arena you installed.
+
 ## What the checks are worth
 
 The archives, the .deb and .rpm files and the manifests are listed in the release's `SHA256SUMS` (signed once the

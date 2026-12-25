@@ -7,7 +7,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { REAL_CASE, REAL_RESULT, REAL_CDP, REAL_REQUESTS, REAL_PICTURES } = process.env;
+const { REAL_CASE, REAL_RESULT, REAL_CDP, REAL_REQUESTS, REAL_PICTURES, REAL_INSIDE, REAL_LOG } = process.env;
+const ID = "binchitects.binchitects-code-arena";
+const OLD = "binchitects.code-arena";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(what, f, ms = 30_000) {
   const t = Date.now();
@@ -78,7 +80,17 @@ const asked = (re) => requests().filter((m) => { const last = m[m.length - 1]; r
 
 // ---- the checks ----
 
-const results = [];
+/** What was found before the window was loaded anew, by the case that does that. */
+const BEFORE = `${REAL_RESULT}.before`;
+const again = fs.existsSync(BEFORE);
+const results = again ? JSON.parse(fs.readFileSync(BEFORE, "utf8")) : [];
+/** The programs the extensions of this window run: the processes this one, the extension host, started for a chat. */
+const drivers = () => fs.readdirSync("/proc").filter((p) => /^\d+$/.test(p)).flatMap((p) => {
+  try {
+    const ppid = Number(fs.readFileSync(`/proc/${p}/stat`, "utf8").split(") ").pop().split(" ")[1]);
+    return ppid === process.pid && fs.readFileSync(`/proc/${p}/cmdline`, "utf8").includes("--stdio\0--client\0vscode") ? [fs.readlinkSync(`/proc/${p}/exe`)] : [];
+  } catch { return []; }
+});
 const check = async (name, f) => {
   try { await f(); results.push({ name, ok: true }); } catch (e) {
     results.push({ name, ok: false, detail: String(e?.message ?? e).slice(0, 1500) });
@@ -95,7 +107,7 @@ const show = async (uri, line = 0) => { const at = new vscode.Position(line, 0);
 
 const cases = {
   async folder() {
-    const ext = vscode.extensions.getExtension("binchitects.code-arena");
+    const ext = vscode.extensions.getExtension(ID);
     await check("the packaged extension activates, and registers each of its commands", async () => {
       assert.ok(ext, "it is installed");
       await run("openChat");
@@ -113,6 +125,12 @@ const cases = {
         return h.length === 4 && [h[0], h.reduce((x, y) => x + y)];
       });
       assert.ok(mine > all / 2, `the chat has most of the side bar: ${mine} of ${all}`);
+    });
+    if (REAL_INSIDE) await check("the program that runs is the one in the package, though its mode had been lost and the project's settings name another", async () => {
+      assert.match(fs.readFileSync(file(".vscode/settings.json").fsPath, "utf8"), /codeArena\.cliPath/);
+      assert.equal(vscode.workspace.getConfiguration("codeArena").get("cliPath"), "");
+      assert.deepEqual(drivers(), [path.join(ext.extensionPath, "bin", "code-arena")]);
+      assert.ok(ext.extensionPath.startsWith(REAL_INSIDE + path.sep), ext.extensionPath);
     });
     await check("a message is answered", async () => {
       await ask("What is the answer?");
@@ -132,8 +150,10 @@ const cases = {
     });
     await check("with the chat hidden a question shows in the status bar and as a message, and goes once it is answered", async () => {
       await show(file("note.txt"));
-      await ask("Change the note.");
+      // Out of sight before it is asked: the question may come at once, and a chat in sight needs no message.
       await vscode.commands.executeCommand("workbench.view.explorer");
+      await until("the chat out of sight", async () => !/^Chat$/m.test(await screen()));
+      await ask("Change the note.");
       await until("needs you", async () => /Code Arena: needs you/.test(await screen()));
       await until("message", async () => /Code Arena asks: .*note\.txt/.test(await screen()));
       await picture("needs-you");
@@ -293,14 +313,83 @@ const cases = {
       await picture("no-program");
     });
   },
+  async foreign() {
+    // The search goes on past a program that is another system's. A machine that has a Code Arena in a folder the
+    // package managers use (/usr/bin, which no PATH of the run hides) gets that one; any other gets the words.
+    await check("a package made for another system starts nothing of its own: the view says so, or the Code Arena installed here is used", async () => {
+      await vscode.commands.executeCommand("workbench.view.extension.codeArena");
+      await until("the words, or a program", async () => drivers().length > 0 || /made for another system, so the program inside it cannot run here/.test(await screen()));
+      const said = await screen();
+      for (const d of drivers()) assert.ok(!d.startsWith(REAL_INSIDE + path.sep), d);
+      if (drivers().length === 0) {
+        assert.match(said, /Install the extension's package for this system/);
+        assert.doesNotMatch(said, /virus scanner|not installed on this computer/);
+      }
+      await picture("foreign");
+    });
+  },
+  async two() {
+    const folderOf = (id) => vscode.extensions.getExtension(id)?.extensionPath;
+    const button = (label) => until(`the button ${label}`, async () => (await workbench()).eval(`(() => { const b = [...document.querySelectorAll(".notification-toast .monaco-button")].find((x) => x.offsetParent && x.textContent.trim() === ${JSON.stringify(label)}); b?.click(); return !!b; })()`));
+    if (!again) {
+      // The editor itself notes in its log that both packages name the same views, commands and settings; the first
+      // one's stand. What must not be is a command that the extension host refuses, or a second program.
+      await check("beside the old extension the new one waits: one program runs, no command is refused, and it is said", async () => {
+        await run("openChat");
+        await until("both awake", () => vscode.extensions.getExtension(ID).isActive && vscode.extensions.getExtension(OLD).isActive);
+        await until("the old one's chat", async () => (await chat()).eval(`!!${FRAME}.querySelector("textarea:not([disabled])")`));
+        await until("the words", async () => /old Code Arena extension \(binchitects\.code-arena [\d.]+\) is still installed/.test(await screen()));
+        await until("the button that stays", async () => /Code Arena: two extensions/.test(await screen()));
+        assert.equal(drivers().length, 1);
+        assert.doesNotMatch(fs.readFileSync(REAL_LOG, "utf8"), /codeArena\.\w+' already exists|already registered/);
+        await picture("two");
+      });
+      await check("the old one's chat goes on working meanwhile", async () => {
+        await ask("What is the answer?");
+        await until("answer", async () => /forty-two/.test(await chatText()));
+      });
+      await check("its button takes the old one out, and asks for the window to be loaded anew", async () => {
+        await button("Remove the Old Extension");
+        await until("the words", async () => /The old Code Arena extension is removed\. Reload the window/.test(await screen()));
+        await picture("two-removed");
+      });
+      await check("asked again before the window is loaded anew, it offers that once more and says nothing of a failure", async () => {
+        // The messages in sight, by their own elements: the screen's text keeps a closed one's words for screen readers.
+        const toasts = async () => (await workbench()).eval(`[...document.querySelectorAll(".notification-toast")].filter((x) => x.offsetParent).map((x) => x.innerText).join("\\n")`);
+        await vscode.commands.executeCommand("notifications.clearAll");
+        await until("the first offer gone", async () => (await toasts()) === "");
+        await until("the button's new words", async () => /Code Arena: reload the window/.test(await screen()));
+        await vscode.commands.executeCommand("codeArena.removeOldExtension");
+        await until("the offer again", async () => /The old Code Arena extension is removed\. Reload the window/.test(await toasts()));
+        assert.doesNotMatch(await toasts(), /did not remove/);
+        await picture("two-asked-again");
+      });
+      results.push({ name: "the window comes back after Reload Window", ok: false, detail: "it did not" });
+      fs.writeFileSync(BEFORE, JSON.stringify(results));
+      await button("Reload Window");
+      return "goes on after the reload";
+    }
+    results[results.length - 1] = { name: "the window comes back after Reload Window", ok: true };
+    await check("then the new one alone is there and works, with the sessions of before", async () => {
+      assert.equal(folderOf(OLD), undefined);
+      await run("openChat");
+      await until("the chat", async () => (await chat()).eval(`!!${FRAME}.querySelector("textarea:not([disabled])")`));
+      await until("its program", () => drivers().length === 1);
+      if (REAL_INSIDE) assert.deepEqual(drivers(), [path.join(folderOf(ID), "bin", "code-arena")]);
+      assert.doesNotMatch(await screen(), /two extensions/);
+      await until("the session of before", async () => /What is the answer/.test(await screen()));
+      await picture("two-after");
+    });
+  },
 };
 
 exports.activate = () => {
   void (async () => {
-    try { await cases[REAL_CASE](); } catch (e) {
+    try { if (await cases[REAL_CASE]()) return; } catch (e) {
       if (results.every((r) => r.ok)) results.push({ name: "the case", ok: false, detail: String(e?.stack ?? e) });
     }
     fs.writeFileSync(`${REAL_RESULT}.part`, JSON.stringify(results));
     fs.renameSync(`${REAL_RESULT}.part`, REAL_RESULT);
+    await vscode.commands.executeCommand("workbench.action.quit");
   })();
 };

@@ -60,7 +60,8 @@ impl Area for Here {
     fn start(sh: &Shared) {
         let me = sh.kept.of::<Updates>();
         me.keep(sh);
-        if me.started.swap(true, Ordering::SeqCst) {
+        // VS Code updates the one inside its extension: nobody is asked.
+        if me.started.swap(true, Ordering::SeqCst) || ca_core::inside::vscode() {
             return;
         }
         let me = me.clone();
@@ -729,6 +730,10 @@ async fn install_now(me: &Updates, sh: &Shared) {
         send(&out, json!({"type": "update_done", "error": "This program's own path is not known: nothing changed."}));
         return;
     };
+    if ca_core::inside::vscode() {
+        send(&out, json!({"type": "update_done", "error": package_owned(&exe)}));
+        return;
+    }
     let mut last = None;
     let progress = |version: &str, pct: u8| {
         if last != Some(pct) {

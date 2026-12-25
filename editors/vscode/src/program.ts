@@ -1,8 +1,9 @@
 // Where the program is, which version the extension needs, and what to tell a person who has none. Pure: the Node
 // pieces (the environment, the file test) are passed in, so every case runs without VS Code and on any system.
 //
-// The extension carries no program. It is a view over the `code-arena` installed on the machine where the folder is
-// (this computer, or the SSH host, WSL or container: the extension runs there as a workspace extension).
+// The extension is a view over the `code-arena` program on the machine where the folder is (this computer, or the SSH
+// host, WSL or container: the extension runs there as a workspace extension). The package for a platform has that
+// program inside, of the extension's own version; the universal package has none and uses the installed one.
 import * as path from "node:path";
 
 /** The oldest `code-arena` driver this extension works with: `ide --stdio --client vscode` first shipped in 1.8.0. */
@@ -92,8 +93,40 @@ export function noProgramView(platform: string, remoteName: string | undefined):
 
 // ---- the version contract ----
 
+/** What is said when the program that came with the extension is gone, and there is no other. */
+export const LOST_TEXT = "The program that came with this extension is no longer there; a virus scanner may have taken it. Reinstall the Code Arena extension.";
+
+/** What is said when the package installed here is another system's (a Windows one on Linux, say), and there is no other program. */
+export const FOREIGN_TEXT =
+  "This package of the Code Arena extension is made for another system, so the program inside it cannot run here. Install the extension's package for this system (the Extensions view picks it; of a release's files it is the one named for this system), or install Code Arena on this machine.";
+
+/** What became of the program inside, where there is none to run: it is gone, or it is another system's. */
+export type InsideGone = "lost" | "foreign";
+
+/**
+ * Whether a program's file, by its first bytes, is one this system starts. A package is installed from a file whatever
+ * system it is for, and Linux hands a file it cannot start to the shell, which reads it as a script: so the program
+ * inside is looked at before it is used. Linux is held to its processor; macOS and Windows start the other processor's
+ * programs where they translate them, and say so themselves where they do not.
+ */
+export function programFits(head: Uint8Array, platform: string, arch: string): boolean {
+  const at = (i: number, n: number): number => {
+    let v = 0;
+    for (let k = n - 1; k >= 0; k--) v = v * 256 + (head[i + k] ?? 0);
+    return v;
+  };
+  if (platform === "win32") return at(0, 2) === 0x5a4d; // MZ
+  if (platform === "darwin") return at(0, 4) === 0xfeedfacf;
+  const machine = arch === "x64" ? 62 : arch === "arm64" ? 183 : -1;
+  return at(0, 4) === 0x464c457f && head[4] === 2 && at(18, 2) === machine;
+}
+
+/** How the program inside the extension is brought up to date. */
+export const INSIDE_HINT = "It comes with this extension, and VS Code updates the two together: update Code Arena in the Extensions view.";
+
 /** How to bring Code Arena up to date on this machine: the real command of the program, and the install command. */
-export function updateHint(platform: string, found: string | null): string {
+export function updateHint(platform: string, found: string | null, how?: FoundHow): string {
+  if (how === "inside") return INSIDE_HINT;
   const cmd = installCommand(platform);
   const selfUpdates = found !== null && (compareVersions(found, FIRST_WITH_UPDATE) ?? -1) >= 0;
   return selfUpdates
@@ -102,9 +135,9 @@ export function updateHint(platform: string, found: string | null): string {
 }
 
 /** The words for a program older than the extension needs: the version found, the version needed, the update command. */
-export function tooOldText(found: string, platform: string, remoteName: string | undefined, min: string = MIN_DRIVER_VERSION): string {
+export function tooOldText(found: string, platform: string, remoteName: string | undefined, min: string = MIN_DRIVER_VERSION, how?: FoundHow): string {
   const where = WHERE[hostKindOf(remoteName)];
-  return `Code Arena ${found} is installed ${where}, but this extension needs ${min} or newer. ${updateHint(platform, found)}`;
+  return `Code Arena ${found} is installed ${where}, but this extension needs ${min} or newer. ${updateHint(platform, found, how)}`;
 }
 
 /** Whether updating the program fixes a protocol mismatch: only when the program's protocol is the older one. */
@@ -119,12 +152,13 @@ export function protocolText(
   wanted: number,
   platform: string,
   remoteName: string | undefined,
+  how?: FoundHow,
 ): string {
   const where = WHERE[hostKindOf(remoteName)];
   const v = found.version ? `Code Arena ${found.version}` : "The Code Arena program";
   const said = `${v} installed ${where} speaks editor protocol ${found.protocol}, but this extension speaks ${wanted}.`;
   if (!protocolNeedsProgramUpdate(found, wanted)) return `${said} This extension is the older side: update the Code Arena extension in VS Code (Extensions view).`;
-  return `${said} ${updateHint(platform, found.version ?? null)}`;
+  return `${said} ${updateHint(platform, found.version ?? null, how)}`;
 }
 
 /** Whether a refusal the program itself wrote is about a mismatch (its words name the protocol or the version). */
@@ -137,9 +171,13 @@ export interface FindEnv {
   /** The extension host's environment (PATH, CODE_ARENA_INSTALL_DIR, LOCALAPPDATA). */
   env: Record<string, string | undefined>;
   home: string;
+  /** The folder in the extension that holds its program, where the package has one. */
+  inside?: string;
 }
 
-export type FoundHow = "setting" | "path" | "folder";
+export type FoundHow = "setting" | "inside" | "path" | "folder";
+/** The program's file name. */
+export const programName = (platform: string): string => (platform === "win32" ? "code-arena.exe" : "code-arena");
 export interface Found {
   path: string;
   how: FoundHow;
@@ -192,22 +230,22 @@ export function installFolders(e: FindEnv): string[] {
 
 /**
  * The program to run: the setting when it is set (taken as it is: a wrong one is reported, not passed over), else the
- * first `code-arena` (`code-arena.exe` on Windows) on PATH, else in the install folders. A relative or empty PATH
- * entry is skipped (the folder open in the editor must never supply the program). The extension's own folder is
- * never looked in: it carries no program.
+ * one inside the extension, which fits it and is updated with it, else the first `code-arena` (`code-arena.exe` on Windows) on PATH, else in the install folders. A relative or empty PATH
+ * entry is skipped (the folder open in the editor must never supply the program).
  */
 export function findProgram(setting: string, e: FindEnv, isFile: (p: string) => boolean): Found | null {
   const s = setting.trim();
   if (s !== "") return { path: s, how: "setting" };
   const win = e.platform === "win32";
   const p = win ? path.win32 : path.posix;
-  const exe = win ? "code-arena.exe" : "code-arena";
+  const exe = programName(e.platform);
   const onPath = lookup(e.env, "PATH", win)
     .split(win ? ";" : ":")
     .map((d) => (win ? d.trim().replace(/^"(.*)"$/, "$1") : d))
     .filter((d) => d !== "" && p.isAbsolute(d));
   const seen = new Set<string>();
-  const tries: [string, FoundHow][] = [...onPath.map((d): [string, FoundHow] => [d, "path"]), ...installFolders(e).map((d): [string, FoundHow] => [d, "folder"])];
+  const inside: [string, FoundHow][] = e.inside ? [[e.inside, "inside"]] : [];
+  const tries: [string, FoundHow][] = [...inside, ...onPath.map((d): [string, FoundHow] => [d, "path"]), ...installFolders(e).map((d): [string, FoundHow] => [d, "folder"])];
   for (const [dir, how] of tries) {
     const f = p.join(dir, exe);
     if (seen.has(f)) continue;

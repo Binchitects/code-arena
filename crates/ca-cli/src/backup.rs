@@ -386,7 +386,7 @@ pub fn restore(config: &Path, data: &Path, from: &Path) -> anyhow::Result<Done> 
         .context("this is no backup file")?;
     let manifest = manifest_of(&mut zip)?;
     if manifest["format"] != FORMAT {
-        bail!("this backup is of a newer Code Arena: update this one (code-arena update)");
+        bail!("this backup is of a newer Code Arena: update this one ({})", ca_core::inside::update_words());
     }
     // Every file is read through before anything is replaced: a damaged archive changes nothing.
     for i in 0..zip.len() {

@@ -32,6 +32,12 @@ declare module "node:child_process" {
   ): unknown;
 }
 declare module "node:fs" {
+  export const constants: { X_OK: number };
+  export function accessSync(path: string, mode: number): void;
+  export function chmodSync(path: string, mode: number): void;
+  export function openSync(path: string, flags: string): number;
+  export function readSync(fd: number, into: Uint8Array, offset: number, length: number, position: number): number;
+  export function closeSync(fd: number): void;
   export function existsSync(path: string): boolean;
   export function statSync(p: string): { isFile(): boolean };
   export function readFileSync(p: string, enc: "utf8"): string;

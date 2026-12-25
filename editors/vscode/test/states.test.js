@@ -62,6 +62,25 @@ test("nocli with a program that was found but cannot run is not \"not installed\
   assert.match(f.tree.description, /permission denied/);
 });
 
+test("a program that came with the extension and is gone: reinstall the extension, not the install command", async () => {
+  const f = fakeVscode();
+  start(f, deps({ findProgram: () => null, insideGone: () => "lost" }));
+  assert.equal(f.contexts["codeArena.state"], "nocli");
+  assert.equal(f.contexts["codeArena.notInstalled"], false);
+  assert.equal(f.contexts["codeArena.insideGone"], "lost");
+  assert.match(f.tree.description, /came with this extension is no longer there.*Reinstall the Code Arena extension/);
+});
+
+test("a package made for another system says so, and neither to reinstall nor the install view", async () => {
+  const f = fakeVscode();
+  start(f, deps({ findProgram: () => null, insideGone: () => "foreign" }));
+  assert.equal(f.contexts["codeArena.state"], "nocli");
+  assert.equal(f.contexts["codeArena.notInstalled"], false);
+  assert.equal(f.contexts["codeArena.insideGone"], "foreign", "the view's own words are chosen by it");
+  assert.match(f.tree.description, /made for another system.*Install the extension's package for this system/);
+  assert.doesNotMatch(f.tree.description, /virus scanner|Reinstall/);
+});
+
 test("nocli names the kind of machine, and Windows gets the PowerShell command", async () => {
   for (const [remoteName, kind, words] of [["ssh-remote", "ssh", /on the SSH host/], ["wsl", "wsl", /in WSL/], ["dev-container", "container", /in the container/]]) {
     const f = fakeVscode({ remoteName });
@@ -356,7 +375,7 @@ test("the real extension.js activate/deactivate never throw or reject with a bro
   try {
     delete require.cache[require.resolve("../out/extension.js")];
     const ext = require("../out/extension.js");
-    assert.doesNotThrow(() => ext.activate({ extensionUri: {}, extensionPath: "/e", subscriptions: [] }));
+    assert.doesNotThrow(() => ext.activate({ extension: { id: "a.b" }, extensionUri: {}, extensionPath: "/e", subscriptions: [] }));
     await ext.deactivate();
     await sleep(30);
     assert.deepEqual(seen, []);

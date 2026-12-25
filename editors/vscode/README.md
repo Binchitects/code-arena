@@ -1,16 +1,15 @@
 # Code Arena for VS Code
 
-Chat with a coding agent in the VS Code side bar. The extension is only a view: it runs the `code-arena` program that is
-**installed on the machine where your folder is** (headless, `code-arena ide --stdio --client vscode`) and shows its chat.
-Your files, models and sessions stay with that program; the extension carries no program of its own, downloads nothing
-and collects no usage data.
+Chat with a coding agent in the VS Code side bar. The extension brings the `code-arena` program with it, runs it on the
+**machine where your folder is** (headless, `code-arena ide --stdio --client vscode`) and shows its chat. Your files, models
+and sessions stay with that program; the extension downloads nothing and collects no usage data.
 
 This is a **preview**.
 
-**Before you install:** you need the `code-arena` program on the same machine as your folder (one command, below) and a
-model to chat with (a key of your own, or Farzan's Arena). What you ask, and the parts of your files the agent reads for
-it, go to the model you chose. Signed in to an Arena, your chats are kept there too, unless you turn that off
-(`arena.syncChats`). The extension itself sends nothing anywhere.
+**Before you install:** you need a model to chat with (a key of your own, or Farzan's Arena), and nothing else: the
+program inside is for this extension alone. It is not put on your `PATH` and makes no menu entry. What you ask, and the
+parts of your files the agent reads for it, go to the model you chose. Signed in to an Arena, your chats are kept there
+too, unless you turn that off (`arena.syncChats`). The extension itself sends nothing anywhere.
 
 ![A change waits for your answer: the chat's card, a badge on the icon and a word in the status bar](https://raw.githubusercontent.com/Binchitects/code-arena/main/docs/pictures/vscode-question.png)
 
@@ -18,26 +17,9 @@ it, go to the model you chose. Signed in to an Arena, your chats are kept there 
 
 ## Requirements
 
-- **Install Code Arena on the machine where your folder is, then open this view.** For a folder on this computer that is
-  this computer. For Remote SSH it is the SSH host, for WSL the WSL distribution, for a dev container the container:
-  the extension runs there, so it looks there. On Linux or macOS:
-
-  ```
-  curl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh | sh
-  ```
-
-  On Windows (PowerShell):
-
-  ```
-  irm https://github.com/Binchitects/code-arena/releases/latest/download/install.ps1 | iex
-  ```
-
-  See the Install section of the [README](https://github.com/Binchitects/code-arena#install). If the program is not
-  found, the view says so, shows this command for your system, and has buttons to copy it, to type it in a terminal
-  (it is not run until you press Enter), to open the install page, to choose a program, and to check again.
-- Code Arena **1.8.0 or newer**. An older program is refused with its version, the version needed and how to update it
-  (the install command again; `code-arena update` too, from 1.8.0 on). A newer one keeps working.
-  **Edit in Place** needs 2.10.0 or newer, and says so.
+- One of these systems, for the package with the program inside: Linux (x64, arm64), Alpine (x64, arm64), macOS (Intel,
+  Apple silicon), Windows (x64, arm64). VS Code picks the right one. On any other you get the package with no program;
+  see "Without the program inside".
 - A trusted workspace with a folder open (the agent reads and changes files in it). Virtual workspaces are not supported.
 - VS Code 1.96 or later.
 - Something to chat with: a model key of your own, or Farzan's Arena (its address and your key). You set these up in
@@ -45,19 +27,64 @@ it, go to the model you chose. Signed in to an Arena, your chats are kept there 
 
 ## Install
 
-From a `.vsix` file (one for every platform, attached to each release of Code Arena as `code-arena-vscode-<version>.vsix`):
+From a `.vsix` file, attached to each release of Code Arena. Take the one for the machine where your folder is:
+`code-arena-vscode-<version>-<system>.vsix`, where the system is `linux-x64`, `linux-arm64`, `alpine-x64`, `alpine-arm64`,
+`darwin-x64`, `darwin-arm64`, `win32-x64` or `win32-arm64`:
 
 ```
-code --install-extension code-arena-vscode-<version>.vsix
+code --install-extension code-arena-vscode-<version>-linux-x64.vsix
 ```
 
-On a remote window (SSH, WSL, container) install the extension in the remote, as VS Code offers, and install Code Arena
-there too.
+On a remote window (SSH, WSL, container) install the extension in the remote, as VS Code offers: it runs there, with the
+package for that machine's system.
 
-How the program is found: the `codeArena.cliPath` setting, else `code-arena` (`code-arena.exe` on Windows) on `PATH`, else
-the folders the install scripts use (`~/.code-arena/bin`, `%LOCALAPPDATA%\Programs\code-arena`, `CODE_ARENA_INSTALL_DIR`,
-`~/.local/bin`, `~/.cargo/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), because VS Code started from a desktop launcher
-often has no shell `PATH`.
+**From the older extension.** Up to 2.12 the extension's identifier was `binchitects.code-arena`; now it is
+`binchitects.binchitects-code-arena`, which to VS Code is another extension. If the old one is still installed the new one
+says so, waits, and has a button that removes the old one. Your sessions and settings stay as they are.
+
+Which program is used: the `codeArena.cliPath` setting, else the one inside the extension, else the one installed on the
+machine (next section).
+
+**Updates.** VS Code updates the program inside together with the extension. `code-arena update` is not for it and says so.
+
+**Beside a Code Arena you installed yourself** (for the terminal or its own window): both keep the same sessions,
+settings and sign-ins, in the same place. Different versions work side by side, with these limits:
+
+- A setting that one of them does not know is left in the file, and only the other uses it.
+- Signing in, or changing a provider, with the older one writes the sign-in file again without what only the newer one
+  keeps there.
+- If a version changes how sessions are stored, the first program of that version upgrades the store, and keeps a copy of
+  the old one. An older program then refuses the store, says so and changes nothing: update that one too. The last such
+  change was before 1.8.
+
+What must outlive the editor needs a Code Arena you install yourself, as VS Code deletes the program inside at an
+update: the PET on your desktop, a start at login, the system's timer for schedules, menu entries. The program inside
+says so when it is asked for one of them.
+
+### Without the program inside
+
+`code-arena-vscode-<version>.vsix` is the same extension without a program, for systems not listed above. It uses the Code
+Arena installed there (1.8.0 or newer; **Edit in Place** needs 2.10.0).
+**Install Code Arena on the machine where your folder is, then open this view.** On Linux or macOS:
+
+```
+curl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh | sh
+```
+
+On Windows (PowerShell):
+
+```
+irm https://github.com/Binchitects/code-arena/releases/latest/download/install.ps1 | iex
+```
+
+See the Install section of the [README](https://github.com/Binchitects/code-arena#install). If the program is not
+found, the view says so, shows this command for your system, and has buttons to copy it, to type it in a terminal
+(it is not run until you press Enter), to open the install page, to choose a program, and to check again.
+
+It looks for `code-arena` (`code-arena.exe` on Windows) on `PATH`, else in the folders the install scripts and package
+managers use (`~/.code-arena/bin`, `%LOCALAPPDATA%\Programs\code-arena`, `CODE_ARENA_INSTALL_DIR`, `~/.local/bin`,
+`~/.cargo/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), because VS Code started from a desktop launcher often has no shell
+`PATH`. An older program is refused with its version, the version needed and how to update it. A newer one keeps working.
 
 Limits you should know about:
 
@@ -125,7 +152,7 @@ All are in the Command Palette under "Code Arena".
 | Open Settings / Skills / Memory / Hooks / Plugins / Providers / MCP Servers / Permissions | Opens that section of the Code Arena settings view in the chat: every setting with a search, skills, what is remembered, hooks and their trust, plugins, your own providers (the key is typed in a password field and never shown again), MCP servers and permission rules. Also in the chat view's "..." menu and the chat's More button. |
 | Restart | Stops the program and starts it again. A button on the view. |
 | Show Log | Opens the **Code Arena** log: states and the program's messages on stderr. Keys and chat text are never written to it. |
-| Choose Program… | Picks a `code-arena` program and saves it in `codeArena.cliPath`. |
+| Choose Program… | Picks a `code-arena` program to use instead of the one inside and saves it in `codeArena.cliPath`. |
 | Copy Install Command | Copies the install command for this system (shown when the program is not found, or too old). |
 | Open Install Terminal | Opens a terminal on the machine where your folder is with the install command typed, not run. |
 | Open Install Page | Opens the Install section of the Code Arena README in your browser. |
@@ -134,7 +161,7 @@ All are in the Command Palette under "Code Arena".
 
 ## Settings
 
-- `codeArena.cliPath`: path to the `code-arena` program. Empty looks on `PATH` and in the install folders (see Install). Machine scope.
+- `codeArena.cliPath`: path to a `code-arena` program to use instead of the one inside the extension. Empty uses that one (or, in the package without one, the installed one: see Install). Machine scope.
 - `codeArena.startOnOpen`: start when the extension loads (default). When off, it starts when the chat view is first shown.
 - `codeArena.statusBar`: when the status bar item shows: `problems` (default: when something is wrong or an answer waits for you), `always`, `never`.
 - `codeArena.registerMcpServers`: offer Farzan's tools (Arena's and Core Intel's, as far as your Code Arena settings and sign-in enable them) to this editor's own agent and to other extensions that use MCP servers (default off; machine scope). **Read this before turning it on:** the agent then receives your Arena key and sends what those tools return to whatever model it uses, which is not the model chosen in Code Arena. The key is held in memory, passed to the editor when a server starts, and never written to settings, state or the log. It needs VS Code 1.101 or later.
@@ -148,6 +175,13 @@ All are in the Command Palette under "Code Arena".
 - If Code Arena refuses the connection (for example, the program is older than 1.8.0 or speaks another protocol), the
   reason is shown with the versions and how to update, and nothing restarts by itself. Update Code Arena on that
   machine, then **Check Again**.
+- "The program that came with this extension is no longer there": a virus scanner may have taken it. Reinstall the
+  extension, and tell the scanner's owner if it happens again.
+- "This package of the Code Arena extension is made for another system": VS Code installs a `.vsix` file whatever
+  system it is for. Take the file named for the system where your folder is, or let the Extensions view pick it. A Code
+  Arena installed on that machine is used meanwhile, if there is one.
+- "permission denied": the program may not be started from the extension's folder, for example in a home mounted `noexec`.
+  Install Code Arena elsewhere and name it in `codeArena.cliPath`.
 
 ## How it works
 
@@ -158,7 +192,9 @@ in its hello. The protocol is described in `docs/editor-protocol.md` of the Code
 ## Build
 
 ```
-editors/vscode/scripts/build-vsix.sh        # one universal package, no program inside
+editors/vscode/scripts/build-vsix.sh                                              # the package without a program
+editors/vscode/scripts/build-vsix.sh --binary code-arena --target linux-x64       # with the program inside, for one system
 ```
 
 The script builds the page with `vite build --mode vscode`, compiles the extension, and zips the `.vsix` with `zip`.
+`scripts/vsix-all.sh` makes all nine from a release's archives.

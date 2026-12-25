@@ -5,6 +5,7 @@ pub mod compat;
 pub mod desktop;
 pub mod durable;
 pub mod hosts;
+pub mod inside;
 pub mod job;
 pub mod net;
 pub mod paths;

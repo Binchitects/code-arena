@@ -276,6 +276,11 @@ test("child errors become words: not found, not allowed, wrong platform; never a
   }
   const long = describeFailure({ message: "boom sk-abcdefghijklmnop\n    at stack:1:1\n" + "x".repeat(500) }, "/p");
   assert.ok(!long.text.includes("at stack") && !long.text.includes("abcdefghijklmnop") && long.text.length < 300);
+  // The one inside the extension is not the person's to make executable or to exchange: another way out is named.
+  const denied = describeFailure({ code: "EACCES" }, "/x/bin/code-arena", true).text;
+  assert.match(denied, /permission denied.*inside the extension.*noexec.*Install Code Arena elsewhere/);
+  assert.doesNotMatch(denied, /Make it executable/);
+  assert.match(describeFailure({ code: "EBADARCH", message: "bad CPU type in executable" }, "/x/bin/code-arena", true).text, /wrong platform.*install the extension's package for this system/);
   assert.equal(describeFailure({ code: "ENOENT" }, "/p").kind, "missing");
   assert.equal(describeFailure({ message: "other" }, "/p").kind, "other");
 });

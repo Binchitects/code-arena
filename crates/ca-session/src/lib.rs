@@ -32,8 +32,9 @@ pub enum SessionError {
     File(String),
     #[error(
         "the session store is a newer Code Arena's (its version is {found}, this one knows {known}): update this one \
-         (code-arena update). Its files are left as they are.",
-        known = SCHEMA
+         ({how}). Its files are left as they are.",
+        known = SCHEMA,
+        how = ca_core::inside::update_words()
     )]
     Newer { found: i64 },
 }
