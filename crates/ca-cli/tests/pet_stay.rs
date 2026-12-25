@@ -403,7 +403,10 @@ impl Home {
 fn children(pid: u64) -> Vec<u32> {
     let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return Vec::new() };
     let of = |t: std::fs::DirEntry| std::fs::read_to_string(t.path().join("children")).unwrap_or_default();
-    tasks.flatten().flat_map(|t| of(t).split_whitespace().filter_map(|p| p.parse().ok()).collect::<Vec<u32>>()).collect()
+    tasks
+        .flatten()
+        .flat_map(|t| of(t).split_whitespace().filter_map(|p| p.parse().ok()).collect::<Vec<u32>>())
+        .collect()
 }
 
 const NOT_ON_X11: &str = "an answer from the PET's card on X11 is not taken";

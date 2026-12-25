@@ -353,7 +353,9 @@ pub(super) fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         }
         "card_asks_quit" => {
             let send = send.clone();
-            when_open(ui, move || drop(commands::run(ui, &send, crate::workbench::QUIT)));
+            when_open(ui, move || {
+                commands::run(ui, &send, crate::workbench::QUIT);
+            });
         }
         // No list of ended tasks is here, as the IDE has one: how the last ended stands at the foot.
         "jobs" => {
