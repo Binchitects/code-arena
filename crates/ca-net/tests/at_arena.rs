@@ -197,11 +197,16 @@ async fn no_other_name_is_sent_to_arenas_address() {
     let names = Names::of(&[ARENA]);
     let at = at_arena(&names);
     let c = client(&at, "ca.pem");
+    // A connection made at Arena's address is kept open, and is the name's alone.
+    assert_eq!(ask(&c, &format!("https://{NAME}:{}/mcp", s.at.port())).await.unwrap(), "ok");
+    let heard = s.heard.load(Ordering::SeqCst);
+    names.asked();
     let url = format!("https://other.{ARENA}:{}/mcp", s.at.port());
     let err = ask(&c, &url).await.unwrap_err();
     assert!(matches!(err, NetError::Resolve { .. }), "{err:?}");
     assert_eq!(names.asked(), [format!("other.{ARENA}")]);
-    assert_eq!(s.heard.load(Ordering::SeqCst), 0);
+    assert_eq!(*s.named.lock().unwrap(), [NAME], "no connection under the other name");
+    assert_eq!(s.heard.load(Ordering::SeqCst), heard, "and not a byte on the one kept");
 }
 
 /// A stand-in that answers `[]` for the names in `empty` and never answers for those in `silent`.

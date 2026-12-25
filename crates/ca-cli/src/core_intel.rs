@@ -122,7 +122,7 @@ impl Elsewhere {
         Some(Elsewhere { at: AtArena::new(&name, &arena)?, logged: Arc::default() })
     }
 
-    /// The client of one connection to it, which is nobody else's.
+    /// The client its connections are made with, which is nobody else's.
     pub fn client(&self, ca: Option<&Path>) -> Result<reqwest::Client, NetError> {
         self.at.client(ca)
     }
