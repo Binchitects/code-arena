@@ -405,7 +405,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "ca-agent"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "async-trait",
  "ca-core",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "ca-arena"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "base64 0.22.1",
  "ca-core",
@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "ca-cli"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "ca-core"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "dirs",
  "serde",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "ca-desk"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "ca-pty",
  "image",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "ca-llm"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "base64 0.22.1",
  "ca-core",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "ca-mcp"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "async-trait",
  "ca-core",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "ca-memory"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "async-trait",
  "ca-arena",
@@ -577,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "ca-native"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "ca-net"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "ca-core",
  "reqwest",
@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "ca-pets"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "ca-pty",
  "image",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "ca-pty"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "libc",
  "nix 0.30.1",
@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "ca-server"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "ca-session"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "ca-core",
  "ca-llm",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "ca-settings"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "ca-core",
  "serde",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "ca-sync"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "ca-agent",
  "ca-arena",
@@ -701,14 +701,14 @@ dependencies = [
 
 [[package]]
 name = "ca-themes"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "ca-tools"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "ca-workspace"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "tempfile",
  "thiserror 2.0.21",

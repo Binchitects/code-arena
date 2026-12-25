@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.12.1 (2026-12-26)
+
+- No change of the extension itself. It works with Code Arena 2.12.1.
+
 ## 2.12.0 (2026-12-26)
 
 - No change of the extension itself. It works with Code Arena 2.12.0.

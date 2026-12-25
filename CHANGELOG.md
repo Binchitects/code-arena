@@ -15,6 +15,18 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v2.12.1 (2026-12-26)
+
+### :bug: Bugs fixed
+
+- **macOS: with the network shut, a command could still get words out.** With `tools.sandboxNetwork` off (it is on unless
+  you turn it off), the agent's commands had no direct connection, but could look up names, reach other programs through
+  their Unix sockets, and have an address opened in your browser. Now none of these gets through. Every earlier version
+  whose commands run in macOS's sandbox has this fault, so update if you turned the network off on a Mac. Linux is not
+  concerned, and neither is a Mac whose commands are held to a list of hosts (`tools.sandboxHosts`).
+- On a Mac the language servers and formatters, which always run with the network shut, are held in the same way. They
+  are still told when files change. One that talks to a daemon of its own through a Unix socket can no longer do so.
+
 ## v2.12.0 (2026-12-26)
 
 ### :rocket: Epics and highlights
