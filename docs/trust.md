@@ -152,7 +152,8 @@ Open a tool call in the window or on the web page: it says who decided it. Eithe
 a rule of yours (named as you wrote it), your "always", a hook, how you set the tool, or that the call only reads. Or
 you did: then it says what asked, and whether you said yes or no. A refused call says it the same way. A rule is called
 yours wherever it stands: in your settings, in the project's file or in a managed file. `code-arena trace`
-shows it on an opened call too, and `--output stream-json` gives it as `by` ([stream-json.md](stream-json.md)). The
+shows it on an opened call too, and `--output stream-json` gives it as `by` for the calls that ran
+([stream-json.md](stream-json.md)); it has no line for a call that was refused. The
 terminal's chat has no call to open: use `code-arena trace` there. A coding app's own calls are kept in no session: only the
 window and the page show who decided those it asked about, while the turn is on the screen.
 
