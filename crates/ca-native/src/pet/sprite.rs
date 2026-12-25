@@ -432,43 +432,6 @@ fn mark_color(state: State, c: &Colors) -> peniko::Color {
     }
 }
 
-/// Whether the system itself asks for less motion; none where it does not say, or cannot be asked without more than a
-/// program of its own.
-fn system_still() -> Option<bool> {
-    let said = |program: &str, args: &[&str]| {
-        let out = std::process::Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    if cfg!(target_os = "linux") {
-        // Only a desktop that follows this key is asked: elsewhere it is answered too, and means nothing.
-        let env = ca_settings::env::Env::from_process();
-        if !follows_gnome(env.get("XDG_CURRENT_DESKTOP").unwrap_or_default()) {
-            return None;
-        }
-        match said("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"])?.as_str() {
-            "true" => Some(false),
-            "false" => Some(true),
-            _ => None,
-        }
-    } else if cfg!(target_os = "macos") {
-        // Never set, it is not there: motion is not reduced.
-        Some(said("defaults", &["read", "com.apple.universalaccess", "reduceMotion"]).is_some_and(|v| v == "1"))
-    } else {
-        None
-    }
-}
-
-/// Whether a desktop of this name (`XDG_CURRENT_DESKTOP`, its names parted by colons) keeps GNOME's switch for
-/// animations.
-fn follows_gnome(desktop: &str) -> bool {
-    desktop.split(':').any(|d| d.to_ascii_lowercase().starts_with("gnome"))
-}
-
 /// Whether the folder's own settings file, not the person's, says how much the workbench moves: then what the person
 /// asked for is not known here.
 fn folder_says_motion(ui: Ui) -> bool {
@@ -545,7 +508,7 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
     if !s.asked_system.get_untracked() {
         s.asked_system.set(true);
         let told = floem::ext_event::create_ext_action(ui.scope, move |still: Option<bool>| s.system_still.set(still));
-        std::thread::spawn(move || told(system_still()));
+        std::thread::spawn(move || told(crate::scenes::less_motion_of_system()));
     }
 
     let size = settings::memo(ui, "pet.size", || None);
@@ -818,16 +781,6 @@ mod tests {
         assert_eq!(called(Some("Typed".into()), "Mina".into(), pack(), true), "Typed");
         assert_eq!(called(Some(String::new()), "Mina".into(), pack(), false), "Safe: press Allow once");
         assert_eq!(called(Some(String::new()), "Mina".into(), pack(), true), "");
-    }
-
-    #[test]
-    fn only_a_desktop_that_keeps_gnome_s_switch_is_asked_for_it() {
-        for yes in ["GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME", "Budgie:GNOME", "gnome"] {
-            assert!(follows_gnome(yes), "{yes}");
-        }
-        for no in ["", "KDE", "XFCE", "X-Cinnamon", "sway", "Hyprland"] {
-            assert!(!follows_gnome(no), "{no}");
-        }
     }
 
     #[test]

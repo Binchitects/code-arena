@@ -21,7 +21,7 @@ character or none, one of its looks, single colours, a name, the size and how mu
   it waves.
 - It moves in bouts and rests between them, and with nothing to do it stands still after some minutes. It is always still
   with `pet.motion` on `still`, with `workbench.reduceMotion`, or when the system asks for less motion (asked of GNOME's
-  setting on a GNOME desktop and of macOS; where the system does not say, as on Windows and on other Linux desktops, it moves
+  setting on a GNOME desktop, of macOS and of Windows; where the system does not say, as on other Linux desktops, it moves
   only when its state changes). The same holds in a folder whose own settings file sets `workbench.reduceMotion`: that file
   stands over yours, so what you asked for is not known there.
 

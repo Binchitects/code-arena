@@ -35,6 +35,8 @@ use crate::state::{Send, Ui};
 use crate::widgets::{popup, quick, tip, toast};
 use crate::{accessibility, anim, settings};
 use bake::{Baked, Key};
+/// The system's own switch for less motion; none where it cannot be asked. It starts a program.
+pub(crate) use system::less as less_motion_of_system;
 
 /// Plays the scene's next step, as a press on it does.
 pub const PLAY: &str = "codeArena.scenes.play";

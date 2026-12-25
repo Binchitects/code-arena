@@ -17,8 +17,18 @@ pub struct Said {
 pub fn ask() -> Said {
     let zone = zone_of(std::env::var("TZ").ok().as_deref(), std::fs::read_link("/etc/localtime").ok().as_deref());
     let languages = languages_of(|name| std::env::var(name).ok());
-    let less = output("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"]);
-    Said { at: Where { zone, country: String::new(), languages }, less: less.as_deref().and_then(gnome) }
+    Said { at: Where { zone, country: String::new(), languages }, less: less() }
+}
+
+/// The system's own switch alone, for the scenes and the PET's character: [`Said::less`]. It starts a program too.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn less() -> Option<bool> {
+    // Only a desktop that follows this key is asked: elsewhere it is answered too, and means nothing.
+    let env = ca_settings::env::Env::from_process();
+    if !follows_gnome(env.get("XDG_CURRENT_DESKTOP").unwrap_or_default()) {
+        return None;
+    }
+    output("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"]).as_deref().and_then(gnome)
 }
 
 #[cfg(target_os = "macos")]
@@ -26,19 +36,32 @@ pub fn ask() -> Said {
     let zone = zone_of(std::env::var("TZ").ok().as_deref(), std::fs::read_link("/etc/localtime").ok().as_deref());
     let languages = output("defaults", &["read", "-g", "AppleLanguages"]).map(|t| listed(&t)).unwrap_or_default();
     let country = output("defaults", &["read", "-g", "AppleLocale"]).map(|t| country_of(&t)).unwrap_or_default();
+    Said { at: Where { zone, country, languages }, less: less() }
+}
+
+#[cfg(target_os = "macos")]
+pub fn less() -> Option<bool> {
     // A key never set is not there: the switch is off.
-    let less = output("defaults", &["read", "com.apple.universalaccess"]).map(|t| apple(&t));
-    Said { at: Where { zone, country, languages }, less }
+    output("defaults", &["read", "com.apple.universalaccess"]).map(|t| apple(&t))
+}
+
+/// A value of the registry.
+#[cfg(windows)]
+fn read(key: &str, name: &str) -> Option<String> {
+    output("reg.exe", &["query", key, "/v", name]).and_then(|t| registry(&t, name))
 }
 
 #[cfg(windows)]
 pub fn ask() -> Said {
-    let read = |key: &str, name: &str| output("reg.exe", &["query", key, "/v", name]).and_then(|t| registry(&t, name));
     let country = read(r"HKCU\Control Panel\International\Geo", "Name").unwrap_or_default();
     let languages = read(r"HKCU\Control Panel\International", "LocaleName").into_iter().collect();
-    let less = read(r"HKCU\Control Panel\Desktop", "UserPreferencesMask").and_then(|t| windows_mask(&t));
     // The country is known: Windows names its time zones in words of its own.
-    Said { at: Where { zone: String::new(), country, languages }, less }
+    Said { at: Where { zone: String::new(), country, languages }, less: less() }
+}
+
+#[cfg(windows)]
+pub fn less() -> Option<bool> {
+    read(r"HKCU\Control Panel\Desktop", "UserPreferencesMask").and_then(|t| windows_mask(&t))
 }
 
 /// What a small tool of the system prints; none when it is not there or fails.
@@ -76,6 +99,13 @@ fn languages_of(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether a desktop of this name (`XDG_CURRENT_DESKTOP`, its names parted by colons) keeps GNOME's switch for
+/// animations.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn follows_gnome(desktop: &str) -> bool {
+    desktop.split(':').any(|d| d.to_ascii_lowercase().starts_with("gnome"))
 }
 
 /// GNOME's `enable-animations`: false asks for less motion.
@@ -154,6 +184,16 @@ mod tests {
         assert_eq!(of(&[("LANGUAGE", "fa:en_US"), ("LANG", "en_US.UTF-8")]), ["fa", "en-US"]);
         assert_eq!(of(&[("LC_TIME", "de_DE@euro"), ("LANG", "C.UTF-8")]), ["de-DE"]);
         assert!(of(&[]).is_empty());
+    }
+
+    #[test]
+    fn only_a_desktop_that_keeps_gnome_s_switch_is_asked_for_it() {
+        for yes in ["GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME", "Budgie:GNOME", "gnome"] {
+            assert!(follows_gnome(yes), "{yes}");
+        }
+        for no in ["", "KDE", "XFCE", "X-Cinnamon", "sway", "Hyprland"] {
+            assert!(!follows_gnome(no), "{no}");
+        }
     }
 
     #[test]
