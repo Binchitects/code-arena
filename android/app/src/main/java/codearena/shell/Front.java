@@ -87,17 +87,17 @@ final class Front {
     private View sheet(JSONObject m) {
         long number = m.optLong("sheet");
         LinearLayout in = column();
-        title(in, m.optString("title"));
+        title(in, App.word(m, "title"));
         JSONArray rows = m.optJSONArray("rows");
         for (int i = 0; rows != null && i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row == null) continue;
-            if (row.has("label")) text(in, row.optString("label")).setTypeface(Typeface.DEFAULT_BOLD);
-            TextView words = text(in, row.optString("text"));
+            if (!row.isNull("label")) text(in, App.word(row, "label")).setTypeface(Typeface.DEFAULT_BOLD);
+            TextView words = text(in, App.word(row, "text"));
             words.setTextIsSelectable(true);
             if (row.optBoolean("code")) words.setTypeface(Typeface.MONOSPACE);
         }
-        if (m.has("warning")) text(in, m.optString("warning")).setTypeface(Typeface.DEFAULT_BOLD);
+        if (!m.isNull("warning")) text(in, App.word(m, "warning")).setTypeface(Typeface.DEFAULT_BOLD);
         if (m.optBoolean("allow")) {
             Button allow =
                     button(
@@ -111,13 +111,13 @@ final class Front {
             uncovered(allow);
         }
         button(in, R.string.not_now, v -> app.press(number, "deny"));
-        if (!m.optString("text").isEmpty()) speaks(text(in, m.optString("text")));
+        if (!App.word(m, "text").isEmpty()) speaks(text(in, App.word(m, "text")));
         return scrolls(in);
     }
 
     private View digits(JSONObject m) {
         LinearLayout in = column();
-        String state = m.optString("state");
+        String state = App.word(m, "state");
         boolean failed = state.equals("failed");
         boolean over = failed || state.equals("paired");
         int title = R.string.pair_dialling;
@@ -125,8 +125,8 @@ final class Front {
         if (state.equals("paired")) title = R.string.pair_done;
         if (failed) title = R.string.pair_failed;
         speaks(title(in, screen.getString(title)));
-        if (!m.optString("computer").isEmpty()) text(in, m.optString("computer"));
-        String six = m.optString("digits");
+        if (!App.word(m, "computer").isEmpty()) text(in, App.word(m, "computer"));
+        String six = App.word(m, "digits");
         if (!six.isEmpty() && !over) {
             TextView large = text(in, six);
             large.setTextSize(48);
@@ -136,7 +136,7 @@ final class Front {
             // Read out one by one: they are compared, not counted.
             large.setContentDescription(six.replace(" ", "").replaceAll("(?<=.)(?=.)", " "));
         }
-        if (!m.optString("text").isEmpty()) speaks(text(in, m.optString("text")));
+        if (!App.word(m, "text").isEmpty()) speaks(text(in, App.word(m, "text")));
         if (failed) button(in, R.string.try_again, v -> app.go(Shown.What.FORM));
         button(in, over ? R.string.done : R.string.close, v -> app.back());
         View all = scrolls(in);

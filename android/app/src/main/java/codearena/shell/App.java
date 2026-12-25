@@ -71,7 +71,13 @@ public final class App extends Application implements Engine.Calls {
     }
 
     private byte[] setup() {
-        String name = Settings.Global.getString(getContentResolver(), Settings.Global.DEVICE_NAME);
+        String name = null;
+        try {
+            name = Settings.Global.getString(getContentResolver(), Settings.Global.DEVICE_NAME);
+        } catch (RuntimeException e) {
+            // A phone that keeps its name to itself: the model's name stands in, and the app starts.
+            Log.w("codearena", "the phone's name", e);
+        }
         String version = "";
         try {
             version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
@@ -180,7 +186,9 @@ public final class App extends Application implements Engine.Calls {
             JSONObject m = new JSONObject(new String(line, StandardCharsets.UTF_8));
             main.post(() -> heard(m));
         } catch (JSONException e) {
-            Log.w("codearena", "a line that is none", e);
+            // Without the fault itself: Android's reader puts the line it could not read into its words, and a line may
+            // hold a sheet's rows or the digits, which are not for the log.
+            Log.w("codearena", "a line that is none");
         }
     }
 
@@ -245,23 +253,28 @@ public final class App extends Application implements Engine.Calls {
                 go(Shown.What.DIGITS);
                 break;
             case "show_notice":
-                notice = m.has("text") ? m.optString("text") : null;
+                notice = m.isNull("text") ? null : m.optString("text");
                 notice();
                 if (notice != null && screen != null) screen.askForNotices();
                 break;
             case "show_fault":
                 if (m.optBoolean("down")) {
-                    down = m.optString("text");
+                    down = word(m, "text");
                     if (screen != null) again();
                 } else {
-                    toast(m.optString("text"));
+                    toast(word(m, "text"));
                     begun();
                 }
                 break;
             default:
                 // Those that have no screen yet are said as words.
-                if (!m.optString("text").isEmpty()) toast(m.optString("text"));
+                if (!word(m, "text").isEmpty()) toast(word(m, "text"));
         }
+    }
+
+    /** A line's words by their name; none for what is not there. Android's own reader gives "null" for a null. */
+    static String word(JSONObject m, String name) {
+        return m.isNull(name) ? "" : m.optString(name);
     }
 
     /** The page asked for one of the shell's screens: a sheet that is open is closed by it, and the engine is told. */
