@@ -335,7 +335,9 @@ Code Arena also uses:
 
 - the gateway's `/v1/models`, `/v1/model/info` and `/v1/chat/completions`;
 - `/mcp` (Arena's tools);
-- `core-intel.DOMAIN/mcp` (Core Intel);
+- Core Intel, at the address Arena gives (`coreIntelUrl` of `GET /api/info`), else at `core-intel.DOMAIN/mcp`. Where a
+  computer knows Arena's name and not that one, it is reached at Arena's own address
+  ([trust.md](trust.md#core-intel-under-a-name-this-computer-does-not-know));
 - `/api/chat/attachments` and its file routes;
 - `/api/downloads/code-arena/*` (updates and signatures);
 - the project routes `/api/projects/*`.

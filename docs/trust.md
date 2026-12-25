@@ -474,6 +474,14 @@ adds a process start to each launch, a key passed on a command line is visible t
 be tried here against a real keyring. The proposal is an opt-in setting that keeps new keys in the keyring first and
 falls back to the file, never moving or removing a key already in the file, tested against a fake program.
 
+### Core Intel under a name this computer does not know
+
+Arena may give Core Intel an address with a name of its own under Arena's host, such as
+`https://tools.arena.example.com/mcp`. When this computer cannot look that name up and can look up Arena's, Code Arena
+connects to Arena's own address and asks for Core Intel there by its name. Your key is sent only once the server has
+shown a certificate for that name which this computer trusts, never over http, and an address you set yourself
+(`ARENA_CORE_INTEL_URL`) is used only as you wrote it. `code-arena doctor`, `/mcp` and the log say when it is so.
+
 ### What stays on this machine
 
 ### The numbers about your use

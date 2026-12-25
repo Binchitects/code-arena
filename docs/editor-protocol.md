@@ -309,7 +309,10 @@ that asked (`to_face`) and carry the request's `id` when it had one; the servers
 
 - `editor_mcp{}` is answered with `editor_mcp{items:[{id:"arena"|"coreIntel", label, url, scope|null}], reason|null}`:
   only what the settings (`mcp.arenaTools`, `mcp.coreIntelTools`) and the sign-in leave on. `url` is without user,
-  password, query or fragment. No key and no header value is in it. None on: `items: []` and `reason` in words.
+  password, query or fragment. No key and no header value is in it. None on: `items: []` and `reason` in words. The
+  editor connects to `url` by itself: where the computer does not know Core Intel's name, the session reaches it at
+  Arena's own address ([trust.md](trust.md#core-intel-under-a-name-this-computer-does-not-know)), and the editor does
+  not. The name then has to be made known to the computer (its DNS or its hosts file).
 - `editor_mcp_resolve{id}` is answered with `editor_mcp_resolve{id, headers:{Authorization:"Bearer ...", "Core-Intel-Scope"?}}`,
   or `error{of:"editor_mcp_resolve", id, text}` for a server that is off or unknown. This is the one line that holds the
   key. The driver blanks the key in its log and writes nothing of the line elsewhere. The client keeps it in memory, never
