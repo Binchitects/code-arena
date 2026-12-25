@@ -13,6 +13,7 @@
 
 use std::time::{Duration, Instant};
 
+use floem::kurbo::Point;
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::TextOverflow;
 use floem::views::{Decorators, dyn_stack, h_stack, label, scroll, v_stack};
@@ -30,6 +31,9 @@ use crate::widgets::{MONO_FONT, form};
 /// How long the questions have been as they are before an answer is taken.
 pub const STILL: Duration = Duration::from_millis(600);
 /// The most lines of a call that are shown, and the most characters of each: more is cut, and then not answered here.
+/// How high the questions are at most, and at least where the card has less room for them.
+const MOST_HIGH: f64 = 200.0;
+const LEAST_HIGH: f64 = 44.0;
 const LINES: usize = 14;
 const LINE: usize = 240;
 
@@ -163,6 +167,17 @@ impl Shown {
     }
 }
 
+/// What a call is about, in a line: the first of its subject, and that it goes on.
+fn about(subject: &str) -> String {
+    const MOST: usize = 100;
+    let mut lines = subject.lines().filter(|l| !l.trim().is_empty());
+    let first = lines.next().unwrap_or("").trim();
+    if first.chars().count() <= MOST && lines.next().is_none() {
+        return first.to_string();
+    }
+    first.chars().take(MOST).chain(['…']).collect()
+}
+
 /// A question that waits, as its row has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wait {
@@ -189,6 +204,10 @@ impl Wait {
         if m["type"] == "ask" {
             w.shown = Shown::of_ask(m);
             let asked = Asked::of(m);
+            // All of it stands under this, line for line: said twice, a long call is twice as far from its answers.
+            if !w.shown.lines.is_empty() {
+                w.detail = about(&w.detail);
+            }
             // How it waits and how it was read belong to what is allowed.
             let also = asked.waits().map(str::to_string).into_iter().chain(asked.risk.map(|r| r.line()));
             w.detail = std::iter::once(w.detail).chain(also).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
@@ -359,11 +378,28 @@ pub fn view(ui: Ui, send: Send, all: Memo<Vec<Wait>>) -> AnyView {
         s.changed();
     });
     let rows = dyn_stack(move || all.get(), Wait::key, move |w| row(ui, send.clone(), w, trusted));
+    // Another question at the top is read from its head, not from where the one before it was left.
+    let head = create_memo(move |_| all.with(|l| l.first().map(Wait::key)));
     scroll(rows.style(|s| s.flex_col().width_full()))
         // Scrolled, another button may be under the pointer than a moment ago.
         .on_scroll(move |_| s.changed())
-        .style(move |s| {
-            s.width_full().max_height(200.0).flex_shrink(0.0_f32).apply_if(all.with(Vec::is_empty), |s| s.hide())
+        .scroll_to(move || {
+            head.track();
+            Some(Point::ZERO)
+        })
+        // Given another place or less room by what is around it, the same.
+        .on_resize(move |_| s.changed())
+        .on_move(move |_| s.changed())
+        .style(move |st| {
+            // It gives way to what must stay in sight under it (an answer's first lines, the task about to be started
+            // with its Start): the card's window has one size.
+            st.width_full()
+                .max_height(MOST_HIGH)
+                .min_height(LEAST_HIGH)
+                .flex_shrink(1.0_f32)
+                .border_bottom(1.0)
+                .border_color(ui.colors.get().widget_border)
+                .apply_if(all.with(Vec::is_empty), |s| s.hide())
         })
         .into_any()
 }
@@ -377,6 +413,22 @@ mod tests {
 
     fn ask(arguments: Value) -> Value {
         json!({"type": "ask", "id": 3, "tool": "run_shell", "subject": "ls", "always": "ls", "arguments": arguments})
+    }
+
+    #[test]
+    fn a_call_is_said_in_one_line_above_all_of_it() {
+        assert_eq!(about("ls -la"), "ls -la");
+        assert_eq!(about("make\ncargo test"), "make…");
+        assert_eq!(about(&"x".repeat(300)).chars().count(), 101);
+        let w = Wait::of(&json!({"type": "ask", "id": 3, "tool": "run_shell", "subject": "make\ncargo test",
+                                 "arguments": {"command": "make\ncargo test"}}))
+        .expect("a question");
+        assert_eq!(w.detail, "make…");
+        assert_eq!(w.shown.lines, ["command:", "  make", "  cargo test"]);
+        // Nothing of it can be shown here: what it is about stays whole, as the notice has it.
+        let w = Wait::of(&json!({"type": "ask", "id": 3, "tool": "run_shell", "subject": "make\ncargo test"}))
+            .expect("a question");
+        assert_eq!(w.detail, "make\ncargo test");
     }
 
     #[test]

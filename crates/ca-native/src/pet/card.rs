@@ -22,6 +22,9 @@ use crate::widgets::{By, action, caps, look, pressable_by};
 mod asks;
 mod chat;
 
+/// The least height of the jobs and the talk while there are any: the questions above give way to it.
+const TALK_LEAST: f64 = 96.0;
+
 thread_local! {
     /// The number of the PET's last quick task, which its reply's key carries.
     static ASKED: Cell<u64> = const { Cell::new(0) };
@@ -78,11 +81,16 @@ fn by_pointer(ui: Ui, words: &'static str, primary: bool, on: impl Fn() + 'stati
     button_at(ui, words, primary, false, on)
 }
 
+/// Whether a press counts on a button that `keys` may press or not.
+fn pressed(keys: bool, by: By) -> bool {
+    keys || by == By::Pointer
+}
+
 /// A button as a form's, that `keys` press too or not.
 fn button_at(ui: Ui, words: &'static str, primary: bool, keys: bool, on: impl Fn() + 'static) -> AnyView {
     let t = ui.colors;
     pressable_by(label(move || words), move |by| {
-        if keys || by == By::Pointer {
+        if pressed(keys, by) {
             on();
         }
     })
@@ -216,7 +224,13 @@ pub(super) fn view(ui: Ui, send: Send) -> impl IntoView {
             tall.track();
             100.0
         })
-        .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width_full());
+        .style(move |s| {
+            // An answer and the jobs keep some lines beside a question that waits. Not while a task is about to be
+            // started: its words and its Start are what must be in sight then.
+            let nothing = talk.items.with(Vec::is_empty) && working.with(Vec::is_empty);
+            let least = if nothing || talk.task.with(Option::is_some) { 0.0 } else { TALK_LEAST };
+            s.flex_grow(1.0_f32).flex_basis(0.0).min_height(least).width_full()
+        });
     let begin = {
         let send = send.clone();
         move || start(ui, &send)
@@ -297,6 +311,13 @@ mod tests {
         assert_eq!(p.said.get_untracked(), Some((false, "Find the TODOs started.".to_string())));
         assert_eq!((p.prompt.get_untracked().as_str(), chat.task.get_untracked()), ("", None));
         assert_eq!(*asked.borrow(), vec![json!({"type": "jobs"})], "the jobs asked for once it began, not before");
+    }
+
+    #[test]
+    fn a_key_presses_no_button_that_is_the_pointer_s_alone() {
+        // Allow once, Deny, Start and Tell the agent are made with `keys` false.
+        assert!(pressed(false, By::Pointer) && !pressed(false, By::Keys));
+        assert!(pressed(true, By::Keys) && pressed(true, By::Pointer));
     }
 
     #[test]

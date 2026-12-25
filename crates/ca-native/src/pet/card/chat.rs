@@ -552,7 +552,9 @@ fn task(ui: Ui, start: impl Fn() + 'static) -> AnyView {
     let (t, s, p) = (ui.colors, ui.state::<Chat>(), ui.state::<Pet>());
     v_stack((
         label(|| "A task for the agent, in the background:").style(move |s| bold(small(s))),
-        label(move || s.task.get().unwrap_or_default()).style(|s| small(s).max_height(60.0)),
+        // All of them can be read before Start, however many they are.
+        floem::views::scroll(label(move || s.task.get().unwrap_or_default()).style(small))
+            .style(|s| s.width_full().max_height(72.0)),
         p.form.checkbox(ui, p.edits, "May change files", "As the mode allows; not in plan mode"),
         h_stack((
             by_pointer(ui, "Start", true, move || {
