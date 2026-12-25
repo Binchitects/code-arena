@@ -119,9 +119,17 @@ pub fn run(app: &App, sub: &PetSub) -> i32 {
         PetSub::Off => write(app, ENABLED, &Value::Bool(false)).map(|()| {
             stop(&app.paths.data);
             println!("The PET is off.");
+            // Off, nothing of it is started at a login either; `on` brings that back.
+            aside(&app.paths.data);
         }),
         PetSub::Status { json } => return status(app, *json),
-        PetSub::Login { how } => return crate::pet_login::command(*how),
+        PetSub::Login { how } => {
+            // The person's own word on it: what `off` kept in mind for `on` counts no more.
+            if !matches!(how, Login::Status) {
+                let _ = std::fs::remove_file(app.paths.data.join(CAME));
+            }
+            return crate::pet_login::command(*how);
+        }
         // The first thread's ([`first_thread`]).
         PetSub::Stop | PetSub::Stay { .. } | PetSub::Card { .. } => return 1,
     };
@@ -210,6 +218,7 @@ fn on(app: &App) -> i32 {
         return 1;
     }
     println!("The PET is on.");
+    back(&app.paths.data);
     if app.settings.ide("pet.background", None) != true {
         println!("It comes with the IDE, and goes with it (pet.background is off).");
         return 0;
@@ -272,13 +281,19 @@ const CAME: &str = "pet.login";
 /// The program is taken away: its process ended, its start at login gone.
 pub fn leave(data: &Path) {
     stop(data);
+    aside(data);
+}
+
+/// Its start at login is taken away, and kept in mind for [`back`].
+fn aside(data: &Path) {
     if crate::pet_login::is_on() == Ok(true) && crate::pet_login::set(false).is_ok() {
         println!("The PET no longer comes when you log in.");
+        let _ = std::fs::create_dir_all(data);
         let _ = std::fs::write(data.join(CAME), "");
     }
 }
 
-/// The program is there again: so is its start at login, when [`leave`] took it away.
+/// The program is there again, or the PET on again: so is its start at login, when [`leave`] or `off` took it away.
 pub fn back(data: &Path) {
     if std::fs::remove_file(data.join(CAME)).is_ok() && crate::pet_login::set(true).is_ok() {
         println!("The PET comes when you log in, as before.");

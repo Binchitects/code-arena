@@ -8,7 +8,7 @@ code-arena pet on             turns it on and shows it (pet.enabled in the setti
 code-arena pet                shows it, or hides it; a key of your desktop's may run this
 code-arena pet status         whether it runs, what is shown, whether it comes at login (--json for a program)
 code-arena pet stop           ends it, and waits until it has ended
-code-arena pet off            turns it off, and ends it
+code-arena pet off            turns it off, and ends it; it does not come at login until `pet on`
 code-arena pet login on       it comes when you log in; login off, login status
 ```
 
@@ -70,7 +70,9 @@ The PET can never say "always", change the mode, trust a folder or change a sett
 `code-arena pet login on`, or the tray's row, writes one entry for you alone: a file in `~/.config/autostart` on Linux, an
 agent in `~/Library/LaunchAgents` on macOS, a value under your `Run` key on Windows. At login only the tray's icon comes; if
 no tray has answered after 15 seconds, the character does. `code-arena uninstall` takes the entry away. With a
-`CODE_ARENA_HOME` there is no start at login: the desktop does not know the variable.
+`CODE_ARENA_HOME` there is no start at login: the desktop does not know the variable. `code-arena pet off` takes the entry
+away and `pet on` puts it back. With the PET turned off in the settings file instead, the entry stays, and what it starts
+ends at once.
 
 Logging out ends the PET on most desktops. Where it lives on (another login of yours is open, or you log in again within
 seconds), it belongs to a desktop that is no more. The first Code Arena you start on the new desktop, or the start at login,

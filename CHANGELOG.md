@@ -60,7 +60,7 @@ The PET that stays
 - An icon in the system tray, where the desktop has a tray: what waits, show or hide the PET, open Code Arena, start at
   login, quit. The icon shows by its shape, not by colour alone, how the work stands. It never answers a question for you.
 - `code-arena pet login on` has it come when you log in, `code-arena pet status` says how it stands, `code-arena pet stop`
-  ends it, `code-arena pet off` turns it off.
+  ends it, `code-arena pet off` turns it off: then nothing of it runs, and nothing is started at login.
 - Measured on Linux: 25 MB of memory for the process that stays and 53 MB for the character's window, and at rest no
   processor time. See docs/pet.md.
 

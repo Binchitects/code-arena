@@ -205,6 +205,51 @@ fn the_help_names_what_a_person_types_and_with_none_there_the_words_say_so() {
     }
 }
 
+/// Turned off, nothing of the PET is started when the person logs in: `off` takes its entry with the desktop away, and
+/// `on` puts it back for one who had it. The desktop's folders are the test's own.
+#[cfg(target_os = "linux")]
+#[test]
+fn off_takes_the_start_at_login_away_and_on_brings_it_back_for_one_who_had_it() {
+    let home = tempfile::tempdir().expect("home");
+    let (config, data) = (home.path().join("config"), home.path().join("data"));
+    std::fs::create_dir_all(config.join("code-arena")).expect("config");
+    // It closes with the IDE here, so that `on` starts no process.
+    let settings = json!({"pet.enabled": true, "pet.background": false});
+    std::fs::write(config.join("code-arena/settings.json"), settings.to_string()).expect("settings");
+    let run = |words: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+        c.env_remove("CODE_ARENA_HOME").env("HOME", home.path()).env("NO_COLOR", "1");
+        c.env("XDG_CONFIG_HOME", &config).env("XDG_DATA_HOME", &data);
+        for v in ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"] {
+            c.env_remove(v);
+        }
+        let out = c.args(words).output().expect("runs");
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let entry = config.join("autostart/code-arena-pet.desktop");
+    // One who never asked for it has none, and `off` and `on` make none.
+    assert_eq!(run(&["pet", "off"]).0, Some(0));
+    assert_eq!(run(&["pet", "on"]).0, Some(0));
+    assert!(!entry.exists());
+    let (code, said) = run(&["pet", "login", "on"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(std::fs::read_to_string(&entry).expect("an entry").contains("pet stay --login"));
+    let (code, said) = run(&["pet", "off"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("no longer comes when you log in"), "{said}");
+    assert!(!entry.exists(), "off: nothing is started at a login");
+    assert_eq!(run(&["pet", "login", "status"]).1.trim(), "off");
+    let (code, said) = run(&["pet", "on"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("comes when you log in, as before"), "{said}");
+    assert!(entry.exists());
+    // The person's own word after an `off` is the last one: `on` brings nothing back against it.
+    assert_eq!(run(&["pet", "off"]).0, Some(0));
+    assert_eq!(run(&["pet", "login", "off"]).0, Some(0));
+    assert_eq!(run(&["pet", "on"]).0, Some(0));
+    assert!(!entry.exists());
+}
+
 #[tokio::test]
 async fn a_page_is_given_the_characters_and_their_frames_and_told_how_the_work_stands_but_brings_nothing_in() {
     let gateway = wiremock::MockServer::start().await;
