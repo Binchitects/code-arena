@@ -956,6 +956,30 @@ const FILTER_FROM: usize = 8;
 
 /// The widest a table's column is drawn (its longer cells wrap within it).
 const MOST_COLUMN: f64 = 320.0;
+/// Where an answer has no more room than this (the PET's card), a table's columns share it, none narrower than
+/// [`LEAST_COLUMN`]: scrolling across to read a small table there is worse than its cells on two lines.
+const NARROW: f64 = 320.0;
+const LEAST_COLUMN: f64 = 72.0;
+
+/// The columns' widths in `room`: as they are where they fit or where there is room enough to scroll in, else those
+/// that ask for more than their share cut to one.
+fn fitted(widths: &[f64], room: f64) -> Vec<f64> {
+    let whole: f64 = widths.iter().sum();
+    let few = widths.len() as f64 * LEAST_COLUMN <= room;
+    if whole <= room || room <= 0.0 || room > NARROW || !few {
+        return widths.to_vec();
+    }
+    // From the narrowest: one that asks for less than its share of what is left leaves the rest to the others.
+    let mut order: Vec<usize> = (0..widths.len()).collect();
+    order.sort_by(|a, b| widths[*a].total_cmp(&widths[*b]));
+    let (mut out, mut left) = (widths.to_vec(), room);
+    for (n, c) in order.iter().enumerate() {
+        let share = (left / (widths.len() - n) as f64).floor();
+        out[*c] = widths[*c].min(share);
+        left -= out[*c];
+    }
+    out
+}
 
 /// A number, when the whole cell reads as one (`1,204`, `35%`, `$4.20`, `-3`); else none, and the cell sorts as text.
 fn cell_number(text: &str) -> Option<f64> {
@@ -1062,7 +1086,8 @@ fn measure(text: &Text, bold: bool, c: &crate::colors::Colors) -> f64 {
 
 /// A table as VS Code's chat draws one: its cells in bordered columns as wide as their widest text (to a limit, past
 /// which they wrap), the header's text in bold. A header's click sorts by its column (up, down, then as written),
-/// and a long table has a box to filter its rows. It scrolls across when it is wider than the answer.
+/// and a long table has a box to filter its rows. It scrolls across when it is wider than the answer, but for a narrow
+/// one ([`fitted`]).
 fn table(
     ui: Ui,
     now: Memo<Option<Rc<Block>>>,
@@ -1079,7 +1104,7 @@ fn table(
     let filter = create_rw_signal(String::new());
     // Each text measured once (the table is read again with each piece of an answer).
     let measured = Rc::new(RefCell::new(std::collections::HashMap::<(Text, bool), f64>::new()));
-    let widths = create_memo(move |_| {
+    let asked = create_memo(move |_| {
         let (head, rows) = parts.get();
         let mut m = measured.borrow_mut();
         let c = t.get_untracked();
@@ -1094,6 +1119,10 @@ fn table(
             })
             .collect::<Vec<f64>>()
     });
+    let room = create_rw_signal(0.0_f64);
+    // The table's own left border has its place too.
+    let widths = create_memo(move |_| asked.with(|w| fitted(w, room.get() - 1.0)));
+    let scrolls = create_memo(move |_| widths.with(|w| w.iter().sum::<f64>()) > room.get());
     let cell_style = move |s: floem::style::Style, column: usize| {
         let w = widths.with(|w| w.get(column).copied().unwrap_or(60.0));
         s.width(w)
@@ -1187,9 +1216,18 @@ fn table(
     });
     v_stack((
         search,
-        scroll(v_stack((header, body)).style(|s| s.flex_col())).style(|s| s.width_full().min_width(0.0)),
+        // Its bar lies under the last row, not on it.
+        scroll(
+            v_stack((header, body)).style(move |s| s.flex_col().apply_if(scrolls.get(), |s| s.padding_bottom(10.0))),
+        )
+        .style(|s| s.width_full().min_width(0.0)),
         none,
     ))
+    .on_resize(move |r| {
+        if (room.get_untracked() - r.width()).abs() >= 1.0 {
+            room.set(r.width());
+        }
+    })
     .style(|s| s.width_full().min_width(0.0))
 }
 
@@ -1679,7 +1717,16 @@ pub(crate) fn code_with(
             keys,
         ))
         .style(move |s| s.apply_if(is_drawn(), |s| s.hide())),
-        revealed_action(ui, "save", || "Save as a File...".into(), move || saving.update(|s| *s = !*s), shown, keys),
+        // The PET's own process has no project to save it into.
+        container(revealed_action(
+            ui,
+            "save",
+            || "Save as a File...".into(),
+            move || saving.update(|s| *s = !*s),
+            shown,
+            keys,
+        ))
+        .style(|s| s.apply_if(crate::pet::face::is_card(), |s| s.hide())),
         copy_button,
     ))
     .style(move |s| {
@@ -1815,7 +1862,7 @@ pub fn code_menu(
         entry("Insert at Cursor", move || crate::editor::editing::insert_at_cursor(ui, &inserted))
             .enabled(crate::editor::editing::has_editor(ui))
             .into(),
-        entry("Save as a File...", save).into(),
+        entry("Save as a File...", save).enabled(!crate::pet::face::is_card()).into(),
         popup::line(),
         entry("Wrap Lines", wrap).checked(wrapped).into(),
     ]
@@ -1961,6 +2008,19 @@ mod tests {
 
     fn rows(cells: &[&[&str]]) -> Vec<Vec<Text>> {
         cells.iter().map(|r| r.iter().map(|c| inline(c)).collect()).collect()
+    }
+
+    #[test]
+    fn a_tables_columns_share_a_narrow_place_and_are_left_as_they_are_elsewhere() {
+        let asks = [130.0, 100.0, 220.0];
+        assert_eq!(fitted(&asks, 298.0), [99.0, 99.0, 100.0]);
+        // One that asks for little keeps it, and the others have the rest.
+        assert_eq!(fitted(&[40.0, 200.0, 220.0], 298.0), [40.0, 129.0, 129.0]);
+        assert_eq!(fitted(&[90.0, 90.0], 298.0), [90.0, 90.0], "it fits");
+        assert_eq!(fitted(&asks, 400.0), asks, "room enough: it scrolls");
+        let many = [100.0; 6];
+        assert_eq!(fitted(&many, 298.0), many, "too many to be read in a sixth of it");
+        assert_eq!(fitted(&asks, 0.0), asks, "not laid out yet");
     }
 
     #[test]
