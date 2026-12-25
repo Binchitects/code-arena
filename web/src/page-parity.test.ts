@@ -61,7 +61,8 @@ function sources(dir: string, ends: string[]): string[] {
   if (!existsSync(at)) return [];
   return readdirSync(at, { recursive: true, encoding: "utf8" })
     .map((f) => f.replaceAll("\\", "/"))
-    .filter((f) => ends.some((e) => f.endsWith(e)) && !f.includes(".test."))
+    // The Android app's page speaks to its engine in words of its own: what it says is not said by this page.
+    .filter((f) => ends.some((e) => f.endsWith(e)) && !f.includes(".test.") && !f.startsWith("phone/"))
     .map((f) => readFileSync(new URL(f, at), "utf8").replaceAll("\r", "").replace(/\n#\[cfg\(test\)\]\nmod tests[\s\S]*$/, ""));
 }
 
