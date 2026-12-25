@@ -264,7 +264,9 @@ public final class App extends Application implements Engine.Calls {
         }
     }
 
+    /** The page asked for one of the shell's screens: a sheet that is open is closed by it, and the engine is told. */
     private void screen(String what) {
+        if (shown.open() != 0 && (what.equals("pair") || what.equals("page"))) back();
         if (what.equals("pair")) {
             go(Shown.What.FORM);
         } else if (what.equals("page")) {

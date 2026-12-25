@@ -27,9 +27,9 @@ import javax.crypto.AEADBadTagException;
 import javax.crypto.KeyGenerator;
 
 /**
- * The phone's three keys. All are made in Android's keystore and none can leave it: "who" says which phone this is, "yes"
- * signs once after each fingerprint or screen lock, "wrap" closes what the engine keeps on the disk. Everything here
- * may take its time: it is called on the shell's own thread, not on the main one.
+ * The phone's three keys. All are made in Android's keystore and none can leave it: "who" says which phone this is,
+ * "yes" signs once after each fingerprint or screen lock, "wrap" closes what the engine keeps on the disk. Everything
+ * here may take its time: it is called on the shell's own thread, not on the main one.
  */
 final class Keys {
     /** What came of it: the bytes, or null and why ("person", "gone", "fault"). Called once. */
@@ -106,8 +106,8 @@ final class Keys {
     }
 
     /**
-     * Asks for the fingerprint or the screen lock, and signs this one text after it. Only App.sign calls this, after the
-     * rule (Shown.take). The key itself holds it too: without the person the keystore signs nothing.
+     * Asks for the fingerprint or the screen lock, and signs this one text after it. Only App.sign calls this, after
+     * the rule (Shown.take). The key itself holds it too: without the person the keystore signs nothing.
      */
     void yes(Activity screen, byte[] text, CancellationSignal cancel, Executor own, Given given) {
         Signature signature;

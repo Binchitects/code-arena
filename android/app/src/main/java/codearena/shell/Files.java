@@ -8,12 +8,13 @@ final class Files {
     static final String START = ORIGIN + "/phone.html";
 
     /**
-     * Sent with every file, beside the policy the page carries itself: whatever a chat's text might make of the page, it
-     * has no connection, no frame, no worker and no form.
+     * Sent with every file, beside the policy the page carries itself: whatever a chat's text might make of the page,
+     * it has no connection, no frame, no worker and no form.
      */
     static final String POLICY =
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self';"
-                    + " img-src 'self' data:; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+                    + " img-src 'self' data:; worker-src 'none'; base-uri 'none'; form-action 'none';"
+                    + " frame-ancestors 'none'";
 
     /** The first Chrome that knows color-mix(), which the page's colours are made with. */
     private static final int CHROME = 111;

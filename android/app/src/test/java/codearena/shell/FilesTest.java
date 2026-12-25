@@ -33,7 +33,9 @@ public class FilesTest {
     public void onlyThePageIsThePage() {
         assertTrue(Files.isPage(Files.START));
         assertTrue(Files.isPage(Files.START + "#row"));
-        String[] others = {null, "about:blank", Files.ORIGIN + "/", Files.START + "x", "https://example.org/phone.html"};
+        String[] others = {
+            null, "about:blank", Files.ORIGIN + "/", Files.START + "x", "https://example.org/phone.html",
+        };
         for (String url : others) assertFalse(url, Files.isPage(url));
     }
 
