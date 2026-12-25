@@ -32,6 +32,14 @@ What a folder or a release lacks, by hand:
     sh scripts/release-complete.sh VERSION dist
     gh release view vVERSION --json assets -q '.assets[].name' | sh scripts/release-complete.sh VERSION -
 
+A release that is public without its two Linux packages with the native window, because the tests of its tag end the
+machine they run on (2.9.0), is completed from that tag without its tests:
+
+    gh workflow run complete-release.yml -f version=VERSION
+
+It adds what is missing, the .deb and .rpm files and the manifests with it, replaces no published file but `SHA256SUMS`,
+does not make the release the latest, and publishes the package repositories again.
+
 ## Versions to bump (all the same number, before the tag)
 
 - `Cargo.toml` (`[workspace.package] version`) and `Cargo.lock` (the workspace's crates)

@@ -1,0 +1,141 @@
+# Completes a release whose two Linux packages with the native window could not be built: builds them from the release's
+# own tag, makes the .deb and .rpm files and the manifests from its archives as release.yml does, and puts them on the
+# release with their lines of SHA256SUMS. A file the release already lists is never replaced, and which release is the
+# latest does not change. Run by hand; then the package repositories are published again.
+#
+# The tests are not run: this is for a tag whose tests end the runner they run on (2.9.0 on Ubuntu 22.04).
+name: Complete a release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release to complete, as 2.9.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  lacking:
+    name: What it lacks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: A public release without these files
+        run: |
+          printf '%s\n' "$VERSION" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::'$VERSION' is not a version (2.9.0, no v)"; exit 1; }
+          [ "$(gh release view "v$VERSION" --json isDraft -q .isDraft)" = false ] || { echo "::error::v$VERSION is not public"; exit 1; }
+          gh release download "v$VERSION" -p SHA256SUMS
+          if grep -E "  code-arena-$VERSION-linux-(x64|arm64)\.tar\.gz$" SHA256SUMS; then
+            echo "::error::v$VERSION has these already"
+            exit 1
+          fi
+
+  build:
+    name: Build (${{ matrix.rid }})
+    needs: lacking
+    strategy:
+      matrix:
+        include:
+          # The runners release.yml builds these on: the oldest, for its C library.
+          - { rid: linux-x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { rid: linux-arm64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+      - name: Toolchain and target
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --target ${{ matrix.target }} --no-self-update
+          rustup default "$toolchain"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: The IDE's page
+        working-directory: web
+        run: npm ci && npm run build
+      - name: Build
+        run: cargo build --release --locked -p ca-cli --target ${{ matrix.target }}
+      - name: Package
+        run: scripts/package.sh ${{ matrix.target }} ${{ matrix.rid }} "$VERSION"
+      - name: It starts and is the version
+        run: |
+          tar -xzf "dist/code-arena-$VERSION-${{ matrix.rid }}.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/code-arena-$VERSION-${{ matrix.rid }}/code-arena" --version | grep -F "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.rid }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Packages, manifests and checksums
+    needs: build
+    runs-on: ubuntu-24.04
+    # As release.yml: the signing secret can be kept there.
+    environment: release
+    permissions:
+      contents: write
+      actions: write
+    env:
+      CODE_ARENA_DEB_MAINTAINER: ${{ vars.CODE_ARENA_DEB_MAINTAINER }}
+      CODE_ARENA_RPM_PACKAGER: ${{ vars.CODE_ARENA_RPM_PACKAGER }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+      # Newer than some of the tags: the list of a release's files.
+      - uses: actions/checkout@v7
+        with:
+          path: now
+      - run: sudo apt-get update -qq && sudo apt-get install -y rpm
+      - name: The release's own files, checked
+        run: |
+          mkdir dist
+          gh release download "v$VERSION" -D dist
+          cd dist && sha256sum --check SHA256SUMS && cp SHA256SUMS "$RUNNER_TEMP/listed"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: The .deb and .rpm files and the manifests
+        run: |
+          mkdir made
+          sh scripts/build-deb.sh "$VERSION" dist made
+          CODE_ARENA_REQUIRE_RPMBUILD=1 sh scripts/build-rpm.sh "$VERSION" dist made
+          (cd dist && sha256sum code-arena-"$VERSION"-*.tar.gz code-arena-"$VERSION"-*.zip) >"$RUNNER_TEMP/archive-sums"
+          PACKAGING_OUT="$PWD/code-arena-packaging-$VERSION" sh scripts/package-manifests.sh "$VERSION" "$RUNNER_TEMP/archive-sums"
+          tar --sort=name --owner=0 --group=0 --numeric-owner -czf "made/code-arena-packaging-$VERSION.tar.gz" "code-arena-packaging-$VERSION"
+          cp made/* dist/
+      - name: Checksums and signature
+        env:
+          CODE_ARENA_RELEASE_SIGNING_KEY: ${{ secrets.CODE_ARENA_RELEASE_SIGNING_KEY }}
+        run: |
+          (cd dist && sha256sum $(ls code-arena-* code-arena_*) install.sh install.ps1 >"$RUNNER_TEMP/SHA256SUMS")
+          mv "$RUNNER_TEMP/SHA256SUMS" dist/SHA256SUMS
+          # Every line that was published stands as it was.
+          if grep -vxFf dist/SHA256SUMS "$RUNNER_TEMP/listed"; then echo "::error::a published file changed"; exit 1; fi
+          sh scripts/release-keys.sh sign keys/release-keys.pem dist
+          sh now/scripts/release-complete.sh "$VERSION" dist keys/release-keys.pem
+      - name: On the release
+        run: |
+          # The new ones, and the list of them last: until then nobody is told of a file that is not there.
+          sed 's/^[0-9a-f]*  //' dist/SHA256SUMS | while read -r f; do
+            grep -q "  $f\$" "$RUNNER_TEMP/listed" || echo "dist/$f"
+          done >new
+          cat new
+          xargs gh release upload "v$VERSION" --clobber <new
+          gh release upload "v$VERSION" dist/SHA256SUMS $(ls dist/SHA256SUMS.sig 2>/dev/null) --clobber
+          gh release view "v$VERSION" --json assets -q '.assets[]|select(.state == "uploaded")|.name' \
+            | sh now/scripts/release-complete.sh "$VERSION" - keys/release-keys.pem
+          gh workflow run packages.yml
