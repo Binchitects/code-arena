@@ -79,7 +79,7 @@ PET says so. A `quick` route to another model, or another server, is what helps 
 ## Limits
 
 - How quick it is depends on the server and the model. Tried on 2026-12-25 through Arena's gateway with a 35B model
-  (Qwen4-35B-A3B, 22 short questions one after another, half of them Persian, nothing else running): half of the first words came within
+  (22 short questions one after another, half of them Persian, nothing else running): half of the first words came within
   0.5 s, the first of a new talk after about 0.9 s, the very first of all after 2.7 s; half of the answers were whole within 4.5 s, the
   longest took 14 s. Not measured: while the agent works, with files, other models.
 - It asks the model for a few short sentences without headings. Not every answer keeps to that.
