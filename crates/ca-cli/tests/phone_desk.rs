@@ -391,12 +391,16 @@ fn the_list_has_what_runs_first_and_every_session_once_over_its_pages() {
         user(&s, &id, &format!("session {n}"));
         ids.push(id);
     }
-    // The oldest of all works, and one nearly as old waits.
+    // The oldest of all works, and the next two went wrong.
     home.open_in("terminal", &ids[0], "working");
+    ended(&s, &ids[1], 0, "failed");
+    ended(&s, &ids[2], 0, "running");
     let mut desk = Desk::of(&home);
     desk.may(1, &["look"]);
     let mut page = desk.ask(1, json!({"type": "phone_list"}));
-    assert_eq!((&page["part"], &page["rows"][0]["id"]), (&json!("first"), &json!(ids[0])), "{page}");
+    assert_eq!(page["part"], "first");
+    let top: Vec<&Value> = page["rows"].as_array().expect("rows")[..3].iter().map(|r| &r["id"]).collect();
+    assert_eq!(top, [&json!(ids[0]), &json!(ids[2]), &json!(ids[1])]);
     let mut seen: HashSet<String> = HashSet::new();
     let mut times = Vec::new();
     let mut pages = 1;
@@ -404,9 +408,9 @@ fn the_list_has_what_runs_first_and_every_session_once_over_its_pages() {
         let rows = page["rows"].as_array().expect("rows");
         assert!(rows.len() <= limits::ROWS);
         for r in rows {
-            if r["state"] != "working" {
+            assert!(seen.insert(r["id"].as_str().expect("id").into()), "twice: {r}");
+            if r["state"] == "idle" {
                 times.push(r["updated"].as_i64().expect("time"));
-                assert!(seen.insert(r["id"].as_str().expect("id").into()), "twice: {r}");
             }
         }
         let Some(after) = page["after"].as_str() else { break };
@@ -414,8 +418,7 @@ fn the_list_has_what_runs_first_and_every_session_once_over_its_pages() {
         assert_eq!(page["part"], "next");
         pages += 1;
     }
-    seen.insert(ids[0].clone());
-    assert_eq!((seen, pages), (ids.into_iter().collect(), 3));
+    assert_eq!((seen, pages, times.len()), (ids.into_iter().collect(), 3, 227));
     assert!(times.is_sorted_by(|a, b| a >= b), "newest first");
 }
 
@@ -526,6 +529,138 @@ fn a_turn_longer_than_a_page_is_told_with_its_longest_texts_cut_and_its_ends_who
     let call = |m: &Value| m["tool_calls"][0].clone();
     assert_eq!(all.len(), 252);
     assert!(all[1..251].iter().all(|m| call(m)["cut"] == true && call(m)["name"] == "write_file"), "{}", all[1]);
+}
+
+/// A model that writes a file when it is told to, never answers "wait long" in the test's time, and says "Done.\nAll of
+/// it." to the rest.
+struct Model;
+
+impl wiremock::Respond for Model {
+    fn respond(&self, req: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let last = body["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+        let told = |words: &str| last["role"] == "user" && last.to_string().contains(words);
+        let event = if told("write it") {
+            let args = json!({"path": "new.txt", "content": "one\ntwo\n"}).to_string();
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function":
+                   {"name": "write_file", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
+        } else {
+            json!({"choices": [{"delta": {"content": "Done.\nAll of it."}, "finish_reason": "stop"}]})
+        };
+        let r = wiremock::ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"));
+        if told("wait long") { r.set_delay(Duration::from_secs(600)) } else { r }
+    }
+}
+
+struct Kill(Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// What is read here was written by the program at work, not by the test: an edit in an editor's driver, and a run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_the_program_ran_is_told_with_what_it_did_and_a_run_at_work_is_only_read() {
+    let gw = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions")).respond_with(Model).mount(&gw).await;
+    let (home, folder) = (Home::new(), tempfile::tempdir().expect("folder"));
+    let own = home.0.path().join("own");
+    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
+        "tools.sandbox": "off", "agent.mode": "auto-edit"});
+    std::fs::write(own.join("config/settings.json"), settings.to_string()).expect("settings");
+    std::fs::write(own.join("config/credentials.json"), "{}").expect("credentials");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let trust = json!({"folders": {root.display().to_string(): true}}).to_string();
+    std::fs::write(own.join("data/trust.json"), trust).expect("trust");
+    let program = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+        c.args(args).arg("-C").arg(folder.path()).env("CODE_ARENA_HOME", &own).env("NO_COLOR", "1");
+        c.env("NO_PROXY", "127.0.0.1,localhost");
+        for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE", "ARENA_CA_CERT", "SSL_CERT_FILE"] {
+            c.env_remove(v);
+        }
+        c.env("ARENA_URL", "https://arena.example").env("ARENA_API_KEY", "sk-test-only");
+        c.env("ARENA_PROJECT", "p-test").env("ARENA_GATEWAY_URL", gw.uri()).env("ARENA_MODEL", "qwen");
+        c.stderr(Stdio::null());
+        c
+    };
+
+    let mut editor = Kill(
+        program(&["ide", "--stdio", "--client", "vscode"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("runs"),
+    );
+    let mut says = editor.0.stdin.take().expect("in");
+    let (said, lines) = channel();
+    let out = BufReader::new(editor.0.stdout.take().expect("out"));
+    std::thread::spawn(move || {
+        for v in out.lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
+            if said.send(v).is_err() {
+                return;
+            }
+        }
+    });
+    let until = |kind: &str| {
+        let mut all = Vec::new();
+        loop {
+            let v = lines.recv_timeout(NEVER).unwrap_or_else(|e| panic!("no {kind}: {e}: {all:?}"));
+            if v["type"] == kind {
+                return v;
+            }
+            all.push(v["type"].clone());
+        }
+    };
+    until("remote_hello");
+    for m in [
+        json!({"type": "remote_hello", "protocol": 2, "version": env!("CARGO_PKG_VERSION"), "client": "vscode", "can": []}),
+        json!({"type": "hello"}),
+    ] {
+        writeln!(says, "{m}").expect("said");
+    }
+    until("state");
+    writeln!(says, "{}", json!({"type": "send", "text": "write it"})).expect("said");
+    let end = until("turn_end");
+    assert_eq!(end["ok"], true, "{end}");
+    assert!(folder.path().join("new.txt").is_file());
+
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look", "answer", "work"]);
+    // What a turn came to is kept once it has ended, a moment after the editor hears of its end.
+    let give_up = Instant::now() + NEVER;
+    let row = loop {
+        let row = desk.ask(1, json!({"type": "phone_list"}))["rows"][0].clone();
+        if row["state"] == "done" && row["files"].is_object() {
+            break row;
+        }
+        assert!(Instant::now() < give_up, "never told as done: {row}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!((&row["title"], &row["open"], &row["first"]), (&json!("write it"), &json!("editor"), &json!("Done.")));
+    assert_eq!(row["files"], json!({"count": 1, "added": 2, "removed": 0}), "{row}");
+    let t = desk.ask(1, json!({"type": "phone_thread", "session": row["session"]}));
+    let call = t["messages"].as_array().into_iter().flatten().find_map(|m| m["tool_calls"].get(0)).expect("the call");
+    assert_eq!((&call["name"], &call["subject"]), (&json!("write_file"), &json!("new.txt")), "{t}");
+    assert_eq!((&call["diff"]["path"], &call["diff"]["added"]), (&json!("new.txt"), &json!(2)), "{t}");
+
+    // A run with nobody at it, at work: it is listed by itself, and is the terminal's alone to end.
+    let _run = Kill(program(&["-p", "wait long"]).stdin(Stdio::null()).stdout(Stdio::null()).spawn().expect("runs"));
+    let run = loop {
+        let change = desk.hear(1);
+        let rows = change["rows"].as_array().expect("rows");
+        if let Some(r) = rows.iter().find(|r| r["title"] == "wait long" && r["state"] == "working") {
+            break r.clone();
+        }
+    };
+    assert_eq!((&run["open"], &run["follow"], &run["write"]), (&json!("run"), &json!(false), &json!(false)), "{run}");
+    let t = desk.ask(1, json!({"type": "phone_thread", "session": run["session"]}));
+    assert_eq!((&t["messages"][0]["text"], &t["messages"][0]["ended"]), (&json!("wait long"), &Value::Null), "{t}");
 }
 
 #[test]

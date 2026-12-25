@@ -48,6 +48,8 @@ pub struct Look {
     after: Option<String>,
     /// The sessions a schedule's run on the page runs in: the run's row stands for them.
     covered: HashSet<String>,
+    /// The sessions at the page's top, whatever their time: no later page has them again.
+    top: HashSet<String>,
 }
 
 impl Look {
@@ -144,8 +146,10 @@ impl Lists {
         let look = self.look(store, paths, now)?;
         let running = Running::read(&paths.data);
         let mut page = Page::default();
+        // Who has the list was told of those at the top, or is with its next change.
+        let listed = told.is_some();
         store.older(updated, id, |s| {
-            if look.covered.contains(&s.id) {
+            if look.covered.contains(&s.id) || listed && look.top.contains(&s.id) {
                 return Ok(true);
             }
             let place = place_of(&s);
@@ -286,22 +290,25 @@ fn look(store: &Store, running: &Running, jobs: &[Value], covered: HashSet<Strin
     top.sort_by_key(|r| (rank(r), std::cmp::Reverse(r["updated"].as_i64())));
     let mut page = Page::default();
     for r in top {
-        if !page.fits(&r) {
+        // Those there is no room for come with the pages after it, each where its time puts it.
+        if !page.takes(r, START.into()) {
             break;
         }
-        page.puts(r, START.into());
     }
-    store.newest(None, |s| {
-        if have.contains(&s.id) {
-            return Ok(true);
-        }
-        let place = place_of(&s);
-        Ok(page.takes(row(store, running, s, now)?, place))
-    })?;
+    let top = page.rows.iter().filter(|r| r["kind"] == "chat").map(|r| id_of(r).to_string()).collect();
+    if !page.more {
+        store.newest(None, |s| {
+            if have.contains(&s.id) {
+                return Ok(true);
+            }
+            let place = place_of(&s);
+            Ok(page.takes(row(store, running, s, now)?, place))
+        })?;
+    }
     let after = page.after().map(str::to_string);
     let on: HashSet<&str> = page.rows.iter().map(id_of).collect();
     beside.retain(|r| !on.contains(id_of(r)));
-    Ok(Look { number: 0, page: page.rows, beside, after, covered })
+    Ok(Look { number: 0, page: page.rows, beside, after, covered, top })
 }
 
 /// The order of the top: what waits for the person, what works, what went wrong; then what is at rest or ended.
@@ -597,6 +604,31 @@ mod tests {
         assert_eq!(states(&said[0]), [("the night's prompt".to_string(), "done".to_string())]);
         assert_eq!(said[0]["gone"], json!(["schedule:nightly:20261225-0300"]));
         assert!(lists.changes(&s, &p, &mut told, now()).expect("read").is_empty(), "said once");
+    }
+
+    #[test]
+    fn more_at_work_than_a_page_holds_are_all_told_over_the_pages() {
+        let (_d, p) = paths();
+        let s = overview::store(&p.data).expect("store");
+        // The last one ended: in the list by its time alone.
+        let ids: Vec<String> = (0..130).map(|n| asked(&s, &format!("{n}"), "running")).collect();
+        s.merge_details(&ids[129], 0, json!({"ended": "ok"}).as_object().expect("object")).expect("ended");
+        let live = p.data.join("live");
+        std::fs::create_dir_all(&live).expect("live");
+        let open: Vec<Value> = ids[..129].iter().map(|id| json!({"id": id, "state": "working", "since": 1})).collect();
+        let record = json!({"pid": 1, "face": "window", "locked": false, "beat": now(), "sessions": open});
+        std::fs::write(live.join("1-a.json"), record.to_string()).expect("record");
+        let mut lists = Lists::default();
+        let (mut m, mut told) = lists.first(&s, &p, now()).expect("read");
+        assert_eq!(m["rows"].as_array().map(Vec::len), Some(ROWS));
+        let mut seen: Vec<String> = Vec::new();
+        loop {
+            seen.extend(m["rows"].as_array().expect("rows").iter().map(|r| id_of(r).to_string()));
+            let Some(after) = m["after"].as_str().map(str::to_string) else { break };
+            m = lists.next(&s, &p, &after, Some(&mut told), now()).expect("read").expect("a place");
+        }
+        assert_eq!(seen.len(), 130, "none twice");
+        assert_eq!(seen.into_iter().collect::<HashSet<_>>(), ids.into_iter().collect());
     }
 
     #[test]

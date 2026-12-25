@@ -293,7 +293,7 @@ impl Desk {
     async fn found(&mut self, number: u64, m: &Value, mut answer: Value) {
         let Some(p) = self.phones.get_mut(&number) else { return };
         let left = p.finds.take().is_some_and(|f| f.left);
-        let next = p.next.take();
+        let (next, right) = (p.next.take(), p.right);
         if answer.is_null() {
             self.refuse(number, m, "wrong", "The message is not right: after is not one this computer gave.");
         } else {
@@ -302,8 +302,12 @@ impl Desk {
             }
             self.answer(number, m, Some(answer));
         }
-        if let Some(next) = next {
-            self.finds(number, next).await;
+        match next {
+            Some(next) if right < Right::Look => {
+                self.refuse(number, &next, "rights", "This phone may not do that any more.");
+            }
+            Some(next) => self.finds(number, next).await,
+            None => {}
         }
     }
 
@@ -456,6 +460,26 @@ mod tests {
         t.said(1, json!({"type": "phone_list", "n": 2})).await;
         let a = next(&mut phone).await;
         assert_eq!((&a["why"], &a["n"]), (&json!("rights"), &json!(2)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_search_on_its_way_finds_nothing_for_a_phone_whose_right_is_taken_away() {
+        let t = tried();
+        let mut phone = t.phone(1, 16).await;
+        for n in 0..2 {
+            t.said(1, json!({"type": "phone_find", "words": "parser", "n": n})).await;
+        }
+        t.tell(Event::May(1, Right::Nobody)).await;
+        t.said(1, json!({"type": "phone_list", "n": 9})).await;
+        // Whatever comes once the right is known to be gone holds no hit; and each is answered.
+        let (mut answered, mut known) = (0, false);
+        while answered < 3 {
+            let a = next(&mut phone).await;
+            assert!(!known || a["why"] == "rights", "{a}");
+            known |= a["n"] == 9;
+            answered += 1;
+        }
+        assert!(known);
     }
 
     #[tokio::test(flavor = "multi_thread")]

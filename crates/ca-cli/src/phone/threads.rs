@@ -12,13 +12,16 @@ use ca_phone::wire::shape;
 use ca_session::{SessionError, Store};
 use serde_json::{Value, json};
 
-/// The most messages a page holds (`names::PAGE_OF_THREAD`): of more, the last ones would be lost.
-const MESSAGES: usize = 5000;
+/// The most messages a page holds, one less than `names::PAGE_OF_THREAD` lets through: of more, the last ones would be
+/// lost, and there may be a word of ours before them ([`with_unread`]).
+const MESSAGES: usize = 4999;
 /// Room for what a page holds beside its messages (a title, a folder, their names) at their longest, each letter of
 /// them one that JSON writes with six.
 const HEAD: usize = 32 * 1024;
 /// A text is cut down to this, and no further.
 const SHORTEST: usize = 256;
+
+const NOT_READ: &str = "This session could not be read just now.";
 
 /// The answer to `phone_thread{session, before?}`. `live`: some program has the session open.
 pub fn page(store: &Store, session: &str, before: Option<u64>, live: bool) -> Value {
@@ -29,12 +32,15 @@ pub fn page(store: &Store, session: &str, before: Option<u64>, live: bool) -> Va
         Err(SessionError::NotFound(_)) => return none("This session is not there any more."),
         Err(e) => {
             crate::log::line(&format!("A phone's page of {session} could not be read: {e}"));
-            return none("This session could not be read just now.");
+            return none(NOT_READ);
         }
     };
     let link = store.chat_link(session).ok().filter(|l| !l.off).and_then(|l| l.chat);
     let upto = link.as_ref().and_then(|_| store.last_sent(session).ok().flatten()).map(|(_, id)| id);
     let (messages, earlier, first) = fitting(store, session, before, s.turns, live);
+    if messages.is_empty() && before.is_none() && s.turns > 0 {
+        return none(NOT_READ);
+    }
     json!({
         "type": "phone_thread", "session": session, "title": s.title, "folder": crate::overview::shown(&s.folder),
         "mode": s.mode, "messages": messages, "earlier": earlier, "first_turn": first, "chat": link, "upto": upto,
@@ -47,21 +53,33 @@ fn fitting(store: &Store, session: &str, before: Option<u64>, turns: i64, live: 
     // Past its end is its end.
     let before = before.map(|b| i64::try_from(b).unwrap_or(i64::MAX).min(turns + 1));
     let read = |most: usize| {
-        let (messages, earlier, first, _) = crate::ide::kept_page(store, session, most as i64, before);
-        (shown(messages, live), earlier, first)
+        let (messages, earlier, first, unread) = crate::ide::kept_page(store, session, most as i64, before);
+        (shown(messages, live), earlier, first, unread)
     };
-    let (messages, earlier, first) = read(PAGE_TURNS);
+    let (messages, earlier, first, unread) = read(PAGE_TURNS);
     let most = last_that_fit(&messages);
     if most == PAGE_TURNS {
-        return (messages, earlier, first);
+        return (with_unread(messages, unread), earlier, first);
     }
     // Read again, not cut out of what was read: where a page begins says how its messages are told.
     drop(messages);
-    let (mut messages, earlier, first) = read(most);
+    let (mut messages, earlier, first, unread) = read(most);
     if size(&messages) > PAGE - HEAD || messages.len() > MESSAGES {
         cut(&mut messages);
     }
-    (messages, earlier, first)
+    (with_unread(messages, unread), earlier, first)
+}
+
+/// The page with a word on those of its messages that could not be read: a gap is not passed over in silence.
+fn with_unread(mut messages: Vec<Value>, unread: usize) -> Vec<Value> {
+    if unread > 0 {
+        let words = match unread {
+            1 => "1 message here could not be read: the rest is shown. It is still kept as it was.".to_string(),
+            n => format!("{n} messages here could not be read: the rest are shown. They are still kept as they were."),
+        };
+        messages.insert(0, json!({"role": "mark", "text": words}));
+    }
+    messages
 }
 
 /// How many of the last turns fit a page: [`PAGE_TURNS`] when all do, and one at least.
@@ -147,10 +165,11 @@ fn cut(messages: &mut Vec<Value>) {
         }
     }
     let (mut from, mut left) = (messages.len(), PAGE - HEAD);
-    // The first message is what was asked. Then from the end back as many as there is room for.
-    let first = messages.first().map_or(0, length);
-    left = left.saturating_sub(first + 256);
-    while from > 1 && messages.len() - from + 2 < MESSAGES {
+    // What was asked is the first message, or the one after a compaction's mark. Then from the end back as many as there
+    // is room for.
+    let head = 1 + messages.iter().take(2).position(|m| m["role"] == "user").unwrap_or(0);
+    left = left.saturating_sub(size(&messages[..head.min(from)]) + 256);
+    while from > head && messages.len() - from + head + 1 < MESSAGES {
         let bytes = length(&messages[from - 1]);
         if bytes > left {
             break;
@@ -158,10 +177,11 @@ fn cut(messages: &mut Vec<Value>) {
         left -= bytes;
         from -= 1;
     }
-    if from > 1 {
-        let n = from - 1;
+    if from > head {
+        let n = from - head;
         let words = format!("{n} messages of this turn are left out here: it is too long for the phone.");
-        messages.splice(1..from, [json!({"role": "mark", "text": words, "turn": messages[0]["turn"]})]);
+        let turn = messages[head - 1]["turn"].clone();
+        messages.splice(head..from, [json!({"role": "mark", "text": words, "turn": turn})]);
     }
 }
 
@@ -204,6 +224,17 @@ mod tests {
         assert_eq!(last_that_fit(&turns(&[(1, "a"), (2, &fat), (2, &fat), (2, &fat)])), 1);
         assert_eq!(last_that_fit(&turns(&[(1, &fat), (2, &fat), (3, &fat), (4, "b")])), 3);
         assert_eq!(last_that_fit(&[]), PAGE_TURNS);
+    }
+
+    #[test]
+    fn a_page_says_how_many_of_its_messages_could_not_be_read() {
+        assert_eq!(with_unread(vec![says(1, "a")], 0), [says(1, "a")]);
+        for (unread, words) in [(1, "1 message here"), (3, "3 messages here")] {
+            let page = with_unread(vec![says(1, "a")], unread);
+            assert_eq!((page.len(), &page[0]["role"], &page[1]), (2, &json!("mark"), &says(1, "a")));
+            assert!(page[0]["text"].as_str().is_some_and(|t| t.starts_with(words)), "{page:?}");
+            assert_eq!(told(&page[0]), Some(page[0].clone()), "the protocol has it so");
+        }
     }
 
     #[test]
@@ -251,5 +282,11 @@ mod tests {
         assert!(told[0]["text"].as_str().is_some_and(|t| t.starts_with("0 ")));
         assert_eq!(told[1]["role"], "mark");
         assert!(told.last().expect("last")["text"].as_str().is_some_and(|t| t.starts_with("19999 ")));
+        // What was asked stays where a compaction's mark stands before it.
+        let mut told = vec![json!({"role": "mark", "text": "before"}), json!({"role": "user", "text": "go", "turn": 1})];
+        told.extend((0..20_000).map(|n| says(1, &format!("{n} {}", "s".repeat(150)))));
+        cut(&mut told);
+        assert!(size(&told) <= PAGE - HEAD);
+        assert_eq!((&told[1]["text"], &told[2]["role"], &told[2]["turn"]), (&json!("go"), &json!("mark"), &json!(1)));
     }
 }
