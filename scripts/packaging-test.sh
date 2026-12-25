@@ -343,6 +343,8 @@ assert s["post_install"] == "& \"$dir\\code-arena.exe\" install", s["post_instal
 assert s["pre_uninstall"] == "& \"$dir\\code-arena.exe\" uninstall", s["pre_uninstall"]
 ' "$out/scoop/code-arena.json"
 check "chocolatey does the same" sh -c "grep -q 'exe.FullName install' '$out/chocolatey/tools/chocolateyinstall.ps1' && grep -q 'exe.FullName uninstall' '$out/chocolatey/tools/chocolateyuninstall.ps1'"
+check "chocolatey ends the PET, whose process holds the program's file, before it changes the package" sh -c "
+  grep -q 'exe.FullName pet stop' '$out/chocolatey/tools/chocolateybeforemodify.ps1'"
 check "winget, which runs nothing, says to run install" has_text "$out/winget/Binchitects.CodeArena.locale.en-US.yaml" "InstallationNotes: winget puts code-arena on PATH."
 check "Homebrew, which may not write in the home, says to run install and uninstall" sh -c "grep -q 'code-arena install' '$out/homebrew/code-arena.rb' && grep -q 'code-arena uninstall' '$out/homebrew/code-arena.rb'"
 check "install.ps1 and install.sh run install, unless CODE_ARENA_NO_DESKTOP" sh -c "

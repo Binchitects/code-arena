@@ -1,7 +1,7 @@
 # Chocolatey
 
 `code-arena.nuspec`, `tools/chocolateyinstall.ps1` (downloads the release's zip for x64 or arm64 and checks its SHA-256
-with `Install-ChocolateyZipPackage`), `tools/VERIFICATION.txt` and the licence note. The package holds no program, so
+with `Install-ChocolateyZipPackage`), `tools/chocolateybeforemodify.ps1` (ends the PET before the program's file is taken), `tools/VERIFICATION.txt` and the licence note. The package holds no program, so
 it is small and the moderators can verify it against the release.
 
 Users: `choco install code-arena`, `choco upgrade code-arena`.

@@ -1,0 +1,5 @@
+$ErrorActionPreference = 'Continue'
+# The PET's process runs this program for as long as it stays: ended before an upgrade or a removal takes the file.
+$exe = Get-ChildItem -LiteralPath (Split-Path -Parent $MyInvocation.MyCommand.Definition) -Recurse -Filter 'code-arena.exe' | Select-Object -First 1
+if ($exe) { & $exe.FullName pet stop }
+exit 0
