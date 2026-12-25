@@ -511,6 +511,19 @@ fn step(timer: Timer, frame: RwSignal<usize>, mut player: Player, ended: Rc<dyn 
     }
 }
 
+/// What the character is called over its line. `tried`: the name in the dialog while one is tried on; `own`: the
+/// person's (`pet.name`); `of_pack`: the one its pack gives it. `asked`: a question is shown under it, and then no words
+/// of a pack stand over the question's own: only a name the person wrote.
+fn called(tried: Option<String>, own: String, of_pack: Option<String>, asked: bool) -> String {
+    let of_pack = of_pack.filter(|_| !asked).unwrap_or_default();
+    match tried {
+        Some(typed) if !typed.is_empty() => typed,
+        Some(_) => of_pack,
+        None if own.is_empty() => of_pack,
+        None => own,
+    }
+}
+
 /// The character, over the quick task. `busy`: the jobs the card lists (while one waits on a question the character
 /// is small, so that it never lies over the question).
 pub(super) fn view(ui: Ui, busy: Memo<Vec<Job>>) -> AnyView {
@@ -611,14 +624,12 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
     });
 
     let name = create_memo(move |_| {
-        if let Some(t) = s.tried.get().filter(|t| !t.name.is_empty()) {
-            return t.name;
-        }
+        let tried = s.tried.get().map(|t| t.name);
         let own = named.get().as_str().map(str::trim).unwrap_or_default().to_string();
         let id = who.get().0;
         let of_pack =
             s.all.with(|all| all.iter().find(|i| i["id"] == id).and_then(|i| i["name"].as_str().map(str::to_string)));
-        if own.is_empty() || s.tried.with(Option::is_some) { of_pack.unwrap_or_default() } else { own }
+        called(tried, own, of_pack, asked_here.get())
     });
     let pressed = send.clone();
     let picture = pressable(drawn(strip, frame, scale, true).style(|s| s.size_full()), move || {
@@ -793,6 +804,19 @@ mod tests {
         let mut all = vec![("a".into(), of(40)), ("b".into(), of(1))];
         thin(&mut all, "a");
         assert_eq!(all.len(), 1);
+    }
+
+    #[test]
+    fn no_words_of_a_pack_stand_over_a_question() {
+        let pack = || Some("Safe: press Allow once".to_string());
+        assert_eq!(called(None, String::new(), pack(), false), "Safe: press Allow once");
+        assert_eq!(called(None, String::new(), pack(), true), "");
+        // What the person wrote is theirs, question or none; in the dialog what is typed there.
+        assert_eq!(called(None, "Mina".into(), pack(), true), "Mina");
+        assert_eq!(called(None, "Mina".into(), pack(), false), "Mina");
+        assert_eq!(called(Some("Typed".into()), "Mina".into(), pack(), true), "Typed");
+        assert_eq!(called(Some(String::new()), "Mina".into(), pack(), false), "Safe: press Allow once");
+        assert_eq!(called(Some(String::new()), "Mina".into(), pack(), true), "");
     }
 
     #[test]
