@@ -105,7 +105,11 @@ impl World {
             assert!(Instant::now() < until, "{pid} is still there");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(self.here.sessions.running(), 0);
+        // The count follows the process: its end is read by a thread of its own.
+        while self.here.sessions.running() > 0 {
+            assert!(Instant::now() < until, "a session is still counted");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 

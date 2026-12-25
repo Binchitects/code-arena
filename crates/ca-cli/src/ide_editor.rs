@@ -113,8 +113,10 @@ impl Area for Here {
             return true;
         };
         let work = move || {
-            let _slot = slot;
-            send(&out, content(&ws, &diffs, &session, &m));
+            let read = content(&ws, &diffs, &session, &m);
+            // Its place first: whoever has the answer may ask for the next at once.
+            drop(slot);
+            send(&out, read);
         };
         match tokio::runtime::Handle::try_current() {
             Ok(rt) => drop(rt.spawn_blocking(work)),

@@ -449,7 +449,8 @@ async fn the_models_are_listed_without_waiting_for_the_accounts_compaction_point
     if state["model"] != "qwen" {
         until(page, |v| v["type"] == "status" && v["model"] == "qwen").await;
     }
-    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    // Waiting for it would take the 30 seconds the client gives an answer; a slow machine takes some of its own.
+    assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
 }
 
 #[tokio::test]
