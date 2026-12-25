@@ -5,7 +5,7 @@
 
 #![cfg(all(target_os = "linux", feature = "native", debug_assertions))]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -695,6 +695,43 @@ async fn left_behind_by_a_logout_it_makes_room_for_the_new_desktops_own_and_with
             let _ = c.kill();
             let _ = c.wait();
         }
+    });
+    work.await.expect("the test");
+}
+
+/// Its word is not taken on trust: one whose own desktop still answers stays, whatever desktop the caller is on, also
+/// with no window of its own in sight. Its Wayland display is a socket the test holds, so that it answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn told_of_another_desktop_it_stays_while_its_own_answers() {
+    let gateway = writer().await;
+    let uri = gateway.uri();
+    let work = tokio::task::spawn_blocking(move || {
+        let home = Home::new(json!({}));
+        let display = home.at("wayland-test");
+        let _listens = std::os::unix::net::UnixListener::bind(&display).expect("a display");
+        let (first, _) = home.asks_on(&uri, &[("WAYLAND_DISPLAY", display.to_str().expect("text"))]);
+        // No card in sight any more; the task that waits keeps the process.
+        for n in 0..2 {
+            assert!(signal(wait("a card", || home.cards().get(n).copied()), "KILL"));
+        }
+        wait("no card", || home.status().filter(|s| s["card"] == "none" && s["why"].is_string()));
+        // One from another display, as a terminal kept over a login has it.
+        let mut c = home.program();
+        c.args(["pet", "stay", "--login"]).env("DISPLAY", ":72");
+        c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        let mut asked = c.spawn().expect("starts");
+        home.pids.borrow_mut().push(asked.id());
+        wait("it is told that one is here", || {
+            let now = home.status();
+            assert!(now.is_some_and(|s| s["pid"] == first["pid"]), "it went, on the caller's word");
+            asked.try_wait().expect("asked").map(drop)
+        });
+        let mut said = String::new();
+        asked.stdout.take().expect("its words").read_to_string(&mut said).expect("read");
+        assert!(said.contains("here already"), "{said}");
+        let there = home.status().expect("there");
+        assert_eq!((&there["pid"], &there["driver"]), (&first["pid"], &json!(true)), "{there}");
+        assert_eq!(home.logged("another desktop"), 0);
     });
     work.await.expect("the test");
 }
