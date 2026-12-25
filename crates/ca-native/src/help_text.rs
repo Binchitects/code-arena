@@ -474,7 +474,7 @@ is over (under a goal, until the goal is met or paused; with a plan proposed, un
 turn of its own, with the mode, model and project chosen then. Several run in their order.",
                 "In the list, move, change or remove one, or send it into this run now; **Hold** keeps the queue from \
 going on. After Stop, a failed answer or a restart it is held: nothing starts until you press **Continue**.",
-                "To have Enter queue and Ctrl+Enter send into the run, set codeArena.chat.whileWorking to queue in Settings.",
+                "To have Enter queue and Ctrl+Enter send into the run, set chat.whileWorking to queue in Settings.",
             ],
         ),
         recipe(
@@ -699,7 +699,7 @@ mod tests {
         let ids: std::collections::HashSet<_> = PARTS.iter().map(|p| p.id).collect();
         assert_eq!(ids.len(), 24);
         assert!(PARTS.iter().all(|p| !p.name.is_empty() && p.text.len() > 40 && !p.manual.is_empty()));
-        assert_eq!(recipes().len(), 21);
+        assert_eq!(recipes().len(), 22);
     }
 
     #[test]
