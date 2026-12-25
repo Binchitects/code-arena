@@ -526,6 +526,9 @@ fn folder() -> std::io::Result<PathBuf> {
 /// What a failed command is told where its words say it looked for a network past the proxy.
 const NO_OTHER_WAY: &str = "(Commands reach the network only through a proxy for the hosts in tools.sandboxHosts, which the HTTP_PROXY variables name: ssh, DNS, and programs that do not read those have none.)";
 
+/// The same where the network is shut.
+const NONE_AT_ALL: &str = "(Commands here have no network: the person turned it off, in tools.sandboxNetwork.)";
+
 /// How programs say that they found no network, in lower case.
 const NO_NETWORK: &[&str] = &[
     "could not resolve host",
@@ -549,20 +552,26 @@ pub fn found_no_network(text: &str) -> bool {
 }
 
 /// Where the refusals of a sandbox stood when a command began.
-pub struct Watch<'a>(Option<(&'a Hosts, u64)>);
+pub struct Watch<'a> {
+    hosts: Option<(&'a Hosts, u64)>,
+    /// Its commands have no network at all.
+    shut: bool,
+}
 
 impl<'a> Watch<'a> {
     pub fn of(ctx: &'a crate::Context) -> Self {
-        let hosts = ctx.sandbox.as_deref().filter(|s| s.network && !ctx.as_root).and_then(|s| s.hosts.as_deref());
-        Watch(hosts.map(|h| (h, h.mark())))
+        let sandbox = ctx.sandbox.as_deref().filter(|_| !ctx.as_root);
+        let hosts = sandbox.filter(|s| s.network).and_then(|s| s.hosts.as_deref());
+        Watch { hosts: hosts.map(|h| (h, h.mark())), shut: sandbox.is_some_and(|s| !s.network) }
     }
 
     /// The command's result, with what the proxy refused meanwhile.
     pub fn said(&self, mut o: crate::Output) -> crate::Output {
-        let Some((hosts, mark)) = self.0 else { return o };
-        let note = hosts
-            .note(&hosts.since(mark))
-            .or_else(|| (o.is_error && found_no_network(&o.text)).then(|| NO_OTHER_WAY.to_string()));
+        let none = o.is_error && found_no_network(&o.text);
+        let note = match self.hosts {
+            Some((hosts, mark)) => hosts.note(&hosts.since(mark)).or_else(|| none.then(|| NO_OTHER_WAY.to_string())),
+            None => (self.shut && none).then(|| NONE_AT_ALL.to_string()),
+        };
         if let Some(note) = note {
             for text in std::iter::once(&mut o.text).chain(o.whole.as_mut()) {
                 text.push('\n');

@@ -230,6 +230,35 @@ fn a_command_that_found_no_network_is_known_by_its_words() {
     }
 }
 
+/// A shut network is said where a command's own words show that it looked for one, and only there.
+#[test]
+fn a_failed_command_is_told_that_there_is_no_network() {
+    let d = tempfile::tempdir().expect("temp");
+    let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
+    let mut ctx = crate::Context::new(std::sync::Arc::new(ws), None, std::time::Duration::from_secs(5));
+    let failed = || crate::Output::error("curl: (6) Could not resolve host: example.com");
+    let said = |ctx: &crate::Context, o| Watch::of(ctx).said(o).text;
+    assert!(!said(&ctx, failed()).contains("sandboxNetwork"), "no sandbox");
+    for (network, told) in [(true, false), (false, true)] {
+        let s = crate::sandbox::Sandbox::new(
+            crate::sandbox::Kind::SandboxExec,
+            network,
+            &[d.path().to_path_buf()],
+            &[],
+            None,
+            &[],
+            None,
+        );
+        assert_eq!(s.told().is_some(), told);
+        ctx.sandbox = Some(std::sync::Arc::new(s));
+        assert_eq!(said(&ctx, failed()).contains("tools.sandboxNetwork"), told, "network: {network}");
+        assert!(!said(&ctx, crate::Output::error("1 test failed")).contains("sandboxNetwork"));
+        ctx.as_root = true;
+        assert!(!said(&ctx, failed()).contains("sandboxNetwork"), "as root there is no sandbox");
+        ctx.as_root = false;
+    }
+}
+
 /// A session is not refused its list for a socket that went while its sandbox was tried.
 #[cfg(target_os = "linux")]
 #[test]
