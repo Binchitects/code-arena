@@ -13,6 +13,7 @@ import { type Layout as Workbench, type ViewId, VIEWS, type Where, defaults, mov
 import { wroteOf } from "./calls";
 import { setEditorStatus } from "./editor-status";
 import { EmptyEditor } from "./empty-view";
+import { inParts } from "./parts";
 import { current, setPickerOpen } from "./theme-store";
 import { base, monacoColors, monacoRules, terminalColors } from "./themes";
 import { type Symbol as OutlineSymbol, outline } from "./outline";
@@ -245,7 +246,7 @@ function closeTab(path: string) {
 
 function save(path: string) {
   const m = models.get(path);
-  if (m) send({ type: "save", path, text: m.model.getValue() });
+  if (m) for (const part of inParts({ type: "save", path }, m.model.getValue())) send(part);
 }
 
 listen((m) => {
@@ -278,7 +279,7 @@ listen((m) => {
         const dirty = model.getAlternativeVersionId() !== entry.saved;
         setDirty(m.path, dirty);
         clearTimeout(backupTimers.get(m.path));
-        if (dirty) backupTimers.set(m.path, window.setTimeout(() => send({ type: "backup", path: m.path, text: model.getValue() }), 1000));
+        if (dirty) backupTimers.set(m.path, window.setTimeout(() => inParts({ type: "backup", path: m.path }, model.getValue()).forEach(send), 1000));
       });
       // Changes not saved when the IDE last closed: back in the tab, still to save.
       const kept = pendingBackup.get(m.path);
