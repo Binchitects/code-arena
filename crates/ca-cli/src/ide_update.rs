@@ -1370,6 +1370,8 @@ pub async fn install(
             "Code Arena {version} does not run on this computer ({e}): nothing changed."
         )));
     }
+    // On the disk before it takes the program's name.
+    let _ = std::fs::File::open(&temporary).and_then(|f| f.sync_all());
     let aside = with_suffix(exe, ".old");
     if let Err((e, back)) = github::swap_one(&temporary, exe, &aside, true) {
         let _ = std::fs::remove_file(&temporary);

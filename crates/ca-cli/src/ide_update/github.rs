@@ -740,6 +740,11 @@ pub fn replace(from: &Path, dir: &Path, rid: &str) -> Result<Placed, String> {
     }
     names.push(program_name(rid));
     runnable(from, rid)?;
+    // On the disk before they take the programs' names: a computer that goes off just after is not left with a
+    // program that is there by name and empty.
+    for name in &names {
+        written_through(&from.join(name));
+    }
     let mut done = Placed::new();
     for name in names {
         let target = dir.join(name);
@@ -756,6 +761,22 @@ pub fn replace(from: &Path, dir: &Path, rid: &str) -> Result<Placed, String> {
         done.push((target, had.then_some(aside)));
     }
     Ok(done)
+}
+
+/// The file at `path`, or every file under that folder, written through to the disk. A file system that cannot do
+/// that is no reason not to update.
+fn written_through(path: &Path) {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => {
+            for e in std::fs::read_dir(path).into_iter().flatten().flatten() {
+                written_through(&e.path());
+            }
+        }
+        Ok(m) if m.is_file() => {
+            let _ = std::fs::File::open(path).and_then(|f| f.sync_all());
+        }
+        _ => {}
+    }
 }
 
 /// The package's programs made runnable (on Unix).

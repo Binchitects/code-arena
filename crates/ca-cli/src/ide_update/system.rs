@@ -290,12 +290,13 @@ pub fn click(manager: Manager) -> Option<Run> {
 fn words(manager: Manager) -> Option<Run> {
     let args: Vec<&str> = match manager {
         // A repository of another's that cannot be read does not keep ours from being updated. A settings file the
-        // administrator changed stays as they have it.
+        // administrator changed stays as they have it. No other package is taken away for it: where apt would need
+        // that, it does nothing and says so.
         Manager::Apt => vec![
             "/bin/sh",
             "-c",
             "export DEBIAN_FRONTEND=noninteractive; /usr/bin/apt-get -q update; exec /usr/bin/apt-get -q install -y \
-             --only-upgrade -o Dpkg::Options::=--force-confold code-arena",
+             --only-upgrade --no-remove -o Dpkg::Options::=--force-confold code-arena",
         ],
         Manager::Dnf => vec!["/usr/bin/dnf", "upgrade", "-y", "--refresh", "code-arena"],
         _ => return None,
@@ -424,7 +425,10 @@ mod tests {
         let apt = words(Manager::Apt).expect("apt");
         assert_eq!(apt.program, std::path::Path::new("/usr/bin/pkexec"));
         assert_eq!(apt.args[..2], ["/bin/sh", "-c"]);
-        assert!(apt.args[2].ends_with("--only-upgrade -o Dpkg::Options::=--force-confold code-arena"), "{apt:?}");
+        assert!(apt.args[2].ends_with("-o Dpkg::Options::=--force-confold code-arena"), "{apt:?}");
+        for word in ["--only-upgrade", "--no-remove"] {
+            assert!(apt.args[2].contains(&format!(" {word} ")), "{word}: {apt:?}");
+        }
         assert!(!apt.args[2].contains("dist-upgrade") && !apt.args[2].contains("autoremove"));
         let dnf = words(Manager::Dnf).expect("dnf");
         assert_eq!(dnf.args, ["/usr/bin/dnf", "upgrade", "-y", "--refresh", "code-arena"]);
