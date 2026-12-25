@@ -41,6 +41,11 @@ export const MESSAGES_NOT_YET: (Later & { names: string[] })[] = [
     names: ["pets", "pet_strip", "pet_seen", "pet_import", "pet_install", "pet_remove"],
   },
   {
+    why: "The quick chat is in the PET's own window, over the desktop: a page has its chat, and no PET",
+    release: "never",
+    names: ["pet_ask", "pet_history", "pet_new", "pet_remind", "pet_stop"],
+  },
+  {
     why: "The pickers over the box and the smaller parts of the chat",
     release: "2.13",
     names: [
