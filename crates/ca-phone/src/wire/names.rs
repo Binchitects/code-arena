@@ -631,7 +631,7 @@ pub const COMPUTER_TO_PHONE: &[Message] = &[
     line(
         "phone_bye",
         Look,
-        "The computer ends the line. `removed`: the phone is not paired any more. `newer`: a newer program takes over, dial again.",
+        "The computer ends the line. `removed`: the phone is not paired any more. `off`: phones were switched off there. `newer`: a newer program takes over, dial again. `full`: the line was too slow for what must reach it.",
         &[must("why", Word(&["removed", "off", "newer", "full"]))],
     ),
     line("phone_rights", Look, "The person changed what this phone may do.", &[must("rights", RIGHT_WORDS)]),

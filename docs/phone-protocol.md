@@ -65,6 +65,16 @@ phone_pair{secret, name, ...}    ->                                      or a ne
 - An unknown id and a wrong signature get the same answer, `not_paired`, and so does a phone that was removed.
 - A phone not seen for 30 days gets `phone_waits{why: "long_away"}` while the person is asked on the computer.
 - The phone's id is the first 16 bytes of the SHA-256 of its key "who", in hex digits. Both sides work it out.
+- After `phone_welcome` the line is signed in, whether a proof or a pairing brought it there, and its `nonce` stays the
+  line's number.
+- **While the person is asked** (from `phone_waits` to the welcome or the refusal) each side says `alive` as on a line
+  that is signed in, and 15 s with nothing is a lost line there too. The computer takes nothing else from the phone
+  then: any other message ends the line. Such a line still counts among those not signed in. The computer waits 2
+  minutes; with no answer it refuses, with `code_old` a phone that pairs and with `denied` one that was long away.
+- A phone may have two lines for a moment, while the older one is not yet known to be lost. Each has its own `nonce`;
+  what was asked on one (a question's string) is answered on that one alone.
+- When a line ends, the computer forgets what it asked on it, and that phone follows no session any more. Nothing of
+  the session changes: a turn goes on, a question stays open for every face.
 
 ### Pairing
 
@@ -84,10 +94,15 @@ phone_pair{secret, name, ...}    ->                                      or a ne
 
 2. The shell asks the person whether to pair (`show_sheet`, kind `pair`), the engine dials, compares the key, and says
    `phone_pair` with the secret, the phone's name, both its public keys and a proof signed with "who".
-3. Both sides show six digits, made from the phone's two keys, the secret and the computer's key. The person compares
-   them and presses Allow **on the computer**, with the rights. That button is not the one Enter presses.
-4. `phone_welcome`, or `phone_refused` with `denied`, `code_old` (no such secret, used, or older than 2 minutes) or
-   `two_phones`: a second `phone_pair` with the same secret while one waits drops both and ends the code.
+3. Both sides show six digits, made from the phone's two keys, the secret and the computer's key. The phone shows
+   its own from the moment it dials (`show_pairing`, `dialling`): it needs nothing of the computer's answer for them.
+   So when somebody else read the code and dialled first, the computer shows other digits than the person's phone.
+   The person compares them and presses Allow **on the computer**, with the rights. That button is not the one Enter
+   presses.
+4. `phone_welcome`, or `phone_refused` with `denied`, `code_old` (no such secret, used, or older than 2 minutes),
+   `two_phones` (a second `phone_pair` with the same secret while one waits drops both and ends the code) or
+   `bad_proof` (a key that is no P-256 key, or a `proof` that is not the key "who"'s over the text "pair": the person
+   is not asked, and the code is not used up by it).
 
 Nothing is kept on either side before the Allow. A code of kind 2 pairs nobody: a paired phone that reads it takes the
 addresses and dials.
@@ -130,6 +145,37 @@ no key, no terminal and no file written. Words that begin with `/` or `!`, after
 (`words`), in a changed message of the queue too, and a session in the mode `yolo` is not written in (`read_only`). The
 list is applied in the phone process and once more in the session's driver.
 
+### Why something was not done
+
+`phone_refused` carries `of`, `session`, `id`, `key` and `n` as the message it is about had them. Its `why`:
+
+| why | said when | then |
+|---|---|---|
+| `app_old`, `program_old` | `phone_hello`: no number of the protocol that both know | the line ends |
+| `not_paired` | `phone_proof`: an id nobody knows, a signature that is not that phone's, a phone that was removed | the line ends |
+| `bad_proof`, `code_old`, `two_phones`, `denied` | `phone_pair` (Pairing); `denied` also for a phone long away | the line ends |
+| `full` | a line that is one too many of those not signed in | the line ends |
+| `off` | phones were switched off on the computer while this one signed in | the line ends |
+| `unknown` | a message this number of the protocol does not have | nothing else |
+| `wrong` | a field is missing, of another kind or too long; a message of signing in on a line that is in; for `phone_answer`: `sign` is missing with a yes, or is not the key "yes"'s over this line's text for that question | nothing else |
+| `rights` | the phone's right is less than the message needs | nothing else |
+| `not_followed` | a session's message for a session this line does not follow | nothing else |
+| `gone` | what it names is no more: the question is not asked any more, the session, the job, the run | nothing else |
+| `changed` | `phone_answer`: another question is open under that id by now | the app asks for the question again |
+| `too_long` | `phone_answer` with a yes to a question that was sent cut | it is allowed on the computer |
+| `read_only` | words for a session that is not written in from a phone: its mode is `yolo`, or it is open where it can only be read | nothing else |
+| `words` | words that are empty, or begin with `/` or `!` | nothing else |
+| `not_there_yet` | the protocol has the message and this computer does not serve it: its word is not in `can` | nothing else |
+| `failed` | it could not be done for a reason of the computer's own; `text` says it | nothing else |
+
+`refused{of, key, reason}` and `deferred` are another thing: the session's own words for a `send`, as every face gets
+them (its queue is full; it takes the words when the turn ends). So what was sent with `phone_send` ends in one of
+`took`, `user`, `queued`, `deferred`, `refused` with its `key`, or in a `phone_refused`.
+
+When lines for a phone pile up, the computer leaves out what a followed session says and tells `behind` in their
+place; the app asks for `state`. What is not a session's own (the list's changes, an answer with an `n`) is never left
+out: a line too slow even for that is ended with `phone_bye`, `full`.
+
 ## A session followed
 
 One at a time. After `phone_follow` comes `state` with the last page of the thread; while a turn runs, what it has said so
@@ -147,6 +193,9 @@ text that says whose it is:
 | `turn:N` | the running turn's |
 | `job:JOB:N` | a background task's or a loop's run's; `JOB` is the job's id, which may hold `:` itself |
 | `run:NAME:RUN:N` | of a schedule's run that ended waiting. The phone process answers it, not a driver |
+
+A question goes by that text wherever a phone is told of it: in `answered`, in a row's `ask`, in `jobs.items[].ask`
+and in `lend_session.ask`. (`tool_waiting.id` is the call's own id, not the question's.)
 
 `phone_send.key` is the phone's own name for the words. They are the session's once `took{key}` or `user{key}` came;
 until then they stay in the box. Sent again with the same key they are taken once. With the computer out of reach
@@ -200,6 +249,14 @@ A yes goes so:
 4. The driver compares `of` with the question that is open now under that id, and lets the call run once.
 5. `answered{id, answer: "yes", by}`: only now the app says "Taken".
 
+A no goes the same way without a signature: `yes` is false, and `of` is the SHA-256 of the string the process sent on
+that line. A question of a schedule's run (`run:…`) has no driver: the phone process makes its string and takes its
+answer itself.
+
+When the line breaks after `phone_answer` was said and before `answered` came, the app does not know which it was. It
+says "Not sent. Try again" and learns the rest after it has signed in and followed again: the question comes anew
+(`phone_ask`, and a new yes is signed with the new line's `nonce`), or it does not, and then it is settled.
+
 `phone_refused` names what went wrong: `wrong` (the signature is not that), `changed` (another question by now), `gone` (it is
 not asked any more), `rights`, `too_long` (it was cut). A no needs no signature, and neither does Stop.
 
@@ -249,6 +306,14 @@ the object given at the start. Text goes as bytes of UTF-8, lines of JSON as abo
   forgetting. `page_open` opens a screen of the shell's, where the person presses. A line that is not on the list is dropped and noted.
 - **The shell holds a check of its own.** It asks for the fingerprint for the key `yes` only when the person pressed Allow on its open sheet N
   since the last such signature and `sign` names N; else it gives a no.
+- **The keys.** The shell makes both keys in the keystore and says their public halves with `shell_keys`, as its first
+  line after every `start`; the engine keeps them in memory alone. They are this phone's, the same for every computer it is
+  paired with. When `give` says `gone` for one, the shell makes it anew and says `shell_keys` again; a computer paired
+  with the old one then refuses the phone (`not_paired`, or `wrong` for a yes) until it is paired anew.
+- `show_settings` is said before each `show_screen` with `settings` or `about`, and again whenever something in it
+  changes.
+- `app_draft` is said for a row when the page first asks for it after `page_ready` (`phone_thread` or `phone_follow`),
+  before the answer, if words are kept for it. The box of New is the row `new`.
 - `n` works on the bridge too. What the page asks of a row that goes through Arena is answered with the computer's
   messages: an answer that streams is `turn_start`, `text`, `turn_end`; its queue is `queue`.
 
@@ -260,9 +325,16 @@ only the person can read), one JSON object a line. The first line of a connectio
 say them. A program that lends its session says `lend_hello` instead, whose number is its own (1).
 
 A lender tells the process the state of its session always (`lend_session`), and its messages only between `lend_follow` and `lend_leave`.
+Two of a phone's messages reach it whether its session is followed or not: `phone_question`, which the process passes on
+and the lender answers with the `phone_ask` for that one line (`to`), and the `phone_answer` to it.
 Inside `lend`, `m` is a message of the lists "phone to computer" or "computer to phone" without `session`; the process has checked a phone's
 right for it, and the lender's driver checks it again. When a program opens a session that a driver of the process has, it asks with `lend_want`:
 between turns the driver lets it go; while a turn runs the answer says so.
+
+A driver the process started itself (`code-arena ide --stdio --client phone`) is a lender on its own pipes. After the
+first lines every such driver begins with ([editor-protocol.md](editor-protocol.md)) it says `lend_session` and `lend`
+and is told `lend_follow`, `lend_leave` and `lend`, one a line, as over the local line; `lend_hello`, `lend_want` and
+`lend_have` are not said there. The process ends it by closing its input, and never while a turn runs.
 
 ## Versions
 
@@ -334,7 +406,7 @@ the first answered by the phone process, the second by the session's driver. Bet
 | `phone_waits` |  |  | The person is asked on the computer: about a new phone (both sides show the six digits), or about one not seen for 30 days. | **why** `pair` `long_away`<br>**ends** number (how many milliseconds the computer waits) |
 | `phone_welcome` | look |  | The phone is in. | **id** text 32 (the phone's id, as the computer keeps it)<br>**name** text 64 (the computer's)<br>**version** text 32 (Code Arena's there)<br>**can** list of up to 32: `find` `follow` `send` `queue` `answer` `changes` `tasks` `new` `flows` `arena` (what this computer serves (Abilities))<br>**rights** list of up to 3: `look` `answer` `work`<br>**addresses** list of up to 8: text 64 (its present ones, tried first the next time)<br>**port** number<br>**now** number (its clock) |
 | `phone_refused` |  |  | Not done, and why. Before the welcome the line ends after it. | **of**? text 128 (the message it is about)<br>**session**? text 128 (as that message had it)<br>**id**? id (as that message had it)<br>**key**? text 128<br>**why** `program_old` `app_old` `not_paired` `bad_proof` `code_old` `two_phones` `denied` `full` `off` `rights` `unknown` `wrong` `not_followed` `gone` `changed` `too_long` `read_only` `words` `not_there_yet` `failed`<br>**text**? text 4 KB (the computer's words, for a `why` the app does not know) |
-| `phone_bye` | look |  | The computer ends the line. `removed`: the phone is not paired any more. `newer`: a newer program takes over, dial again. | **why** `removed` `off` `newer` `full` |
+| `phone_bye` | look |  | The computer ends the line. `removed`: the phone is not paired any more. `off`: phones were switched off there. `newer`: a newer program takes over, dial again. `full`: the line was too slow for what must reach it. | **why** `removed` `off` `newer` `full` |
 | `phone_rights` | look |  | The person changed what this phone may do. | **rights** list of up to 3: `look` `answer` `work` |
 | `alive` | look |  | As the phone's. |  |
 | `phone_list` | look |  | Rows of the list. `part`: `first` (the list anew), `next` (the page asked for with `after`), `change` (rows that changed, said by itself while the phone is connected). | **part** `first` `next` `change`<br>**rows** list of up to 100: {**id** text 128 (a session's own id, or a job's (`task:…`, `schedule:…`)); **kind** `chat` `task` `sub-agent` `loop` `schedule` `arena`; **state** `waiting` `working` `failed` `interrupted` `stopped` `done` `idle`; **session**? text 128 (the session it is, or runs in; none: nothing to open); **title** text 512; **folder**? text 4 KB; **now**? text 512 (what it does now, in a few words); **since**? number (when its state began); **updated** number; **first**? text 512 (the answer's first line, of one that ended); **files**? {**count** number; **added** number; **removed** number} (what it changed); **cost**? amount; **cost_approx**? yes/no; **chat**? text 128 (the Arena chat it is kept in step with: the two are one row); **upto**? text 128 (Arena's id of the last message of that chat the session has); **open**? `window` `page` `editor` `terminal` `run` `phone` `elsewhere` (where it is open now; none: nowhere); **follow** yes/no (it can be followed); **write** yes/no (words can be sent to it); **why**? text 512 (why it cannot be followed or written in); **ask**? text 128 (the id of the question it waits with (`phone_question`))}<br>**gone**? list of up to 1000: text 128 (rows that are no more, with `change`)<br>**after**? text 128 (there is more: asked for with it)<br>**at** number (the computer's clock) |
