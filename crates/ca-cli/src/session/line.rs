@@ -28,6 +28,10 @@ pub const MOST: usize = 100;
 /// The most they may be in all, with what goes with them, in bytes: it is written with the session at every change.
 pub const MOST_BYTES: usize = 2_000_000;
 
+/// Why the queue does not go on with a message whose files an earlier run had.
+pub const FILES_GONE: &str = "its attached files were lost when Code Arena ended. Run that one now to send it \
+                              without them, or remove it and send it again with them.";
+
 /// A name for a message, its own in every run.
 pub fn uid() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -319,6 +323,17 @@ impl Line {
         }
     }
 
+    /// The one that begins next lost its files as Code Arena ended, and the person did not ask for it by itself: the
+    /// queue is held for that, so that it is not run without them unseen. Whether it is held so now.
+    pub fn lacks_files(&mut self) -> bool {
+        let asked = self.one.and_then(|id| self.at(id));
+        let lacks = asked.is_none() && self.items.first().is_some_and(|i| i.files_gone);
+        if lacks {
+            self.hold_for(Held::Refused(FILES_GONE.into()));
+        }
+        lacks
+    }
+
     /// The next one, whose turn begins now: it is no longer among those that wait. `seq`: the session's last message.
     pub fn begin(&mut self, seq: i64) -> Option<Item> {
         if self.items.is_empty() {
@@ -590,6 +605,46 @@ mod tests {
         assert!(l.now(2));
         assert!(l.take(2).is_some());
         assert!(!l.ready(None));
+    }
+
+    #[test]
+    fn one_whose_files_were_lost_holds_the_queue_until_it_is_asked_for_or_removed() {
+        let mut l = line(&["one"]);
+        let with = Item { msg: json!({"type": "send", "attachments": ["f1"]}), ..Item::new(0, "look at this") };
+        let left = vec![with.kept(), Item::new(0, "two").kept()];
+        let mut n = 10;
+        l.take_in(left, || {
+            n += 1;
+            n
+        });
+        assert_eq!(texts(&l), ["look at this", "two", "one"]);
+        assert!(l.items()[0].files_gone && !l.items()[1].files_gone);
+        // Continued: it does not run without its files unseen.
+        l.go_on();
+        assert!(l.ready(None) && l.lacks_files());
+        assert_eq!(l.held(), Some(&Held::Refused(FILES_GONE.into())));
+        assert!(!l.ready(None));
+        l.go_on();
+        assert!(l.lacks_files(), "continued again: held again");
+        // Asked for by itself, it runs as it is, and the rest go on after it.
+        assert!(l.now(11));
+        assert!(l.ready(None) && !l.lacks_files());
+        assert_eq!(l.begin(0).map(|i| i.text).as_deref(), Some("look at this"));
+        l.ran();
+        l.go_on();
+        assert!(l.ready(None) && !l.lacks_files());
+        // Removed instead: the queue goes on.
+        let mut l = Line::default();
+        l.take_in(vec![with.kept(), Item::new(0, "two").kept()], || {
+            n += 1;
+            n
+        });
+        let first = l.items()[0].id;
+        l.go_on();
+        assert!(l.lacks_files());
+        l.take(first);
+        l.go_on();
+        assert!(l.ready(None) && !l.lacks_files());
     }
 
     #[test]

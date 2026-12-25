@@ -528,6 +528,53 @@ async fn it_waits_for_the_persons_word_on_a_proposed_plan_and_the_setting_is_tol
     last.says("Done.");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn one_whose_files_a_restart_lost_is_not_run_without_them_unasked() {
+    let p = Place::new();
+    let (ide, url) = p.opened(&[]);
+    let (mut a, state) = page(&url).await;
+    let session = state["session"].as_str().expect("a session").to_string();
+    say(&mut a, json!({"type": "send", "text": "begin"})).await;
+    let first = p.asked();
+    queue(&mut a, "one").await;
+    say(&mut a, json!({"type": "send", "text": "look at the picture", "when": "after", "attachments": ["f-1"]})).await;
+    until(&mut a, |v| v["type"] == "queued" && v["text"] == "look at the picture").await;
+    queue(&mut a, "three").await;
+    drop(ide);
+    drop(first);
+
+    let (_ide, url) = p.opened(&["--resume", &session]);
+    let (mut a, state) = page(&url).await;
+    let with = &state["queued"][1];
+    assert_eq!((&with["text"], &with["files_gone"]), (&json!("look at the picture"), &json!(true)), "{state}");
+    say(&mut a, json!({"type": "queue_continue"})).await;
+    let one = p.asked();
+    assert!(one.words().contains("one"));
+    one.says("Done.");
+    // The next one had a file this run does not have: the queue is held and says why.
+    let q = until(&mut a, |v| v["type"] == "queue" && v["held"] == "refused").await;
+    assert_eq!(texts(&q), ["look at the picture", "three"]);
+    assert!(q["says"].as_str().is_some_and(|s| s.contains("attached files were lost")), "{q}");
+    at_rest(&mut a).await;
+    p.not_asked();
+    // Continued once more, it is held again; asked for by itself, it runs as it is, and the last after it.
+    say(&mut a, json!({"type": "queue_continue"})).await;
+    until(&mut a, |v| v["type"] == "queue" && v["held"] == "refused").await;
+    at_rest(&mut a).await;
+    p.not_asked();
+    say(&mut a, json!({"type": "queue_now", "id": with["id"]})).await;
+    let picture = p.asked();
+    assert!(picture.words().contains("look at the picture"));
+    picture.says("I see no picture.");
+    until(&mut a, |v| v["type"] == "turn_end").await;
+    at_rest(&mut a).await;
+    p.not_asked();
+    say(&mut a, json!({"type": "queue_continue"})).await;
+    let three = p.asked();
+    assert!(three.words().contains("three"));
+    three.says("Done.");
+}
+
 /// An editor's client over the pipes: what it says goes in, and the driver's messages come out.
 fn editor(p: &Place) -> (Kill, std::process::ChildStdin, Receiver<Value>) {
     let mut c = p.command();

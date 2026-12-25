@@ -255,6 +255,9 @@ pub fn ready(sh: &Shared, hinders: Option<Hinders>) -> bool {
         l.line.hold_for(Held::Refused(why));
         ready = false;
     }
+    if ready && l.line.lacks_files() {
+        ready = false;
+    }
     if !ready && !l.line.is_empty() && l.line.says(waits, false) != l.told {
         drop(l);
         said_as(sh, None, waits);

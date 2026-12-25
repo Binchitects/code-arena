@@ -107,7 +107,7 @@ impl Queue {
 
     /// The next one, when it begins now.
     pub fn next(&mut self, p: &Prepared) -> Option<String> {
-        if !self.line.ready(waits(p)) {
+        if !self.line.ready(waits(p)) || self.line.lacks_files() {
             return None;
         }
         let seq = p.store.lock().map(|s| left::last_seq(&s, &p.session)).unwrap_or(-1);
