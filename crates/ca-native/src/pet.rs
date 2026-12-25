@@ -446,9 +446,13 @@ fn root(ui: Ui, send: Send, wid: WindowId, others: impl Fn() -> AnyView + 'stati
             if !open {
                 return sprite::rest(ui, to.clone(), move || p.open.set(true));
             }
-            v_stack((card::view(ui, to.clone()).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0)), others(), foot(ui)))
-                .style(|s| s.size_full())
-                .into_any()
+            v_stack((
+                card::view(ui, to.clone()).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0)),
+                others(),
+                foot(ui),
+            ))
+            .style(|s| s.size_full())
+            .into_any()
         },
     )
     .style(|s| s.size_full());

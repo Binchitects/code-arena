@@ -141,11 +141,11 @@ mod workbench;
 mod workbench_mode;
 mod workspaces;
 
+/// What a program ends with when nothing here can draw its window.
+pub use floem::NO_GRAPHICS;
 pub use model::summary;
 /// The PET's card, a process of its own.
 pub use pet::face::launch as launch_card;
-/// What a program ends with when nothing here can draw its window.
-pub use floem::NO_GRAPHICS;
 use state::{Send, Ui};
 /// The application id every window gives the desktop: the name of the entry `code-arena install` writes.
 pub use window_icon::APP_ID;

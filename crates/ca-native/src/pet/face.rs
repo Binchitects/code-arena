@@ -56,6 +56,8 @@ pub(super) struct Card {
     tray: RwSignal<bool>,
     /// The desktop lets a program bring a minimized window back.
     raises: RwSignal<bool>,
+    /// When the last task it told the end of ended.
+    told: RwSignal<u64>,
 }
 
 impl crate::ext::State for Card {
@@ -64,6 +66,7 @@ impl crate::ext::State for Card {
             others: ui.scope.create_rw_signal(Vec::new()),
             tray: ui.scope.create_rw_signal(false),
             raises: ui.scope.create_rw_signal(true),
+            told: ui.scope.create_rw_signal(crate::agent::timer::now_ms()),
         }
     }
 }
@@ -155,8 +158,11 @@ pub fn launch(question: bool, hints: Hints) -> i32 {
             WINDOW.with(|w| w.set(Some(wid)));
             crate::take_incoming(ui, to.clone(), inbox, crate::after_frame(), crate::inbox::BUDGET);
             on_close(ui, to.clone(), question);
-            let body =
-                if question { question_view(ui, to).into_any() } else { super::root(ui, to, wid, others(ui)).into_any() };
+            let body = if question {
+                question_view(ui, to).into_any()
+            } else {
+                super::root(ui, to, wid, others(ui)).into_any()
+            };
             tip::window(ui.colors, body)
                 .on_resize(move |r| ui.window.set((r.width(), r.height())))
                 .on_event_cont(EventListener::KeyDown, |_| tip::hide())
@@ -228,9 +234,8 @@ fn on_close(ui: Ui, send: Send, question: bool) {
 /// The IDE that asks, else the one that is open, brought to the front, or one started.
 pub(super) fn open_ide(ui: Ui, send: &Send) {
     let c = ui.state::<Card>();
-    let id = c.others.with_untracked(|all| {
-        all.iter().find(|o| o.state == "asks").or(all.first()).map(|o| o.id.clone())
-    });
+    let id =
+        c.others.with_untracked(|all| all.iter().find(|o| o.state == "asks").or(all.first()).map(|o| o.id.clone()));
     open(ui, send, id);
 }
 
@@ -315,6 +320,14 @@ pub(super) fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             p.open.set(true);
             commands::run(ui, send, crate::workbench::QUIT);
         }
+        // No list of ended tasks is here, as the IDE has one: how the last ended stands at the foot.
+        "jobs" => {
+            if let Some((at, words)) = ended(&crate::jobs::listed(m), c.told.get_untracked()) {
+                c.told.set(at);
+                p.note.set(Some(words));
+            }
+            return false;
+        }
         "card_folder" => {
             let folder = m["folder"].as_str().unwrap_or("");
             p.note.set(Some(format!("Its own session works in {folder}.")));
@@ -336,6 +349,24 @@ pub(super) fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         _ => return false,
     }
     true
+}
+
+/// The task that ended last after `since`: when, and how it ended with the first of what it said.
+fn ended(all: &[Job], since: u64) -> Option<(u64, String)> {
+    let of = |j: &Job| j.ended_ms.filter(|at| j.kind == "sub-agent" && *at > since);
+    let (at, j) = all.iter().filter_map(|j| Some((of(j)?, j))).max_by_key(|(at, _)| *at)?;
+    let how = match j.state.as_str() {
+        "completed" => "done",
+        "failed" => "failed",
+        _ => "stopped",
+    };
+    let cut = |s: &str, most: usize| {
+        let line = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+        if line.chars().count() > most { line.chars().take(most).chain(['…']).collect() } else { line }
+    };
+    let said = cut(j.result.as_deref().unwrap_or(""), 160);
+    let title = cut(&j.title, 40);
+    Some((at, if said.is_empty() { format!("{title}: {how}.") } else { format!("{title}: {how}. {said}") }))
 }
 
 /// The IDEs that are open, a row each, under what the PET shows.
@@ -360,10 +391,8 @@ fn others(ui: Ui) -> impl Fn() -> AnyView {
         let none = move || c.others.with(Vec::is_empty);
         v_stack((
             label(|| "OPEN").style(move |s| caps(s).padding_horiz(10.0).padding_vert(4.0).color(t.get().side_title)),
-            scroll(
-                dyn_stack(move || c.others.get(), |o| format!("{o:?}"), row).style(|s| s.flex_col().width_full()),
-            )
-            .style(|s| s.width_full().max_height(72.0)),
+            scroll(dyn_stack(move || c.others.get(), |o| format!("{o:?}"), row).style(|s| s.flex_col().width_full()))
+                .style(|s| s.width_full().max_height(72.0)),
         ))
         .style(move |s| s.width_full().flex_shrink(0.0_f32).apply_if(none(), |s| s.hide()))
         .into_any()
@@ -420,7 +449,12 @@ fn question_view(ui: Ui, send: Send) -> impl IntoView {
                         .style(|s| s.font_family(MONO_FONT.clone()).padding(8.0).min_width(0.0).line_height(1.4)),
                 )
                 .style(move |s| {
-                    s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width_full().border(1.0).border_color(t.get().widget_border)
+                    s.flex_grow(1.0_f32)
+                        .flex_basis(0.0)
+                        .min_height(0.0)
+                        .width_full()
+                        .border(1.0)
+                        .border_color(t.get().widget_border)
                 }),
                 h_stack((
                     pointed(ui, "Allow once", true, able, answer(true)),
@@ -436,13 +470,7 @@ fn question_view(ui: Ui, send: Send) -> impl IntoView {
 }
 
 /// A button. Where any program can send a window keys (X11) only the pointer presses it, and the keys do not reach it.
-fn pointed(
-    ui: Ui,
-    words: &'static str,
-    primary: bool,
-    able: RwSignal<bool>,
-    on: impl Fn() + 'static,
-) -> AnyView {
+fn pointed(ui: Ui, words: &'static str, primary: bool, able: RwSignal<bool>, on: impl Fn() + 'static) -> AnyView {
     let able = move || able.get();
     if !super::on_x11() {
         return form::button(ui, move || words.into(), primary, able, on);
@@ -531,6 +559,25 @@ mod tests {
         assert!(said.borrow().is_empty() && dialog::is_open(ui));
         dialog::cancel(ui);
         assert!(said.borrow().is_empty());
+    }
+
+    #[test]
+    fn how_a_task_of_its_own_ended_is_said_once_and_the_ones_before_it_came_are_not() {
+        let (ui, send, _) = card();
+        let since = ui.state::<Card>().told.get_untracked();
+        let jobs = |items: Value| json!({"type": "jobs", "items": items});
+        let note = || ui.state::<Pet>().note.get_untracked();
+        let old = json!({"id": "a", "kind": "sub-agent", "title": "Old", "state": "failed", "ended_ms": since - 1});
+        let shell = json!({"id": "s", "kind": "shell", "title": "make", "state": "failed", "ended_ms": since + 9});
+        ui.take(&jobs(json!([old, shell])), &send);
+        assert_eq!(note(), None);
+        let new = json!({"id": "b", "kind": "sub-agent", "title": "Tidy up", "state": "failed", "ended_ms": since + 5,
+            "result": "\n Pick a project first.\nMore."});
+        ui.take(&jobs(json!([old, new])), &send);
+        assert_eq!(note().as_deref(), Some("Tidy up: failed. Pick a project first."));
+        ui.state::<Pet>().note.set(None);
+        ui.take(&jobs(json!([old, new])), &send);
+        assert_eq!(note(), None, "said once");
     }
 
     #[test]

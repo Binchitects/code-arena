@@ -163,7 +163,10 @@ pub(super) fn view(ui: Ui, send: Send) -> impl IntoView {
             move || close(ui, &send)
         }),
         action(t, "debug-disconnect", move || {
-            show_main(ui);
+            // The IDE's Exit is asked with its window there; the card's own Quit opens no IDE.
+            if !super::face::is_card() {
+                show_main(ui);
+            }
             commands::run(ui, &s_quit, crate::workbench::QUIT);
         }),
     ))

@@ -682,9 +682,8 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send, rest: Option<Rc<dyn Fn()>>) -
         })
     });
     if rest.is_some() {
-        let all = v_stack((picture, line)).style(|s| {
-            s.size_full().gap(4.0).items_center().justify_center().padding(4.0).selectable(false)
-        });
+        let all = v_stack((picture, line))
+            .style(|s| s.size_full().gap(4.0).items_center().justify_center().padding(4.0).selectable(false));
         return dragged(all.into_any()).on_cleanup(move || timer.stop()).into_any();
     }
     let choose = send;
