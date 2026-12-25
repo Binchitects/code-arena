@@ -56,7 +56,7 @@ pub fn own_folder(data: &Path) -> PathBuf {
 
 /// A reminder was kept or taken away: the process that stays reads them again, when there is one.
 pub fn ring(data: &Path) {
-    if let Some(there) = guard::there(data) {
+    if let Some(there) = guard::PET.there(data) {
         let _ = there.say(guard::Verb::Ping);
     }
 }

@@ -1,0 +1,6 @@
+{"way": "computer>phone", "m": {"type": "turn_end", "session": "7f3a9c1e", "ok": true, "ms": 41000, "steps": 3, "tool_calls": 2, "model": "qwen3-coder", "usage": {"input": 18233, "output": 412}}}
+{"way": "engine>page", "m": {"type": "turn_end", "row": "s:7f3a9c1e", "ok": true, "ms": 41000, "steps": 3, "tool_calls": 2, "model": "qwen3-coder", "usage": {"input": 18233, "output": 412}}}
+{"way": "computer>phone", "m": {"type": "turn_end", "session": "7f3a9c1e", "ok": false, "stopped": true, "ms": 900}}
+{"way": "engine>page", "m": {"type": "turn_end", "row": "s:7f3a9c1e", "ok": false, "stopped": true, "ms": 900}}
+{"way": "computer>phone", "m": {"type": "turn_end", "session": "7f3a9c1e", "ok": false, "error": "The gateway did not answer in time.", "ms": 60000}}
+{"way": "engine>page", "m": {"type": "turn_end", "row": "s:7f3a9c1e", "ok": false, "error": "The gateway did not answer in time.", "ms": 60000}}

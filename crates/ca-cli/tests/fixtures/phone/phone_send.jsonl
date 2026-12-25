@@ -1,0 +1,4 @@
+{"way": "phone>computer", "m": {"type": "phone_send", "session": "7f3a9c1e", "text": "Also check the empty basket.", "key": "p-41", "when": "now"}}
+{"way": "page>engine", "m": {"type": "phone_send", "row": "s:7f3a9c1e", "text": "Also check the empty basket.", "key": "p-41", "when": "now"}}
+{"way": "phone>computer", "m": {"type": "phone_send", "session": "7f3a9c1e", "text": "سپس نسخهٔ تازه را بساز.", "key": "p-44", "when": "after"}}
+{"way": "page>engine", "m": {"type": "phone_send", "row": "s:7f3a9c1e", "text": "سپس نسخهٔ تازه را بساز.", "key": "p-44", "when": "after"}}

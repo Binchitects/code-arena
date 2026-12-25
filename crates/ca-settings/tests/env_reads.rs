@@ -46,6 +46,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-agent/src/code_mode.rs", "safe_env(std::env::vars()"),
     // Whether a test writes the page's lists again, or only compares them.
     ("ca-native/src/page_lists.rs", "std::env::var_os(\"WRITE_PAGE_LISTS\")"),
+    // The same for the lists in docs/phone-protocol.md, and the folder a test gives the program it starts anew. Tests: the
+    // app's engine itself is kept from the environment by crates/ca-phone/clippy.toml.
+    ("ca-phone/tests/protocol.rs", "std::env::var_os(\"PHONE_DOC\")"),
+    ("ca-phone/tests/engine.rs", "std::env::var_os(HERE)"),
     // Whether the safe-run tests must run (the builder with bubblewrap), in a test.
     ("ca-agent/src/code_mode.rs", "std::env::var(\"SAFE_TESTS_REQUIRED\")"),
     ("ca-cli/tests/sandbox_hide.rs", "std::env::var(\"SAFE_TESTS_REQUIRED\")"),

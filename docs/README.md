@@ -58,6 +58,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [stream-json.md](stream-json.md) | `-p --output stream-json`: every line a run writes for another program to read, and what may change in it |
 | [sdk/](../sdk/README.md) | Two small clients that read those lines, for TypeScript and Python, to copy into your project |
 | [editor-protocol.md](editor-protocol.md) | `code-arena ide --stdio`: the JSON protocol an editor extension speaks |
+| [phone-protocol.md](phone-protocol.md) | How the Android app and a computer speak (not there yet in this version) |
 | [vscode-publishing.md](vscode-publishing.md) | The VS Code extension: what is built, what a publisher does, what to test first |
 
 ## Releasing and maintaining

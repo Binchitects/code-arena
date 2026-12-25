@@ -1,0 +1,2 @@
+{"way": "computer>phone", "m": {"type": "tool_start", "session": "7f3a9c1e", "id": "call_2", "name": "run_shell", "subject": "npm test", "arguments": {"command": "npm test"}}}
+{"way": "engine>page", "m": {"type": "tool_start", "row": "s:7f3a9c1e", "id": "call_2", "name": "run_shell", "subject": "npm test", "arguments": {"command": "npm test"}}}

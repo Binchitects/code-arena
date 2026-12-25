@@ -71,6 +71,7 @@ mod ide_notebook;
 mod ide_notify;
 mod ide_overview;
 mod ide_pets;
+mod ide_phone;
 mod ide_places;
 mod ide_plan;
 mod ide_pr;
@@ -106,6 +107,8 @@ mod memory_cmds;
 mod overview;
 mod pet_cli;
 mod pet_login;
+mod phone;
+mod phone_cli;
 mod plan_file;
 // What a native launch claims is not built into an IDE served only to a browser.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
@@ -639,6 +642,11 @@ enum Command {
         #[command(subcommand)]
         what: Option<pet_cli::PetSub>,
     },
+    /// Phones that connect to this computer with the Android app: not there yet in this version.
+    Phone {
+        #[command(subcommand)]
+        what: phone_cli::PhoneSub,
+    },
 }
 
 fn main() {
@@ -1042,6 +1050,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 let send = remote_window::local(remote_window::Ctx::of(&app), to_driver.clone(), to_ui.clone());
                 // The PET is the process' that stays, where the settings want one: this window opens none itself then.
                 let send = resident::join::local(folder.clone(), pet, send, &to_ui);
+                // The Phones dialog speaks to the phone process, not to the driver.
+                let send = phone_cli::window(send, &to_ui);
                 let pet = pet && !resident::wanted(&app.settings);
                 // The desktop's entry and icon, which give the window its icon, when `install` was never run.
                 desktop::register_at_first_start(&app.paths.data);
@@ -1174,6 +1184,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         }
         Some(Command::Pet { what: None }) => pet_cli::toggle(&app),
         Some(Command::Pet { what: Some(sub) }) => Ok(pet_cli::run(&app, &sub)),
+        Some(Command::Phone { what }) => Ok(phone_cli::run(&what)),
         Some(Command::Update { check }) => ide_update::command(&app, check).await,
         Some(Command::Install) => {
             pet_cli::back(&app.paths.data);

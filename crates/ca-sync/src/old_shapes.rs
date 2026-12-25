@@ -9,6 +9,15 @@ use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+/// The same answers are read by the phone's engine too (crates/ca-arena/tests/fixtures/chats/).
+const NUMBERS: &str = include_str!("../../ca-arena/tests/fixtures/chats/numbers_and_nulls.json");
+const NOTHING: &str = include_str!("../../ca-arena/tests/fixtures/chats/more_and_nothing.json");
+const CALLS: &str = include_str!("../../ca-arena/tests/fixtures/chats/calls.json");
+
+fn fixture(text: &str) -> Value {
+    serde_json::from_str(text).expect("json")
+}
+
 /// A web chat of `n` messages (`w0`…), read as Arena's `ReadAsync` reads it: at most `limit` after `since`, `more`
 /// while some are left, and `{"unchanged": true}` when the stamp given is the chat's own, before anything else.
 struct Web {
@@ -125,9 +134,7 @@ async fn an_arena_that_says_more_and_gives_nothing_is_not_asked_for_ever() {
         .and(path("/api/code-arena/chats/chat-1"))
         .respond_with(move |_: &Request| {
             *h.lock().expect("hits") += 1;
-            ResponseTemplate::new(200).set_body_json(json!({
-                "id": "chat-1", "stamp": "s", "base": null, "fork": false, "more": true, "messages": [
-                    {"role": "system", "content": "not read", "id": "w0"}]}))
+            ResponseTemplate::new(200).set_body_json(fixture(NOTHING))
         })
         .mount(&server)
         .await;
@@ -160,15 +167,7 @@ async fn nulls_where_text_is_and_ids_that_are_numbers_read_as_today() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/code-arena/chats/chat-1"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 7, "title": null, "model": null, "count": null, "stamp": null, "base": null, "fork": null,
-            "more": null, "summary": null, "messages": [
-              {"role": "User", "content": "asked", "id": 41, "attachments": [{"id": 9, "name": null, "kind": "text", "contentType": null}]},
-              {"role": "assistant", "content": null, "id": 42, "toolCalls": [
-                  {"type": "function", "function": {"name": "read_file", "arguments": {"path": "p.rs"}}}]},
-              {"role": "tool", "content": "fn parse() {}", "id": 43, "toolCallId": "call_0_0", "name": "read_file"},
-              {"role": "assistant", "content": [{"type": "text", "text": "It parses."}], "id": 44, "promptTokens": 5.0}]
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture(NUMBERS)))
         .mount(&server)
         .await;
     let (store, id, sync, said) = linked(&server);
@@ -203,26 +202,16 @@ async fn an_answer_that_is_no_chat_is_said_in_words_not_lost() {
 
 #[test]
 fn a_call_without_an_id_or_with_a_single_object_is_still_a_call() {
-    use ca_arena::chats::SyncMessage;
-    let one = SyncMessage {
-        role: "assistant".into(),
-        id: Some("w5".into()),
-        tool_calls: Some(json!({"function": {"name": "grep", "arguments": "{}"}})),
-        ..Default::default()
-    };
-    let m = from_arena(&one).expect("message");
+    let read: ca_arena::chats::SyncRead = serde_json::from_value(fixture(CALLS)).expect("a read");
+    let kept: Vec<Message> = read.messages.iter().filter_map(from_arena).collect();
+    assert_eq!(kept.len(), 3);
+    let m = &kept[0];
     assert_eq!(
         (m.tool_calls.len(), m.tool_calls[0].name.as_str(), m.tool_calls[0].id.as_str()),
         (1, "grep", "call_w5_0")
     );
-    let text = SyncMessage {
-        role: "assistant".into(),
-        tool_calls: Some(json!("[{\"id\":\"k\",\"function\":{\"name\":\"ls\",\"arguments\":\"{}\"}}]")),
-        ..Default::default()
-    };
-    assert_eq!(from_arena(&text).expect("message").tool_calls[0].id, "k");
-    let old = SyncMessage { role: "Function".into(), tool_call_id: Some("k".into()), ..Default::default() };
-    assert_eq!(from_arena(&old).expect("message").role, ca_llm::Role::Tool);
+    assert_eq!(kept[1].tool_calls[0].id, "k");
+    assert_eq!(kept[2].role, ca_llm::Role::Tool);
 }
 
 #[tokio::test]

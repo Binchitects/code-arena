@@ -1,0 +1,3 @@
+{"way": "page>engine", "m": {"type": "arena_new", "text": "سه نام برای یک فروشگاه؟", "model": "qwen3", "key": "p-50"}}
+{"way": "engine>page", "m": {"type": "arena_new", "key": "p-50", "row": "c:0b8f6f0e-5a3c-4a53-9a63-2f1f0c0c9d11"}}
+{"way": "engine>page", "m": {"type": "arena_new", "key": "p-51", "error": "This phone is not signed in to Arena."}}

@@ -1,0 +1,6 @@
+{"way": "phone>computer", "m": {"type": "phone_changes", "session": "7f3a9c1e"}}
+{"way": "page>engine", "m": {"type": "phone_changes", "row": "s:7f3a9c1e"}}
+{"way": "computer>phone", "m": {"type": "phone_changes", "session": "7f3a9c1e", "files": [{"path": "src/basket.ts", "added": 2, "removed": 1, "created": false}, {"path": "src/total.ts", "added": 0, "removed": 0, "from": "src/sum.ts"}]}}
+{"way": "engine>page", "m": {"type": "phone_changes", "row": "s:7f3a9c1e", "files": [{"path": "src/basket.ts", "added": 2, "removed": 1, "created": false}, {"path": "src/total.ts", "added": 0, "removed": 0, "from": "src/sum.ts"}]}}
+{"way": "computer>phone", "m": {"type": "phone_changes", "session": "7f3a9c1e", "files": [], "error": "The files could not be compared."}}
+{"way": "engine>page", "m": {"type": "phone_changes", "row": "s:7f3a9c1e", "files": [], "error": "The files could not be compared."}}

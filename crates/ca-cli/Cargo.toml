@@ -21,6 +21,8 @@ native = ["dep:ca-native", "dep:ca-desk", "dep:x11rb", "ca-pets/draw"]
 ca-native = { workspace = true, optional = true }
 ca-desk = { workspace = true, optional = true }
 ca-pets.workspace = true
+# Only its `wire`: what the phone and this computer must have alike. Nothing of the app's engine runs here.
+ca-phone.workspace = true
 ca-server.workspace = true
 ca-pty.workspace = true
 ignore.workspace = true
@@ -68,6 +70,9 @@ ring = "0.17"
 rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 rustls-pki-types = "1"
 rustls-native-certs = "0.8"
+# The line phones come in by (phone/door.rs).
+rustls.workspace = true
+tokio-rustls.workspace = true
 walkdir = "2"
 # A small copy of a picture attached to a message, for its chip (the native window's own features).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }

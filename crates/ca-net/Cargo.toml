@@ -10,12 +10,17 @@ rust-version.workspace = true
 [dependencies]
 ca-core.workspace = true
 reqwest.workspace = true
+# A folder of certificates read and each one looked into, for a system whose store no library finds (Android's).
+rustls.workspace = true
+rustls-native-certs = "0.8"
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["net"] }
+tokio-rustls.workspace = true
 wiremock.workspace = true
 
 [lints]

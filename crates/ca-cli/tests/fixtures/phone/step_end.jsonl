@@ -1,0 +1,2 @@
+{"way": "computer>phone", "m": {"type": "step_end", "session": "7f3a9c1e", "context": {"used": 18233, "size": 262144, "compact_at": 209715}}}
+{"way": "engine>page", "m": {"type": "step_end", "row": "s:7f3a9c1e", "context": {"used": 18233, "size": 262144, "compact_at": 209715}}}

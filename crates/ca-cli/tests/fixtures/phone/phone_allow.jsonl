@@ -1,0 +1,2 @@
+{"way": "local>computer", "m": {"type": "phone_allow", "number": 1, "rights": ["look", "answer", "work"]}}
+{"way": "local>computer", "m": {"type": "phone_allow", "number": 1, "rights": []}}

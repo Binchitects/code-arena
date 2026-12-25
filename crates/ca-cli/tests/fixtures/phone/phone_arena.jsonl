@@ -1,0 +1,4 @@
+{"way": "phone>computer", "m": {"type": "phone_arena", "n": 16}}
+{"way": "computer>phone", "m": {"type": "phone_arena", "n": 16, "url": "https://llm.example", "gateway": "https://gateway.llm.example", "address": "192.168.1.20", "ca": "-----BEGIN CERTIFICATE-----\nMIIB…\n-----END CERTIFICATE-----\n", "name": "llm.example"}}
+{"way": "computer>phone", "m": {"type": "phone_arena", "n": 16}}
+{"way": "computer>phone", "m": {"type": "phone_arena", "n": 16, "error": "The CA's file could not be read."}}

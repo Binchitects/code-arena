@@ -1,0 +1,3 @@
+{"way": "lender>computer", "m": {"type": "lend_hello", "lend": 1, "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", "version": "2.13.0", "pid": 4711, "face": "window"}}
+{"way": "computer>lender", "m": {"type": "lend_hello", "ok": true, "lend": 1}}
+{"way": "computer>lender", "m": {"type": "lend_hello", "ok": false, "lend": 2, "text": "Restart that window: it is of an older version."}}

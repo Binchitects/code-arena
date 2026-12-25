@@ -1,0 +1,4 @@
+{"way": "computer>phone", "m": {"type": "answered", "session": "7f3a9c1e", "id": "turn:7", "answer": "yes", "by": "Pixel 8"}}
+{"way": "engine>page", "m": {"type": "answered", "row": "s:7f3a9c1e", "id": "turn:7", "answer": "yes", "by": "Pixel 8"}}
+{"way": "computer>phone", "m": {"type": "answered", "session": "7f3a9c1e", "id": "turn:8", "answer": "mode", "why": "the mode is now plan"}}
+{"way": "engine>page", "m": {"type": "answered", "row": "s:7f3a9c1e", "id": "turn:8", "answer": "mode", "why": "the mode is now plan"}}

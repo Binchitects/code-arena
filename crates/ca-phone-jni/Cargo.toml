@@ -1,0 +1,27 @@
+[package]
+name = "ca-phone-jni"
+description = "The bridge between the Android app's Java shell and its engine (ca-phone)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "ca_phone_jni"
+# The library Android loads (libca_phone_jni.so); `rlib` for this crate's own tests.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Builds `Engine.panicForTest` and `Engine.callsForTest` in, for android/try/BridgeTry.java: a panic asked for, to see
+# that it comes back as words, and the two calls whose answers come later. No library that is given out has it.
+for-test = ["ca-phone/for-test"]
+
+[dependencies]
+ca-phone.workspace = true
+jni.workspace = true
+
+# The functions Java calls carry unmangled names, which counts as unsafe code: this crate, beside ca-pty, may use it.
+[lints.clippy]
+unwrap_used = "deny"
+dbg_macro = "deny"

@@ -1,0 +1,40 @@
+[package]
+name = "ca-phone"
+description = "The Android app's engine: the line to the computer, Arena's chats, the kept copy. No Android in it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# See ca-phone-jni's.
+for-test = []
+
+[dependencies]
+# Never ca-sync, ca-session, ca-agent, ca-tools, ca-pty or ca-workspace (scripts/phone-tree.sh looks): they are written
+# around the computer's own store and programs.
+ca-arena.workspace = true
+ca-core.workspace = true
+ca-llm.workspace = true
+ca-net.workspace = true
+ca-settings.workspace = true
+base64 = "0.22"
+chrono.workspace = true
+ring = "0.17"
+rusqlite.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tokio-rustls.workspace = true
+# A password, a pasted key and an opened one are overwritten once used.
+zeroize = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

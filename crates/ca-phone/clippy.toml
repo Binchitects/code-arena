@@ -1,0 +1,10 @@
+# The engine writes under the one folder `start` gives it and nowhere else: a phone has no home folder and no /tmp.
+# (`dirs` is not among this crate's dependencies, so it cannot be called here at all.)
+disallowed-methods = [
+  { path = "ca_core::Paths::resolve", reason = "the engine's folder is `Core.folder`" },
+  { path = "std::env::temp_dir", reason = "a phone has none: use `Core.folder`" },
+  { path = "std::env::home_dir", reason = "a phone has none: use `Core.folder`" },
+  { path = "std::env::current_dir", reason = "use `Core.folder`" },
+  { path = "std::env::var", reason = "an app has no environment of its own: `Setup` holds what the shell knows" },
+  { path = "std::env::var_os", reason = "an app has no environment of its own: `Setup` holds what the shell knows" },
+]

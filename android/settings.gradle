@@ -1,0 +1,23 @@
+// The Android app's shell. Built in CI (.github/workflows/android.yml) with the runner's own Gradle: there is no
+// wrapper here, as its jar is a file nobody can read.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+    plugins {
+        id 'com.android.application' version '9.5.3'
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'code-arena-android'
+include ':app'

@@ -16,7 +16,8 @@ import { type Watch, sameWatch, saysWatchCard, watchOf } from "./pr-watch.ts";
 import { PLAN_REPLIES, planReply } from "./replies.ts";
 import { type Legacy, legacyAfter } from "./legacy.ts";
 import { NO_PAGING, OLDER_WAIT_MS, type Paging, isUnreadableNotice, olderFailed, olderRequest, pagingIdle, olderWanted, pagingAfter, pagingOfState, prepend } from "./older.ts";
-import { type Gate, type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
+import { type Gate, PhoneTransport, type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
+import { type Line, heard } from "./phone/lines.ts";
 
 export type { Item, Tool };
 export { lastOfQuestion, lastOfTurn } from "./thread.ts";
@@ -178,6 +179,7 @@ export const [jobOutput, setJobOutput] = createStore<Record<string, string>>({})
 let socket: WebSocket | undefined;
 let wait = 500;
 let host: VsCodeTransport | undefined;
+let phone: PhoneTransport<Line> | undefined;
 
 /** Whether the page runs in a VS Code webview (the transport is postMessage, the layout the chat alone). */
 export const vscode = inVsCode();
@@ -220,6 +222,7 @@ export function ask(m: ReturnType<(typeof toHost)[keyof typeof toHost]>): void {
 /** Whether it was sent: not while the page is away from the session. */
 export function send(v: Record<string, unknown>): boolean {
   if (host) return host.send(v);
+  if (phone) return phone.send(v);
   if (socket?.readyState !== WebSocket.OPEN) return false;
   socket.send(JSON.stringify(v));
   return true;
@@ -533,6 +536,11 @@ function connectVsCode(): void {
     },
   });
   host.ready();
+}
+
+/** The page in the Android app: `send` goes to the app's engine from now on, and what the engine says comes to `hooks`. */
+export function connectPhone(hooks: { message(m: Line): void; open(): void }): void {
+  phone = new PhoneTransport(window, { heard, ...hooks });
 }
 
 export function connect(): void {

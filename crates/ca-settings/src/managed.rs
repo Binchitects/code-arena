@@ -12,6 +12,7 @@
 //! - `tools.hideSecrets`: whether secrets in a tool's output are hidden.
 //! - `telemetry.otlp`: there at all (`{}`), nobody's numbers are exported; an address in it is not used.
 //! - `remote.keepAfterDrop`: how long a session on this host goes on without its window (0: not at all).
+//! - `phone.enabled`: whether phones can connect to this computer (`false`: they cannot, whatever the person sets).
 //! - `mcp.allowedServers`: the names of the MCP servers that may start (the person's own and a plugin's). The key
 //!   being there at all is the list: `[]` allows none. Arena's and Core Intel's own tools are not in it.
 //!
@@ -51,6 +52,7 @@ pub const LOCKABLE: &[&str] = &[
     "tools.hideSecrets",
     "telemetry.otlp",
     "remote.keepAfterDrop",
+    "phone.enabled",
     MCP_ALLOWED,
 ];
 

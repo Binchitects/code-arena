@@ -1,0 +1,2 @@
+{"way": "lender>computer", "m": {"type": "lend_session", "session": "7f3a9c1e", "folder": "/home/sara/shop", "title": "Fix the basket's total", "mode": "ask", "state": "waiting", "ask": "turn:7", "now": "Asks to run npm test", "since": 1798230360000}}
+{"way": "lender>computer", "m": {"type": "lend_session"}}

@@ -1,0 +1,1 @@
+{"way": "shell>engine", "m": {"type": "shell_signin", "url": "https://llm.example", "address": "192.168.1.20", "user": "sara", "budget": 10}}

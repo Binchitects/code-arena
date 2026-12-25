@@ -1,0 +1,61 @@
+{
+ "note": "Keys for tests alone. Signatures differ each time one is made: these are checked, never made again and compared.",
+ "keys": {
+  "computer": {
+   "pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgW9bYLn53icrm1y/vy0sdQc3+0moKSppZb4SW51JT0E+hRANCAAT8vdJzigBFg9gkueFNxzxwZHpc/pmL7oyRUYoTO5JLqUTkT4vUqxrkstjs/NNZ/aWqv0oP073Z8Byjs8XvP/Id",
+   "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/L3Sc4oARYPYJLnhTcc8cGR6XP6Zi+6MkVGKEzuSS6lE5E+L1Ksa5LLY7PzTWf2lqr9KD9O92fAco7PF7z/yHQ=="
+  },
+  "who": {
+   "pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgWwRc6VajEq2jiHdSFQ9fcQaIF5Q7IPwuKkcFQtbMJGOhRANCAATa6QpK0qWeXle9jt9escEuinMBesd7bK0WOaBQg+zPeVlNyvyvCMZWqSQovDVJX3sVNhga2lQ9lObPBSGelJCk",
+   "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2ukKStKlnl5XvY7fXrHBLopzAXrHe2ytFjmgUIPsz3lZTcr8rwjGVqkkKLw1SV97FTYYGtpUPZTmzwUhnpSQpA=="
+  },
+  "yes": {
+   "pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgtfhjVF2XIKE4LNyD7t5zXfG2vxzXEs8/ARcW8ldUeJShRANCAAQDGdDp5U9yFh4HO+BCyiZPaBRN1c6lHvPh3srMrgrjRyOKW01/S2DtF2E0EgQMxzfjRZ/VJeelTxQ8eFDB+2/z",
+   "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAxnQ6eVPchYeBzvgQsomT2gUTdXOpR7z4d7KzK4K40cjiltNf0tg7RdhNBIEDMc340Wf1SXnpU8UPHhQwftv8w=="
+  }
+ },
+ "computer_sha256": "f9c02884340cdb4dcb26821c1c1a59ec46d7f382cd94e41a8499e0132f33b4ad",
+ "phone_id": "d809597228821beb60cfad38a0412020",
+ "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+ "secret": "ZGVmZ2hpamtsbW5vcHFycw==",
+ "name": "Pixel 8",
+ "digits": "124787",
+ "who": {
+  "text": "636f64652d6172656e612070686f6e6520312077686f0a00000020f9c02884340cdb4dcb26821c1c1a59ec46d7f382cd94e41a8499e0132f33b4ad00000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000000206438303935393732323838323162656236306366616433386130343132303230",
+  "sign": "MEUCIQC7Dh3cS2BMLsi+8wPNRAHQ5R/+vyE3SaNVLP88kW0n6AIgTrk7Ilh5RW8ZfjtRuS5JnnzWLShb4hp3S3cToepteu8="
+ },
+ "pair": {
+  "text": "636f64652d6172656e612070686f6e65203120706169720a00000020f9c02884340cdb4dcb26821c1c1a59ec46d7f382cd94e41a8499e0132f33b4ad00000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000000106465666768696a6b6c6d6e6f7071727300000007506978656c20380000005b3059301306072a8648ce3d020106082a8648ce3d03010703420004dae90a4ad2a59e5e57bd8edf5eb1c12e8a73017ac77b6cad1639a05083eccf79594dcafcaf08c656a92428bc35495f7b1536181ada543d94e6cf05219e9490a40000005b3059301306072a8648ce3d020106082a8648ce3d030107034200040319d0e9e54f72161e073be042ca264f68144dd5cea51ef3e1decaccae0ae347238a5b4d7f4b60ed17613412040cc737e3459fd525e7a54f143c7850c1fb6ff3",
+  "sign": "MEQCICPJuUgfYNVBIqCP3I3EVKQuX45aDZm/QV81xSlYUEqmAiBL6ARWwTDFnwNZIxTMA4aMGujG7Zm5RZvr+omgZOVawg=="
+ },
+ "yes": {
+  "session": "7f3a9c1e",
+  "id": "turn:7",
+  "body": "{\"v\":1,\"id\":\"turn:7\",\"session\":\"7f3a9c1e\",\"computer\":\"SHOP-PC\",\"folder\":\"/home/sara/shop\",\"chat\":\"Fix the basket's total\",\"from\":\"turn\",\"tool\":\"run_shell\",\"subject\":\"npm test -- --grep \\\"basket\\\"\",\"title\":\"Run a command?\",\"arguments\":{\"command\":\"npm test -- --grep \\\"basket\\\"\",\"timeout\":120},\"risk\":{\"level\":\"low\",\"words\":\"It runs this project's own tests.\"},\"timeless\":false,\"background\":false,\"asked\":1798230600000}",
+  "body_sha256": "71f49a6bad5e59721982da0804504828b69e1bc4c40714fc4e2b89260fbff43f",
+  "text": "636f64652d6172656e612070686f6e652031207965730a00000020f9c02884340cdb4dcb26821c1c1a59ec46d7f382cd94e41a8499e0132f33b4ad00000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000000083766336139633165000000067475726e3a37000000037965730000002071f49a6bad5e59721982da0804504828b69e1bc4c40714fc4e2b89260fbff43f",
+  "sign": "MEQCIHflh5JsWVprbkIG34aeSF/EDBFsy6PwruUnPAXxTGuKAiBVDvbm1RluHmegRU9se/KKQ+xR1OxidVlFZ45lJwOBYA=="
+ },
+ "codes": [
+  {
+   "text": "CODEARENA1:AfnAKIQ0DNtNyyaCHBwaWexG1_OCzZTkGoSZ4BMvM7StZGVmZ2hpamtsbW5vcHFyc7s7AgTAqAEUBv16EVyh4AAAAAAAAAAAABQHU0hPUC1QQ4X-Euw",
+   "kind": "pair",
+   "port": 47931,
+   "addresses": [
+    "192.168.1.20",
+    "fd7a:115c:a1e0::14"
+   ],
+   "name": "SHOP-PC"
+  },
+  {
+   "text": "CODEARENA1:AvnAKIQ0DNtNyyaCHBwaWexG1_OCzZTkGoSZ4BMvM7StAAAAAAAAAAAAAAAAAAAAALs7AgTAqAEUBv16EVyh4AAAAAAAAAAAABQHU0hPUC1QQ2SfSKs",
+   "kind": "addresses",
+   "port": 47931,
+   "addresses": [
+    "192.168.1.20",
+    "fd7a:115c:a1e0::14"
+   ],
+   "name": "SHOP-PC"
+  }
+ ]
+}

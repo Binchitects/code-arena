@@ -30,6 +30,7 @@ ca-sync = { path = "crates/ca-sync" }
 ca-memory = { path = "crates/ca-memory" }
 ca-desk = { path = "crates/ca-desk" }
 ca-pets = { path = "crates/ca-pets" }
+ca-phone = { path = "crates/ca-phone" }
 
 anyhow = "1"
 async-trait = "0.1"
@@ -44,16 +45,21 @@ globset = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
+# The Android app's bridge to Java (crates/ca-phone-jni): the version the window's toolkit has in the lock file.
+jni = "0.21.1"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "http2", "cookies", "rustls-tls-native-roots"] }
 rpassword = "7"
 rusqlite = { version = "0.41", features = ["bundled"] }
+# With ring and nothing else: the default features would bring aws-lc into the lock file.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 similar = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "fs", "io-util", "io-std", "time", "sync", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 unicode-width = "0.2"
 url = "2"
 wiremock = "0.6"
@@ -81,6 +87,12 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# The Android app's engine (crates/ca-phone-jni). The release profile ends the process at a panic; in the app a panic is
+# caught at the bridge to Java and said in words, so its library unwinds.
+[profile.phone]
+inherits = "release"
+panic = "unwind"
 
 # Floem with its idle timers stopped: third_party/floem/README.md says what changed and why.
 # Floem's GPU renderer with cubic curves drawn and a software GPU allowed for the UI tests (third_party/floem_vger_renderer/README.md).

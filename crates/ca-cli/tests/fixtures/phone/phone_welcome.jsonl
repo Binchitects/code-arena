@@ -1,0 +1,1 @@
+{"way": "computer>phone", "m": {"type": "phone_welcome", "id": "d809597228821beb60cfad38a0412020", "name": "SHOP-PC", "version": "2.13.0", "can": ["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"], "rights": ["look", "answer", "work"], "addresses": ["192.168.1.20", "fd7a:115c:a1e0::14"], "port": 47931, "now": 1798230600000}}

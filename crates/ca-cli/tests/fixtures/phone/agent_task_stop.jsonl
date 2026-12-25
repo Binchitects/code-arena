@@ -1,0 +1,6 @@
+{"way": "phone>computer", "m": {"type": "agent_task_stop", "session": "7f3a9c1e", "id": "you-1"}}
+{"way": "page>engine", "m": {"type": "agent_task_stop", "row": "s:7f3a9c1e", "id": "you-1"}}
+{"way": "computer>phone", "m": {"type": "agent_task_stop", "session": "7f3a9c1e", "id": "you-1", "text": "Stopping Dead code…"}}
+{"way": "engine>page", "m": {"type": "agent_task_stop", "row": "s:7f3a9c1e", "id": "you-1", "text": "Stopping Dead code…"}}
+{"way": "computer>phone", "m": {"type": "agent_task_stop", "session": "7f3a9c1e", "id": "you-9", "error": "There is no such task in this session."}}
+{"way": "engine>page", "m": {"type": "agent_task_stop", "row": "s:7f3a9c1e", "id": "you-9", "error": "There is no such task in this session."}}

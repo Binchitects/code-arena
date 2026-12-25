@@ -1,0 +1,57 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    // The classes' package. The library's functions are named after it (crates/ca-phone-jni): it cannot change.
+    namespace = 'codearena.shell'
+    compileSdk = 37
+    buildToolsVersion = '37.0.0'
+    // The one the engine is built with (scripts/android-engine.sh).
+    ndkVersion = '29.0.14206865'
+
+    defaultConfig {
+        applicationId = 'io.github.binchitects.codearena'
+        minSdk = 30
+        targetSdk = 36
+        versionCode = 2013000
+        versionName = '2.13.0'
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = '.debug'
+        }
+        release {
+            minifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError = true
+        // What Google asks of a new app each year is looked at when we raise the number, not by a build that goes red.
+        disable.addAll(['OldTargetApi', 'GradleDependency', 'AndroidGradlePluginVersion'])
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
+
+// The library and the page are made before Gradle runs: without them the app would be built and could not start.
+def made = [
+    (file('src/main/jniLibs/arm64-v8a/libca_phone_jni.so')): 'run scripts/android-engine.sh first',
+    (file('src/main/assets/page/phone.html'))              : 'build the page first: cd web && npx vite build --mode android',
+]
+tasks.matching { it.name == 'preBuild' }.configureEach {
+    doFirst {
+        made.each { there, words ->
+            if (!there.exists()) throw new GradleException("${there.name} is not there: ${words}")
+        }
+    }
+}

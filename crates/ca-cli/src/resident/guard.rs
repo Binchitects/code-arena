@@ -9,6 +9,9 @@
 //! The lock tells whether one is there (the system lets it go when a process ends, however it ends); the file is only
 //! how to reach it.
 //!
+//! A second process of this kind has a lock and a file of its own names ([`One`]): the one phones are answered by
+//! (`phone.rs`), which is no desktop's and whose connections stay ([`Heard::Talk`]).
+//!
 //! One can outlive the desktop it was started on: the person logs out, and their programs' bus goes on (another login
 //! of theirs is open, or the new one comes within seconds). What it starts then goes to displays that are no more. So
 //! the file says which desktop it is on ([`desk`]), and whoever finds it from another one tells it `moved` ([`here`]).
@@ -27,8 +30,25 @@ use serde_json::{Value, json};
 
 use crate::instance::{same, write_private};
 
-pub const FILE: &str = "pet.instance";
-const LOCK: &str = "pet.lock";
+/// The names one process that stays goes by in the data folder.
+#[derive(Clone, Copy, Debug)]
+pub struct One {
+    /// Says where it listens and with which key it is spoken to.
+    pub file: &'static str,
+    /// Held for as long as it runs.
+    pub lock: &'static str,
+    /// Its listening thread.
+    thread: &'static str,
+    /// Whether a connection may stay and say more than a word ([`Heard::Talk`]).
+    talks: bool,
+}
+
+/// The PET's.
+pub const PET: One = One { file: "pet.instance", lock: "pet.lock", thread: "pet-words", talks: false };
+/// The one phones are answered by.
+#[allow(dead_code)]
+pub const PHONE: One = One { file: "phone.instance", lock: "phone.lock", thread: "phone-words", talks: true };
+
 /// The words between an IDE and the process that stays.
 pub const PROTOCOL: u64 = 1;
 /// How long a word waits for its answer, and a connection for its word.
@@ -76,26 +96,15 @@ pub struct Joins {
 pub enum Heard {
     Word(Verb),
     Join(Joins),
+    /// The first line of a connection that stays, without its key: `verb` is `words` (`code-arena phone`, the window's
+    /// dialog), or `type` is `lend_hello` (a program that lends its session). [`One::talks`] alone hears it. It still has
+    /// [`WAIT`] as its time limit for reading and writing: who keeps it takes that off.
+    Talk(#[allow(dead_code)] Value),
 }
 
 /// The lock, held until this is dropped or the process ends.
 #[derive(Debug)]
 pub struct Lock(#[allow(dead_code)] File);
-
-/// Takes the lock, waiting `within` for one that is ending; none when another process has it.
-pub fn lock(data: &Path, within: Duration) -> std::io::Result<Option<Lock>> {
-    std::fs::create_dir_all(data)?;
-    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(data.join(LOCK))?;
-    let end = Instant::now() + within;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(Lock(file))),
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() >= end => return Ok(None),
-            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
-            Err(std::fs::TryLockError::Error(e)) => return Err(e),
-        }
-    }
-}
 
 /// Where it is reached, as its file says.
 #[derive(Clone, Debug)]
@@ -127,28 +136,6 @@ fn desk_of(var: impl Fn(&str) -> Option<String>) -> Option<Vec<String>> {
 /// Whether one started on `theirs` is of no use to a process on `mine`: only one that has a desktop can say so.
 fn moved(theirs: Option<&[String]>, mine: Option<&[String]>) -> bool {
     mine.is_some() && theirs != mine
-}
-
-/// The one the file names, where what it starts comes to this process' desktop. One from another desktop is told so
-/// and not given when it answers that it goes (its own desktop is gone): the caller starts its own then.
-pub fn here(data: &Path) -> Option<There> {
-    let there = there(data)?;
-    if moved(there.desk.as_deref(), desk().as_deref()) && there.say(Verb::Moved).is_ok_and(|said| said["goes"] == true)
-    {
-        return None;
-    }
-    Some(there)
-}
-
-/// The one the file names; it may have ended since.
-pub fn there(data: &Path) -> Option<There> {
-    let v: Value = serde_json::from_slice(&std::fs::read(data.join(FILE)).ok()?).ok()?;
-    Some(There {
-        port: u16::try_from(v["port"].as_u64()?).ok()?,
-        key: v["key"].as_str()?.to_string(),
-        version: v["version"].as_str().unwrap_or_default().to_string(),
-        desk: serde_json::from_value::<Option<Vec<String>>>(v["desk"].clone()).ok().flatten(),
-    })
 }
 
 impl There {
@@ -199,6 +186,7 @@ pub fn line(from: &mut impl BufRead, most: u64) -> std::io::Result<String> {
 /// Its file, which goes when this is dropped.
 #[derive(Debug)]
 pub struct Open {
+    one: One,
     file: PathBuf,
     key: String,
 }
@@ -206,48 +194,98 @@ pub struct Open {
 impl Drop for Open {
     fn drop(&mut self) {
         // Another one's by now: that one stays.
-        if there(self.file.parent().unwrap_or(Path::new(""))).is_some_and(|t| t.key == self.key) {
+        if self.one.there(self.file.parent().unwrap_or(Path::new(""))).is_some_and(|t| t.key == self.key) {
             let _ = std::fs::remove_file(&self.file);
         }
     }
 }
 
-/// Listens, for the one that holds the lock. `heard` is called on a thread of the connection's own, answers it with
-/// what it gives back (none: the connection ends unanswered) and may keep it.
-pub fn open(
-    data: &Path,
-    heard: impl Fn(Heard, BufReader<TcpStream>) -> std::io::Result<()> + Send + Sync + 'static,
-) -> std::io::Result<Open> {
-    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
-    let port = listener.local_addr()?.port();
-    let key = ca_server::new_key()?;
-    let file = data.join(FILE);
-    let text = json!({"format": 1, "port": port, "key": key, "pid": std::process::id(), "version": ca_core::VERSION,
-        "desk": desk()});
-    write_private(&file, &text.to_string())?;
-    let (expected, heard) = (Arc::new(key.clone()), Arc::new(heard));
-    std::thread::Builder::new().name("pet-words".into()).spawn(move || {
-        for s in listener.incoming().flatten() {
-            let (expected, heard) = (expected.clone(), heard.clone());
-            // One that says nothing holds up no other.
-            std::thread::spawn(move || {
-                if let Some((what, s)) = word_of(s, &expected) {
-                    let _ = heard(what, s);
-                }
-            });
+impl One {
+    /// Takes the lock, waiting `within` for one that is ending; none when another process has it.
+    pub fn lock(self, data: &Path, within: Duration) -> std::io::Result<Option<Lock>> {
+        std::fs::create_dir_all(data)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(data.join(self.lock))?;
+        let end = Instant::now() + within;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(Lock(file))),
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() >= end => return Ok(None),
+                Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+                Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            }
         }
-    })?;
-    Ok(Open { file, key })
+    }
+
+    /// The one the file names, where what it starts comes to this process' desktop. One from another desktop is told so
+    /// and not given when it answers that it goes (its own desktop is gone): the caller starts its own then.
+    pub fn here(self, data: &Path) -> Option<There> {
+        let there = self.there(data)?;
+        if moved(there.desk.as_deref(), desk().as_deref())
+            && there.say(Verb::Moved).is_ok_and(|said| said["goes"] == true)
+        {
+            return None;
+        }
+        Some(there)
+    }
+
+    /// The one the file names; it may have ended since.
+    pub fn there(self, data: &Path) -> Option<There> {
+        let v: Value = serde_json::from_slice(&std::fs::read(data.join(self.file)).ok()?).ok()?;
+        Some(There {
+            port: u16::try_from(v["port"].as_u64()?).ok()?,
+            key: v["key"].as_str()?.to_string(),
+            version: v["version"].as_str().unwrap_or_default().to_string(),
+            desk: serde_json::from_value::<Option<Vec<String>>>(v["desk"].clone()).ok().flatten(),
+        })
+    }
+
+    /// Listens, for the one that holds the lock. `heard` is called on a thread of the connection's own, answers it with
+    /// what it gives back (none: the connection ends unanswered) and may keep it.
+    pub fn open(
+        self,
+        data: &Path,
+        heard: impl Fn(Heard, BufReader<TcpStream>) -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> std::io::Result<Open> {
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+        let port = listener.local_addr()?.port();
+        let key = ca_server::new_key()?;
+        let file = data.join(self.file);
+        let text = json!({"format": 1, "port": port, "key": key, "pid": std::process::id(), "version": ca_core::VERSION,
+            "desk": desk()});
+        write_private(&file, &text.to_string())?;
+        let (expected, heard) = (Arc::new(key.clone()), Arc::new(heard));
+        std::thread::Builder::new().name(self.thread.into()).spawn(move || {
+            for s in listener.incoming().flatten() {
+                let (expected, heard) = (expected.clone(), heard.clone());
+                // One that says nothing holds up no other.
+                std::thread::spawn(move || {
+                    if let Some((what, s)) = word_of(s, &expected, self.talks) {
+                        let _ = heard(what, s);
+                    }
+                });
+            }
+        })?;
+        Ok(Open { one: self, file, key })
+    }
 }
 
 /// What a connection said, when it gave the key.
-fn word_of(s: TcpStream, key: &str) -> Option<(Heard, BufReader<TcpStream>)> {
+fn word_of(s: TcpStream, key: &str, talks: bool) -> Option<(Heard, BufReader<TcpStream>)> {
     s.set_read_timeout(Some(WAIT)).ok()?;
     s.set_write_timeout(Some(WAIT)).ok()?;
     let mut reader = BufReader::new(s);
-    let v: Value = serde_json::from_str(&line(&mut reader, MOST).ok()?).ok()?;
+    let mut v: Value = serde_json::from_str(&line(&mut reader, MOST).ok()?).ok()?;
     if !same(v["key"].as_str()?.as_bytes(), key.as_bytes()) {
         return None;
+    }
+    if talks && (v["verb"] == "words" || v["type"] == "lend_hello") {
+        v.as_object_mut()?.remove("key");
+        return Some((Heard::Talk(v), reader));
     }
     let what = match v["verb"].as_str()? {
         "join" => Heard::Join(Joins {
@@ -271,12 +309,12 @@ mod tests {
     #[test]
     fn one_holds_the_lock_and_the_next_has_it_once_that_one_has_gone() {
         let data = tempfile::tempdir().expect("data");
-        let first = lock(data.path(), NOW).expect("asked").expect("free");
-        assert!(lock(data.path(), NOW).expect("asked").is_none());
+        let first = PET.lock(data.path(), NOW).expect("asked").expect("free");
+        assert!(PET.lock(data.path(), NOW).expect("asked").is_none());
         drop(first);
         // A program that another test starts at this moment has the lock's file too, until it is that program: so it is
         // waited for, as a start does.
-        assert!(lock(data.path(), Duration::from_secs(60)).expect("asked").is_some());
+        assert!(PET.lock(data.path(), Duration::from_secs(60)).expect("asked").is_some());
     }
 
     #[test]
@@ -303,27 +341,29 @@ mod tests {
     fn it_hears_its_own_words_with_its_own_key_and_nothing_else() {
         let data = tempfile::tempdir().expect("data");
         let (tx, said) = mpsc::channel();
-        let open = open(data.path(), move |heard, s| {
-            let ok = match heard {
-                Heard::Word(v) => {
-                    let _ = tx.send(format!("{v:?}"));
-                    true
-                }
-                Heard::Join(j) => {
-                    let _ = tx.send(j.folder);
-                    j.protocol == PROTOCOL
-                }
-            };
-            writeln!(s.get_ref(), "{}", json!({"ok": ok}))
-        })
-        .expect("open");
+        let open = PET
+            .open(data.path(), move |heard, s| {
+                let ok = match heard {
+                    Heard::Word(v) => {
+                        let _ = tx.send(format!("{v:?}"));
+                        true
+                    }
+                    Heard::Join(j) => {
+                        let _ = tx.send(j.folder);
+                        j.protocol == PROTOCOL
+                    }
+                    Heard::Talk(_) => unreachable!("the PET's hears words alone"),
+                };
+                writeln!(s.get_ref(), "{}", json!({"ok": ok}))
+            })
+            .expect("open");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(data.path().join(FILE)).expect("file").permissions().mode();
+            let mode = std::fs::metadata(data.path().join(PET.file)).expect("file").permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "only the person may read the key");
         }
-        let at = there(data.path()).expect("there");
+        let at = PET.there(data.path()).expect("there");
         assert_eq!(at.version, ca_core::VERSION);
         assert_eq!(at.say(Verb::Pet).expect("heard")["ok"], true);
         assert_eq!(said.recv(), Ok("Pet".to_string()));
@@ -338,6 +378,8 @@ mod tests {
             json!({"key": at.key, "verb": "shell"}),
             json!({"key": at.key, "verb": "pet", "more": long}),
             json!({"key": at.key, "verb": "join"}),
+            json!({"key": at.key, "verb": "words"}),
+            json!({"key": at.key, "type": "lend_hello", "lend": 1}),
             json!([1]),
         ] {
             assert!(answered(at.connect().expect("connect"), &word).is_err(), "{word:.60}");
@@ -347,6 +389,43 @@ mod tests {
         let silent = at.connect().expect("connect");
         assert!(at.say(Verb::Ping).is_ok());
         drop((silent, open));
-        assert!(there(data.path()).is_none(), "its file goes with it");
+        assert!(PET.there(data.path()).is_none(), "its file goes with it");
+    }
+
+    #[test]
+    fn the_phones_process_has_names_of_its_own_and_its_connections_stay() {
+        let data = tempfile::tempdir().expect("data");
+        let pets = PET.lock(data.path(), NOW).expect("asked").expect("free");
+        let _phones = PHONE.lock(data.path(), NOW).expect("asked").expect("the PET's is another");
+        drop(pets);
+        let open = PHONE
+            .open(data.path(), |heard, mut s| {
+                let Heard::Talk(first) = heard else { return Ok(()) };
+                assert!(first["key"].is_null(), "its key goes no further");
+                writeln!(s.get_ref(), "{}", json!({"ok": true}))?;
+                while let Ok(more) = line(&mut s, MOST) {
+                    if more.is_empty() {
+                        break;
+                    }
+                    s.get_ref().write_all(more.as_bytes())?;
+                }
+                Ok(())
+            })
+            .expect("open");
+        assert!(PET.there(data.path()).is_none());
+        let at = PHONE.there(data.path()).expect("there");
+        for first in [json!({"key": at.key, "verb": "words"}), json!({"key": at.key, "type": "lend_hello", "lend": 1})]
+        {
+            let (mut s, said) = answered(at.connect().expect("connect"), &first).expect("heard");
+            assert_eq!(said["ok"], true);
+            for _ in 0..2 {
+                s.get_ref().write_all(b"{\"type\":\"phones\"}\n").expect("said");
+                assert_eq!(line(&mut s, MOST).expect("answered"), "{\"type\":\"phones\"}\n");
+            }
+        }
+        let other = json!({"key": "0", "verb": "words"});
+        assert!(answered(at.connect().expect("connect"), &other).is_err());
+        drop(open);
+        assert!(PHONE.there(data.path()).is_none());
     }
 }

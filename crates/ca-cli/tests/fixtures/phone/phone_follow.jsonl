@@ -1,0 +1,8 @@
+{"way": "phone>computer", "m": {"type": "phone_follow", "n": 14, "session": "7f3a9c1e"}}
+{"way": "page>engine", "m": {"type": "phone_follow", "n": 14, "row": "s:7f3a9c1e"}}
+{"way": "computer>phone", "m": {"type": "phone_follow", "n": 14, "session": "7f3a9c1e", "write": true}}
+{"way": "engine>page", "m": {"type": "phone_follow", "n": 14, "row": "s:7f3a9c1e", "write": true}}
+{"way": "computer>phone", "m": {"type": "phone_follow", "session": "7f3a9c1e", "write": false, "why": "It is open in a terminal: it can be read here."}}
+{"way": "engine>page", "m": {"type": "phone_follow", "row": "s:7f3a9c1e", "write": false, "why": "It is open in a terminal: it can be read here."}}
+{"way": "computer>phone", "m": {"type": "phone_follow", "session": "7f3a9c1e", "write": false, "error": "This session is not there any more."}}
+{"way": "engine>page", "m": {"type": "phone_follow", "row": "s:7f3a9c1e", "write": false, "error": "This session is not there any more."}}

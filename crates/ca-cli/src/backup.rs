@@ -540,6 +540,27 @@ mod tests {
     }
 
     #[test]
+    fn the_computers_key_for_phones_and_the_paired_phones_are_in_no_backup() {
+        let home = tempfile::tempdir().expect("dir");
+        let (config, data) = (home.path().join("config"), home.path().join("data"));
+        put(config.join("settings.json"), "{}");
+        put(data.join("memory/notes.md"), "remember");
+        put(data.join(crate::phone::FOLDER).join("key.der"), "the computer's key");
+        put(data.join(crate::phone::FOLDER).join("phones.json"), "the paired phones");
+        put(data.join(crate::resident::guard::PHONE.file), "how it is spoken to");
+        // Not with the keys and secrets the person asks for either.
+        for (name, secrets) in [("a.zip", false), ("b.zip", true)] {
+            let zip = home.path().join(name);
+            backup(&config, &data, &zip, secrets).expect("backup");
+            let held = all_of(&zip);
+            assert!(
+                held.contains("remember") && !held.contains("phone") && !held.contains("the computer's key"),
+                "{held}"
+            );
+        }
+    }
+
+    #[test]
     fn a_backup_leaves_secrets_out_and_restores_onto_what_is_there() {
         let home = tempfile::tempdir().expect("dir");
         let (config, data) = (home.path().join("config"), home.path().join("data"));

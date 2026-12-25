@@ -1,0 +1,6 @@
+/* The Android app's own look, over style.css. The shell keeps the page clear of the system's bars and the keyboard. */
+.phone {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1rem;
+}

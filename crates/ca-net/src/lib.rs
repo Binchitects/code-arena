@@ -3,6 +3,7 @@
 
 pub mod fetch;
 pub mod guarded;
+pub mod way;
 
 use std::path::Path;
 use std::time::Duration;
@@ -86,19 +87,18 @@ pub(crate) fn builder(ca: Option<&Path>) -> Result<reqwest::ClientBuilder, NetEr
     if let Some(path) = ca {
         let pem = std::fs::read(path)
             .map_err(|e| NetError::CaFile { path: path.display().to_string(), message: e.to_string() })?;
-        let certs = reqwest::Certificate::from_pem_bundle(&pem)
-            .map_err(|e| NetError::CaFile { path: path.display().to_string(), message: e.to_string() })?;
-        if certs.is_empty() {
-            return Err(NetError::CaFile {
-                path: path.display().to_string(),
-                message: "it holds no certificate".into(),
-            });
-        }
+        let certs = certs_of(&pem).map_err(|message| NetError::CaFile { path: path.display().to_string(), message })?;
         for c in certs {
             b = b.add_root_certificate(c);
         }
     }
     Ok(b)
+}
+
+/// The certificates of a CA's PEM, or why there is none.
+fn certs_of(pem: &[u8]) -> Result<Vec<reqwest::Certificate>, String> {
+    let certs = reqwest::Certificate::from_pem_bundle(pem).map_err(|e| e.to_string())?;
+    if certs.is_empty() { Err("it holds no certificate".into()) } else { Ok(certs) }
 }
 
 /// A transport error in words: a certificate, a name, a timeout, a refused connection.

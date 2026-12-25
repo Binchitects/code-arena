@@ -1,0 +1,4 @@
+{"way": "local>computer", "m": {"type": "phone_code"}}
+{"way": "local>computer", "m": {"type": "phone_code", "again": true}}
+{"way": "computer>local", "m": {"type": "phone_code", "text": "CODEARENA1:AfnAKIQ0DNtNyyaCHBwaWexG1_OCzZTkGoSZ4BMvM7StZGVmZ2hpamtsbW5vcHFyc7s7AgTAqAEUBv16EVyh4AAAAAAAAAAAABQHU0hPUC1QQ4X-Euw", "ends": 120000}}
+{"way": "computer>local", "m": {"type": "phone_code", "text": "CODEARENA1:AvnAKIQ0DNtNyyaCHBwaWexG1_OCzZTkGoSZ4BMvM7StAAAAAAAAAAAAAAAAAAAAALs7AgTAqAEUBv16EVyh4AAAAAAAAAAAABQHU0hPUC1QQ2SfSKs"}}

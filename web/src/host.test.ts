@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Status, VsCodeTransport, toHost, changeOf, inVsCode, inserted, loaderShown, onStatus, panelOf, revertedNote } from "./host.ts";
+import { PhoneTransport, type Status, VsCodeTransport, toHost, changeOf, inVsCode, inserted, loaderShown, onStatus, panelOf, revertedNote } from "./host.ts";
 
 function setup() {
   const posted: any[] = [];
@@ -167,4 +167,29 @@ test("the host's panel command reaches the page, and only a name does", () => {
   fire({ data: { t: "panel", section: 5 } });
   fire({ data: { t: "panel" } });
   assert.deepEqual(got, ["skills"]);
+});
+
+test("the Android app's page takes the first channel it is given, and each line of what comes over it", () => {
+  let fire: (e: { data: unknown; ports: readonly unknown[] }) => void = () => {};
+  const got: string[] = [];
+  let opened = 0;
+  const t = new PhoneTransport<string>(
+    { addEventListener: (_k, f) => void (fire = f) },
+    { heard: (l) => (l.startsWith("{") ? l : null), message: (m) => void got.push(m), open: () => void opened++ },
+  );
+  assert.equal(t.send({ type: "page_ready" }), false);
+  const channel = () => ({ sent: [] as string[], onmessage: null as ((e: { data: unknown }) => void) | null, postMessage(m: string) { this.sent.push(m); } });
+  const [port, other] = [channel(), channel()];
+  fire({ data: "hello", ports: [other] });
+  fire({ data: "port", ports: [] });
+  assert.equal(opened, 0);
+  fire({ data: "port", ports: [port] });
+  fire({ data: "port", ports: [other] });
+  assert.equal(opened, 1);
+  assert.equal(t.send({ type: "page_ready" }), true);
+  assert.deepEqual([port.sent, other.sent], [['{"type":"page_ready"}'], []]);
+  port.onmessage!({ data: '{"a":1}\nnonsense\n{"b":2}\n' });
+  port.onmessage!({ data: 5 });
+  assert.deepEqual(got, ['{"a":1}', '{"b":2}']);
+  assert.equal(other.onmessage, null);
 });

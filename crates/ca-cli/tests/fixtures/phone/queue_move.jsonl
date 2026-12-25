@@ -1,0 +1,4 @@
+{"way": "phone>computer", "m": {"type": "queue_move", "session": "7f3a9c1e", "id": 13, "before": 12}}
+{"way": "page>engine", "m": {"type": "queue_move", "row": "s:7f3a9c1e", "id": 13, "before": 12}}
+{"way": "phone>computer", "m": {"type": "queue_move", "session": "7f3a9c1e", "id": 13}}
+{"way": "page>engine", "m": {"type": "queue_move", "row": "s:7f3a9c1e", "id": 13}}

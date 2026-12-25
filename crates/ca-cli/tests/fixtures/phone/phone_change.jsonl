@@ -1,0 +1,6 @@
+{"way": "phone>computer", "m": {"type": "phone_change", "session": "7f3a9c1e", "path": "src/basket.ts", "from": 400}}
+{"way": "page>engine", "m": {"type": "phone_change", "row": "s:7f3a9c1e", "path": "src/basket.ts", "from": 400}}
+{"way": "computer>phone", "m": {"type": "phone_change", "session": "7f3a9c1e", "path": "src/basket.ts", "added": 2, "removed": 1, "created": false, "lines": [[" ", 11, 11, "let sum = 0;"], ["-", 12, 0, "sum -= coupon;"], ["+", 0, 12, "if (coupon) sum -= coupon;"], ["…", 0, 0, ""]], "next": 400}}
+{"way": "engine>page", "m": {"type": "phone_change", "row": "s:7f3a9c1e", "path": "src/basket.ts", "added": 2, "removed": 1, "created": false, "lines": [[" ", 11, 11, "let sum = 0;"], ["-", 12, 0, "sum -= coupon;"], ["+", 0, 12, "if (coupon) sum -= coupon;"], ["…", 0, 0, ""]], "next": 400}}
+{"way": "computer>phone", "m": {"type": "phone_change", "session": "7f3a9c1e", "path": "x", "error": "That file was not changed."}}
+{"way": "engine>page", "m": {"type": "phone_change", "row": "s:7f3a9c1e", "path": "x", "error": "That file was not changed."}}

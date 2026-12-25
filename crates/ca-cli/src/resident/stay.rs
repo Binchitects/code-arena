@@ -81,12 +81,12 @@ pub fn stay(login: bool) -> i32 {
     }
     // One that stayed on from a desktop that is no more is told so, and goes.
     let here = |t: guard::There| t.version == ca_core::VERSION && t.say(Verb::Ping).is_ok();
-    if guard::here(&data).is_some_and(here) {
+    if guard::PET.here(&data).is_some_and(here) {
         println!("The PET is here already.");
         return 0;
     }
     // One of another version, or of another desktop, is ending.
-    let lock = match guard::lock(&data, Duration::from_secs(5)) {
+    let lock = match guard::PET.lock(&data, Duration::from_secs(5)) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             println!("The PET is here already.");
@@ -268,10 +268,11 @@ impl Stay {
     fn new(person: Person, desk: Desk, login: bool) -> std::io::Result<(Stay, mpsc::Receiver<Event>)> {
         let (to, events) = mpsc::channel();
         let words = to.clone();
-        let open = guard::open(&person.paths.data, move |heard, s| {
+        let open = guard::PET.open(&person.paths.data, move |heard, s| {
             let event = match heard {
                 guard::Heard::Word(v) => Event::Word(v, s),
                 guard::Heard::Join(j) => Event::Join(j, s),
+                guard::Heard::Talk(_) => return Ok(()),
             };
             words.send(event).map_err(std::io::Error::other)
         })?;

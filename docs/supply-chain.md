@@ -27,9 +27,10 @@ run failed before it checked anything. It checks four things:
 ### Duplicate versions
 
 `Cargo.lock` has 60 packages in two or more versions. `thiserror` 1.0.69 is the one that was reported by name; it is
-wanted only by the window and graphics stack (calloop, naga, wgpu-core, wgpu-hal, smithay-client-toolkit, gpu-allocator,
-hassle-rs and the android-activity, jni and ndk packages), never by a package of this repository, and `deny.toml`
-lists it (and `thiserror-impl`) under `skip` with that reason. The others are of the same kinds and are left as
+wanted by the window and graphics stack (calloop, naga, wgpu-core, wgpu-hal, smithay-client-toolkit, gpu-allocator,
+hassle-rs and the android-activity, jni and ndk packages) and by the bridge of the Android app (`crates/ca-phone-jni`,
+through `jni` 0.21.1), and `deny.toml` lists it (and `thiserror-impl`) under `skip` with that reason. The app's library
+is looked at by itself: `scripts/phone-tree.sh` fails when a package of the computer's own is in it. The others are of the same kinds and are left as
 warnings, not hidden one by one: the window stack pinned to older releases (`wgpu` 22, `winit` through `floem-winit`,
 `smithay-client-toolkit` 0.18 and 0.20, `calloop`, `wayland-protocols`, `ttf-parser` in four versions, `fontdb`,
 `rustybuzz`, `png`, `zune-*`, `objc2`, `ndk`), the Windows API crates (`windows-sys` in six versions, `windows-targets`

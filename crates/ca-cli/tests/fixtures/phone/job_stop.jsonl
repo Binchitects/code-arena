@@ -1,0 +1,6 @@
+{"way": "phone>computer", "m": {"type": "job_stop", "session": "7f3a9c1e", "id": "shell:4"}}
+{"way": "page>engine", "m": {"type": "job_stop", "row": "s:7f3a9c1e", "id": "shell:4"}}
+{"way": "computer>phone", "m": {"type": "job_stop", "session": "7f3a9c1e", "id": "shell:4", "text": "Stopped."}}
+{"way": "engine>page", "m": {"type": "job_stop", "row": "s:7f3a9c1e", "id": "shell:4", "text": "Stopped."}}
+{"way": "computer>phone", "m": {"type": "job_stop", "session": "7f3a9c1e", "id": "shell:9", "error": "That job is over."}}
+{"way": "engine>page", "m": {"type": "job_stop", "row": "s:7f3a9c1e", "id": "shell:9", "error": "That job is over."}}

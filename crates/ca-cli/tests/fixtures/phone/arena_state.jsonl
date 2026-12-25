@@ -1,0 +1,2 @@
+{"way": "engine>page", "m": {"type": "arena_state", "row": "c:0b8f6f0e-5a3c-4a53-9a63-2f1f0c0c9d11", "state": "cut", "model": "qwen3", "text": "The answer was cut off.", "write": false, "again": true, "keep": true}}
+{"way": "engine>page", "m": {"type": "arena_state", "row": "s:7f3a9c1e", "state": "held", "by": "SHOP-PC", "text": "SHOP-PC works in this chat.", "write": false}}

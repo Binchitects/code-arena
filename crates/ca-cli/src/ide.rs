@@ -928,6 +928,31 @@ fn thread_page_told(
     facts: &CallFacts,
     of_run: &dyn Fn(&str) -> Option<Value>,
 ) -> (Vec<Value>, i64, i64, usize) {
+    thread_page_of(store, session, PAGE_TURNS, before_turn, tools, facts, of_run)
+}
+
+/// A page of at most `turns` turns of any session's thread, from the store alone: with no driver that runs it, a call's
+/// name, end and change are told as they were kept, and its subject where that was. Then how many turns come before the
+/// page, the turn it begins with, and how many messages could not be read. For a phone (`phone/threads.rs`).
+#[allow(dead_code)]
+pub(crate) fn kept_page(
+    store: &ca_session::Store,
+    session: &str,
+    turns: i64,
+    before_turn: Option<i64>,
+) -> (Vec<Value>, i64, i64, usize) {
+    thread_page_of(store, session, turns, before_turn, &[], &CallFacts::default(), &|_| None)
+}
+
+fn thread_page_of(
+    store: &ca_session::Store,
+    session: &str,
+    turns: i64,
+    before_turn: Option<i64>,
+    tools: &[ToolOf],
+    facts: &CallFacts,
+    of_run: &dyn Fn(&str) -> Option<Value>,
+) -> (Vec<Value>, i64, i64, usize) {
     let questions = session::questions_in(store, session).unwrap_or_default();
     let numbers: HashMap<i64, usize> = questions.iter().map(|(n, seq, _)| (*seq, *n)).collect();
     let schemas: Vec<(String, Value)> = tools.iter().map(|(n, s, _)| (n.clone(), s.clone())).collect();
@@ -935,7 +960,7 @@ fn thread_page_told(
     let fact = |id: &str| facts.of(session, id);
     let subject_of_run = |id: &str| facts.subject(session, id);
     let decided_in_run = |id: &str| facts.decided(session, id);
-    let Ok(page) = store.page(session, PAGE_TURNS, before_turn) else { return (Vec::new(), 0, 1, 0) };
+    let Ok(page) = store.page(session, turns, before_turn) else { return (Vec::new(), 0, 1, 0) };
     let from = page.messages.first().map_or(0, |m| m.seq);
     let used = store.usages(session, from).unwrap_or_default();
     let rated = store.ratings(session, from).unwrap_or_default();
@@ -1764,6 +1789,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         (true, false) => crate::overview::face::WINDOW,
         (true, true) if crate::remote_face::editor() => crate::overview::face::EDITOR,
         (true, true) if crate::remote_face::quiet() => crate::overview::face::PET,
+        (true, true) if crate::remote_face::phone() => crate::overview::face::PHONE,
         (true, true) => crate::overview::face::REMOTE,
         (false, _) => crate::overview::face::BROWSER,
     });
@@ -2642,6 +2668,8 @@ mod tests {
         r.record(&Message::assistant("Step 5."), false);
         let s = store.lock().expect("lock");
         let (page, _, _) = thread_page(&s, &session, None, &[], &CallFacts::default(), &|_| None);
+        // The same page for a phone, read with no driver.
+        assert_eq!(kept_page(&s, &session, 10, None).0, page);
         let shape: Vec<String> = page
             .iter()
             .map(|m| match m["role"].as_str() {
@@ -2668,6 +2696,15 @@ mod tests {
         let mark = shape.iter().position(|m| m.starts_with("mark")).expect("a mark");
         assert!(page[..mark].iter().all(|m| m["covered"] == true));
         assert!(page[mark + 1..].iter().all(|m| m["covered"].is_null()));
+        // Asked for one turn of two, it holds the last and says how many come before, and where to ask on from.
+        drop(s);
+        r.record(&Message::user("and now?"), true);
+        r.record(&Message::assistant("Done."), false);
+        let s = store.lock().expect("lock");
+        let (last, earlier, first, unread) = kept_page(&s, &session, 1, None);
+        assert_eq!((last.len(), earlier, first, unread), (2, 1, 2, 0), "{last:?}");
+        let (before, earlier, first, _) = kept_page(&s, &session, 1, Some(first));
+        assert_eq!((before.len(), earlier, first), (page.len(), 0, 1));
     }
 
     /// A run_code call read back is drawn as it ran. Without `safe` in its arguments (the person's default ran it),

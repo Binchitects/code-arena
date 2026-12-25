@@ -166,7 +166,7 @@ impl Link {
     fn asked(&mut self) {
         let data = &self.person.paths.data;
         let how = how(super::wanted(&self.person.settings()), self.out.is_some());
-        let there = how == How::Word && guard::there(data).is_some_and(|t| t.say(Verb::Pet).is_ok());
+        let there = how == How::Word && guard::PET.there(data).is_some_and(|t| t.say(Verb::Pet).is_ok());
         if !there && (how == How::Own || !self.join()) {
             self.window(&json!({"type": "pet_toggle", "own": true}));
         }
@@ -179,7 +179,7 @@ impl Link {
         let (mut until, mut started) = (begun + COMES, false);
         loop {
             // One left behind on a desktop that is no more goes, and the one started here takes its place.
-            match guard::here(&data).map(|t| t.join(&self.folder)) {
+            match guard::PET.here(&data).map(|t| t.join(&self.folder)) {
                 Some(Ok(Ok(link))) => {
                     self.joined(link);
                     return true;

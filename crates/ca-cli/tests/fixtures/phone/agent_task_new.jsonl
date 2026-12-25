@@ -1,0 +1,6 @@
+{"way": "phone>computer", "m": {"type": "agent_task_new", "session": "7f3a9c1e", "prompt": "Look for dead code in src/.", "title": "Dead code", "edits": false, "key": "p-45"}}
+{"way": "page>engine", "m": {"type": "agent_task_new", "row": "s:7f3a9c1e", "prompt": "Look for dead code in src/.", "title": "Dead code", "edits": false, "key": "p-45"}}
+{"way": "computer>phone", "m": {"type": "agent_task_new", "session": "7f3a9c1e", "id": "you-1", "text": "Dead code began.", "key": "p-45"}}
+{"way": "engine>page", "m": {"type": "agent_task_new", "row": "s:7f3a9c1e", "id": "you-1", "text": "Dead code began.", "key": "p-45"}}
+{"way": "computer>phone", "m": {"type": "agent_task_new", "session": "7f3a9c1e", "key": "p-48", "error": "Say what the task is to do."}}
+{"way": "engine>page", "m": {"type": "agent_task_new", "row": "s:7f3a9c1e", "key": "p-48", "error": "Say what the task is to do."}}

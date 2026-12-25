@@ -1,0 +1,3 @@
+{"way": "computer>phone", "m": {"type": "phone_refused", "why": "not_paired"}}
+{"way": "computer>phone", "m": {"type": "phone_refused", "n": 12, "of": "phone_answer", "session": "7f3a9c1e", "id": "turn:7", "why": "changed", "text": "The question changed since: look at it again."}}
+{"way": "computer>phone", "m": {"type": "phone_refused", "n": 13, "of": "phone_send", "session": "7f3a9c1e", "key": "p-41", "why": "words", "text": "Words that begin with / or ! are for the computer."}}

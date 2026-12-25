@@ -1,0 +1,2 @@
+{"way": "computer>phone", "m": {"type": "phone_rights", "rights": ["look", "answer"]}}
+{"way": "local>computer", "m": {"type": "phone_rights", "id": "d809597228821beb60cfad38a0412020", "rights": ["look"]}}

@@ -130,6 +130,41 @@ export class VsCodeTransport {
   }
 }
 
+/** The page inside the Android app: a channel the app's shell gives it once, a line of JSON each way. */
+export type PhonePort = { postMessage(m: string): void; onmessage: ((e: { data: unknown }) => void) | null };
+export type PhoneWin = { addEventListener(type: "message", f: (e: { data: unknown; ports: readonly unknown[] }) => void): void };
+
+export class PhoneTransport<Line> {
+  #port: PhonePort | null = null;
+
+  /**
+   * `heard` reads one line, `open` is called when the channel is there. The shell sends `port` with it once the page is
+   * loaded; the first one counts, and whatever comes to the window after it is nobody's.
+   */
+  constructor(win: PhoneWin, hooks: { heard(line: string): Line | null; message(m: Line): void; open(): void }) {
+    win.addEventListener("message", (e) => {
+      const port = e.ports[0] as PhonePort | undefined;
+      if (this.#port || e.data !== "port" || !port) return;
+      this.#port = port;
+      port.onmessage = (e) => {
+        if (typeof e.data !== "string") return;
+        for (const line of e.data.split("\n")) {
+          const m = line ? hooks.heard(line) : null;
+          if (m !== null) hooks.message(m);
+        }
+      };
+      hooks.open();
+    });
+  }
+
+  /** Whether it was sent: not before the channel is there. */
+  send(v: Record<string, unknown>): boolean {
+    if (!this.#port) return false;
+    this.#port.postMessage(JSON.stringify(v));
+    return true;
+  }
+}
+
 /** The diff a `tool_end` carries (`diff{path, added, removed, created, ...}`), as the page keeps it; none when it has none. */
 export type Change = { path: string; added: number; removed: number; created: boolean };
 

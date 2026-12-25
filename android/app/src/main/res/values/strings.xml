@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Code Arena</string>
+    <string name="not_yet">This is not there yet in this version of the app.</string>
+    <string name="no_engine">Code Arena could not start. Install the app again.</string>
+</resources>

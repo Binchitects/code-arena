@@ -24,9 +24,22 @@ pub enum Step {
     SecondFactor,
 }
 
+/// What a key may do at most, taken by Arena as the key is made; none of them: as Arena makes one.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct KeyLimits {
+    pub requests_per_minute: Option<u32>,
+    /// Dollars a month.
+    pub monthly_budget: Option<f64>,
+}
+
 impl PasswordSignIn {
     pub fn new(base: &str, ca: Option<&Path>) -> Result<Self, ArenaError> {
-        Ok(Self { base: base.trim_end_matches('/').to_string(), http: ca_net::client_with_cookies(ca)? })
+        Ok(Self::with_client(base, ca_net::client_with_cookies(ca)?))
+    }
+
+    /// One that asks through a client made by who calls, which keeps cookies (`ca_net::way::client_for_with_cookies`).
+    pub fn with_client(base: &str, http: reqwest::Client) -> Self {
+        Self { base: base.trim_end_matches('/').to_string(), http }
     }
 
     /// The name of the key made for this machine.
@@ -60,12 +73,17 @@ impl PasswordSignIn {
     /// Signed in: a key made for this machine (one of that name before is revoked first), then the web session
     /// signed out, whatever happened.
     pub async fn make_key(&self, machine: &str) -> Result<Secret, ArenaError> {
-        let made = self.make_key_inner(machine).await;
+        self.make_key_with(machine, KeyLimits::default()).await
+    }
+
+    /// As [`PasswordSignIn::make_key`], the key held to `limits` from the start.
+    pub async fn make_key_with(&self, machine: &str, limits: KeyLimits) -> Result<Secret, ArenaError> {
+        let made = self.make_key_inner(machine, limits).await;
         let _ = self.send(Method::POST, "/api/auth/logout", Some(json!({}))).await;
         made
     }
 
-    async fn make_key_inner(&self, machine: &str) -> Result<Secret, ArenaError> {
+    async fn make_key_inner(&self, machine: &str, limits: KeyLimits) -> Result<Secret, ArenaError> {
         let name = Self::key_name(machine);
         let mine = self.send(Method::GET, "/api/account/keys/own", None).await?;
         for old in mine.get("keys").and_then(Value::as_array).into_iter().flatten() {
@@ -77,7 +95,14 @@ impl PasswordSignIn {
                 self.send(Method::DELETE, &format!("/api/account/keys/own/{id}"), None).await?;
             }
         }
-        let made = self.send(Method::POST, "/api/account/keys/own", Some(json!({"name": name}))).await?;
+        let mut asked = json!({"name": name});
+        if let Some(n) = limits.requests_per_minute {
+            asked["requestsPerMinute"] = json!(n);
+        }
+        if let Some(n) = limits.monthly_budget {
+            asked["monthlyBudget"] = json!(n);
+        }
+        let made = self.send(Method::POST, "/api/account/keys/own", Some(asked)).await?;
         match made.get("apiKey").and_then(Value::as_str) {
             Some(k) if !k.is_empty() => Ok(Secret::new(k)),
             _ => Err(ArenaError::Status { status: 200, code: None, message: "Arena made no key.".into() }),
@@ -160,6 +185,37 @@ mod tests {
         assert_eq!(s.password("sara", &Secret::new("pw")).await.expect("password"), Step::SecondFactor);
         s.code(&Secret::new("123456")).await.expect("code");
         assert_eq!(s.make_key("box").await.expect("key").expose(), "sk-made");
+    }
+
+    /// The body of the request that makes the key, as Arena got it.
+    async fn asked_for(limits: Option<KeyLimits>) -> Value {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": []})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"apiKey": "sk-made"})))
+            .mount(&server)
+            .await;
+        let s = PasswordSignIn::with_client(&server.uri(), ca_net::client_with_cookies(None).expect("client"));
+        match limits {
+            Some(l) => s.make_key_with("box", l).await.expect("key"),
+            None => s.make_key("box").await.expect("key"),
+        };
+        let all = server.received_requests().await.expect("requests");
+        let made = all.iter().find(|r| r.method.as_str() == "POST" && r.url.path().ends_with("/keys/own"));
+        serde_json::from_slice(&made.expect("asked").body).expect("json")
+    }
+
+    #[tokio::test]
+    async fn a_key_is_made_with_the_limits_given_and_with_none_when_none_are() {
+        assert_eq!(asked_for(None).await, json!({"name": "Code Arena on box"}));
+        let limits = KeyLimits { requests_per_minute: Some(20), monthly_budget: Some(10.0) };
+        assert_eq!(
+            asked_for(Some(limits)).await,
+            json!({"name": "Code Arena on box", "requestsPerMinute": 20, "monthlyBudget": 10.0})
+        );
     }
 
     #[tokio::test]

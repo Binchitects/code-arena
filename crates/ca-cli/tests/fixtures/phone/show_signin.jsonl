@@ -1,0 +1,2 @@
+{"way": "engine>shell", "m": {"type": "show_signin", "state": "ready", "url": "https://llm.example", "address": "192.168.1.20"}}
+{"way": "engine>shell", "m": {"type": "show_signin", "state": "failed", "text": "Wrong user name or password."}}

@@ -11,3 +11,9 @@ __pycache__/
 /editors/vscode/bin
 /editors/vscode/*.vsix
 /web/dist-vscode
+/android/.gradle
+/android/build
+/android/app/build
+/android/local.properties
+/android/app/src/*/jniLibs
+/android/app/src/main/assets/page
