@@ -126,6 +126,35 @@ fn a_link_in_a_pack_is_refused_and_never_followed() {
 }
 
 #[test]
+fn a_pack_of_nothing_but_faults_says_some_of_them_and_is_read_no_further() {
+    // Thousands of names that fit nowhere: every one a fault of its own.
+    let names: Vec<String> = (0..5000).map(|i| format!("a:{i}")).collect();
+    let mut all: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+    all.push(("pet.json", b"{}"));
+    let dir = tempfile::tempdir().expect("it works");
+    let file = dir.path().join("a.capet");
+    std::fs::write(&file, zip(&all)).expect("it works");
+    assert_eq!(check(&file).expect_err("it is refused").len(), 40);
+    // Folders whose names fit nowhere on some system; Windows itself makes none of them.
+    if cfg!(unix) {
+        let pack = dir.path().join("dot");
+        for i in 0..60 {
+            std::fs::create_dir_all(pack.join(format!("con.{i}"))).expect("it works");
+        }
+        assert_eq!(check(&pack).expect_err("it is refused").len(), 40);
+    }
+    // And folders with nothing wrong but their number.
+    let wide = dir.path().join("wide");
+    for i in 0..40 {
+        for j in 0..40 {
+            std::fs::create_dir_all(wide.join(format!("{i}/{j}"))).expect("it works");
+        }
+    }
+    put(&wide, &[("pet.json", small("dot").to_string().as_bytes()), ("idle.svg", IDLE.as_bytes())]);
+    assert!(faults(&wide).contains("more than 1024 files and folders"));
+}
+
+#[test]
 fn a_zip_that_grows_without_end_is_read_no_further_than_the_limit() {
     let zeros = vec![b' '; pack::MOST_SVG as usize + 1];
     let json = small("dot").to_string();

@@ -331,10 +331,16 @@ struct Gathered {
     /// Only `pet.json` is read; of the others the names, and how long and how old they are.
     names_only: bool,
     stamp: Sha256,
+    /// How many entries of folders were looked at, folders among them.
+    looked: usize,
+    /// Nothing more is read.
+    stop: bool,
 }
 
 /// How many faults are said at most.
 const MOST_FAULTS: usize = 40;
+/// How many entries of a pack's folders are looked at, the folders among them.
+const MOST_LOOKED: usize = MOST_FILES * 4;
 
 impl Gathered {
     /// Whether a file of this name is taken: a name that fits, once however its capitals are, and not one too many.
@@ -381,7 +387,13 @@ impl Gathered {
         self.faults.len() >= MOST_FAULTS
     }
 
-    fn done(self) -> Result<Files, Vec<Fault>> {
+    /// Whether enough faults were met: a pack of nothing but faults is not read to its end.
+    fn enough(&self) -> bool {
+        self.stop || self.faults.len() >= MOST_FAULTS
+    }
+
+    fn done(mut self) -> Result<Files, Vec<Fault>> {
+        self.faults.truncate(MOST_FAULTS);
         if self.faults.is_empty() { Ok(self.files) } else { Err(self.faults) }
     }
 }
@@ -419,6 +431,10 @@ pub fn read(path: &Path) -> Result<Files, Vec<Fault>> {
         return Err(one("It holds two files of one name.".into()));
     }
     for i in 0..zip.len() {
+        // Every entry may be a fault of its own (a link, a name that fits nowhere), and a zip holds many thousands.
+        if all.enough() {
+            break;
+        }
         let entry = match zip.by_index(i) {
             Ok(e) => e,
             Err(e) => {
@@ -463,6 +479,16 @@ fn folder(dir: &Path, under: &str, deep: usize, all: &mut Gathered) {
     let mut entries: Vec<_> = entries.flatten().take(MOST_FILES * 2).collect();
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for e in entries {
+        if all.enough() {
+            return;
+        }
+        // Folders hold no bytes and are no files: without a number of their own a tree of them would never end.
+        all.looked += 1;
+        if all.looked > MOST_LOOKED {
+            all.faults.push(fault("", format!("It holds more than {MOST_LOOKED} files and folders.")));
+            all.stop = true;
+            return;
+        }
         let name = format!("{under}{}", e.file_name().to_string_lossy());
         if litter(&name) {
             continue;
