@@ -39,6 +39,11 @@ public final class BridgeTry {
             check(e.getMessage() != null && !e.getMessage().isEmpty(), "why it did not start");
         }
         Engine.start(bytes(setup), new Calls(who));
+        // The shell's first line: its public keys, as Java writes one (SPKI in DER, the 91 bytes the protocol asks for).
+        byte[] spki = who.getPublic().getEncoded();
+        check(spki.length == 91, "a P-256 key's SPKI");
+        String key = Base64.getEncoder().encodeToString(spki);
+        Engine.shell(bytes("{\"type\":\"shell_keys\",\"who\":\"" + key + "\"}"), null);
         Engine.page(bytes("{\"type\":\"page_ready\"}"));
         await(page, "\"app_state\"");
         // Text that is not ASCII goes in as the shell's line and comes back as the page's.

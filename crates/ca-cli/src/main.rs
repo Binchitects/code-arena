@@ -1050,6 +1050,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 let send = remote_window::local(remote_window::Ctx::of(&app), to_driver.clone(), to_ui.clone());
                 // The PET is the process' that stays, where the settings want one: this window opens none itself then.
                 let send = resident::join::local(folder.clone(), pet, send, &to_ui);
+                // The Phones dialog speaks to the phone process, not to the driver.
+                let send = phone_cli::window(send, &to_ui);
                 let pet = pet && !resident::wanted(&app.settings);
                 // The desktop's entry and icon, which give the window its icon, when `install` was never run.
                 desktop::register_at_first_start(&app.paths.data);

@@ -55,3 +55,19 @@ pub fn run(sub: &PhoneSub) -> i32 {
         }
     }
 }
+
+/// The native window's messages, those of its Phones dialog taken out of them: the words of
+/// `ca_phone::wire::names::LOCAL_TO_COMPUTER`, which go to the phone process over `guard::PHONE` and never to the
+/// session's driver, so that no page and no extension can say them. What the process answers is put on `to_ui`, and a
+/// `phone_code` gains the code's squares there (`size` and `dark`, a text of `size` times `size` signs `0` and `1`,
+/// from `phone::qr`), as the window cannot reach this crate. Nothing is begun before the dialog's first word, and
+/// nothing while `phone::on` is false.
+///
+/// Not there yet: every message goes on to the driver as it came, and nothing runs.
+#[cfg(feature = "native")]
+pub fn window(
+    to_driver: tokio::sync::mpsc::UnboundedSender<(u64, serde_json::Value)>,
+    _to_ui: &tokio::sync::broadcast::Sender<String>,
+) -> tokio::sync::mpsc::UnboundedSender<(u64, serde_json::Value)> {
+    to_driver
+}
