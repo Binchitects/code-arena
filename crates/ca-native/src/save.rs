@@ -384,7 +384,11 @@ fn exit(ui: Ui, send: &Send) {
         exit_while_down(ui, send, &host, minutes);
         return;
     }
-    let (running, jobs) = (ui.running.get_untracked(), ui.jobs.with_untracked(Vec::len));
+    // The agent's commands, and the background tasks this Code Arena runs: they stop with it.
+    let tasks = ui.state::<crate::jobs::Jobs>().items.with_untracked(|all| {
+        all.iter().filter(|j| j.kind == "sub-agent" && !j.elsewhere && crate::automation::at_work(j)).count()
+    });
+    let (running, jobs) = (ui.running.get_untracked(), ui.jobs.with_untracked(Vec::len) + tasks);
     if !(running || jobs > 0) || crate::banners::session_stopped(ui) {
         exit_saving(ui, send);
         return;
@@ -958,6 +962,22 @@ mod tests {
         assert_eq!(of(&asked, "quit").len(), 1, "once");
         ui.take(&json!({"type": "bye"}), &send);
         assert!(ui.state::<Saves>().left.get_untracked());
+    }
+
+    #[test]
+    fn exit_asks_first_while_a_background_task_of_its_own_runs_and_not_for_another_windows() {
+        let task = |more: Value| {
+            let mut j = json!({"id": "sub-agent:s/yours-1", "kind": "sub-agent", "state": "running"});
+            j.as_object_mut().expect("a job").extend(more.as_object().expect("more").clone());
+            json!({"type": "jobs", "items": [j]})
+        };
+        for (more, asks) in [(json!({}), true), (json!({"state": "waiting"}), true), (json!({"elsewhere": true}), false)] {
+            let (ui, send, _) = window();
+            ui.take(&task(more.clone()), &send);
+            exit(ui, &send);
+            assert_eq!(dialog::is_open(ui), asks, "{more}");
+            dialog::cancel(ui);
+        }
     }
 
     #[test]
