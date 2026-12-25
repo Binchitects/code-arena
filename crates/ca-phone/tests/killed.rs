@@ -295,6 +295,9 @@ async fn child_writes_on() {
         let messages = (0..40).map(|_| json!({"role": "user", "text": format!("round{n}")})).collect();
         let row = "c:9".to_string();
         k.set_thread(KeptThread { row, facts: json!({"n": n}), first: 0, messages, read: n }).await.unwrap();
+        // The same of a page as Arena gives it, another branch each time.
+        let page = (0..40).map(|m| json!({"role": "user", "text": format!("page{n}"), "arena": format!("{n}-{m}")}));
+        k.set_page("c:8", None, true, json!({"n": n}), page.collect(), n).await.unwrap();
         k.set_rows("aa11", true, vec![session()], vec![]).await.unwrap();
         k.set_answer(answer(Stage::Answering, &format!("round{n}"))).await.unwrap();
         say("here");
@@ -315,6 +318,10 @@ async fn a_kill_in_the_middle_of_writing_leaves_each_thing_whole() {
         assert_eq!(page.messages.len(), 40);
         assert!(page.messages.iter().all(|m| m["text"] == round.as_str()), "a page of two writings");
         assert_eq!(k.find(&round, 0).await.unwrap().len(), 40, "the search has another page than the thread");
+        let page = k.thread("c:8", None, 100).await.unwrap().unwrap();
+        let round = format!("page{}", page.facts["n"]);
+        assert_eq!(page.messages.iter().filter(|m| m["text"] == round.as_str()).count(), 40);
+        assert_eq!((page.messages.len(), k.find(&round, 0).await.unwrap().len()), (40, 40));
         assert_eq!(k.answers().await.unwrap().len(), 1);
     }
 }

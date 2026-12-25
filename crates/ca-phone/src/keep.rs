@@ -10,7 +10,7 @@
 //! A chat of Arena's that has a session on the computer is kept under the session's name. `names` leads from the chat's own
 //! name there, so that whoever still says the old one means the new one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -146,7 +146,8 @@ pub struct KeptThread {
     pub row: String,
     /// Title, folder, mode, and what its source needs to read on (Arena's stamp).
     pub facts: Value,
-    /// The number of the first of `messages`, counted from the thread's beginning.
+    /// The number of the first of `messages`, counted from the thread's beginning; of a thread that is kept by the ids of
+    /// its messages ([`Keep::set_page`]) from a place of the copy's own, and `facts.whole` says whether it begins there.
     pub first: i64,
     pub messages: Vec<Value>,
     /// When it was read from its source.
@@ -592,6 +593,71 @@ impl Keep {
         .await
     }
 
+    /// A page of a chat as Arena gave it, put to what is kept by Arena's ids of its messages: a page folds calls and
+    /// their results into one message, so its places in the chat are not known. Read by [`Keep::thread`]. `before`: the
+    /// message the page ends before; none: it is the chat's last. `begins`: the chat has nothing before it.
+    ///
+    /// Messages without an id are this phone's own, and not kept as Arena's. As with [`Keep::set_thread`] there is no hole
+    /// and only one branch: what is older stays when the page's first message is kept in its very place.
+    pub async fn set_page(
+        &self,
+        row: &str,
+        before: Option<&str>,
+        begins: bool,
+        facts: Value,
+        messages: Vec<Value>,
+        read: i64,
+    ) -> Kept<()> {
+        let (row, before) = (row.to_string(), before.map(str::to_string));
+        self.with(move |db| {
+            let id = |said: &Value| said["arena"].as_str().filter(|id| !id.is_empty()).map(str::to_string);
+            let (ids, messages): (Vec<String>, Vec<Value>) =
+                messages.into_iter().filter_map(|m| Some((id(&m)?, m))).unzip();
+            let Some(begin) = ids.first() else { return Ok(()) };
+            if !keeping(db)? {
+                return Ok(());
+            }
+            let t = db.transaction()?;
+            let row = now(&t, &row)?;
+            let kept: HashMap<String, i64> = t
+                .prepare_cached("SELECT seq, said FROM messages WHERE row = ?1 AND seq < ?2")?
+                .query_map(params![row, SPAN], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<Sql<Vec<_>>>()?
+                .into_iter()
+                .filter_map(|(seq, said)| Some((id(&serde_json::from_str(&said).ok()?)?, seq)))
+                .collect();
+            let (first, end) = match &before {
+                Some(id) => {
+                    // What it ends before is not kept (any more): nothing it could be put to.
+                    let Some(at) = kept.get(id) else { return Ok(()) };
+                    (at - ids.len() as i64, *at)
+                }
+                None => {
+                    let shared = (0i64..).zip(&ids).find_map(|(n, id)| Some(kept.get(id)? - n));
+                    (shared.unwrap_or(MIDDLE), SPAN)
+                }
+            };
+            if first < 0 || first + ids.len() as i64 > SPAN {
+                return Ok(());
+            }
+            let goes_on = kept.get(begin) == Some(&first);
+            drop_messages(&t, &row, if goes_on { first } else { 0 }, end)?;
+            put_messages(&t, &row, (first..).zip(&messages))?;
+            let was = head(&t, &row, Side::Places)?;
+            let whole = begins || goes_on && was.as_ref().is_some_and(|h| h.whole);
+            // As old as its end is: an older part that is read later makes it no newer.
+            let (mut facts, read) = match was.filter(|_| before.is_some()) {
+                Some(h) => (h.facts, h.read),
+                None => (facts, read),
+            };
+            facts["whole"] = json!(whole);
+            set_head(&t, &row, Side::Places, &Head { source: ARENA.into(), facts, read, whole })?;
+            t.commit()?;
+            prune(db, MOST)
+        })
+        .await
+    }
+
     /// The last `most` turns kept of what the computer told of a session, or those before turn `before`.
     pub async fn turns(&self, row: &str, before: Option<i64>, most: usize) -> Kept<Option<Turns>> {
         let row = row.to_string();
@@ -677,12 +743,13 @@ impl Keep {
             put_messages(&t, &row, numbered.into_iter())?;
             let was = head(&t, &row, Side::Turns)?;
             let whole = if older { was.as_ref().is_some_and(|h| h.whole) } else { page.whole };
-            // The facts are the last page's: an older one is read later and knows no more of the session.
-            let facts = match was {
-                Some(h) if before.is_some() => h.facts,
-                _ => page.facts,
+            // The facts and the time are the last page's: an older one that is read later knows no more of the session, and
+            // the copy's end is no newer by it.
+            let (facts, read) = match was {
+                Some(h) if before.is_some() => (h.facts, h.read),
+                _ => (page.facts, page.read),
             };
-            set_head(&t, &row, Side::Turns, &Head { source: page.source, facts, read: page.read, whole })?;
+            set_head(&t, &row, Side::Turns, &Head { source: page.source, facts, read, whole })?;
             t.commit()?;
             prune(db, MOST)
         })
@@ -838,6 +905,8 @@ pub const FOUND: usize = 100;
 /// chats are kept, and `(turn + 1) * SPAN` and its place in the turn when the computer told it, so the two never meet, and
 /// neither does one turn's with the next one's.
 const SPAN: i64 = 1 << 20;
+/// Where the copy of a chat begins that is kept by its messages' ids: there is room before it for what is older.
+const MIDDLE: i64 = SPAN / 2;
 
 /// The number of message `nth` of turn `turn`.
 fn place(turn: i64, nth: i64) -> i64 {
@@ -1270,6 +1339,49 @@ mod tests {
         // Far after the end: what is kept begins there.
         k.set_thread(ids(9, &["p", "q"])).await.unwrap();
         assert_eq!(kept_ids(&k).await, is(9, "p q"));
+    }
+
+    /// Pages as Arena gives them, which say no places: found by the ids both have.
+    #[tokio::test]
+    async fn a_page_through_arena_is_put_where_its_messages_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = keep(dir.path());
+        let put = async |before: Option<&str>, begins: bool, read: i64, of: &str| {
+            let messages = of.split(' ').map(|id| match id {
+                // An answer that is on this phone alone.
+                "-" => json!({"role": "assistant", "text": "mine"}),
+                id => json!({"role": "user", "text": format!("text {id}"), "arena": id}),
+            });
+            k.set_page("c:1", before, begins, json!({"title": "A"}), messages.collect(), read).await.unwrap();
+        };
+        let kept = async || {
+            let t = k.thread("c:1", None, 100).await.unwrap().unwrap();
+            let ids: Vec<&str> = t.messages.iter().map(|m| m["arena"].as_str().unwrap()).collect();
+            (ids.join(" "), t.facts["whole"] == true, t.read)
+        };
+        let is = |ids: &str, whole: bool, read: i64| (ids.to_string(), whole, read);
+        put(None, false, 5, "e f g -").await;
+        assert_eq!(kept().await, is("e f g", false, 5));
+        // An older part read later: the copy is as old as its end.
+        put(Some("e"), false, 9, "c d").await;
+        put(Some("c"), true, 9, "a b").await;
+        assert_eq!(kept().await, is("a b c d e f g", true, 5));
+        // The chat went on.
+        put(None, false, 20, "f g h i").await;
+        assert_eq!(kept().await, is("a b c d e f g h i", true, 20));
+        // Another branch from the middle of the page on.
+        put(None, false, 21, "f g x").await;
+        assert_eq!(kept().await, is("a b c d e f g x", true, 21));
+        // It parts before the page: what is older may be of the other branch.
+        put(None, false, 22, "y g x").await;
+        assert_eq!(kept().await, is("y g x", false, 22));
+        // Before a message the copy does not have: put nowhere.
+        put(Some("e"), false, 23, "c d").await;
+        assert_eq!(kept().await, is("y g x", false, 22));
+        // Nothing in common: it begins anew, and has the whole chat.
+        put(None, true, 24, "p q").await;
+        assert_eq!(kept().await, is("p q", true, 24));
+        assert_eq!(k.find("text", 0).await.unwrap().len(), 2);
     }
 
     /// A session taken back to an earlier question and gone on with further than it was: its old turns are of another

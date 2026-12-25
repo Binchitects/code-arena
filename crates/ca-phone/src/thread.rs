@@ -8,7 +8,8 @@
 //!   by that the kept copy finds its place.
 //! - `kept:N`: before message N of the kept copy of a chat.
 //!
-//! Every page that was read is kept, and so are the last turns of the newest sessions ([`fill`]).
+//! Every page that was read is kept, and so are the last turns of the newest sessions ([`fill`]). An answer through Arena
+//! that is on this phone alone stands after the kept copy, as Arena's part puts it after its own pages.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::arena::chats;
-use crate::keep::{SWITCH, Turns};
+use crate::keep::{SWITCH, Stage, Turns};
 use crate::line::LineError;
 use crate::list::{Goes, ask, row_of_session};
 use crate::wire::limits::PAGE_TURNS;
@@ -29,7 +30,7 @@ pub const PAGE: &[&str] = &["phone_thread"];
 /// The sessions whose last turns are fetched without being opened.
 const NEWEST: usize = 30;
 /// How long the computer's page waits for what was added to the chat in Arena.
-const ADDED: Duration = Duration::from_secs(5);
+const ADDED: Duration = Duration::from_secs(3);
 /// The messages of a kept chat that are looked at for its last turns.
 const LAST: usize = 200;
 
@@ -203,20 +204,34 @@ pub async fn told(core: &Arc<Core>, session: &str, m: &Value) {
     keep_turns(core, session, None, m).await;
 }
 
-/// What was added to the session's chat in Arena since the computer looked there last: after the message `upto`.
+/// What was added to the session's chat in Arena since the computer looked there last: after the message `upto`. Arena's
+/// list may not say which message is a chat's last: then the chat is looked at.
 async fn added(core: &Arc<Core>, row: &str, upto: Option<&str>, messages: &mut Vec<Value>) {
     let Some(chat) = core.list.chat(row).1 else { return };
     let last = core.list.last_of(&chat);
-    let (Some(last), Some(upto)) = (last, upto) else { return };
-    if last == upto || messages.iter().any(|m| m["arena"] == last.as_str()) {
+    let Some(upto) = upto else { return };
+    let has = |id: &Value| id.is_string() && (id == upto || messages.iter().any(|m| m["arena"] == *id));
+    if last.as_ref().is_some_and(|l| has(&json!(l))) {
         return;
     }
-    let of_arena = tokio::time::timeout(ADDED, arena_page(core, &chat, None)).await.ok().flatten();
-    let from = of_arena.as_ref().and_then(|p| p.messages.iter().position(|m| m["arena"] == upto));
-    match (of_arena, from) {
-        (Some(p), Some(at)) => messages.extend(p.messages.into_iter().skip(at + 1)),
-        // More than one page of it, or Arena did not say in time: that there is more is said all the same.
-        _ => messages.push(json!({"role": "mark", "text": words::NEWER_IN_ARENA})),
+    let more = json!({"role": "mark", "text": words::NEWER_IN_ARENA});
+    let Some(page) = tokio::time::timeout(ADDED, arena_page(core, &chat, None)).await.ok().flatten() else {
+        // Arena did not say in time: that there is more is said all the same, when that is known.
+        if last.is_some() {
+            messages.push(more);
+        }
+        return;
+    };
+    // The message `upto` itself may be within another one: a call's result is.
+    let from = page.messages.iter().rposition(|m| has(&m["arena"])).map(|at| at + 1);
+    if !page.messages[from.unwrap_or(0)..].iter().any(|m| m["arena"].is_string()) {
+        return;
+    }
+    keep_page(core, &chat, None, &page).await;
+    match from {
+        Some(from) => messages.extend(page.messages.into_iter().skip(from)),
+        // More than one page of it.
+        None => messages.push(more),
     }
 }
 
@@ -230,10 +245,33 @@ async fn arena_page(core: &Arc<Core>, chat: &str, before: Option<&str>) -> Optio
     chats::thread(core, chat, before).await.ok()
 }
 
+/// Keeps a page of a chat as Arena gave it. `first`: the message that was the first one on the screen, when this is the
+/// page before it.
+async fn keep_page(core: &Core, chat: &str, first: Option<&str>, page: &Page) {
+    let facts = json!({"title": page.title, "folder": page.folder, "mode": page.mode});
+    let (begins, messages) = (page.before.is_none(), page.messages.clone());
+    // A copy that cannot be written is only not there the next time.
+    let _ = core.keep.set_page(&list::row_of_chat(chat), first, begins, facts, messages, core.clock.now()).await;
+}
+
+/// Arena's part told the page a chat's last turns by itself (`state` of the one that is followed): they are kept, as a
+/// thread that was opened is.
+pub async fn told_through_arena(core: &Arc<Core>, chat: &str, page: &Page) {
+    list::begin(core).await;
+    keep_page(core, chat, None, page).await;
+}
+
 async fn of_arena(core: &Arc<Core>, row: &str, chat: &str, before: &Before) -> Told {
-    let word = if let Before::Arena { word, .. } = before { Some(word.as_str()) } else { None };
+    let (word, first) = match before {
+        Before::Arena { id, word } => (Some(word.as_str()), id.as_deref()),
+        _ => (None, None),
+    };
     let now = core.clock.now();
     if let Some(mut page) = arena_page(core, chat, word).await {
+        // Without the message it ends before nobody could say where it belongs.
+        if word.is_none() || first.is_some() {
+            keep_page(core, chat, first, &page).await;
+        }
         page.before = arena_before(&page);
         return Told { way: "arena", page, at: now, error: None };
     }
@@ -252,9 +290,35 @@ async fn of_copy(core: &Core, row: &str, before: &Before) -> Option<Told> {
     let by_turns = match before {
         Before::Turn(_) => true,
         Before::Kept(_) | Before::Arena { .. } => false,
-        Before::End => turns >= places,
+        Before::End => turns > places,
     };
-    if by_turns { of_turns(core, row, before).await } else { of_places(core, row, before).await }
+    let mut told = if by_turns { of_turns(core, row, before).await } else { of_places(core, row, before).await };
+    if *before == Before::End {
+        let own = not_in_arena(core, row, told.as_ref().map(|t| t.page.messages.as_slice()).unwrap_or_default()).await;
+        if !own.is_empty() {
+            let none = || Told { way: "kept", page: Page::default(), at: core.clock.now(), error: None };
+            told.get_or_insert_with(none).page.messages.extend(own);
+        }
+    }
+    told
+}
+
+/// What of an answer through Arena is on this phone alone, with its question where the copy has not got it: what came
+/// before a cut or a kill, and what is whole and stays beside the chat. A question Arena may not have is not shown as said.
+async fn not_in_arena(core: &Core, row: &str, copy: &[Value]) -> Vec<Value> {
+    let mut own = Vec::new();
+    for a in core.keep.answers().await.unwrap_or_default() {
+        if a.row != row || a.text.is_empty() || a.stage == Stage::Asked {
+            continue;
+        }
+        let asked = |m: &Value| m["role"] == "user" && m["text"] == a.question.as_str();
+        if !copy.iter().chain(&own).any(asked) {
+            own.push(json!({"role": "user", "text": a.question}));
+        }
+        let ended = if a.stage == Stage::Answering { "interrupted" } else { "beside" };
+        own.push(json!({"role": "assistant", "text": a.text, "ended": ended}));
+    }
+    own
 }
 
 fn copied(facts: &Value, read: i64, messages: Vec<Value>, before: Option<String>) -> Told {
@@ -295,9 +359,12 @@ async fn of_places(core: &Core, row: &str, before: &Before) -> Option<Told> {
     let from = last_turns(&t.messages);
     t.messages.drain(..from);
     let first = t.first + from as i64;
+    let whole = t.facts["whole"] == true;
     let mut told = copied(&t.facts, t.read, t.messages, None);
     if !told.page.messages.is_empty() && first > 0 {
-        told.page.before = Some(kept_before(first));
+        // Before the beginning of the chat there is nothing to ask for; before that of the copy it is said that more is.
+        let begins = whole && core.keep.thread(row, Some(first), 1).await.ok()??.messages.is_empty();
+        told.page.before = (!begins).then(|| kept_before(first));
     }
     if seq.is_none() {
         told.error = None;
@@ -415,9 +482,12 @@ mod tests {
             "updated": 9, "chat": chat, "upto": "m25", "follow": true, "write": true});
         computer(&p.core, PC, &json!({"type": "phone_list", "part": "first", "rows": [row], "at": 1})).await;
         // The newest sessions are fetched by themselves; the tests begin when that is over.
-        while held(&p.core.list.filling).runs {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        let filled = async {
+            while held(&p.core.list.filling).runs {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), filled).await.unwrap();
         asked
     }
 
@@ -536,19 +606,13 @@ mod tests {
         in_arena(&p, 12);
         arena(&p.core, true, vec![chat("m11")], vec![]).await;
         computer_gone(&p.core, PC).await;
-        // Arena's own part keeps what it reads by its places.
-        let messages = (0..12)
-            .map(|n| {
-                json!({"role": if n % 2 == 0 { "user" } else { "assistant" }, "text": format!("message {n}"),
-                "arena": format!("m{n}")})
-            })
-            .collect();
-        let copy = crate::keep::KeptThread { row: "s:1".into(), facts: json!({}), first: 0, messages, read: 2000 };
-        p.core.keep.set_thread(copy).await.unwrap();
+        p.at(2000);
         let one = asked(&p, None).await;
         assert_eq!((&one["way"], &one["before"]), (&json!("arena"), &json!("arena:m8|place 8")));
         let two = asked(&p, one["before"].as_str()).await;
         assert_eq!((&two["way"], texts(&two)[0]), (&json!("arena"), "message 4"));
+        let three = asked(&p, two["before"].as_str()).await;
+        assert_eq!((&three["way"], texts(&three)[0], three.get("before")), (&json!("arena"), "message 0", None));
         // The computer is back in the middle of it: its turns are counted otherwise, so it goes on through Arena.
         at_the_computer(&p, Some("7")).await;
         assert_eq!(asked(&p, one["before"].as_str()).await["way"], "arena");
@@ -559,8 +623,74 @@ mod tests {
         // A place the copy does not have.
         let lost = asked(&p, Some("arena:other|place 8")).await;
         assert_eq!((texts(&lost).len(), &lost["error"]), (0, &json!(words::EARLIER_NOT_KEPT)));
-        // At its end the copy that was read last is shown.
-        assert_eq!(texts(&asked(&p, None).await).last(), Some(&"message 11"));
+        // At its end the copy that was read last is shown: Arena's here, whole and with no beginning before its own.
+        let end = asked(&p, None).await;
+        assert_eq!((texts(&end)[0], texts(&end).last(), end.get("before")), ("message 0", Some(&"message 11"), None));
+        assert_eq!((&end["way"], &end["title"], &end["at"]), (&json!("kept"), &json!("Fix the total"), &json!(2000)));
+        assert_eq!(p.core.keep.find("message 4", 0).await.unwrap().len(), 1);
+    }
+
+    /// A chat of Arena's alone, opened once: it is there with everything away, after a start too, and so is what came of
+    /// an answer when the app was ended in the middle of it.
+    #[tokio::test]
+    async fn a_chat_of_arenas_alone_is_kept_with_what_came_of_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |stage, question: &str, text: &str| crate::keep::Answer {
+            reference: format!("r-{question}"),
+            row: "c:7".into(),
+            stage,
+            model: "m".into(),
+            question: question.into(),
+            text: text.into(),
+            began: 5,
+        };
+        let row = json!({"type": "phone_thread", "row": "c:7"});
+        {
+            let p = Phone::start(dir.path(), 1000);
+            in_arena(&p, 6);
+            arena(&p.core, true, vec![chat("m5")], vec![]).await;
+            page(&p.core, &row).await;
+            assert_eq!(p.page(|m| m["type"] == "phone_thread").await["way"], "arena");
+            p.core.keep.set_answer(of(Stage::Answering, "And now?", "Half of")).await.unwrap();
+        }
+        let p = Phone::start(dir.path(), 5000);
+        page(&p.core, &row).await;
+        let m = p.page(|m| m["type"] == "phone_thread").await;
+        assert_eq!((&m["way"], &m["at"], m.get("error")), (&json!("kept"), &json!(1000), None));
+        assert_eq!(texts(&m), ["message 2", "message 3", "message 4", "message 5", "And now?", "Half of"]);
+        assert_eq!(m["messages"][5]["ended"], "interrupted");
+        // One whose question the copy has, and one that may not have reached Arena.
+        p.core.keep.drop_answer("r-And now?").await.unwrap();
+        p.core.keep.set_answer(of(Stage::Beside, "message 4", "Mine")).await.unwrap();
+        p.core.keep.set_answer(of(Stage::Asked, "Sent?", "")).await.unwrap();
+        page(&p.core, &row).await;
+        let m = p.page(|m| m["type"] == "phone_thread").await;
+        assert_eq!(texts(&m)[3..], ["message 5", "Mine"]);
+        assert_eq!(m["messages"][4]["ended"], "beside");
+        // A chat nothing is kept of but that.
+        p.core
+            .keep
+            .set_answer(crate::keep::Answer { row: "c:8".into(), ..of(Stage::Answering, "New", "A") })
+            .await
+            .unwrap();
+        page(&p.core, &json!({"type": "phone_thread", "row": "c:8"})).await;
+        assert_eq!(texts(&p.page(|m| m["type"] == "phone_thread").await), ["New", "A"]);
+    }
+
+    /// What Arena's part tells the page by itself is kept as well, but for what is no message of Arena's.
+    #[tokio::test]
+    async fn what_arenas_part_tells_by_itself_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::start(dir.path(), 1000);
+        let messages = vec![
+            json!({"role": "user", "text": "Q", "arena": "m1"}),
+            json!({"role": "assistant", "text": "on this phone alone"}),
+        ];
+        told_through_arena(&p.core, "7", &Page { messages, ..Page::default() }).await;
+        assert_eq!(p.core.keep.thread("c:7", None, 9).await.unwrap().unwrap().messages.len(), 1);
+        p.core.keep.set_fact(SWITCH, "off").await.unwrap();
+        told_through_arena(&p.core, "8", &Page { messages: vec![json!({"arena": "m1"})], ..Page::default() }).await;
+        assert!(p.core.keep.thread("c:8", None, 9).await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -581,6 +711,22 @@ mod tests {
         assert_eq!((&last["role"], &last["text"]), (&json!("mark"), &json!(words::NEWER_IN_ARENA)));
         // Nothing new there: nothing is said.
         arena(&p.core, true, vec![chat("m25")], vec![]).await;
+        assert_eq!(texts(&asked(&p, None).await).last(), Some(&"answer 25"));
+        // Arena's list does not say which message is the last, as of a chat that was never read here: it is looked at.
+        let unknown = || vec![Chat { last: None, ..chat("") }];
+        arena(&p.core, true, unknown(), vec![]).await;
+        in_arena(&p, 26);
+        assert_eq!(texts(&asked(&p, None).await).last(), Some(&"answer 25"));
+        in_arena(&p, 28);
+        assert_eq!(texts(&asked(&p, None).await).last(), Some(&"message 27"));
+        // What was added is there with both away, too.
+        computer_gone(&p.core, PC).await;
+        arena_gone(&p.core).await;
+        assert_eq!(texts(&asked(&p, None).await).last(), Some(&"message 27"));
+        // Arena does not say: nothing is made up.
+        at_the_computer(&p, Some("7")).await;
+        arena(&p.core, true, unknown(), vec![]).await;
+        *held(&p.core.list.chats) = Some(Box::new(|_, _| None));
         assert_eq!(texts(&asked(&p, None).await).last(), Some(&"answer 25"));
     }
 
