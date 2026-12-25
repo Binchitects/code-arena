@@ -745,8 +745,8 @@ impl Chat {
         self.keys.write_all(keys).and_then(|()| self.keys.flush()).expect("typed");
     }
 
-    /// Waits until these words are shown.
-    fn until(&mut self, what: &str) {
+    /// Waits until these words are shown: all that was shown up to them.
+    fn until(&mut self, what: &str) -> String {
         let by = std::time::Instant::now() + LONG;
         while !self.shown.contains(what) {
             assert!(std::time::Instant::now() < by, "{what}: {}", self.shown);
@@ -754,7 +754,7 @@ impl Chat {
                 self.shown.push_str(&part);
             }
         }
-        self.shown.clear();
+        std::mem::take(&mut self.shown)
     }
 }
 
@@ -822,4 +822,26 @@ async fn the_terminal_closed_while_a_queued_message_runs_does_not_offer_that_one
     assert_eq!((texts(&left), &state["queue"]["held"]), (vec!["ladder"], &json!("left")), "{state}");
     at_rest(&mut a).await;
     p.not_asked();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_the_terminal_one_asked_for_of_a_held_queue_does_not_begin_after_ctrl_c() {
+    let p = Place::new();
+    let mut chat = Chat::start(&p, &[]);
+    chat.until("› ");
+    chat.press(b"first\r");
+    let first = p.asked();
+    // A command cannot go into the run: asked for now, it is the next to run. The queue is held by the person.
+    chat.press(b"/no-such-command\x0f");
+    chat.until("Queued: it runs when the work is over");
+    chat.press(b"/queued hold\r");
+    chat.until("The queue is held.");
+    chat.press(b"/queued now 1\r");
+    chat.until("It runs next.");
+    // The answer is stopped: the one asked for does not begin against that, and waits as it was held.
+    chat.press(b"\x03");
+    let shown = chat.until("Held: nothing here starts until you continue.");
+    assert!(!shown.contains("No command or skill"), "it began by itself: {shown}");
+    p.not_asked();
+    drop(first);
 }
