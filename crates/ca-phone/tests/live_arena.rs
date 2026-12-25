@@ -3,7 +3,7 @@
 //!
 //! `LIVE_ARENA=/a/file.json cargo test -p ca-phone --test live_arena live -- --ignored --exact`, where the file has
 //!
-//! - `url`, and `gateway` when it is not `gateway.` before the same name;
+//! - `url`; its gateway is `gateway.` before the same name;
 //! - `address` when the name resolves nowhere here, `ca` (a PEM file) when the Arena has a CA of its own, else `certs`,
 //!   the folders of the system's certificates (`["/etc/ssl/certs"]`);
 //! - `key`: one made for this, and `sign_out: true` when it is to be taken back at the end;
@@ -25,10 +25,10 @@ use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 use serde_json::{Value, json};
 
-#[path = "stand_in/arena.rs"]
-mod stand_in;
 #[path = "stand_in/shell.rs"]
 mod shell;
+#[path = "stand_in/arena.rs"]
+mod stand_in;
 use shell::StandIn;
 
 /// A model may think for a while.
@@ -153,10 +153,12 @@ impl Phone {
         self.shell.forget();
         self.page(&json!({"type": "phone_send", "row": row, "text": text, "key": key, "when": "after"}));
         self.wait("the end of the answer", |m| m["type"] == "turn_end" && m["row"] == row);
-        let state = self.wait("how it stands", |m| m["type"] == "arena_state" && m["state"] != "asked" && m["state"] != "answering");
+        let state = self.wait("how it stands", |m| {
+            m["type"] == "arena_state" && m["state"] != "asked" && m["state"] != "answering"
+        });
         assert_eq!(state["state"], "idle", "{state}");
         let pages = self.shell.pages();
-        pages.iter().filter(|m| m["type"] == "text").filter_map(|m| m["text"].as_str()).collect()
+        pages.iter().filter(|m| m["type"] == "text" && m["row"] == row).filter_map(|m| m["delta"].as_str()).collect()
     }
 }
 
@@ -185,10 +187,7 @@ fn steps(told: &Value) {
     shell.give_to(&engine);
     shell.say_keys(&engine);
     let p = Phone { engine, shell };
-    p.shell(
-        &json!({"type": "shell_key", "url": told["url"], "gateway": told["gateway"], "address": told["address"]}),
-        told["key"].as_str(),
-    );
+    p.shell(&json!({"type": "shell_key", "url": told["url"], "address": told["address"]}), told["key"].as_str());
     let first = p.shell.shell(|m| m["type"] == "show_ca" || m["type"] == "show_signin" && m["state"] != "working");
     if first["type"] == "show_ca" {
         let ca = CertificateDer::from_pem_file(told["ca"].as_str().expect("a CA nobody named")).unwrap();
@@ -227,7 +226,13 @@ fn steps(told: &Value) {
     assert!(!answer.trim().is_empty());
 
     // The computer wrote meanwhile: its words are before the phone's.
-    computer.write("meanwhile", &[json!({"role": "user", "content": "Two were eaten."}), json!({"role": "assistant", "content": "Then 39 are left."})]);
+    computer.write(
+        "meanwhile",
+        &[
+            json!({"role": "user", "content": "Two were eaten."}),
+            json!({"role": "assistant", "content": "Then 39 are left."}),
+        ],
+    );
     p.ask(&row, &format!("{run}-2"), "Say the number that is left, and nothing else.");
     let now = computer.read().messages;
     let said: Vec<String> = now[now.len() - 4..].iter().map(SyncMessage::text).collect();
