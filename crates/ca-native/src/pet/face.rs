@@ -24,7 +24,7 @@ use super::{IN, KEY, Pet, SIZE};
 use crate::commands::{self, command};
 use crate::jobs::{Job, Jobs};
 use crate::state::{Send, Ui};
-use crate::widgets::{MONO_FONT, action, bold, caps, dialog, form, tip};
+use crate::widgets::{MONO_FONT, action, bold, caps, dialog, form, look, tip};
 
 /// Written on the card's window before it is shown each time (its X11 hints), given its number.
 pub type Hints = fn(u64);
@@ -457,8 +457,8 @@ fn question_view(ui: Ui, send: Send) -> impl IntoView {
                         .border_color(t.get().widget_border)
                 }),
                 h_stack((
-                    pointed(ui, "Allow once", true, able, answer(true)),
-                    pointed(ui, "Deny", false, able, answer(false)),
+                    pointed(ui, "Allow once", true, move || able.get(), answer(true)),
+                    pointed(ui, "Deny", false, move || able.get(), answer(false)),
                 ))
                 .style(|s| s.gap(8.0).justify_end().width_full()),
             ))
@@ -470,22 +470,34 @@ fn question_view(ui: Ui, send: Send) -> impl IntoView {
 }
 
 /// A button. Where any program can send a window keys (X11) only the pointer presses it, and the keys do not reach it.
-fn pointed(ui: Ui, words: &'static str, primary: bool, able: RwSignal<bool>, on: impl Fn() + 'static) -> AnyView {
-    let able = move || able.get();
+pub(super) fn pointed(
+    ui: Ui,
+    words: &'static str,
+    primary: bool,
+    able: impl Fn() -> bool + Copy + 'static,
+    on: impl Fn() + 'static,
+) -> AnyView {
     if !super::on_x11() {
         return form::button(ui, move || words.into(), primary, able, on);
     }
     let t = ui.colors;
     label(move || words)
-        .on_event_stop(EventListener::PointerUp, move |_| on())
+        .on_event_stop(EventListener::PointerUp, move |_| {
+            if able() {
+                on();
+            }
+        })
         .style(move |s| {
             let c = t.get();
             let (bg, fg) = if primary { (c.button_bg, c.button_fg) } else { (c.button2_bg, c.button2_fg) };
-            s.padding_horiz(14.0)
-                .padding_vert(6.0)
+            s.height(look::H_LG)
+                .items_center()
+                .padding_horiz(look::PAD_BUTTON)
+                .border_radius(look::R_MD)
+                .font_size(look::TEXT)
                 .background(bg)
                 .color(fg)
-                .border_radius(crate::widgets::look::R_SM)
+                .selectable(false)
                 .cursor(CursorStyle::Pointer)
         })
         .into_any()
@@ -578,6 +590,15 @@ mod tests {
         ui.state::<Pet>().note.set(None);
         ui.take(&jobs(json!([old, new])), &send);
         assert_eq!(note(), None, "said once");
+    }
+
+    #[test]
+    fn no_key_reaches_a_button_that_starts_or_allows_where_any_program_can_press_keys() {
+        let (ui, _, _) = card();
+        for (words, primary) in [("Start", true), ("Allow once", true), ("Deny", false)] {
+            let view = pointed(ui, words, primary, || true, || {});
+            assert_eq!(view.id().asked_tab_focus(), !super::super::on_x11(), "{words}");
+        }
     }
 
     #[test]

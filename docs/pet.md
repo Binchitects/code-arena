@@ -56,7 +56,8 @@ The PET can never say "always", change the mode, trust a folder or change a sett
 
 - **On X11, and so through XWayland too, any program of yours can press keys in another's window** and read what is typed
   there. So the character's window has no Allow and no Deny on Linux: it has Open, and the question's window takes the
-  pointer only on X11. Return in its box never starts a task that may change files; Start does, by the pointer.
+  pointer only on X11. Return never starts a task that may change files: Start
+  does, and only the pointer presses it.
 - **A minimized window on Wayland.** The desktop lets no program bring it back. The PET says so when you ask for one:
   press Code Arena's picture in the dock, or choose the window in the overview.
 - Full-screen programs: the character lies over them where it stays on top. Hide it for a film.

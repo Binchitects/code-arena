@@ -232,7 +232,9 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
             ctx.app.settings.env().get("SHELL"),
             &ctx.app.paths.data,
         ));
-        side.start_watching();
+        if !crate::remote_face::quiet() {
+            side.start_watching();
+        }
         *ctx.side = side;
     } else {
         ctx.side.follow(ctx.p.agent.ctx.checkpoints.clone());

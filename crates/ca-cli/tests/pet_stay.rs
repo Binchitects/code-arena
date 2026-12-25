@@ -262,6 +262,18 @@ fn an_ide_that_joins_is_on_the_card_is_asked_for_its_window_alone_and_leaves_whe
 }
 
 #[test]
+fn a_card_that_nothing_here_can_draw_says_so_and_is_not_started_again() {
+    let home = Home::new(json!({}));
+    std::fs::write(home.at("card"), "#!/bin/sh\necho $$ >> \"$PET_TEST/card.pids\"\nexit 97\n").expect("a stand-in");
+    // No icon either here, so that it ends; with one it stays, and `pet status` has the reason.
+    let out = home.run(&["pet", "stay"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(home.cards().len(), 1);
+    let log = std::fs::read_to_string(home.data().join("logs/code-arena.log")).expect("a log");
+    assert!(log.contains("no graphics it can draw with"), "{log}");
+}
+
+#[test]
 fn a_card_that_dies_is_started_once_more_and_then_it_is_said() {
     let home = Home::new(json!({}));
     let there = home.stays(&[]);

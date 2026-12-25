@@ -177,7 +177,7 @@ pub(super) fn view(ui: Ui, send: Send) -> impl IntoView {
     };
     let start_button = {
         let go = go.clone();
-        form::button(ui, || "Start".into(), true, move || !p.busy.get(), go)
+        super::face::pointed(ui, "Start", true, move || !p.busy.get(), go)
     };
     let by_keys = move || {
         if super::may_start_by_keys(p.edits.get_untracked()) {
