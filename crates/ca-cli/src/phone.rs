@@ -24,6 +24,7 @@ pub mod pair;
 pub mod passes;
 pub mod phones;
 pub mod qr;
+#[allow(dead_code)]
 pub mod serve;
 #[allow(dead_code)]
 pub mod threads;
@@ -31,6 +32,10 @@ pub mod threads;
 /// The folder in Code Arena's data for the computer's key and the paired phones. In no backup: another computer that
 /// had the key would be this one to every phone (`backup.rs` looks).
 pub const FOLDER: &str = "phone";
+
+/// What `serve.rs` says for as long as it is not what stands behind the door (`door::Empty` does).
+#[allow(dead_code)]
+pub const NOT_YET: &str = "Phones cannot be connected in this version of Code Arena: the Android app is not there yet.";
 
 /// Whether phones are answered: the person's `phone.enabled`, which a managed file can forbid. Every part asks this and
 /// nothing else.

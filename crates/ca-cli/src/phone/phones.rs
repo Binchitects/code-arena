@@ -10,7 +10,7 @@ use ca_phone::wire::names::{RIGHTS, Right};
 use serde::{Deserialize, Serialize};
 
 /// A paired phone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Phone {
     /// `wire::keys::phone_id` of `who`.

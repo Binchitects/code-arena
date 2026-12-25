@@ -12,7 +12,7 @@ mod stay;
 use std::collections::HashMap;
 use std::io::BufReader;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -52,8 +52,7 @@ pub struct Line {
 
 /// What of a line may change while it is up.
 struct Now {
-    /// A [`Right`], as a number.
-    right: AtomicU8,
+    right: watch::Sender<Right>,
     /// The bytes that wait to be written.
     waits: AtomicUsize,
     /// Set once: the line ends, with `phone_bye` and this word; an empty word: without one.
@@ -78,19 +77,30 @@ const WAITING: usize = 512;
 const WAITING_BYTES: usize = 4 * 1024 * 1024;
 
 impl Line {
-    /// What the phone may do now: the person may have changed it since [`Came::In`].
+    /// What the phone may do at this moment, nothing once its line has ended: looked at again when a message is taken
+    /// up, as it may have waited since it came.
     pub fn right(&self) -> Right {
-        [Right::Nobody, Right::Look, Right::Answer, Right::Work][usize::from(self.now.right.load(Ordering::SeqCst) & 3)]
+        if self.over().is_some() { Right::Nobody } else { *self.now.right.borrow() }
     }
 
     fn set_right(&self, right: Right) {
-        self.now.right.store(right as u8, Ordering::SeqCst);
+        self.now.right.send_if_modified(|now| std::mem::replace(now, right) != right);
     }
 
     /// Says a message to the phone, made anew and by its right (`passes::to_phone`).
     pub fn tell(&self, m: &Value) -> Sent {
-        let Some(told) = passes::to_phone(self.right(), m) else { return Sent::NotForIt };
-        let line = format!("{told}\n");
+        if self.over().is_some() {
+            return Sent::Gone;
+        }
+        match passes::to_phone(self.right(), m) {
+            Some(told) => self.put(&told.to_string()),
+            None => Sent::NotForIt,
+        }
+    }
+
+    /// Puts a line (without its end) on its way that `passes::to_phone` made already.
+    pub fn put(&self, line: &str) -> Sent {
+        let line = format!("{line}\n");
         if line.len() > limits::LINE_TO_PHONE {
             return Sent::NotForIt;
         }
@@ -128,18 +138,21 @@ impl Line {
 pub enum Came {
     /// A phone is in; what it may do.
     In(Line, Right),
+    /// The person changed what it may do.
+    May(u64, Right),
     /// What it said, read and let through (`passes::for_phone`).
     Said(u64, &'static Message, Value),
     Gone(u64),
 }
 
-/// Who is behind the door: the sessions, the list, what a phone asks for.
+/// Who is behind the door: the sessions, the list, what a phone asks for. It is made inside the runtime all lines run
+/// on, which has one thread: what takes long is done elsewhere.
 pub trait Desk: Send + Sync + 'static {
     /// The words of `phone_welcome.can`.
     fn can(&self) -> Vec<&'static str>;
-    /// What a phone does. Called on the thread all lines run on: what takes long is done elsewhere. For one line it is
-    /// `In`, then what it says in its order, then `Gone`.
-    fn came(&self, came: Came);
+    /// Where it hears what phones do: for one line `In`, then what it says in its order and what it may do from then
+    /// on, then `Gone`. A phone that asks faster than it is answered waits while this is full.
+    fn hears(&self) -> mpsc::Sender<Came>;
     /// A program that lends its session: its first line (`lend_hello`), and the connection. Called on a thread of the
     /// connection's own, which may be kept; its time limits for reading and writing are still there.
     fn lends(&self, hello: Value, line: BufReader<std::net::TcpStream>);
@@ -148,28 +161,41 @@ pub trait Desk: Send + Sync + 'static {
 }
 
 /// Nobody is behind the door yet: every message of a phone is answered so.
-#[derive(Default)]
-pub struct Empty(Mutex<HashMap<u64, Line>>);
+pub struct Empty(mpsc::Sender<Came>);
+
+impl Empty {
+    /// To be made inside a runtime.
+    pub fn here() -> Empty {
+        let (came, mut hears) = mpsc::channel(16);
+        tokio::spawn(async move {
+            let mut lines: HashMap<u64, Line> = HashMap::new();
+            while let Some(came) = hears.recv().await {
+                match came {
+                    Came::In(line, _) => drop(lines.insert(line.number, line)),
+                    Came::May(..) => {}
+                    Came::Gone(number) => drop(lines.remove(&number)),
+                    Came::Said(number, _, m) => {
+                        let text = "This Code Arena does not do that yet.".to_string();
+                        if let Some(line) = lines.get(&number)
+                            && line.tell(&Refused { why: "not_there_yet", text }.told(&m)) == Sent::Full
+                        {
+                            line.end("full");
+                        }
+                    }
+                }
+            }
+        });
+        Empty(came)
+    }
+}
 
 impl Desk for Empty {
     fn can(&self) -> Vec<&'static str> {
         Vec::new()
     }
 
-    fn came(&self, came: Came) {
-        let mut lines = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        match came {
-            Came::In(line, _) => drop(lines.insert(line.number, line)),
-            Came::Gone(number) => drop(lines.remove(&number)),
-            Came::Said(number, _, m) => {
-                let text = "This Code Arena does not do that yet.".to_string();
-                if let Some(line) = lines.get(&number)
-                    && line.tell(&Refused { why: "not_there_yet", text }.told(&m)) == Sent::Full
-                {
-                    line.end("full");
-                }
-            }
-        }
+    fn hears(&self) -> mpsc::Sender<Came> {
+        self.0.clone()
     }
 
     fn lends(&self, _: Value, line: BufReader<std::net::TcpStream>) {
@@ -318,15 +344,16 @@ async fn connection(house: Arc<House>, tcp: tokio::net::TcpStream, from: IpAddr,
     let hello = timeout_at(begun + limits::SIGN_IN, lines.next(limits::SIGN_IN)).await;
     let Ok(Some(hello)) = hello else { return };
     let Some(("phone_hello", hello)) = said(&hello) else { return };
+    let mut answer = None;
     let signed = if seat.from.is_none() {
         Err(no("full", "Too many phones are signing in at once. Try again."))
     } else {
-        sign_in(&house, &own, &hello, from, &mut lines, &mut out).await
+        sign_in(&house, &own, &hello, from, &mut lines, &mut out, &mut answer).await
     };
     match signed {
         Ok(signed) => {
             // It is known from here on, and makes room for the next one.
-            drop(seat);
+            drop((seat, answer));
             lines.most = limits::LINE_TO_COMPUTER;
             serve(&house, signed, lines, out).await;
         }
@@ -379,7 +406,9 @@ fn number(low: u64, high: u64) -> Result<u64, &'static str> {
     }
 }
 
-/// From the phone's first line to the moment it is in.
+/// From the phone's first line to the moment it is in. `answer` is held from its proof on: it is owed a word then, also
+/// by a process that ends.
+#[allow(clippy::too_many_arguments)]
 async fn sign_in(
     house: &Arc<House>,
     own: &house::Own,
@@ -387,6 +416,7 @@ async fn sign_in(
     from: IpAddr,
     lines: &mut In,
     out: &mut Out,
+    answer: &mut Option<house::Owed>,
 ) -> Result<house::Signed, Stop> {
     let of = |k: &str| hello[k].as_u64().unwrap_or(0);
     if of("low") > of("high") {
@@ -402,6 +432,7 @@ async fn sign_in(
     write(out, &challenge).await.ok_or(None)?;
     let first = timeout(limits::SIGN_IN, lines.next(limits::SIGN_IN)).await.ok().flatten().ok_or(None)?;
     let (name, m) = said(&first).ok_or(None)?;
+    *answer = Some(house.owes());
     let stop = |(why, text): (&'static str, String)| Some((Refused { why, text }, m.clone()));
     let id = match name {
         "phone_proof" => {
@@ -450,6 +481,8 @@ async fn asked(
     let waits = json!({"type": "phone_waits", "why": why, "ends": limits::CODE_LIVES.as_millis() as u64});
     write(out, &waits).await.ok_or(None)?;
     let mut alive = Instant::now() + limits::ALIVE;
+    // Moved by what the phone says alone, never by what is said to it.
+    let mut lost = Instant::now() + limits::LOST;
     loop {
         tokio::select! {
             biased;
@@ -463,7 +496,9 @@ async fn asked(
                 if said(&line).is_none_or(|(name, _)| name != "alive") {
                     return Err(None);
                 }
+                lost = Instant::now() + limits::LOST;
             }
+            () = sleep_until(lost) => return Err(None),
             () = sleep_until(alive) => {
                 write(out, &json!({"type": "alive"})).await.ok_or(None)?;
                 alive = Instant::now() + limits::ALIVE;
@@ -480,18 +515,29 @@ async fn asked(
 /// A phone that is in, until its line ends.
 async fn serve(house: &Arc<House>, signed: house::Signed, mut lines: In, mut out: Out) {
     let house::Signed { line, mut told } = signed;
-    let desk = house.desk();
-    desk.came(Came::In(line.clone(), line.right()));
+    let desk = house.desk().hears();
+    let mut right = line.now.right.subscribe();
+    let may = *right.borrow_and_update();
+    let _ = desk.send(Came::In(line.clone(), may)).await;
     let mut over = line.now.over.subscribe();
     let hears = async {
-        while let Some(text) = lines.next(limits::LOST).await {
-            if line.over().is_some() {
-                break;
-            }
+        loop {
+            let text = tokio::select! {
+                biased;
+                Ok(()) = right.changed() => {
+                    let may = *right.borrow_and_update();
+                    let _ = desk.send(Came::May(line.number, may)).await;
+                    continue;
+                }
+                text = lines.next(limits::LOST) => text,
+            };
+            let Some(text) = text.filter(|_| line.over().is_none()) else { break };
             let m: Value = serde_json::from_slice(&text).unwrap_or(Value::Null);
             match passes::for_phone(line.right(), &m) {
                 Ok((what, _)) if what.name == "alive" => {}
-                Ok((what, m)) => desk.came(Came::Said(line.number, what, m)),
+                Ok((what, m)) => {
+                    let _ = desk.send(Came::Said(line.number, what, m)).await;
+                }
                 Err(e) => {
                     if line.tell(&e.told(&m)) == Sent::Full {
                         line.end("full");
@@ -549,12 +595,128 @@ async fn serve(house: &Arc<House>, signed: house::Signed, mut lines: In, mut out
     }
     line.end("");
     house.left(&line);
-    desk.came(Came::Gone(line.number));
+    let _ = desk.send(Came::Gone(line.number)).await;
 }
 
 #[cfg(test)]
 mod tests {
+    use ca_phone::wire::{keys, texts};
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+
     use super::*;
+    use crate::phone::phones::{self, Kept, Phone};
+
+    /// A desk that keeps what it hears for the test.
+    struct Listens(mpsc::Sender<Came>);
+
+    impl Desk for Listens {
+        fn can(&self) -> Vec<&'static str> {
+            vec!["find"]
+        }
+        fn hears(&self) -> mpsc::Sender<Came> {
+            self.0.clone()
+        }
+        fn lends(&self, _: Value, _: BufReader<std::net::TcpStream>) {}
+        fn works(&self) -> bool {
+            false
+        }
+    }
+
+    /// The phone's own end, which looks at no certificate: that is the app's to do and `tests/phone_door.rs`'s to show.
+    #[derive(Debug)]
+    struct Anybody;
+
+    impl rustls::client::danger::ServerCertVerifier for Anybody {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &rustls::pki_types::ServerName<'_>,
+            _: &[u8],
+            _: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            ca_net::way::crypto().signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_desk_hears_of_a_phone_in_its_order_and_of_each_change_of_what_it_may_do() {
+        let data = tempfile::tempdir().expect("data");
+        let random = SystemRandom::new();
+        let made = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &random).expect("made");
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, made.as_ref(), &random).expect("read");
+        let who = keys::spki_of(key.public_key().as_ref()).expect("a point");
+        let id = keys::phone_id(&who);
+        let now = i64::MAX / 2;
+        let (key64, rights) = (house::base64(&who), phones::named(Right::Work));
+        let phone = Phone { id: id.clone(), name: "a".into(), who: key64, rights, added: now, ..Phone::default() };
+        std::fs::create_dir(phones::folder(data.path())).expect("folder");
+        Kept { phones: vec![phone], ..Kept::default() }.keep(&phones::folder(data.path())).expect("kept");
+
+        let (came, mut hears) = mpsc::channel(1);
+        let house = Arc::new(House::open(data.path(), "desk", Arc::new(Listens(came)), |_| {}).expect("open"));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("listens");
+        let at = listener.local_addr().expect("address");
+        let inside = house.clone();
+        tokio::spawn(async move {
+            let (tcp, from) = listener.accept().await.expect("one comes");
+            let seat = Unknown::default().seat(from.ip()).expect("room");
+            connection(inside, tcp, from.ip(), seat).await;
+        });
+
+        let config = rustls::ClientConfig::builder_with_provider(ca_net::way::crypto())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Anybody))
+            .with_no_client_auth();
+        let tcp = tokio::net::TcpStream::connect(at).await.expect("connects");
+        let name = rustls::pki_types::ServerName::try_from("any.invalid").expect("a name");
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.expect("TLS");
+        let (read, mut out) = tokio::io::split(tls);
+        let mut read = Reader::new(read, limits::LINE_TO_PHONE);
+        let wait = Duration::from_secs(60);
+        out.write_all(b"{\"type\":\"phone_hello\",\"low\":1,\"high\":1,\"app\":\"x\"}\n").await.expect("said");
+        let m: Value = serde_json::from_slice(&read.next(wait).await.expect("answered")).expect("json");
+        let nonce = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, m["nonce"].as_str().expect("it"));
+        let nonce: [u8; 32] = nonce.expect("base64").try_into().expect("32 bytes");
+        let text = texts::who(&house.own().hash, &nonce, &id);
+        let sign = house::base64(key.sign(&random, &text).expect("signed").as_ref());
+        let two = format!("{}\n{}\n", json!({"type": "phone_proof", "id": id, "sign": sign}), json!({"type": "phone_list"}));
+        out.write_all(two.as_bytes()).await.expect("said");
+
+        let Some(Came::In(line, Right::Work)) = hears.recv().await else { panic!("it is in") };
+        assert!(matches!(hears.recv().await, Some(Came::Said(n, what, _)) if n == line.number && what.name == "phone_list"));
+        let (to, _says) = std::sync::mpsc::channel();
+        let me = house.local_in(to);
+        house.local(me, &json!({"type": "phone_rights", "id": id, "rights": ["look"]}).to_string());
+        assert_eq!(line.right(), Right::Look, "it holds at once");
+        assert!(matches!(hears.recv().await, Some(Came::May(n, Right::Look)) if n == line.number));
+        house.local(me, &json!({"type": "phone_remove", "id": id}).to_string());
+        assert_eq!(line.right(), Right::Nobody, "nothing that still waits is done for it");
+        assert_eq!(line.tell(&json!({"type": "alive"})), Sent::Gone);
+        assert!(matches!(hears.recv().await, Some(Came::Gone(n)) if n == line.number));
+    }
 
     #[test]
     fn eight_lines_wait_at_once_two_from_one_address_and_eight_more_are_told_so() {

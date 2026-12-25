@@ -1041,6 +1041,39 @@ fn while_the_person_is_asked_the_phone_may_say_that_it_is_there_and_nothing_else
 }
 
 #[test]
+fn a_phone_that_falls_silent_while_the_person_is_asked_is_lost_and_the_question_with_it() {
+    let home = Home::on();
+    let mut local = Local::new(&home);
+    let code = local.code();
+    let mut line = Line::dial(&code);
+    Phone::new("Pixel 8").pairs(&mut line, &code);
+    line.next("phone_waits");
+    let wants = local.next("phone_wants");
+    // The computer goes on saying that it is there: that does not count for the phone. The code would stand for two
+    // minutes, longer than this waits.
+    line.ended();
+    assert_eq!(local.next("phone_wants_end")["number"], wants["number"]);
+}
+
+#[test]
+fn phones_switched_off_while_one_asks_are_told_so() {
+    let home = Home::on();
+    let mut local = Local::new(&home);
+    let code = local.code();
+    let mut line = Line::dial(&code);
+    Phone::new("Pixel 8").pairs(&mut line, &code);
+    line.next("phone_waits");
+    local.next("phone_wants");
+    // No line is up that the end would wait for but this one.
+    let off = std::thread::scope(|s| {
+        let off = s.spawn(|| home.says(&["off"]));
+        line.refused("off");
+        off.join().expect("switched off")
+    });
+    assert!(off.contains("switched off") && home.kept().is_empty());
+}
+
+#[test]
 fn a_silent_line_is_lost_and_one_that_says_it_is_there_is_not() {
     let home = Home::on();
     let port = home.port();
@@ -1301,6 +1334,27 @@ mod terminal {
         assert_eq!(line.next("phone_welcome")["rights"], json!(["look", "answer"]));
         assert_eq!(terminal.ends(), Some(0));
         terminal.shows("Pixel 8 is let in: answer.");
+    }
+
+    #[test]
+    fn a_phone_that_cannot_be_written_down_is_not_let_in_and_the_person_hears_so() {
+        let home = Home::on();
+        let mut terminal = Terminal::new(&home, &["add"], 100);
+        let code = terminal.code();
+        // A folder where the file belongs: nothing can be put there.
+        let file = home.data().join("phone/phones.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(file.join("in the way")).expect("in the way");
+        let mut line = Line::dial(&code);
+        Phone::new("Pixel 8").pairs(&mut line, &code);
+        terminal.shows("Anything else is no:");
+        terminal.types("work\r");
+        line.next("phone_waits");
+        line.refused("failed");
+        assert_eq!(terminal.ends(), Some(1));
+        let text = terminal.shows("Pixel 8 was not let in.");
+        assert!(!text.contains("is let in"), "{text}");
+        std::fs::remove_dir_all(&file).expect("out of the way");
     }
 
     #[test]

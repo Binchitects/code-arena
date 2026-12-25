@@ -8,7 +8,7 @@
 use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use ca_core::Paths;
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::pet_login;
 use crate::phone;
 use crate::phone::cert::Key;
-use crate::phone::door::{at_login_as_set, settings, sound, start};
+use crate::phone::door::{Empty, at_login_as_set, run as run_with, settings, sound, start};
 use crate::phone::phones::{self, Kept, shown};
 use crate::phone::qr::Squares;
 use crate::resident::guard::{PHONE, Verb};
@@ -73,7 +73,7 @@ const OFF: &str = "Phones are switched off: code-arena phone on.";
 pub fn run(sub: &PhoneSub) -> i32 {
     let paths = crate::app::paths();
     let done = match sub {
-        PhoneSub::Serve => return phone::serve::run(),
+        PhoneSub::Serve => return run_with(|_| Arc::new(Empty::here())),
         PhoneSub::On => on(&paths),
         PhoneSub::Off => off(&paths),
         PhoneSub::Add { again } => add(&paths, *again),
@@ -260,6 +260,8 @@ struct Talk {
     out: TcpStream,
     heard: mpsc::Receiver<Heard>,
     to: mpsc::Sender<Heard>,
+    /// How often [`Talk::done`] asked.
+    said: u64,
 }
 
 enum Heard {
@@ -281,7 +283,7 @@ impl Talk {
             reads(line, |m| says.send(Heard::Said(m)).is_ok());
             let _ = says.send(Heard::Gone);
         });
-        Ok(Talk { out, heard, to })
+        Ok(Talk { out, heard, to, said: 0 })
     }
 
     fn say(&mut self, m: &Value) -> Result<(), String> {
@@ -305,7 +307,15 @@ impl Talk {
         }
     }
 
-    /// Hands on what is typed, a line at a time, until the end of it (an empty text, once).
+    /// Waits until everything said so far is done: an error the process has about any of it comes first. Then the phones.
+    fn done(&mut self) -> Result<Vec<Value>, String> {
+        self.said += 1;
+        let n = self.said;
+        self.say(&json!({"type": "phones", "n": n}))?;
+        self.until(|m| (m["type"] == "phones" && m["n"] == n).then(|| m["phones"].as_array().cloned().unwrap_or_default()))
+    }
+
+    /// Hands on what is typed, a line at a time.
     fn hears_the_person(&self) {
         let to = self.to.clone();
         std::thread::spawn(move || {
@@ -450,7 +460,11 @@ fn asks(talk: &mut Talk, mut waits: Vec<Value>, again: bool) -> Done {
                     let name = shown(want["name"].as_str().unwrap_or_default());
                     match given {
                         Some("") => println!("{name} was not let in."),
-                        Some(right) => println!("{name} is let in: {right}."),
+                        Some(right) => {
+                            // It may have gone, or could not be written down, while the person answered.
+                            talk.done().map_err(|e| format!("{name} was not let in. {e}"))?;
+                            println!("{name} is let in: {right}.");
+                        }
                         None => {
                             // What is typed next was meant for this one, and answers no other: nobody else is asked
                             // about in this run.
@@ -482,9 +496,7 @@ fn asks(talk: &mut Talk, mut waits: Vec<Value>, again: bool) -> Done {
 /// The phones, each with whether it is connected: from the process, else from the file.
 fn all(paths: &Paths) -> Result<Vec<Value>, String> {
     if stands(&paths.data).is_some() {
-        let mut talk = Talk::with(&paths.data)?;
-        talk.say(&json!({"type": "phones"}))?;
-        return talk.until(|m| (m["type"] == "phones").then(|| m["phones"].as_array().cloned().unwrap_or_default()));
+        return Talk::with(&paths.data)?.done();
     }
     let kept = Kept::read(&phones::folder(&paths.data))?.unwrap_or_default();
     let row = |p: &phones::Phone| json!({"id": p.id, "name": p.name, "rights": p.rights, "added": p.added, "seen": p.seen, "here": false});
@@ -523,19 +535,13 @@ fn remove(paths: &Paths, name: Option<&str>) -> Done {
     if stands(&paths.data).is_some() {
         let phone = name.map(|n| Kept::read(&folder)?.unwrap_or_default().meant(n).cloned()).transpose()?;
         let mut talk = Talk::with(&paths.data)?;
-        talk.say(&json!({"type": "phones"}))?;
-        talk.until(|m| (m["type"] == "phones").then_some(()))?;
         let Some(phone) = phone else {
             talk.say(&json!({"type": "phone_remove", "all": true}))?;
-            talk.until(|m| (m["type"] == "phones" && m["phones"] == json!([])).then_some(()))?;
+            talk.done()?;
             return said(ALL_GONE);
         };
         talk.say(&json!({"type": "phone_remove", "id": phone.id}))?;
-        let away = |m: &Value| {
-            m["type"] == "phones"
-                && m["phones"].as_array().is_some_and(|all| all.iter().all(|p| p["id"] != phone.id.as_str()))
-        };
-        talk.until(|m| away(m).then_some(()))?;
+        talk.done()?;
         return said(&format!("{} is taken away. It cannot connect any more.", phone.name));
     }
     if !folder.exists() {

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicUsize};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 
@@ -87,10 +87,22 @@ pub struct House {
     name: String,
     desk: Arc<dyn Desk>,
     state: Mutex<State>,
+    /// The phones that wait for a word whether they are in.
+    owed: Arc<AtomicUsize>,
     /// Something happened that the process' loop has to look at: a code with an end of its own, a line that ended.
-    pub changed: Notify,
+    pub changed: Arc<Notify>,
     /// Says on the desktop that a phone waits for an answer, when nobody listens here.
     notice: fn(&str),
+}
+
+/// A phone that waits for a word whether it is in; until this is dropped the process does not end.
+pub struct Owed(Arc<AtomicUsize>, Arc<Notify>);
+
+impl Drop for Owed {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.1.notify_one();
+    }
 }
 
 /// The most lines one phone may have: a new one, and the one before that is not known to be lost.
@@ -142,7 +154,8 @@ impl House {
             last: 0,
         };
         let name = shape::cut(name, ca_phone::wire::code::NAME);
-        Ok(House { folder, name, desk, state: Mutex::new(state), changed: Notify::new(), notice })
+        let (state, owed, changed) = (Mutex::new(state), Arc::default(), Arc::default());
+        Ok(House { folder, name, desk, state, owed, changed, notice })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -256,7 +269,7 @@ impl House {
             computer: own.hash,
             out,
             now: Arc::new(Now {
-                right: AtomicU8::new(phone.right() as u8),
+                right: watch::channel(phone.right()).0,
                 waits: AtomicUsize::new(0),
                 over: watch::channel(None).0,
             }),
@@ -287,6 +300,12 @@ impl House {
         s.changed();
         drop(s);
         self.changed.notify_one();
+    }
+
+    /// A phone is owed a word from now on.
+    pub fn owes(&self) -> Owed {
+        self.owed.fetch_add(1, Ordering::SeqCst);
+        Owed(self.owed.clone(), self.changed.clone())
     }
 
     // The process.
@@ -327,8 +346,9 @@ impl House {
         s.lines.values().for_each(|l| l.end(why));
     }
 
-    pub fn lines(&self) -> usize {
-        self.state().lines.len()
+    /// Whether a line is up, or a phone waits for the word that ends its own.
+    pub fn busy(&self) -> bool {
+        self.owed.load(Ordering::SeqCst) > 0 || !self.state().lines.is_empty()
     }
 
     /// How it stands, for a word that asks.
@@ -402,15 +422,24 @@ impl House {
                 let id = m["id"].as_str().unwrap_or_default();
                 let right = pair::given(&m["rights"]).ok_or("A phone with no right at all is taken away instead.")?;
                 let phone = s.kept.phones.iter_mut().find(|p| p.id == id).ok_or("There is no such phone.")?;
-                phone.rights = phones::named(right);
-                let told = json!({"type": "phone_rights", "rights": phone.rights});
+                let less = right < phone.right();
+                let was = std::mem::replace(&mut phone.rights, phones::named(right));
+                // What is taken away holds at once, written down or not; more is given only once it is written down.
+                if !less && let Err(e) = s.kept.keep(&self.folder) {
+                    if let Some(phone) = s.kept.phones.iter_mut().find(|p| p.id == id) {
+                        phone.rights = was;
+                    }
+                    return Err(e);
+                }
+                let told = json!({"type": "phone_rights", "rights": phones::named(right)});
                 for line in s.lines.values().filter(|l| l.id == id) {
-                    // It holds for the next thing it says, written down or not.
                     line.set_right(right);
                     line.tell(&told);
                 }
-                // Written down before anybody is told that it is done.
-                s.kept.keep(&self.folder)?;
+                if less {
+                    // Written down before anybody is told that it is done.
+                    s.kept.keep(&self.folder).map_err(unwritten)?;
+                }
                 s.changed();
                 Ok(())
             }
@@ -422,7 +451,7 @@ impl House {
                 }
                 s.kept.phones.retain(|p| p.id != id);
                 s.gone(|p| p == id);
-                s.kept.keep(&self.folder)?;
+                s.kept.keep(&self.folder).map_err(unwritten)?;
                 s.changed();
                 Ok(())
             }
@@ -476,27 +505,26 @@ impl House {
                 if s.kept.phones.len() >= phones::MOST {
                     Err(format!("{} phones are paired already: take one away first.", phones::MOST))
                 } else {
-                    // Its lines of before have its old key "yes".
-                    s.lines.values().filter(|l| l.id == id).for_each(|l| l.end(""));
                     let (who, yes, rights) = (base64(&who), base64(&yes), phones::named(right));
-                    s.kept.phones.push(Phone { id, name, who, yes, rights, added: now, seen: now });
-                    Ok(())
+                    s.kept.phones.push(Phone { id: id.clone(), name, who, yes, rights, added: now, seen: now });
+                    Ok(id)
                 }
             }
             Asked::Away { id, .. } => match s.kept.phones.iter_mut().find(|p| p.id == id) {
                 Some(p) => {
                     (p.rights, p.seen) = (phones::named(right), now);
-                    for line in s.lines.values().filter(|l| l.id == id) {
-                        line.set_right(right);
-                    }
-                    Ok(())
+                    Ok(id)
                 }
                 None => Err("There is no such phone any more.".into()),
             },
         };
-        let done = done.and_then(|()| s.kept.keep(&self.folder));
+        let done = done.and_then(|id| s.kept.keep(&self.folder).map(|()| id));
         let answer = match &done {
-            Ok(()) => Answer::In,
+            Ok(id) => {
+                // Its lines of before have the rights of before, and with a new pairing another key "yes".
+                s.lines.values().filter(|l| l.id == *id).for_each(|l| l.end(""));
+                Answer::In
+            }
             Err(e) => {
                 s.kept = before;
                 Answer::No("failed", e.clone())
@@ -507,7 +535,7 @@ impl House {
         }
         let told = s.pairing.settle(number, answer);
         s.tell(told);
-        done
+        done.map(drop)
     }
 
     /// Every phone, and a new key: no old code and no old pairing holds any more.
@@ -516,14 +544,19 @@ impl House {
         s.gone(|_| true);
         let told = s.pairing.all_over("code_old");
         s.tell(told);
-        s.kept.keep(&self.folder)?;
         let key = Key::made()?;
-        let own = Own::of(&key)?;
-        key.keep(&self.folder)?;
-        s.own = Arc::new(own);
+        s.own = Arc::new(Own::of(&key)?);
+        // Either of the two shuts every phone out after the next start, so one that fails does not keep the other back.
+        let written = [s.kept.keep(&self.folder), key.keep(&self.folder)];
+        written.into_iter().collect::<Result<(), String>>().map_err(unwritten)?;
         s.changed();
         Ok(())
     }
+}
+
+/// What was taken away and could not be written down: it holds in this process alone.
+fn unwritten(e: String) -> String {
+    format!("It holds for now, but could not be written down, and is undone when phones are answered anew: {e}")
 }
 
 /// Whether a key's point is one of the curve: `ring` looks at that when it is used, and this one is used for the first
@@ -622,24 +655,26 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use ca_phone::wire::names::Right;
+
     use super::*;
 
     /// The person hears of a change once it is written down: a right that was taken back does not come again with the
     /// next start behind a "done".
-    #[test]
-    fn a_change_that_cannot_be_written_down_is_said_so_first_and_holds_until_the_end() {
+    #[tokio::test]
+    async fn a_change_that_cannot_be_written_down_is_said_so_first_and_holds_until_the_end() {
         let data = tempfile::tempdir().expect("data");
         let folder = phones::folder(data.path());
         let phone = |id: &str| Phone {
             id: id.repeat(32),
             name: "Pixel 8".into(),
-            rights: phones::named(ca_phone::wire::names::Right::Work),
+            rights: phones::named(Right::Answer),
             ..Phone::default()
         };
         std::fs::create_dir(&folder).expect("folder");
         let all = Kept { phones: vec![phone("a"), phone("b")], ..Kept::default() };
         all.keep(&folder).expect("kept");
-        let house = House::open(data.path(), "desk", Arc::new(super::super::Empty::default()), |_| {}).expect("open");
+        let house = House::open(data.path(), "desk", Arc::new(super::super::Empty::here()), |_| {}).expect("open");
         let (to, says) = std::sync::mpsc::channel();
         let me = house.local_in(to);
         let hear = || serde_json::from_str::<Value>(&says.try_recv().expect("said")).expect("json");
@@ -652,6 +687,12 @@ mod tests {
         assert_eq!(
             (hear()["of"].clone(), hear()["phones"][0]["rights"].clone()),
             (json!("phone_rights"), json!(["look"]))
+        );
+        // More than it had is not given before it is written down.
+        house.local(me, &json!({"type": "phone_rights", "id": "b".repeat(32), "rights": ["work"]}).to_string());
+        assert_eq!(
+            (hear()["of"].clone(), hear()["phones"][1]["rights"].clone()),
+            (json!("phone_rights"), json!(["look", "answer"]))
         );
         house.local(me, &json!({"type": "phone_remove", "id": "a".repeat(32)}).to_string());
         assert_eq!(

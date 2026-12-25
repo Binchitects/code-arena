@@ -25,7 +25,7 @@ use crate::resident::guard::{self, Heard, Verb};
 
 /// How often it looks at what may have changed by itself.
 const LOOK: Duration = Duration::from_secs(60);
-/// How long the lines have to end.
+/// How long the lines have to end, and those that wait for a word to hear it.
 const LAST: Duration = Duration::from_secs(3);
 /// The longest line of the person's own programs.
 const MOST: u64 = 64 * 1024;
@@ -44,9 +44,10 @@ pub fn sound(data: &Path) -> Result<(), String> {
     if folder.join(cert::FILE).exists() { cert::Key::of(&folder).map(drop) } else { Ok(()) }
 }
 
-/// Runs it, with `desk` behind the door: its exit code. Called from inside the program's runtime, which it leaves
-/// alone: its own has one thread, and a machine that only waits for a phone holds no more.
-pub fn run(desk: Arc<dyn Desk>) -> i32 {
+/// Runs it, with what `desk` makes behind the door: its exit code. Called from inside the program's runtime, which it
+/// leaves alone: its own has one thread, and a machine that only waits for a phone holds no more. `desk` is called in
+/// that one, so that it may begin its own work there.
+pub fn run(desk: impl FnOnce(&ca_core::Paths) -> Arc<dyn Desk> + Send + 'static) -> i32 {
     let paths = crate::app::paths();
     if let Some(why) = crate::installed::not_inside("a process that answers phones") {
         eprintln!("{why}");
@@ -85,7 +86,10 @@ pub fn run(desk: Arc<dyn Desk>) -> i32 {
     let path = program.path.clone();
     let thread = std::thread::Builder::new().name("phone".into()).spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-        runtime.block_on(stay(paths, desk, program))
+        runtime.block_on(async {
+            let desk = desk(&paths);
+            stay(paths, desk, program).await
+        })
     });
     let ended = thread.map_err(|e| e.to_string()).and_then(|t| t.join().unwrap_or(Err("it stopped by a fault".into())));
     drop(lock);
@@ -188,7 +192,7 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
     drop(doors);
     house.shut(why);
     let until = tokio::time::Instant::now() + LAST;
-    while house.lines() > 0 && tokio::time::timeout_at(until, house.changed.notified()).await.is_ok() {}
+    while house.busy() && tokio::time::timeout_at(until, house.changed.notified()).await.is_ok() {}
     if let Some(line) = last {
         answer(&line, &json!({"ok": true, "version": ca_core::VERSION, "over": true}));
     }
