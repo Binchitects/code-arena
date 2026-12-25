@@ -35,7 +35,8 @@ FILES="code-arena-$V-linux-x64.tar.gz code-arena-$V-linux-arm64.tar.gz code-aren
 code-arena-$V-linux-arm64-static.tar.gz code-arena-$V-osx-x64.tar.gz code-arena-$V-osx-arm64.tar.gz
 code-arena-$V-win-x64.zip code-arena-$V-win-arm64.zip code-arena-vscode-$V.vsix code-arena_${V}_amd64.deb
 code-arena_${V}_arm64.deb code-arena-$V-1.x86_64.rpm code-arena-$V-1.aarch64.rpm code-arena-packaging-$V.tar.gz
-install.sh install.ps1"
+install.sh install.ps1
+$(for t in linux-x64 linux-arm64 alpine-x64 alpine-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64; do echo "code-arena-vscode-$V-$t.vsix"; done)"
 
 # A made-up release in a new folder, $d, without the file named (none: with every file).
 n=0
@@ -81,12 +82,21 @@ pre=$V-rc1
 made_pre() { printf '%s\n' $FILES SHA256SUMS | grep -vE '\.(deb|rpm)$' | sed "s/$V/$pre/"; }
 check "a pre-release does without the packages that are not made of one" \
   sh -c 'printf "%s\n" "$1" | sh "$2/release-complete.sh" "$3" - "$4"' - "$(made_pre)" "$here" "$pre" "$work/no-keys"
+made_as() { printf '%s\n' $FILES SHA256SUMS | grep -v "vscode-$V-" | sed "s/$V/$1/"; }
+old_says() { made_as "$1" | sh "$here/release-complete.sh" "$1" - "$work/no-keys" 2>/dev/null || true; }
+check "a release before 2.13.0 has one package of the extension" is "$(old_says 2.12.9)" ""
+check "from 2.13.0 on it has one for each platform too" is "$(old_says 2.13.0 | wc -l | tr -d ' ')" 8
+check "so has a pre-release of it" is "$(old_says 2.13.0-rc1 | grep -c '^code-arena-vscode-2.13.0-rc1-.*\.vsix: missing$')" 8
 check "a version with a v is refused" fails sh "$here/release-complete.sh" "v$V" "$d" 2>/dev/null
 
 # The systems of the build matrix are those of the list.
 matrix=$(sed -n 's/^ *- { rid: \([a-z0-9-]*\),.*/\1/p' "$root/.github/workflows/release.yml" | sort)
-listed=$(printf '%s\n' $FILES | grep -E -- '-(linux|osx|win)-' | sed "s/^code-arena-$V-//; s/\.tar\.gz\$//; s/\.zip\$//" | sort)
+listed=$(printf '%s\n' $FILES | grep -v vscode | grep -E -- '-(linux|osx|win)-' | sed "s/^code-arena-$V-//; s/\.tar\.gz\$//; s/\.zip\$//" | sort)
 check "the build matrix makes the archives of the list" is "$matrix" "$listed"
+targets=$(sed -n '/^for pair in/,/; do$/p' "$here/vsix-all.sh" | tr ' ' '\n' | sed -n 's/^\([a-z0-9-]*\):.*/\1/p' | sort)
+check "vsix-all.sh makes the extension's packages of the list" is "$targets" "$(printf '%s\n' $FILES | sed -n "s/^code-arena-vscode-$V-\(.*\)\.vsix\$/\1/p" | sort)"
+rids=$(sed -n '/^for pair in/,/; do$/p' "$here/vsix-all.sh" | tr ' ' '\n' | sed -n 's/^[a-z0-9-]*:\([a-z0-9-]*\);*$/\1/p' | sort -u)
+check "of archives that the build matrix makes" is "$(printf '%s\n' "$rids" "$matrix" | sort | uniq -d)" "$rids"
 
 # ---- the draft made public ----
 # A gh whose release is a folder: assets/, and the files "draft", "pre" and "latest" for what it is. GH_DOWN: what

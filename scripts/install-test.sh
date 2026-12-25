@@ -79,12 +79,15 @@ with zipfile.ZipFile(out, "w") as z:
     for name in sorted(os.listdir(os.path.join(src, top))):
         z.write(os.path.join(src, top, name), top + "/" + name)
 EOF
-# The extension's package is in the release too (code-arena-vscode-VERSION.vsix, one for every platform, listed in
-# SHA256SUMS): the installer, the mirror and the updater take archives by their names
+# The extension's packages are in the release too (code-arena-vscode-VERSION[-TARGET].vsix, listed in SHA256SUMS): the installer, the mirror and the updater take archives by their names
 # (code-arena-VERSION-RID.tar.gz or .zip) only.
 printf 'PK vsix universal\n' >"$work/www/lf/code-arena-vscode-1.6.0.vsix"
+for t in linux-x64 linux-arm64 alpine-x64 alpine-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64; do
+  printf 'PK vsix %s\n' "$t" >"$work/www/lf/code-arena-vscode-1.6.0-$t.vsix"
+done
 # A package of another version in the same SHA256SUMS must not read as a second release version.
 printf 'PK vsix other\n' >"$work/www/lf/code-arena-vscode-9.9.9.vsix"
+printf 'PK vsix other\n' >"$work/www/lf/code-arena-vscode-9.9.9-linux-x64.vsix"
 # The package-manager assets of a release (2.1.0 on): .deb, .rpm and the manifests' archive, in SHA256SUMS too.
 printf 'deb\n' >"$work/www/lf/code-arena_1.6.0_amd64.deb"
 printf 'deb\n' >"$work/www/lf/code-arena_1.6.0_arm64.deb"
@@ -358,7 +361,9 @@ check "  saying its version" has_text "$work/out" "Code Arena 1.6.0"
 check "  with the .deb, .rpm and manifests assets in the release, the version is still 1.6.0 and they are listed" sh -c "
   grep -q 'code-arena_1.6.0_amd64.deb' '$work/www/code-arena-releases-1.6.0/SHA256SUMS' &&
   grep -q 'code-arena-packaging-1.6.0.tar.gz' '$work/www/code-arena-releases-1.6.0/SHA256SUMS'"
-check "  with the extension's package in the release, listed and kept" [ -f "$work/www/code-arena-releases-1.6.0/code-arena-vscode-1.6.0.vsix" ] \
+check "  with the extension's packages in the release, listed and kept" [ -f "$work/www/code-arena-releases-1.6.0/code-arena-vscode-1.6.0.vsix" ] \
+  && [ -f "$work/www/code-arena-releases-1.6.0/code-arena-vscode-1.6.0-linux-x64.vsix" ] \
+  && has_text "$work/www/code-arena-releases-1.6.0/SHA256SUMS" "code-arena-vscode-1.6.0-darwin-arm64.vsix" \
   && has_text "$work/www/code-arena-releases-1.6.0/SHA256SUMS" "code-arena-vscode-1.6.0.vsix"
 mr_keys=$work/keys/spaced.pem mirror_release rel verify "$work/www/code-arena-releases-1.6.0"
 check "  also with blank lines around the keys" [ "$rc" = 0 ]

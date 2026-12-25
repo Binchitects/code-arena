@@ -1,5 +1,6 @@
 // Runs a real code-arena program through the extension's host core (out/host.js) and checks the editor protocol.
 //   node test/smoke.js <path to the code-arena program>     (run `tsc -p .` first so out/ exists; on Windows the .exe)
+//   node test/smoke.js --inside <an unpacked package's extension folder>     (the program inside, found as the extension finds it)
 // Runs on Linux, macOS and Windows (the program's stdio guard on Windows is proven only by this test in CI there).
 // Uses a throwaway HOME (USERPROFILE, APPDATA, LOCALAPPDATA and CODE_ARENA_HOME too) and folder; needs no network and no sign-in. Exit 0: all passed; 1: a check failed; 2: error.
 "use strict";
@@ -8,9 +9,15 @@ const fs = require("node:fs");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
 const { HostCore } = require("../out/host.js");
-const { nodeSpawn, nodeVersion } = require("../out/node-host.js");
+const { nodeFindProgram, nodeSpawn, nodeVersion } = require("../out/node-host.js");
 
-let bin = process.argv[2] ? path.resolve(process.argv[2]) : "";
+const inside = process.argv[2] === "--inside" && process.argv[3] ? path.resolve(process.argv[3], "bin") : "";
+const found = inside ? nodeFindProgram("", process.platform, process.env, inside) : null;
+if (inside && found?.how !== "inside") {
+  console.log(`SMOKE FAILED: there is no program in ${inside}`);
+  process.exit(1);
+}
+let bin = found?.path ?? (process.argv[2] ? path.resolve(process.argv[2]) : "");
 if (bin && !fs.existsSync(bin) && process.platform === "win32" && fs.existsSync(bin + ".exe")) bin += ".exe";
 if (!bin || !fs.existsSync(bin)) {
   console.log("smoke: usage: node test/smoke.js <path to the code-arena program>");

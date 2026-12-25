@@ -24,6 +24,10 @@ case $version in
 esac
 [ "$from" = - ] || [ -d "$from" ] || { echo "release-complete: $from is no folder" >&2; exit 2; }
 
+with_programs() {
+  printf '%s\n' "$version" | awk -F'[.]' '{ exit !($1 > 2 || ($1 == 2 && $2 + 0 >= 13)) }'
+}
+
 # The systems of release.yml's build matrix (scripts/release-test.sh holds the two together).
 wanted() {
   for rid in linux-x64 linux-arm64 linux-x64-static linux-arm64-static osx-x64 osx-arm64; do
@@ -33,6 +37,12 @@ wanted() {
     echo "code-arena-$version-$rid.zip"
   done
   echo "code-arena-vscode-$version.vsix"
+  # With the program inside, from 2.13.0 on: complete-release.yml asks about older ones too.
+  if with_programs; then
+    for target in linux-x64 linux-arm64 alpine-x64 alpine-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64; do
+      echo "code-arena-vscode-$version-$target.vsix"
+    done
+  fi
   # Not of a pre-release (2.10.0-rc1): an .rpm of one is not made, and its .deb has a "~" that GitHub writes otherwise.
   case $version in
     *-*) ;;

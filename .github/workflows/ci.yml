@@ -84,9 +84,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, target: linux-x64, exe: code-arena }
-          - { os: macos-15, target: darwin-arm64, exe: code-arena }
-          - { os: windows-2025, target: win32-x64, exe: code-arena.exe }
+          - { os: ubuntu-24.04, target: linux-x64, exe: code-arena, rust: x86_64-unknown-linux-musl }
+          - { os: macos-15, target: darwin-arm64, exe: code-arena, rust: aarch64-apple-darwin }
+          - { os: windows-2025, target: win32-x64, exe: code-arena.exe, rust: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # Every step runs in bash (Git for Windows' on the Windows runner), so one script serves all three systems.
@@ -120,17 +120,26 @@ jobs:
       - name: Toolchain (rust-toolchain.toml)
         run: |
           toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          rustup toolchain install "$toolchain" --profile minimal --target ${{ matrix.rust }} --no-self-update
           rustup default "$toolchain"
+      - name: musl-tools, for the static program
+        if: ${{ runner.os == 'Linux' }}
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - uses: Swatinem/rust-cache@v2
         with:
           key: vscode-${{ matrix.os }}
-      # The program the extension runs when it is installed on the host (no native window), run through the extension's
-      # smoke test: the real program over --stdio. On Windows this is the only place its stdout guard is proven.
+      # A real package for this system, with the program inside (no native window; static on Linux, as a release's), and
+      # that program, out of the package, run through the extension's smoke test: over --stdio, as the extension runs
+      # it. On Windows this is the only place its stdout guard is proven.
       - name: The program
-        run: cargo build --locked -p ca-cli --no-default-features
-      - name: The smoke test
-        run: node editors/vscode/test/smoke.js "$PWD/target/debug/${{ matrix.exe }}"
+        run: cargo build --locked -p ca-cli --no-default-features --target ${{ matrix.rust }}
+      - name: The package with the program
+        run: |
+          editors/vscode/scripts/build-vsix.sh --no-page-build --binary "target/${{ matrix.rust }}/debug/${{ matrix.exe }}" --target ${{ matrix.target }} --out "$RUNNER_TEMP/own.vsix"
+          sh scripts/vsix-check.sh "$RUNNER_TEMP/own.vsix" ${{ matrix.target }}
+          unzip -q "$RUNNER_TEMP/own.vsix" -d "$RUNNER_TEMP/unpacked"
+      - name: The smoke test, of the program in the package
+        run: node editors/vscode/test/smoke.js --inside "$RUNNER_TEMP/unpacked/extension"
 
   lint:
     name: Lint
