@@ -103,10 +103,10 @@ fn program() -> Result<PathBuf, String> {
 
 /// It starts at login from now on, or no longer.
 pub fn set(on: bool) -> Result<(), String> {
-    portable()?;
     if let Some(why) = crate::installed::not_inside("a start at login").filter(|_| on) {
         return Err(why);
     }
+    portable()?;
     if cfg!(windows) {
         let args = if on { reg_add(&program()?) } else { reg("delete") };
         if !on && !is_on()? {

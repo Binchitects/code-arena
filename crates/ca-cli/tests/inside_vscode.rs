@@ -28,7 +28,9 @@ impl Inside {
         let mut c = Command::new(self.program());
         c.args(args).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost").stdin(Stdio::null());
         c.env("HOME", self.home.path()).env("USERPROFILE", self.home.path());
-        for v in ["CODE_ARENA_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "ARENA_URL", "ARENA_API_KEY"] {
+        // Its own files in the test's folder on every system: Windows does not ask HOME where they are.
+        c.env("CODE_ARENA_HOME", self.home.path().join("ca"));
+        for v in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "ARENA_URL", "ARENA_API_KEY"] {
             c.env_remove(v);
         }
         c
