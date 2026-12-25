@@ -508,7 +508,7 @@ pub fn put(sh: &Shared, v: &mut Value) {
     v["queue"] = stands(sh);
 }
 
-/// How the queue stands: `{held?, waits?, says}`.
+/// How the queue stands: `{held?, waits?, says}`, nothing of an empty one.
 pub fn stands(sh: &Shared) -> Value {
     stands_as(sh, waits(sh))
 }
@@ -516,7 +516,7 @@ pub fn stands(sh: &Shared) -> Value {
 fn stands_as(sh: &Shared, waits: Option<Waits>) -> Value {
     let queue = sh.kept.of::<Queue>();
     let l = queue.list();
-    let mut v = json!({"says": ""});
+    let mut v = json!({});
     if l.line.is_empty() {
         return v;
     }

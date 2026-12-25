@@ -154,7 +154,7 @@ impl Place {
     }
 
     /// The IDE on the folder (`more`: how its session is chosen), and its address.
-    fn ide(&self, more: &[&str]) -> (Kill, String) {
+    fn opened(&self, more: &[&str]) -> (Kill, String) {
         let mut c = self.command();
         c.args(["ide", "--no-open", "-C"]).arg(self.folder.path()).args(more);
         let mut child = Kill(c.stderr(Stdio::piped()).stdout(Stdio::null()).spawn().expect("runs"));
@@ -244,7 +244,7 @@ async fn at_rest(page: &mut Page) -> Vec<Value> {
 #[tokio::test(flavor = "multi_thread")]
 async fn each_runs_as_a_turn_of_its_own_in_order_and_what_is_sent_into_the_run_is_read_by_it() {
     let p = Place::new();
-    let (_ide, url) = p.ide(&[]);
+    let (_ide, url) = p.opened(&[]);
     let (mut a, state) = page(&url).await;
     assert_eq!(state["while_working"], "steer");
     say(&mut a, json!({"type": "send", "text": "begin", "when": "after"})).await;
@@ -283,7 +283,7 @@ async fn each_runs_as_a_turn_of_its_own_in_order_and_what_is_sent_into_the_run_i
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_and_a_failure_hold_it_and_the_person_continues_runs_one_or_clears() {
     let p = Place::new();
-    let (_ide, url) = p.ide(&[]);
+    let (_ide, url) = p.opened(&[]);
     let (mut a, _) = page(&url).await;
     say(&mut a, json!({"type": "send", "text": "begin"})).await;
     let first = p.asked();
@@ -334,7 +334,7 @@ async fn a_stop_and_a_failure_hold_it_and_the_person_continues_runs_one_or_clear
 #[tokio::test(flavor = "multi_thread")]
 async fn two_faces_change_the_same_queue_and_a_late_one_is_shown_it() {
     let p = Place::new();
-    let (_ide, url) = p.ide(&[]);
+    let (_ide, url) = p.opened(&[]);
     let (mut a, _) = page(&url).await;
     let (mut b, _) = page(&url).await;
     say(&mut a, json!({"type": "send", "text": "begin"})).await;
@@ -394,7 +394,7 @@ async fn two_faces_change_the_same_queue_and_a_late_one_is_shown_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn it_outlives_a_kill_held_and_what_ran_is_not_run_again() {
     let p = Place::new();
-    let (ide, url) = p.ide(&[]);
+    let (ide, url) = p.opened(&[]);
     let (mut a, state) = page(&url).await;
     let session = state["session"].as_str().expect("a session").to_string();
     say(&mut a, json!({"type": "send", "text": "begin"})).await;
@@ -411,7 +411,7 @@ async fn it_outlives_a_kill_held_and_what_ran_is_not_run_again() {
     drop(ide);
     drop(one);
 
-    let (ide, url) = p.ide(&["--resume", &session]);
+    let (ide, url) = p.opened(&["--resume", &session]);
     let (mut a, state) = page(&url).await;
     let queued = json!({"items": state["queued"]});
     assert_eq!(texts(&queued), ["two", "/clear", "three"], "{queued}");
@@ -422,7 +422,7 @@ async fn it_outlives_a_kill_held_and_what_ran_is_not_run_again() {
     p.not_asked();
     // Killed again with nothing done: it is all there once more.
     drop(ide);
-    let (_ide, url) = p.ide(&["--resume", &session]);
+    let (_ide, url) = p.opened(&["--resume", &session]);
     let (mut a, _) = page(&url).await;
     // An older face's way to have them: typed.
     say(&mut a, json!({"type": "send", "text": "/queued send"})).await;
@@ -445,7 +445,7 @@ async fn it_outlives_a_kill_held_and_what_ran_is_not_run_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn one_that_cannot_be_sent_is_kept_and_a_session_left_keeps_its_own() {
     let p = Place::new();
-    let (_ide, url) = p.ide(&[]);
+    let (_ide, url) = p.opened(&[]);
     let (mut a, state) = page(&url).await;
     let session = state["session"].clone();
     say(&mut a, json!({"type": "send", "text": "begin"})).await;
@@ -473,7 +473,7 @@ async fn one_that_cannot_be_sent_is_kept_and_a_session_left_keeps_its_own() {
 #[tokio::test(flavor = "multi_thread")]
 async fn it_waits_for_a_goal_to_be_over_and_a_job_that_ends_is_told_first() {
     let p = Place::new();
-    let (_ide, url) = p.ide(&[]);
+    let (_ide, url) = p.opened(&[]);
     let (mut a, _) = page(&url).await;
     let check = json!({"kind": "command", "text": "test -f done.txt"});
     say(&mut a, json!({"type": "goal_set", "text": "make done.txt", "check": check})).await;
@@ -497,7 +497,7 @@ async fn it_waits_for_a_goal_to_be_over_and_a_job_that_ends_is_told_first() {
 #[tokio::test(flavor = "multi_thread")]
 async fn it_waits_for_the_persons_word_on_a_proposed_plan_and_the_setting_is_told_to_the_faces() {
     let p = Place::new();
-    let (_ide, url) = p.ide(&[]);
+    let (_ide, url) = p.opened(&[]);
     let (mut a, _) = page(&url).await;
     say(&mut a, json!({"type": "set_setting", "key": "chat.whileWorking", "value": "queue"})).await;
     until(&mut a, |v| v["type"] == "status" && v["while_working"] == "queue").await;
@@ -659,7 +659,7 @@ async fn in_the_terminal_ctrl_o_queues_and_what_ctrl_c_holds_is_there_after_a_re
     drop(third);
     chat.pty.stop();
     // The IDE on the same session has it, held, and goes on with it.
-    let (_ide, url) = p.ide(&["--continue"]);
+    let (_ide, url) = p.opened(&["--continue"]);
     let (mut a, state) = page(&url).await;
     let left: Vec<&str> = state["queued"].as_array().into_iter().flatten().filter_map(|i| i["text"].as_str()).collect();
     assert_eq!((left, &state["queue"]["held"]), (vec!["ladder"], &json!("left")), "{state}");

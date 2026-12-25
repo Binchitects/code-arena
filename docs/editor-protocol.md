@@ -479,14 +479,14 @@ What the driver says:
 
 - `queued{id, text, key?, later?, after?, quote?, files?, attachments?}` as a message is put to wait. `later`: it waits for
   the turn's end; `after`: it is in the queue (always with `later`).
-- `queue{items, says, held?, waits?, id?}` at each change: all that waits, first what waits for the running turn, then the
+- `queue{items, says?, held?, waits?, id?}` at each change: all that waits, first what waits for the running turn, then the
   queue in its order. An item: `{id, text, later, after?, again?, files_gone?, quote?, files?, attachments?}`. `again`: its
   turn had begun when Code Arena ended. `files_gone`: Code Arena was started again since, and its attachments are to be
-  attached anew. `says`: how the queue stands, in words to show. `held`: nothing of it begins by itself, and why:
+  attached anew. `says`: how the queue stands, in words to show (left out while it is empty). `held`: nothing of it begins by itself, and why:
   `person` (held by hand), `stopped`, `failed` (the last turn was stopped or failed), `left` (Code Arena ended before),
   `refused` (the first could not be sent; `says` has the reason). `waits`: `goal`, `plan` or `models`. `id`: the message a
   request was about.
-- `state.queued` is those items and `state.queue` is `{says, held?, waits?}`.
+- `state.queued` is those items and `state.queue` is `{says?, held?, waits?}`.
 - `user{late: true, queued: [id]}`: its turn begins. It runs with the mode, the model and the project in force then.
 - `refused{of: "send", key, reason}`: the queue is full (100 messages, or 2,000,000 bytes): give the words back.
 - `notice{of: "queued"}` after `state`, for a client with no list: what an earlier run left and how to go on with it by
