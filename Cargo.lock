@@ -638,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "ca-phone"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "base64 0.22.1",
  "ca-arena",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "ca-phone-jni"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "ca-phone",
  "jni",
