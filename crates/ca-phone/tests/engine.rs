@@ -22,6 +22,8 @@ fn started(folder: &Path) -> (Arc<Engine>, Arc<StandIn>) {
     let stand_in = StandIn::new();
     let engine = Arc::new(Engine::start(&setup(folder), stand_in.clone()).unwrap());
     stand_in.give_to(&engine);
+    // As the Java shell does: its keys first.
+    stand_in.say_keys(&engine);
     (engine, stand_in)
 }
 

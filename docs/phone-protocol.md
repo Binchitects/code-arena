@@ -433,6 +433,7 @@ As from computer to phone, with `row` for `session`: `phone_folders`, `phone_flo
 
 | name | right | about | what | fields |
 |---|---|---|---|---|
+| `shell_keys` |  |  | The phone's two public keys, made by the shell in the keystore. Said after every `start`, before any other line of the shell's, and again when one was made anew: the engine is given no key and has no other way to them. | **who** 91 bytes (SPKI, DER)<br>**yes**? 91 bytes (SPKI, DER; none: no such key can be made, as the phone has no screen lock. It cannot be paired until it has) |
 | `shell_code` |  |  | A code read by the camera, or pasted: of a new computer, or new addresses of a paired one. | **text** text 1 KB |
 | `shell_sheet` |  |  | The person pressed on the open sheet `sheet`. `allow` on a question asks for the signature; on pairing's sheet it begins the pairing. | **sheet** number<br>**press** `allow` `deny` `close` |
 | `shell_signin` |  |  | Signing in to Arena. The password comes beside the line (`secret`), never in it. | **url** text 512<br>**address**? text 64 (the network address the names are at)<br>**user** text 512<br>**budget**? amount (dollars a month for the phone's key; 10 unless changed) |
@@ -460,7 +461,7 @@ As from computer to phone, with `row` for `session`: `phone_folders`, `phone_flo
 | `show_ca` |  |  | An Arena shows a certificate of a CA nobody here knows. Nothing was sent to it. | **sha256** text 64<br>**name**? text 512<br>**text** text 4 KB |
 | `show_screen` |  |  | One of the shell's screens opened. | **what** `pair` `arena` `settings` `about` `page` |
 | `show_notice` |  |  | The lasting notice while something is watched, or an answer comes. No `text`: it ends. | **text**? text 512 |
-| `show_settings` |  |  | What the shell's settings and About show. | **version** text 32<br>**newer** yes/no<br>**keep** yes/no<br>**computers**? list of up to 20: {**id** text 64; **name** text 512; **seen**? number}<br>**arena**? {**url** text 512; **user**? text 512; **key**? text 512}<br>**fault**? text 512 (the last one: file, line, thread, version, time; none of anybody's words) |
+| `show_settings` |  |  | What the shell's settings and About show. | **version** text 32<br>**newer** yes/no<br>**keep** yes/no<br>**computers**? list of up to 20: {**id** text 64; **name** text 512; **seen**? number}<br>**arena**? {**url** text 512; **user**? text 512; **key**? text 512 (the name the phone's key has in Arena, never the key)}<br>**fault**? text 512 (the last one: file, line, thread, version, time; none of anybody's words) |
 | `show_fault` |  |  | The engine had a fault and started once more; with `down` it did not, and waits for `shell_again`. | **text** text 4 KB<br>**down**? yes/no |
 | `show_newer` |  |  | A newer version of the app is out. The shell opens its page when the person presses it. | **version** text 32<br>**url** text 512 |
 

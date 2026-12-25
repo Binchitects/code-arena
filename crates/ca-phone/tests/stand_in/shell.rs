@@ -58,6 +58,14 @@ impl StandIn {
         ca_phone::wire::keys::spki_of(point).unwrap().to_vec()
     }
 
+    /// What the shell says first after `start`: its two public keys (`shell_keys`).
+    pub fn say_keys(&self, engine: &Engine) {
+        use base64::Engine as _;
+        let of = |key| base64::engine::general_purpose::STANDARD.encode(self.spki(key));
+        let m = serde_json::json!({"type": "shell_keys", "who": of(Key::Who), "yes": of(Key::Yes)});
+        engine.shell(m.to_string().as_bytes(), None);
+    }
+
     fn of(&self, key: Key) -> &EcdsaKeyPair {
         if key == Key::Who { &self.who } else { &self.yes }
     }

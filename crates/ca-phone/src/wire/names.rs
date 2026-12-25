@@ -1281,6 +1281,18 @@ pub const TO_PAGE_PASSES: &[&str] = &[
 /// What the shell says to the engine.
 pub const SHELL_TO_ENGINE: &[Message] = &[
     line(
+        "shell_keys",
+        Nobody,
+        "The phone's two public keys, made by the shell in the keystore. Said after every `start`, before any other line of the shell's, and again when one was made anew: the engine is given no key and has no other way to them.",
+        &[
+            note(must("who", Bytes(SPKI, SPKI)), "SPKI, DER"),
+            note(
+                may("yes", Bytes(SPKI, SPKI)),
+                "SPKI, DER; none: no such key can be made, as the phone has no screen lock. It cannot be paired until it has",
+            ),
+        ],
+    ),
+    line(
         "shell_code",
         Nobody,
         "A code read by the camera, or pasted: of a new computer, or new addresses of a paired one.",
@@ -1430,7 +1442,14 @@ pub const ENGINE_TO_SHELL: &[Message] = &[
             must("newer", Yes),
             must("keep", Yes),
             may("computers", List(&Object(&[must("id", Text(64)), must("name", Text(LINE)), may("seen", Number)]), 20)),
-            may("arena", Object(&[must("url", Text(LINE)), may("user", Text(LINE)), may("key", Text(LINE))])),
+            may(
+                "arena",
+                Object(&[
+                    must("url", Text(LINE)),
+                    may("user", Text(LINE)),
+                    note(may("key", Text(LINE)), "the name the phone's key has in Arena, never the key"),
+                ]),
+            ),
             note(may("fault", Text(LINE)), "the last one: file, line, thread, version, time; none of anybody's words"),
         ],
     ),

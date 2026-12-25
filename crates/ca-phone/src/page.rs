@@ -74,6 +74,7 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
         return;
     };
     match what.name {
+        "shell_keys" => pair::keys(core, &m).await,
         "shell_code" => pair::code(core, &m).await,
         "shell_sheet" => {
             sheet::pressed(core, m["sheet"].as_u64().unwrap_or(0), m["press"].as_str().unwrap_or("")).await;
