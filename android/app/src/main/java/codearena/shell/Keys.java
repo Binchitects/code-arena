@@ -19,6 +19,7 @@ import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.ProviderException;
 import java.security.Signature;
+import java.security.UnrecoverableKeyException;
 import java.security.cert.Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Arrays;
@@ -41,6 +42,9 @@ final class Keys {
     static final String YES = "yes";
     private static final String WRAP = "wrap";
     private static final String STORE = "AndroidKeyStore";
+
+    /** What Android's keystore says of a key that the screen lock's end took along. */
+    private static final String ENDED = "User changed or deleted their auth credentials";
 
     private final Context app;
 
@@ -145,13 +149,19 @@ final class Keys {
                         given.give(null, "person");
                         return;
                     }
-                    new BiometricPrompt.Builder(screen)
-                            .setTitle(screen.getString(R.string.allow_once))
-                            .setAllowedAuthenticators(
-                                    BiometricManager.Authenticators.BIOMETRIC_STRONG
-                                            | BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                            .build()
-                            .authenticate(new BiometricPrompt.CryptoObject(signature), cancel, own, asked);
+                    try {
+                        new BiometricPrompt.Builder(screen)
+                                .setTitle(screen.getString(R.string.allow_once))
+                                .setAllowedAuthenticators(
+                                        BiometricManager.Authenticators.BIOMETRIC_STRONG
+                                                | BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                                .build()
+                                .authenticate(new BiometricPrompt.CryptoObject(signature), cancel, own, asked);
+                    } catch (RuntimeException e) {
+                        // A phone that will not ask this way: the engine hears a no, and the app goes on.
+                        Log.e("codearena", "the person could not be asked", e);
+                        given.give(null, "fault");
+                    }
                 });
     }
 
@@ -197,6 +207,11 @@ final class Keys {
     private static String why(Exception e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             if (t instanceof KeyPermanentlyInvalidatedException) return "gone";
+            // Asked for by its name, an ended key shows itself otherwise: Android 11 to 16 hand on those words alone
+            // and leave the fault they came with behind (AndroidKeyStoreSpi.engineGetKey).
+            if (t instanceof UnrecoverableKeyException && t.getCause() == null && ENDED.equals(t.getMessage())) {
+                return "gone";
+            }
         }
         Log.e("codearena", "the keystore had a fault", e);
         return "fault";
