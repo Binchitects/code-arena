@@ -485,6 +485,11 @@ does not know as `idle`. A character's words are a stranger's: show them as plai
 
 Fixed for 2.12; a question is answered with `error` so far. Beside the session: nothing of it is in the thread.
 
+- `--client pet` is the PET's own process: its driver begins with `client: "pet"` in the hello, watches nothing, says no
+  `alive`, connects the settings' tool servers only with `"work"` in `can`, and takes these alone, whatever else they
+  hold: `hello`, `state`, `pets`, `pet_seen`, `pet_ask{text, files?}`, `pet_stop`, `pet_new`, `pet_history`,
+  `pet_remind{text, at | remove}`, `attach_pick`, `jobs`, `agent_task_new{prompt, edits}`, `job_stop{id}`,
+  `job_answer{id, ask, answer: "yes" | "no"}` and `quit`, each with its `key`. All others are dropped and written to the log.
 - `pet_ask{key, text}` answers `pet_taken{key}`, `pet_words{key, delta}` as the words come, `pet_note{key, text}`, and at the
   end `pet_said{key, text, ms, first_ms}` or `pet_said{key, error}`. What needs no model (what runs, what waits) is answered
   `pet_rows{key, title, rows: [{text, job?, ask?}]}`.

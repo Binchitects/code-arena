@@ -1,6 +1,6 @@
 # The PET's characters
 
-The PET is the IDE's small window that stays on top. With a character it says how the work stands at a glance: something
+The PET is a small window that stays on top ([pet.md](pet.md)). With a character it says how the work stands at a glance: something
 waits for your answer, something failed, all is done. Three characters are built in: Anar (a pomegranate), Pebble (a mossy
 stone) and Fanoos (a brass lantern).
 

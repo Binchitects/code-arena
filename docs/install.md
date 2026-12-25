@@ -92,6 +92,17 @@ An entry of your own that `code-arena install` made for an older copy hides the 
 replaces it when it starts (with a package's entry there, it takes yours away), `code-arena doctor` names it, and
 `code-arena install` writes it again. Entries Code Arena did not write are never touched.
 
+## The PET while a package is changed
+
+The [PET](pet.md) stays when the IDE closes, and so its program's file is in use. Linux and macOS replace it all the same.
+On Windows:
+
+- Scoop leaves an app that runs as it is and says so: `code-arena pet stop`, then `scoop update code-arena`.
+- winget may fail for the same reason: `code-arena pet stop` first.
+- Chocolatey ends the PET itself before it changes the package.
+- `code-arena uninstall` ends the PET and takes its start at login away. When the next version's `code-arena install` runs
+  (Scoop does both in an update), the start at login is put back.
+
 ## Not published yet
 
 winget, Chocolatey, the AUR and Nix have recipes but nothing published to them. A recipe can still be tried by hand

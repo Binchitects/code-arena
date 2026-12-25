@@ -41,6 +41,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [profile.md](profile.md) | `code-arena profile`: where a command's time goes, by this project's functions, and which of two commands is faster |
 | [questions.md](questions.md) | The agent's questions with options: how to answer or skip, when none is asked, the setting |
 | [arena-chats.md](arena-chats.md) | Chats kept with Arena: what is said when the web's side cannot be read whole, and how the model's view is kept valid |
+| [pet.md](pet.md) | The PET: its card, the tray, staying when the IDE closes, start at login, and what each system lets it do |
 | [pets.md](pets.md) | The PET's characters: choosing, colouring and bringing one in, and how to draw one of your own |
 | [panels.md](panels.md) | Settings, Skills, Memory, Hooks, Plugins, Providers, MCP servers and Permissions in one view, in the browser and in VS Code |
 | [scenes.md](scenes.md) | The small scenes of the season in an empty editor and an empty chat: whose days, how to play, how to have none, and what the dates are from |
