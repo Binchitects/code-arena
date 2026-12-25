@@ -299,7 +299,8 @@ fn view(ui: Ui, send: Send) -> impl IntoView {
                 |r: &Row| (r.id, r.question.text.clone(), r.notes()),
                 move |r| row(ui, bar, send.clone(), r),
             )
-            .style(|s| s.flex_col().width_full().min_width(0.0));
+            // Room at the right for the bar it scrolls by, which else lies over the last button.
+            .style(|s| s.flex_col().width_full().min_width(0.0).padding_right(10.0));
             scroll(list).style(|s| s.width_full().margin_top(3.0).max_height(TALLEST)).into_any()
         },
     );
@@ -393,7 +394,7 @@ fn row(ui: Ui, bar: Bar, send: Send, r: Row) -> impl IntoView {
                 if on {
                     return super::queue::field(ui, send.clone(), bar.editing, bar.draft, id, Some(id)).into_any();
                 }
-                let (line, whole) = (one_line(&words), words.clone());
+                let (line, whole) = (one_line(&words), tip_of(&words));
                 let rtl = crate::bidi::rtl(&line);
                 let line = label(move || line.clone()).style(move |s| {
                     crate::bidi::stand(s.font_size(12.0).width_full().min_width(0.0).text_ellipsis(), rtl)
@@ -437,6 +438,17 @@ fn row(ui: Ui, bar: Bar, send: Send, r: Row) -> impl IntoView {
             .apply_if(why.with(Option::is_none), |s| s.hide())
     });
     v_stack((line, error)).style(|s| s.width_full().min_width(0.0))
+}
+
+/// The most of a message its tooltip shows, in letters: a long one is not laid out whole for a pointer that passes.
+const TIP_MOST: usize = 600;
+
+/// A message's words for its tooltip: all of them, or their beginning and how much more there is.
+fn tip_of(text: &str) -> String {
+    match text.char_indices().nth(TIP_MOST) {
+        None => text.to_string(),
+        Some((at, _)) => format!("{}… ({} more letters)", &text[..at], text[at..].chars().count()),
+    }
 }
 
 /// A message's words on one line: its lines joined, no longer than a line can show.
@@ -542,6 +554,15 @@ mod tests {
         for name in ["chevron-up", "chevron-down", "play", "edit", "close", "list-ordered"] {
             assert!(crate::icons::known(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_long_messages_tooltip_shows_its_beginning_and_says_how_much_more_there_is() {
+        assert_eq!(tip_of("short"), "short");
+        let exact = "ب".repeat(TIP_MOST);
+        assert_eq!(tip_of(&exact), exact, "not cut inside a letter, and not when it fits");
+        let tip = tip_of(&format!("{exact}{}", "x".repeat(100_000)));
+        assert!(tip.starts_with(&exact) && tip.ends_with("… (100000 more letters)"), "{}", &tip[tip.len() - 40..]);
     }
 
     #[test]
