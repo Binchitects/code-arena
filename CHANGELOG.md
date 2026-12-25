@@ -77,6 +77,9 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- A dialog that is open while the desktop gives the window another size goes with it. On a small screen under GNOME, the
+  first question after opening a folder, whether you trust its authors, could not be answered with the pointer, only
+  with Enter and Escape, and part of the window was not dimmed.
 - A window that connects again by itself no longer takes a session back from another window you opened it in
   meanwhile.
 - A hook that names both `notebook_edit` and `edit_file` no longer runs twice for the same notebook edit.
