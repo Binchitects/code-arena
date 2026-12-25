@@ -117,7 +117,9 @@ async fn look(
             }
         }
     }
-    keep.fact(FOUND).await.ok().flatten().filter(|v| is_newer(v, app))
+    let found = keep.fact(FOUND).await.ok().flatten().filter(|v| is_newer(v, app))?;
+    // Switched off while the answer was waited for: it is not said.
+    is_on(keep).await.then_some(found)
 }
 
 /// One request, whose answer is where it would lead. None: no answer. Some(None): an answer that names no version.
@@ -288,6 +290,20 @@ mod tests {
         assert_eq!(look(&k, NOW, "2.13.0", || panic!("asked")).await, None);
         k.set_fact(SWITCH, "on").await.unwrap();
         assert!(look(&k, NOW, "2.13.0", g.whom()).await.is_some());
+        assert_eq!(g.asked(), 1);
+    }
+
+    /// Pressed off while GitHub is being asked.
+    #[tokio::test]
+    async fn switched_off_meanwhile_what_was_found_is_not_said() {
+        let (dir, g) = (tempfile::tempdir().unwrap(), GitHub::that_leads_to("tag/v2.14.0").await);
+        let k = Arc::new(keep(&dir));
+        let (own, whom) = (k.clone(), g.whom());
+        let asks = move || {
+            tokio::runtime::Handle::current().block_on(own.set_fact(SWITCH, "off")).unwrap();
+            whom()
+        };
+        assert_eq!(look(&k, NOW, "2.13.0", asks).await, None);
         assert_eq!(g.asked(), 1);
     }
 
