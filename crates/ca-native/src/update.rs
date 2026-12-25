@@ -47,6 +47,7 @@ impl Phase {
         match self {
             Phase::None => String::new(),
             Phase::Available { .. } => "Update".into(),
+            Phase::Downloading { pct: 0, .. } => "Updating...".into(),
             Phase::Downloading { pct, .. } => format!("Updating {pct}%"),
             Phase::Installed { .. } => "Updated: restart".into(),
         }
@@ -57,6 +58,7 @@ impl Phase {
         match self {
             Phase::None => String::new(),
             Phase::Available { said, .. } => format!("{said} Click to download and install it"),
+            Phase::Downloading { version, pct: 0, .. } => format!("Updating to Code Arena {version}"),
             Phase::Downloading { version, pct, .. } => format!("Downloading Code Arena {version}: {pct}%"),
             Phase::Installed { said, .. } => format!("{said} Click to restart"),
         }
@@ -87,6 +89,11 @@ pub fn next(now: &Phase, m: &Value) -> Option<Phase> {
             let u = &m["update"];
             if !u.is_object() {
                 return None;
+            }
+            // Put in place while no window was open to be told, or by another Code Arena.
+            if let Some(version) = u["installed"].as_str() {
+                let said = format!("Code Arena {version} is installed: restart to use it.");
+                return Some(Phase::Installed { version: version.into(), program: String::new(), said });
             }
             Some(available(u).unwrap_or_default())
         }
@@ -131,6 +138,12 @@ fn install(send: &Send) {
 
 /// The new program started with this one's arguments, and this window closed (asking for unsaved files first).
 fn restart(ui: Ui, send: &Send, program: &str) {
+    // Said by a session's state, which names no program: this one's own place.
+    let own = || {
+        let me = std::env::current_exe().ok()?.to_string_lossy().into_owned();
+        Some(me.strip_suffix(" (deleted)").map(str::to_string).unwrap_or(me))
+    };
+    let program = if program.is_empty() { own().unwrap_or_default() } else { program.to_string() };
     match std::process::Command::new(program).args(std::env::args_os().skip(1)).spawn() {
         Ok(_) => {
             commands::run(ui, send, crate::workbench::QUIT);
@@ -205,6 +218,9 @@ fn tell(ui: Ui, m: &Value, now: &Phase) {
             if asked && let Some(e) = m["error"].as_str() {
                 toast::error(ui, e);
             } else if let Phase::Available { version, said } = now
+                // One that is put in place by itself is not asked about.
+                && m["alone"] != true
+                && m["update"]["alone"] != true
                 && !me.told.with_untracked(|t| t == version)
             {
                 me.told.set(version.clone());
@@ -225,7 +241,9 @@ fn tell(ui: Ui, m: &Value, now: &Phase) {
             }
             None => {
                 let said = m["said"].as_str().unwrap_or("Code Arena is updated: restart to run it.");
-                toast::show(ui, toast::info_of(said).source("Code Arena").action("Restart", act).sticky());
+                let told = toast::info_of(said).source("Code Arena").action("Restart", act);
+                // Nobody waits for one that came by itself: the status bar goes on saying it.
+                toast::show(ui, if m["alone"] == true { told } else { told.sticky() });
             }
         },
         _ => {}
@@ -240,6 +258,14 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
     if !matches!(kind, "state" | "update_checked" | "update_progress" | "update_done") {
         return false;
     }
+    // A host's word is not taken for what is installed here.
+    let mut of_the_host = None;
+    if kind == "state" && !m["update"]["installed"].is_null() && crate::remote::is_on_host(ui) {
+        let mut own = m.clone();
+        own["update"]["installed"] = Value::Null;
+        of_the_host = Some(own);
+    }
+    let m = of_the_host.as_ref().unwrap_or(m);
     let was = me.phase.get_untracked();
     let now = match next(&was, m) {
         Some(n) => {
@@ -276,6 +302,25 @@ mod tests {
         assert_eq!(installed.text(), "Updated: restart");
         assert_eq!(installed.tip(), "Code Arena 1.0.0 → 2.0.0: restart to run it. Click to restart");
         assert_eq!(next(&installed, &json!({"type": "update_checked", "available": false})), None);
+    }
+
+    #[test]
+    fn one_put_in_place_by_itself_is_told_and_nobody_is_asked() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let found =
+            json!({"type": "update_checked", "available": true, "version": "3.0.0", "said": "x", "alone": true});
+        take(ui, &found, &send);
+        assert_eq!(toast::count(ui), 0, "no Update Now for what comes by itself");
+        assert_eq!(ui.state::<Update>().phase.get_untracked().text(), "Update", "the status bar has it");
+        let done = json!({"type": "update_done", "version": "3.0.0", "program": "/x", "said": "y", "alone": true});
+        take(ui, &done, &send);
+        assert_eq!(toast::count(ui), 1);
+        // Another window's, opened before: the session's state says it.
+        let state = json!({"type": "state", "update": {"available": false, "installed": "3.0.0"}});
+        let Some(Phase::Installed { version, program, said }) = next(&Phase::None, &state) else { panic!("installed") };
+        assert_eq!((version.as_str(), program.as_str()), ("3.0.0", ""));
+        assert!(said.contains("restart to use it"));
     }
 
     #[test]
