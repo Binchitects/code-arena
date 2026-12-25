@@ -37,6 +37,7 @@ const DATA: &[&str] = &[
     "pets",
     // That no scene is to come until the person says.
     "scenes.json",
+    "reminders.json",
     // Which plugins are from a catalogue: those are held back whole until they are trusted.
     "catalogues/catalogues.json",
     "trust.json",
@@ -655,15 +656,18 @@ mod tests {
         let (config, data) = (home.path().join("config"), home.path().join("data"));
         put(config.join("settings.json"), "{}");
         put(data.join("scenes.json"), r#"{"until": "told"}"#);
+        put(data.join("reminders.json"), "[]");
         put(data.join("pets/mina/pet.json"), r#"{"id": "mina"}"#);
         put(data.join("pets-made/mina/idle.png"), "drawn again");
         let zip = home.path().join("b.zip");
         backup(&config, &data, &zip, false).expect("backup");
         assert!(!all_of(&zip).contains("drawn again"));
         put(data.join("scenes.json"), "{}");
+        std::fs::remove_file(data.join("reminders.json")).expect("lost");
         std::fs::remove_dir_all(data.join("pets")).expect("lost");
         restore(&config, &data, &zip).expect("restore");
         assert_eq!(read(data.join("scenes.json")), r#"{"until": "told"}"#);
+        assert_eq!(read(data.join("reminders.json")), "[]");
         assert_eq!(read(data.join("pets/mina/pet.json")), r#"{"id": "mina"}"#);
     }
 
