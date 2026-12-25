@@ -26,6 +26,8 @@ pub const MOST_PAST: usize = 6 * 1024;
 /// against it.
 const ROOM: u32 = 600;
 const THINKING_ROOM: u32 = 4_000;
+/// How often a question is asked again of a server that fails: some seconds of waiting in all.
+const TRIES: u32 = 2;
 
 /// What the model is told of itself: always the same, so it names no day, no folder and no character.
 pub const SYSTEM: &str = "You are the small assistant beside a person's code editor. You only talk: you have no tools, and you cannot read files, run commands, look at the screen, change anything, start or stop work, or set a reminder. Never say that you did or will do such a thing. When a question needs the person's own files or work done, say so in half a sentence and name the button \"Make it a task\" under your answer: it gives their words to the coding agent, which can read the project.
@@ -124,8 +126,9 @@ impl Quick {
     }
 
     /// The request's messages: the fixed prompt, the talk so far, the question. Files go with the newest question that
-    /// has any, those before are only said to have been there.
-    fn messages(&self, sent: String, asked: &Asked) -> Vec<Message> {
+    /// has any, those before are only said to have been there. The talk so far is hidden by `hides` here, each time: an
+    /// exchange read back from where it was kept has the person's words as they wrote them.
+    fn messages(&self, sent: String, asked: &Asked, hides: &Secrets) -> Vec<Message> {
         let mut out = vec![Message::system(SYSTEM)];
         let given = |files: &str, images: &[String]| !files.is_empty() || !images.is_empty();
         let newest = if given(&asked.files, &asked.images) {
@@ -134,21 +137,19 @@ impl Quick {
             self.past.iter().rposition(|e| given(&e.files, &e.images))
         };
         for (i, e) in self.past.iter().enumerate() {
+            let was = hides.hide(e.sent.clone());
             let mut m = if Some(i) == newest {
-                Message::user(with_files(&e.sent, &e.files))
+                Message::user(with_files(&was, &hides.hide(e.files.clone())))
             } else if given(&e.files, &e.images) {
-                Message::user(format!(
-                    "{}\n\n(Code Arena: files were given here; they are not shown any more.)",
-                    e.sent
-                ))
+                Message::user(format!("{was}\n\n(Code Arena: files were given here; they are not shown any more.)"))
             } else {
-                Message::user(e.sent.clone())
+                Message::user(was)
             };
             if Some(i) == newest {
                 m.images.clone_from(&e.images);
             }
             out.push(m);
-            out.push(Message::assistant(e.said.clone()));
+            out.push(Message::assistant(hides.hide(e.said.clone())));
         }
         let mut last = Message::user(with_files(&sent, &asked.files));
         last.images.clone_from(&asked.images);
@@ -191,7 +192,7 @@ impl Quick {
         let mut request = Request {
             model: model.to_string(),
             what: Some("quick"),
-            messages: self.messages(sent.clone(), &asked),
+            messages: self.messages(sent.clone(), &asked, hides),
             tags: tags.to_vec(),
             ..Default::default()
         };
@@ -202,6 +203,8 @@ impl Quick {
         // Not a request of the session's own in the usage log, nor in the speed its turns are said to have.
         let mut gateway = gateway.clone();
         gateway.agent = Some("quick".into());
+        // A person waits for it: a server that does not answer is said to them soon, not tried for minutes.
+        gateway.retries = gateway.retries.min(TRIES);
         let began = Instant::now();
         let mut timed = Timed { sink, began, first: None };
         let c = gateway.complete(&request, &mut timed).await.map_err(|e| e.to_string())?;
@@ -429,6 +432,37 @@ mod tests {
         let said = q.ask(&g, "m", &[], &Hooks::default(), &hides, a, &mut ca_llm::Quiet).await.expect("answered");
         assert!(!seen.lock().expect("seen")[0].contains(&key), "{}", seen.lock().expect("seen")[0]);
         assert!(said.exchange.words.contains(&key), "what the person wrote is shown to them as they wrote it");
+    }
+
+    #[tokio::test]
+    async fn a_talk_read_back_after_a_restart_has_its_secrets_hidden_again() {
+        let (g, seen, _server) = gateway(Value::Null).await;
+        let key = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        // As the store gives it back: the words as the person wrote them, the answer as it was shown.
+        let q = Quick::of(vec![Exchange::kept(format!("Is {key} a key?"), format!("{key} looks like one."))]);
+        let hides = Secrets::default();
+        q.ask(&g, "m", &[], &Hooks::default(), &hides, asked("And now?"), &mut ca_llm::Quiet).await.expect("answered");
+        let body = seen.lock().expect("seen")[0].clone();
+        assert!(!body.contains(&key), "{body}");
+        assert_eq!(json_of(&body)["messages"].as_array().map(Vec::len), Some(4), "the talk went with it");
+        // With `tools.hideSecrets` off it goes as it was written.
+        hides.set(false);
+        q.ask(&g, "m", &[], &Hooks::default(), &hides, asked("And now?"), &mut ca_llm::Quiet).await.expect("answered");
+        assert!(seen.lock().expect("seen")[1].contains(&key));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_fails_is_asked_again_twice_and_no_more() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("loading"))
+            .mount(&server)
+            .await;
+        let mut g = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gateway");
+        g.retry_delay = Duration::from_millis(1);
+        let why = ask(&Quick::default(), &g, asked("hello")).await.expect_err("no answer");
+        assert!(why.contains("2 tries"), "{why}");
+        assert_eq!(server.received_requests().await.map(|r| r.len()), Some(3));
     }
 
     #[cfg(unix)]
