@@ -144,7 +144,7 @@ pub struct Hit {
 
 impl Keep {
     /// Opens the file on its thread. `fault` is called when a job panicked: the thread has ended then.
-    pub(crate) fn start(file: PathBuf, fault: impl Fn() + Send + 'static) -> std::io::Result<Keep> {
+    pub fn start(file: PathBuf, fault: impl Fn() + Send + 'static) -> std::io::Result<Keep> {
         let (jobs, todo) = channel();
         std::thread::Builder::new().name("phone-keep".into()).spawn(move || {
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&file, &todo)));
@@ -395,6 +395,8 @@ fn work(file: &Path, todo: &Receiver<Job>) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn keep(dir: &Path) -> Keep {
@@ -472,5 +474,181 @@ mod tests {
         let k = keep(dir.path());
         k.set_draft("s:1", "x").await.unwrap();
         assert!(dir.path().join("kept.db.broken").exists());
+    }
+
+    // ---- the rules of safety ----
+
+    fn said(text: &str) -> Value {
+        json!({"role": "user", "text": text})
+    }
+
+    fn page(row: &str, first: i64, texts: &[&str]) -> KeptThread {
+        KeptThread {
+            row: row.into(),
+            facts: json!({"title": "A chat"}),
+            first,
+            messages: texts.iter().map(|t| said(t)).collect(),
+            read: 5,
+        }
+    }
+
+    fn session(id: &str, chat: Option<&str>) -> Value {
+        json!({"id": id, "session": id, "kind": "chat", "state": "idle", "title": format!("title of {id}"),
+            "updated": 7, "chat": chat, "follow": true, "write": true})
+    }
+
+    /// Whether a mark is anywhere in the files of the copy, as somebody who took the phone apart would look.
+    fn on_disk(dir: &Path, mark: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for f in std::fs::read_dir(dir).unwrap() {
+            let f = f.unwrap();
+            let bytes = std::fs::read(f.path()).unwrap();
+            if bytes.windows(mark.len()).any(|w| w.eq_ignore_ascii_case(mark.as_bytes())) {
+                found.push(f.file_name().to_string_lossy().into_owned());
+            }
+        }
+        found
+    }
+
+    /// Fills the copy with a mark in every place a source's words go.
+    async fn marked(k: &Keep, mark: &str) {
+        k.set_rows("aa11", true, vec![session(&format!("1{mark}"), Some("7"))], vec![]).await.unwrap();
+        k.set_thread(page("s:1", 0, &[&format!("a {mark} b"), "other words", &mark.repeat(900)])).await.unwrap();
+        k.set_thread(page("c:9", 0, &[&format!("b {mark} c")])).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_was_forgotten_is_in_no_file() {
+        const MARK: &str = "kzwqmark";
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("kept.db.broken"), format!("an older copy with {MARK}")).unwrap();
+        let k = keep(dir.path());
+        marked(&k, MARK).await;
+        k.set_draft("s:1", MARK).await.unwrap();
+        k.set_answer(Answer { question: MARK.into(), ..asked() }).await.unwrap();
+        assert!(!on_disk(dir.path(), MARK).is_empty());
+        k.forget(None).await.unwrap();
+        assert_eq!(on_disk(dir.path(), MARK), Vec::<String>::new());
+        assert!(k.rows("aa11").await.unwrap().is_empty() && k.answers().await.unwrap().is_empty());
+        assert!(k.thread("s:1", None, 9).await.unwrap().is_none() && k.find(MARK, 0).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_off_no_chat_is_on_the_phone_and_what_the_person_wrote_still_is() {
+        const MARK: &str = "kzwqmark";
+        let dir = tempfile::tempdir().unwrap();
+        let k = keep(dir.path());
+        marked(&k, MARK).await;
+        k.set_fact("keep", "off").await.unwrap();
+        assert_eq!(on_disk(dir.path(), MARK), Vec::<String>::new());
+        marked(&k, MARK).await;
+        assert_eq!(on_disk(dir.path(), MARK), Vec::<String>::new());
+        assert!(k.rows("aa11").await.unwrap().is_empty() && k.thread("c:9", None, 9).await.unwrap().is_none());
+        // Words that are nowhere else are no copy.
+        k.set_draft("s:1", "halb").await.unwrap();
+        k.set_answer(asked()).await.unwrap();
+        assert_eq!(k.draft("s:1").await.unwrap().as_deref(), Some("halb"));
+        assert_eq!(k.answers().await.unwrap().len(), 1);
+        k.set_fact("keep", "on").await.unwrap();
+        marked(&k, MARK).await;
+        assert_eq!(k.rows("aa11").await.unwrap().len(), 1);
+        // Forgetting everything does not switch the copy on again.
+        k.set_fact("keep", "off").await.unwrap();
+        k.forget(None).await.unwrap();
+        assert_eq!(k.fact("keep").await.unwrap().as_deref(), Some("off"));
+    }
+
+    #[tokio::test]
+    async fn one_source_forgotten_takes_nothing_of_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = keep(dir.path());
+        k.set_rows("aa11", true, vec![session("1", Some("7")), session("2", None)], vec![]).await.unwrap();
+        k.set_rows("bb22", true, vec![session("3", None)], vec![]).await.unwrap();
+        k.set_rows("arena", true, vec![json!({"id": "7", "title": "t", "updated": 1})], vec![]).await.unwrap();
+        for row in ["s:1", "s:2", "s:3", "c:8"] {
+            k.set_draft(row, &format!("draft of {row}")).await.unwrap();
+        }
+        let answer = Answer { row: "s:1".into(), stage: Stage::Answered, ..asked() };
+        k.set_answer(answer).await.unwrap();
+        k.set_thread(page("c:8", 0, &["of arena"])).await.unwrap();
+        k.forget(Some("aa11")).await.unwrap();
+        assert!(k.rows("aa11").await.unwrap().is_empty());
+        assert_eq!((k.rows("bb22").await.unwrap().len(), k.rows("arena").await.unwrap().len()), (1, 1));
+        assert_eq!(k.draft("s:2").await.unwrap(), None);
+        assert_eq!(k.draft("s:3").await.unwrap().as_deref(), Some("draft of s:3"));
+        // An answer Arena does not have yet is not the computer's: it and the draft go back to the chat.
+        assert_eq!(k.answers().await.unwrap()[0].row, "c:7");
+        assert_eq!(k.draft("c:7").await.unwrap().as_deref(), Some("draft of s:1"));
+        assert!(k.thread("c:8", None, 9).await.unwrap().is_some());
+        k.forget(Some("arena")).await.unwrap();
+        assert!(k.answers().await.unwrap().is_empty() && k.thread("c:8", None, 9).await.unwrap().is_none());
+        assert_eq!((k.draft("c:8").await.unwrap(), k.rows("arena").await.unwrap().len()), (None, 0));
+        assert_eq!((k.draft("s:3").await.unwrap().is_some(), k.rows("bb22").await.unwrap().len()), (true, 1));
+    }
+
+    #[tokio::test]
+    async fn the_oldest_go_first_and_never_what_the_person_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = keep(dir.path());
+        let long = "many words of a chat ".repeat(4000);
+        for n in 0..6 {
+            k.set_thread(KeptThread { read: 10 + n, ..page(&format!("c:{n}"), 0, &[&long]) }).await.unwrap();
+        }
+        k.set_draft("c:0", "halb").await.unwrap();
+        k.set_answer(asked()).await.unwrap();
+        k.set_queue(
+            "c:0",
+            Queue { held: None, items: vec![Waiting { id: 1, key: "k".into(), text: "x".into(), begun: false }] },
+        )
+        .await
+        .unwrap();
+        k.prune(700_000).await.unwrap();
+        let mut left = Vec::new();
+        for n in 0..6 {
+            left.push(k.thread(&format!("c:{n}"), None, 9).await.unwrap().is_some());
+        }
+        assert!(!left[0] && left[5], "{left:?}");
+        assert!(left.is_sorted(), "an older one stayed and a newer one went: {left:?}");
+        // Less than the file can be: every thread goes, and it ends.
+        k.prune(1).await.unwrap();
+        assert!(k.thread("c:5", None, 9).await.unwrap().is_none());
+        assert_eq!(k.draft("c:0").await.unwrap().as_deref(), Some("halb"));
+        assert_eq!((k.answers().await.unwrap().len(), k.queues().await.unwrap().len()), (1, 1));
+        let size = std::fs::metadata(dir.path().join("kept.db")).unwrap().len();
+        assert!(size < 300_000, "what was taken out is given back: {size}");
+    }
+
+    #[tokio::test]
+    async fn no_words_of_the_person_are_a_command_of_the_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = keep(dir.path());
+        k.set_thread(page(
+            "c:1",
+            0,
+            &["The coupon was taken off twice: total(basket)", "سبد خرید خالی است", "col:x -a"],
+        ))
+        .await
+        .unwrap();
+        for (words, hits) in [
+            ("coupon", 1),
+            ("COUP", 1),
+            ("coupon twice", 1),
+            ("coupon nowhere", 0),
+            ("خرید", 1),
+            ("\"coupon", 1),
+            ("total(basket)", 1),
+            ("text:coupon", 0),
+            ("coupon OR nowhere", 0),
+            ("col:x", 1),
+            ("-a", 1),
+            ("* ^ : ( \" AND", 0),
+            ("NEAR(coupon", 0),
+            ("", 0),
+            ("   ", 0),
+            ("***", 0),
+        ] {
+            assert_eq!(k.find(words, 0).await.unwrap().len(), hits, "{words:?}");
+        }
+        assert_eq!(k.find("coupon", 1).await.unwrap().len(), 0);
     }
 }
