@@ -107,6 +107,9 @@ pub struct News {
     /// A face that offers the version itself (with its button) says that instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub offer: bool,
+    /// A face took it, could not say it, and left it for the next.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
 }
 
 fn file(data: &Path) -> PathBuf {
@@ -201,6 +204,19 @@ fn tell(data: &Path, news: &News) {
         .append(true)
         .open(news_file(data))
         .and_then(|mut f| f.write_all(line.as_bytes()));
+}
+
+/// What a face took and could not say (the PET's process, with no desktop to say it on) is left for the next face,
+/// and that is written down the first time.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub fn leave(data: &Path, unsaid: Vec<News>) {
+    let first = unsaid.iter().any(|n| !n.left);
+    for n in unsaid {
+        tell(data, &News { left: true, ..n });
+    }
+    if first {
+        log(data, "That could not be said on the desktop: the next Code Arena that is opened says it.");
+    }
 }
 
 /// What nobody was told yet: whoever takes it tells it.
@@ -588,7 +604,7 @@ async fn work(data: &Path, facts: &Facts, sources: &Sources<'_>, policy: &Policy
             "Code Arena looks for a newer version of itself once a day: {} Settings, update.auto, turns this off.",
             plan_said(&plan, sources.github.has_keys())
         );
-        tell(data, &News { said, installed: None, offer: false });
+        tell(data, &News { said, installed: None, offer: false, left: false });
     }
     {
         let one = kept.one(exe);
@@ -602,7 +618,7 @@ async fn work(data: &Path, facts: &Facts, sources: &Sources<'_>, policy: &Policy
     let wait = Duration::from_secs(30);
     let asked = super::ask(&data.join("update-check.json"), chrono::Utc::now(), sources, *policy, wait, &notices).await;
     for (_, said) in notices.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default() {
-        tell(data, &News { said, installed: None, offer: false });
+        tell(data, &News { said, installed: None, offer: false, left: false });
     }
     let one = kept.one(exe);
     match asked {
@@ -639,7 +655,7 @@ fn settle(data: &Path, one: &mut One, plan: &Plan, current: &str) {
         let text = format!("Code Arena is {current} now (it was {}).", one.seen);
         log(data, &text);
         if one.stands == Stands::Waits {
-            tell(data, &News { said: format!("{by} updated it: {text}"), installed: None, offer: false });
+            tell(data, &News { said: format!("{by} updated it: {text}"), installed: None, offer: false, left: false });
         }
         let _ = std::fs::remove_dir_all(ready(data));
         *one = One { refused: std::mem::take(&mut one.refused), ..One::default() };
@@ -648,7 +664,7 @@ fn settle(data: &Path, one: &mut One, plan: &Plan, current: &str) {
         log(data, &text);
         one.failed += 1;
         if one.failed == 1 {
-            tell(data, &News { said: format!("{text}. It is asked again tomorrow."), installed: None, offer: false });
+            tell(data, &News { said: format!("{text}. It is asked again tomorrow."), installed: None, offer: false, left: false });
         }
         one.said = text;
     }
@@ -827,7 +843,7 @@ fn took(data: &Path, one: &mut One, version: &str, came: Came) {
     };
     let installed = one.installed.clone().filter(|_| came.stands == Stands::Installed);
     let offer = matches!(came.stands, Stands::Ready | Stands::Person);
-    tell(data, &News { said, installed, offer });
+    tell(data, &News { said, installed, offer, left: false });
 }
 
 /// The version Homebrew put in place, which may be newer than the one looked for.

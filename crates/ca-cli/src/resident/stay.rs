@@ -397,12 +397,19 @@ impl Stay {
         let person = self.person.clone();
         std::thread::spawn(move || {
             let data = &person.paths.data;
+            let mut unsaid = Vec::new();
             for n in auto::look(&person.settings(), data) {
                 let said = ca_core::desktop::command(std::env::consts::OS, "Code Arena", &n.said);
-                // Where the desktop cannot say it, the next face does: `code-arena update --check` has it too.
-                crate::log::line(&n.said);
-                let _ = said.is_some_and(|(program, args)| on_the_desktop(&program, args));
+                if said.is_some_and(|(program, args)| on_the_desktop(&program, args)) {
+                    continue;
+                }
+                if !n.left {
+                    crate::log::line(&n.said);
+                }
+                unsaid.push(n);
             }
+            // Where the desktop cannot say it, the next face does.
+            auto::leave(data, unsaid);
         });
     }
 

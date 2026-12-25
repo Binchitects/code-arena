@@ -345,8 +345,10 @@ fn the_one_that_stays_looks_for_a_newer_code_arena_once_a_day() {
     let log = || std::fs::read_to_string(home.data().join("updates.log")).ok();
     let said = wait("it looked", || log().filter(|t| t.contains("Nothing was found out")));
     assert_eq!(said.lines().count(), 1, "once: {said}");
-    // What there was to tell is taken, to be said on the desktop.
-    wait("it is told", || (!home.data().join("updates-news.jsonl").exists()).then_some(()));
+    // There is no desktop to say it on: what there was to tell is left for the next Code Arena that is opened.
+    let said = wait("it is left", || log().filter(|t| t.contains("the next Code Arena that is opened says it")));
+    let news = std::fs::read_to_string(home.data().join("updates-news.jsonl")).expect("left");
+    assert!(news.contains("update.auto, turns this off"), "{news}");
     // Another one of the same day does not look.
     let _ = home.run(&["pet", "stop"]);
     let _ = child.wait();

@@ -576,7 +576,7 @@ async fn how_things_stand_is_said_line_by_line() {
 #[test]
 fn news_is_told_by_the_face_that_takes_it_and_the_log_stays_small() {
     let dir = tempfile::tempdir().expect("dir");
-    let n = News { said: "x".into(), installed: None, offer: true };
+    let n = News { said: "x".into(), installed: None, offer: true, left: false };
     tell(dir.path(), &n);
     std::fs::OpenOptions::new()
         .append(true)
@@ -714,7 +714,7 @@ fn a_program_that_is_still_open_for_writing_is_waited_for() {
 fn a_program_that_is_not_looked_after_here_takes_no_news() {
     let dir = tempfile::tempdir().expect("dir");
     let settings = Settings::defaults(ca_settings::Env::from_pairs([]));
-    let n = News { said: "Code Arena 99.0.0 is installed: restart to use it.".into(), installed: None, offer: false };
+    let n = News { said: "Code Arena 99.0.0 is installed: restart to use it.".into(), installed: None, offer: false, left: false };
     tell(dir.path(), &n);
     for way in [None, Some(Way::Build), Some(Way::Package(Manager::VsCode)), Some(Way::Window)] {
         assert!(look_as(way, &settings, dir.path()).is_empty(), "{way:?}");
@@ -782,4 +782,19 @@ async fn an_arenas_build_that_does_not_run_is_not_tried_again_and_another_than_t
     assert!(one.said.contains("Arena lists Code Arena 99.0.0 now, not 98.0.0"), "{one:?}");
     assert_eq!(builds_fetched(&server).await, 1, "nothing of it was fetched");
     assert_eq!(super::super::said_version(&h.exe), Ok("2.0.0".to_string()));
+}
+
+#[test]
+fn what_a_face_could_not_say_is_left_for_the_next_one() {
+    let dir = tempfile::tempdir().expect("dir");
+    let n = News { said: "x".into(), installed: Some("9.0.0".into()), offer: false, left: false };
+    tell(dir.path(), &n);
+    // Twice: by one PET, and by the one started after it.
+    for _ in 0..2 {
+        leave(dir.path(), news(dir.path()));
+        leave(dir.path(), Vec::new());
+    }
+    assert_eq!(news(dir.path()), [News { left: true, ..n }]);
+    let log = std::fs::read_to_string(log_file(dir.path())).expect("log");
+    assert_eq!(log.matches("the next Code Arena that is opened says it").count(), 1, "{log}");
 }
