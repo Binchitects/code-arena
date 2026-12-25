@@ -1,0 +1,7 @@
+{
+  "id": "chat-1", "stamp": "s", "count": 3, "messages": [
+    {"role": "assistant", "id": "w5", "toolCalls": {"function": {"name": "grep", "arguments": "{}"}}},
+    {"role": "assistant", "id": "w6", "toolCalls": "[{\"id\":\"k\",\"function\":{\"name\":\"ls\",\"arguments\":\"{}\"}}]"},
+    {"role": "Function", "id": "w7", "toolCallId": "k", "content": "src"}
+  ]
+}

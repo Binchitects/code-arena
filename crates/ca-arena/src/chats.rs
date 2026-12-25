@@ -64,6 +64,60 @@ pub struct SyncMessage {
     pub ms: Option<i64>,
 }
 
+/// Whether a role is one the model does not read, left out on purpose (not counted as a message that could not be
+/// shown).
+pub fn unread_role(role: &str) -> bool {
+    matches!(role.trim().to_ascii_lowercase().as_str(), "system" | "developer")
+}
+
+/// A call of an assistant's message: its arguments are JSON as text, as the model wrote them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// The calls of an assistant message as the web (or an older one) wrote them: OpenAI's list, a single call, or the list
+/// as text. A call with no id is given one from its message; one with no name is left out.
+pub fn calls_of(raw: &Value, message_id: Option<&str>) -> Vec<Call> {
+    let parsed;
+    let list: Vec<&Value> = match raw {
+        Value::Array(l) => l.iter().collect(),
+        Value::Object(_) => vec![raw],
+        Value::String(s) => {
+            parsed = serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
+            match &parsed {
+                Value::Array(l) => l.iter().collect(),
+                Value::Object(_) => vec![&parsed],
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    };
+    list.into_iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let f = c.get("function").filter(|f| f.is_object()).unwrap_or(c);
+            let name = f.get("name")?.as_str().filter(|n| !n.is_empty())?.to_string();
+            let id = match c.get("id") {
+                Some(Value::String(s)) if !s.is_empty() => s.clone(),
+                Some(Value::Number(n)) => n.to_string(),
+                _ => format!("call_{}_{i}", message_id.unwrap_or("web")),
+            };
+            Some(Call {
+                id,
+                name,
+                arguments: match f.get("arguments") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(Value::Null) | None => "{}".into(),
+                    Some(v) => v.to_string(),
+                },
+            })
+        })
+        .collect()
+}
+
 /// A field of a JSON object by its name, whatever the case it is written in (Arena writes camelCase; an older or
 /// other server may write PascalCase).
 fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {

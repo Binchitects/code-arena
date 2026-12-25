@@ -3,7 +3,7 @@
 //! may write numbers), 200 chats a page at most however many are asked for. Hand-written; no real chat in them.
 
 use ca_arena::ArenaClient;
-use ca_arena::chats::{ChatList, SyncRead};
+use ca_arena::chats::{Call, ChatList, SyncRead, calls_of, unread_role};
 use ca_core::Secret;
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
@@ -11,6 +11,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const READ: &str = include_str!("fixtures/read_8_0_nulls.json");
 const LIST: &str = include_str!("fixtures/list_8_0.json");
+const NUMBERS: &str = include_str!("fixtures/chats/numbers_and_nulls.json");
+const CALLS: &str = include_str!("fixtures/chats/calls.json");
 
 #[test]
 fn a_read_full_of_nulls_and_odd_messages_gives_what_can_be_read() {
@@ -39,6 +41,26 @@ fn a_read_full_of_nulls_and_odd_messages_gives_what_can_be_read() {
     assert_eq!(r.messages[3].text(), "It parses.");
     assert_eq!(r.messages[3].status.as_deref(), Some("stopped"));
     assert_eq!(r.messages[4].prompt_tokens, Some(7));
+}
+
+#[test]
+fn calls_written_as_a_list_as_one_object_and_as_text_are_calls() {
+    let of = |text: &str| -> Vec<Vec<Call>> {
+        let r: SyncRead = serde_json::from_str(text).expect("a read");
+        let calls = r.messages.iter().map(|m| calls_of(m.tool_calls.as_ref().unwrap_or(&json!(null)), m.id.as_deref()));
+        calls.filter(|c| !c.is_empty()).collect()
+    };
+    let call = |id: &str, name: &str, arguments: &str| {
+        vec![Call { id: id.into(), name: name.into(), arguments: arguments.into() }]
+    };
+    assert_eq!(of(NUMBERS), [call("call_42_0", "read_file", r#"{"path":"p.rs"}"#)]);
+    assert_eq!(of(CALLS), [call("call_w5_0", "grep", "{}"), call("k", "ls", "{}")]);
+    assert_eq!(calls_of(&json!([{"function": {"arguments": "{}"}}, 7]), None), []);
+}
+
+#[test]
+fn a_system_message_is_not_the_models_to_read() {
+    assert!(unread_role(" System") && unread_role("developer") && !unread_role("function") && !unread_role("user"));
 }
 
 #[test]

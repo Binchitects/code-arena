@@ -253,7 +253,7 @@ impl ChatSync {
         }
         for m in &read.messages {
             let (Some(arena), Some(msg)) = (&m.id, from_arena(m)) else {
-                if !crate::convert::unread_role(&m.role) {
+                if !ca_arena::chats::unread_role(&m.role) {
                     taken.skipped += 1;
                 }
                 continue;
