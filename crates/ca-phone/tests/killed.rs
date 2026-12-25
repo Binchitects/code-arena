@@ -11,9 +11,12 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use ca_phone::Keep;
 use ca_phone::keep::{Answer, KeptThread, Queue, Stage, Waiting};
+use ca_phone::{Engine, Keep};
 use serde_json::{Value, json};
+
+#[path = "stand_in/shell.rs"]
+mod shell;
 
 /// How long a child may take to come to its step.
 const WAIT: Duration = Duration::from_secs(60);
@@ -182,6 +185,51 @@ async fn a_queue_is_there_in_its_order_with_what_had_begun() {
     assert_eq!((k.queues().await.unwrap(), k.queue("c:7").await.unwrap()), (vec!["c:7".to_string()], queue()));
 }
 
+// ---- words that go to the computer ----
+
+#[test]
+#[ignore = "run by the test beside it, which kills it"]
+fn child_writes_in_a_box() {
+    let Some(folder) = folder() else { return };
+    let s = shell::StandIn::new();
+    let setup = json!({"folder": folder, "name": "Pixel 8", "app": "2.13.0"}).to_string();
+    let e = Engine::start(setup.as_bytes(), s.clone()).unwrap();
+    e.page(br#"{"type": "page_draft", "row": "s:1", "text": "And the empty ba"}"#);
+    // The lines are taken in their order: when this is answered, that one was.
+    e.page(br#"{"type": "phone_list", "n": 1}"#);
+    s.page(|m| m["type"] == "phone_list");
+    stay();
+}
+
+#[tokio::test]
+async fn what_stood_in_a_box_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    killed("child_writes_in_a_box", dir.path(), 1);
+    assert_eq!(keep(dir.path()).draft("s:1").await.unwrap().as_deref(), Some("And the empty ba"));
+}
+
+#[tokio::test]
+#[ignore = "run by the test beside it, which kills it"]
+async fn child_sends() {
+    let Some(folder) = folder() else { return };
+    let k = keep(&folder);
+    k.set_draft("s:1", "And the empty basket?").await.unwrap();
+    k.set_sending("s:1", "k7", "And the empty basket?").await.unwrap();
+    stay();
+}
+
+/// Sent once more under the same key they are taken once.
+#[tokio::test]
+async fn words_on_their_way_to_the_computer_are_there_with_their_key() {
+    let dir = tempfile::tempdir().unwrap();
+    killed("child_sends", dir.path(), 1);
+    let k = keep(dir.path());
+    assert_eq!(k.draft("s:1").await.unwrap().as_deref(), Some("And the empty basket?"));
+    assert_eq!(k.sending("s:1").await.unwrap(), [("k7".to_string(), "And the empty basket?".to_string())]);
+    k.drop_sending("k7").await.unwrap();
+    assert!(k.sending("s:1").await.unwrap().is_empty());
+}
+
 // ---- a chat that gets a session, with something under way in it ----
 
 #[tokio::test]
@@ -242,7 +290,7 @@ async fn child_writes_on() {
     let Some(folder) = folder() else { return };
     let k = keep(&folder);
     k.set_draft("c:7", "halb").await.unwrap();
-    for n in 0i64.. {
+    for n in 0..i64::MAX {
         // Every message of a page says which writing it is of.
         let messages = (0..40).map(|_| json!({"role": "user", "text": format!("round{n}")})).collect();
         let row = "c:9".to_string();
