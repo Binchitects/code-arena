@@ -164,7 +164,7 @@ archive win-arm64 pe 0xaa64
 all() { PAGE_DIR="$work/page" sh "$here/vsix-all.sh" --no-page-build "$work/dist" "$1" >"$work/all.log" 2>&1; }
 check "vsix-all.sh makes the packages of a release's archives" all "$work/out"
 [ -f "$work/out/code-arena-vscode-$version-linux-x64.vsix" ] || sed 's/^/      | /' "$work/all.log"
-check "  the universal one and one for each platform" [ "$(ls "$work/out" | tr '\n' ' ')" = "$(for t in -alpine-arm64 -alpine-x64 -darwin-arm64 -darwin-x64 -linux-arm64 -linux-x64 -win32-arm64 -win32-x64 ''; do printf 'code-arena-vscode-%s%s.vsix ' "$version" "$t"; done)" ]
+check "  the universal one and one for each platform" [ "$(LC_ALL=C ls "$work/out" | tr '\n' ' ')" = "$(for t in -alpine-arm64 -alpine-x64 -darwin-arm64 -darwin-x64 -linux-arm64 -linux-x64 -win32-arm64 -win32-x64 ''; do printf 'code-arena-vscode-%s%s.vsix ' "$version" "$t"; done)" ]
 check "  the universal one is the one built alone" cmp -s "$f" "$work/out/code-arena-vscode-$version.vsix"
 o=$work/out/code-arena-vscode-$version
 for t in linux-x64:linux-x64-static alpine-x64:linux-x64-static linux-arm64:linux-arm64-static alpine-arm64:linux-arm64-static darwin-x64:osx-x64 darwin-arm64:osx-arm64 win32-x64:win-x64 win32-arm64:win-arm64; do

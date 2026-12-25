@@ -70,6 +70,10 @@ PY
     *) (cd "$work/stage" && tar -czf "$rel/code-arena-$V-$rid.tar.gz" "code-arena-$V-$rid") ;;
   esac
 done
+# The VS Code extension's packages stand beside them in a release, and are none of these archives.
+for t in '' -linux-x64 -linux-arm64 -alpine-x64 -alpine-arm64 -darwin-x64 -darwin-arm64 -win32-x64 -win32-arm64; do
+  printf 'vsix%s\n' "$t" >"$rel/code-arena-vscode-$V$t.vsix"
+done
 (cd "$rel" && sha256sum code-arena-* >SHA256SUMS)
 sums=$rel/SHA256SUMS
 sha_of() { grep " $1\$" "$sums" | cut -d' ' -f1; }
