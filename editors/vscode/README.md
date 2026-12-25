@@ -51,6 +51,8 @@ machine (next section).
 settings and sign-ins, in the same place. Different versions work side by side, with these limits:
 
 - A setting that one of them does not know is left in the file, and only the other uses it.
+- Signing in, or changing a provider, with the older one writes the sign-in file again without what only the newer one
+  keeps there.
 - If a version changes how sessions are stored, the first program of that version upgrades the store, and keeps a copy of
   the old one. An older program then refuses the store, says so and changes nothing: update that one too. The last such
   change was before 1.8.
