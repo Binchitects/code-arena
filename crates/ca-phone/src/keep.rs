@@ -197,15 +197,18 @@ impl Keep {
     pub async fn set_fact(&self, name: &'static str, value: &str) -> Kept<()> {
         let value = value.to_string();
         self.with(move |db| {
-            let t = db.transaction()?;
-            t.execute("INSERT OR REPLACE INTO facts VALUES(?1, ?2)", params![name, value])?;
             // "Keep nothing on this phone": what is there goes with the same press.
             let nothing = name == SWITCH && value == "off";
+            if nothing {
+                drop_aside(db);
+            }
+            let t = db.transaction()?;
+            t.execute("INSERT OR REPLACE INTO facts VALUES(?1, ?2)", params![name, value])?;
             if nothing {
                 drop_copies(&t)?;
             }
             t.commit()?;
-            if nothing { scrub(db) } else { Ok(()) }
+            if nothing { shrink(db) } else { Ok(()) }
         })
         .await
     }
@@ -711,7 +714,7 @@ impl Keep {
                  JOIN threads t ON t.row = m.row AND t.side = (m.seq >= ?1)
                  WHERE messages_text MATCH ?2
                    AND (?3 IS NULL OR t.source IN (SELECT value FROM json_each(?3)))
-                   AND NOT EXISTS(SELECT 1 FROM threads o WHERE o.row = t.row AND o.side <> t.side AND o.read > t.read)
+                   AND NOT EXISTS(SELECT 1 FROM threads o WHERE o.row = t.row AND (o.read, o.side) > (t.read, t.side))
                  ORDER BY rank, m.id LIMIT ?4 OFFSET ?5",
             )?
             .query_map(params![SPAN, query, of, FOUND as i64, after as i64], |r| {
@@ -741,6 +744,7 @@ impl Keep {
         let source = source.map(str::to_string);
         let what = source.clone();
         self.with(move |db| {
+            drop_aside(db);
             let t = db.transaction()?;
             match source.as_deref() {
                 None => {
@@ -774,7 +778,7 @@ impl Keep {
                 }
             }
             t.commit()?;
-            scrub(db)
+            shrink(db)
         })
         .await?;
         held(&self.forgotten).push(what);
@@ -1053,17 +1057,16 @@ fn empty_log(db: &Connection) -> Sql<()> {
     db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
-/// After something was forgotten: no file of the copy holds it any more. What is deleted is written over with zeros
-/// (`secure_delete`, and the search's own); here the log goes, the room is given back, and a copy that was put aside
-/// because it could not be read is removed.
-fn scrub(db: &Connection) -> Sql<()> {
-    shrink(db)?;
+/// Before something is forgotten: a copy that was put aside because it could not be read may hold it too, and goes whole.
+///
+/// What is deleted after that is written over with zeros (`secure_delete`, and the search's own), and then the log is made
+/// empty ([`shrink`]). After a kill in between, the log is made empty when the file is opened.
+fn drop_aside(db: &Connection) {
     if let Some(file) = db.path() {
         for end in ENDS {
             let _ = std::fs::remove_file(aside(Path::new(file), end));
         }
     }
-    Ok(())
 }
 
 /// The three files of a copy.
@@ -1273,6 +1276,30 @@ mod tests {
         assert_eq!(on_disk(dir.path(), MARK), Vec::<String>::new());
         assert!(k.rows("aa11").await.unwrap().is_empty() && k.answers().await.unwrap().is_empty());
         assert!(k.thread("s:1", None, 9).await.unwrap().is_none() && k.find(MARK, 0).await.unwrap().is_empty());
+    }
+
+    /// Killed after it was deleted and before the log was made empty: the next start does it.
+    #[tokio::test]
+    async fn what_was_deleted_before_a_kill_is_in_no_file_after_the_next_start() {
+        const MARK: &str = "kzwqmark";
+        let (there, left) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut db = open(&there.path().join("kept.db")).unwrap();
+        let t = db.transaction().unwrap();
+        put_messages(&t, "c:1", [(0, &said(MARK))].into_iter()).unwrap();
+        t.commit().unwrap();
+        drop_copies(&db).unwrap();
+        // The files as they are at this moment are what a kill leaves.
+        for f in std::fs::read_dir(there.path()).unwrap() {
+            let f = f.unwrap();
+            std::fs::copy(f.path(), left.path().join(f.file_name())).unwrap();
+        }
+        assert!(
+            !on_disk(left.path(), MARK).is_empty(),
+            "nothing was left to be cleaned: this looks at the wrong thing"
+        );
+        let k = keep(left.path());
+        assert_eq!(k.draft("c:1").await.unwrap(), None);
+        assert_eq!(on_disk(left.path(), MARK), Vec::<String>::new());
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@
 //!
 //! Every page that was read is kept, and so are the last turns of the newest sessions ([`fill`]).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -313,27 +314,36 @@ fn last_turns(messages: &[Value]) -> usize {
 
 // ---- fetched without being opened ----
 
+/// How far that is.
+#[derive(Default)]
+pub(crate) struct Filling {
+    pub(crate) runs: bool,
+    /// To be looked at once more after.
+    again: bool,
+    /// The sessions the computer did not give, with the time of their rows: not asked for again until that changes.
+    not_given: HashMap<String, i64>,
+}
+
 /// Fetches the last turns of the newest sessions, those that changed since they were kept, one after the other. Work of
 /// its own; asked for while it runs, it looks once more after.
 pub(crate) fn fill(core: &Arc<Core>) {
     {
         let mut filling = held(&core.list.filling);
-        if filling.0 {
-            filling.1 = true;
+        if filling.runs {
+            filling.again = true;
             return;
         }
-        *filling = (true, false);
+        filling.runs = true;
     }
     let own = core.clone();
     core.run(async move {
         loop {
             fill_once(&own).await;
             let mut filling = held(&own.list.filling);
-            if !filling.1 {
-                filling.0 = false;
+            if !std::mem::take(&mut filling.again) {
+                filling.runs = false;
                 return;
             }
-            filling.1 = false;
         }
     });
 }
@@ -346,13 +356,15 @@ async fn fill_once(core: &Arc<Core>) {
         let row = row_of_session(&session);
         // By the time of its row, which is the computer's: this phone's clock may be another.
         let kept = core.keep.turns(&row, None, 0).await.ok().flatten();
-        if kept.is_some_and(|k| k.facts["updated"] == updated) {
+        let not_given = held(&core.list.filling).not_given.get(&session) == Some(&updated);
+        if not_given || kept.is_some_and(|k| k.facts["updated"] == updated) {
             continue;
         }
         match ask(core, json!({"type": "phone_thread", "session": session})).await {
-            Ok(m) => keep_turns(core, &session, None, &m).await,
-            // This one it did not give.
-            Err(LineError::Refused(..)) => {}
+            Ok(m) if m["error"].is_null() => keep_turns(core, &session, None, &m).await,
+            Ok(_) | Err(LineError::Refused(..)) => {
+                held(&core.list.filling).not_given.insert(session, updated);
+            }
             Err(_) => return,
         }
     }
@@ -403,7 +415,7 @@ mod tests {
             "updated": 9, "chat": chat, "upto": "m25", "follow": true, "write": true});
         computer(&p.core, PC, &json!({"type": "phone_list", "part": "first", "rows": [row], "at": 1})).await;
         // The newest sessions are fetched by themselves; the tests begin when that is over.
-        while held(&p.core.list.filling).0 {
+        while held(&p.core.list.filling).runs {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         asked
@@ -585,6 +597,19 @@ mod tests {
         assert!(p.core.keep.turns("s:1", None, 10).await.unwrap().is_none());
         fill_once(&p.core).await;
         assert_eq!(count.load(Ordering::SeqCst), 1);
+        // One the computer does not give is asked for once, until its row changes.
+        p.core.keep.set_fact(SWITCH, "on").await.unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let own = count.clone();
+        *held(&p.core.list.line) = Some(Box::new(move |_| {
+            own.fetch_add(1, Ordering::SeqCst);
+            Err(LineError::Refused("failed".into(), None))
+        }));
+        fill_once(&p.core).await;
+        fill_once(&p.core).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        p.core.keep.set_fact(SWITCH, "off").await.unwrap();
+        at_the_computer(&p, None).await;
         // It can still be read from the computer.
         assert_eq!(texts(&asked(&p, None).await).len(), 20);
         computer_gone(&p.core, PC).await;

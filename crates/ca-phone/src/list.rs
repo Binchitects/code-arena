@@ -43,8 +43,8 @@ pub struct List {
     state: Mutex<State>,
     /// Both sources are being asked anew.
     looking: AtomicBool,
-    /// The threads of the newest sessions are being fetched, and whether to look once more after.
-    pub(crate) filling: Mutex<(bool, bool)>,
+    /// The threads of the newest sessions that are being fetched.
+    pub(crate) filling: Mutex<thread::Filling>,
     /// Stand-ins for the line and for Arena, which are other lanes' work.
     #[cfg(test)]
     pub(crate) line: Mutex<Option<stand_in::Line>>,
