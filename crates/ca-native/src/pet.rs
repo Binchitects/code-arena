@@ -53,7 +53,7 @@ pub const TOGGLE: &str = "codeArena.pet.toggle";
 /// Its place's key (`places.rs`).
 const KEY: &str = "pet";
 /// Its size.
-const SIZE: Size = Size::new(320.0, 420.0);
+const SIZE: Size = Size::new(320.0, 480.0);
 /// Its first place, before it was ever moved: this far in from its monitor's top right corner.
 const IN: Point = Point::new(24.0, 48.0);
 

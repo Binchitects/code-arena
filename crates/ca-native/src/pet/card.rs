@@ -248,6 +248,7 @@ pub(super) fn view(ui: Ui, send: Send) -> impl IntoView {
         title,
         sprite::view(ui, small),
         asks::view(ui, send.clone(), waits),
+        chat::due(ui, send.clone()),
         middle,
         said,
         chat::foot(ui, send.clone(), begin),

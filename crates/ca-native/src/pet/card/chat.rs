@@ -523,15 +523,14 @@ fn seen(ui: Ui, send: &Send, id: &str) {
     }
 }
 
-/// The reminders whose time came, then the talk, or what the box is for while there is none.
-pub fn talk(ui: Ui, send: Send) -> AnyView {
+/// The reminders whose time came, over the talk and not in it: that one is scrolled to its last words.
+pub fn due(ui: Ui, send: Send) -> AnyView {
     let (t, s) = (ui.colors, ui.state::<Chat>());
-    let of_due = send.clone();
-    let due = dyn_stack(
+    let rows = dyn_stack(
         move || s.reminders.get(),
         |r| r.clone(),
         move |(id, words)| {
-            let done = of_due.clone();
+            let done = send.clone();
             let line = format!("Reminder: {words}");
             h_stack((
                 icon("bell", 14.0).style(move |s| s.color(t.get().warning)),
@@ -542,6 +541,21 @@ pub fn talk(ui: Ui, send: Send) -> AnyView {
         },
     )
     .style(|s| s.flex_col().width_full());
+    floem::views::scroll(rows)
+        .style(move |st| {
+            st.width_full()
+                .max_height(96.0)
+                .flex_shrink(0.0_f32)
+                .border_bottom(1.0)
+                .border_color(t.get().widget_border)
+                .apply_if(s.reminders.with(Vec::is_empty), |s| s.hide())
+        })
+        .into_any()
+}
+
+/// The talk, or what the box is for while there is none.
+pub fn talk(ui: Ui, send: Send) -> AnyView {
+    let (t, s) = (ui.colors, ui.state::<Chat>());
     let intro = label(|| {
         "Ask a short question: it talks, and reads or changes nothing by itself. A file is read only when you drop it \
          here and ask.\n\nAnswered at once: what is running, what waits, stop, remind me in 20 minutes to …"
@@ -555,7 +569,7 @@ pub fn talk(ui: Ui, send: Send) -> AnyView {
     });
     let items = dyn_stack(move || s.items.get(), |i| i.n, move |i| item(ui, send.clone(), i))
         .style(|s| s.flex_col().width_full());
-    v_stack((due, intro, items)).style(|s| s.width_full()).into_any()
+    v_stack((intro, items)).style(|s| s.width_full()).into_any()
 }
 
 /// The words about to be made a task, whether it may change files, and Start, which only the pointer presses.
