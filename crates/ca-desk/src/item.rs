@@ -68,6 +68,11 @@ impl Face {
                 "LayoutUpdated",
                 vec![Value::U32(self.menu.revision), Value::I32(0)],
             ));
+            // After the layout: a desktop that reads a row it knows only once (Ubuntu's) takes these words for it,
+            // open or closed.
+            if let Some(changed) = self.menu.changed() {
+                out.push((menu::PATH, menu::INTERFACE, "ItemsPropertiesUpdated", changed));
+            }
         }
         out
     }
@@ -327,6 +332,153 @@ mod tests {
         assert_eq!(asks.last(), Some(&(PATH, INTERFACE, "NewStatus", vec!["NeedsAttention".into()])));
         let menu = face.set(look(Sign::Asks, "x"), vec![]);
         assert_eq!(menu, [(menu::PATH, menu::INTERFACE, "LayoutUpdated", vec![Value::U32(2), Value::I32(0)])]);
+    }
+
+    /// The menu as Ubuntu's desktop keeps it (its extension's dbusMenu.js, read on 26.04): of a changed menu it asks
+    /// the rows' numbers alone, reads all of a row only when its number is new to it, and for a row it knows already
+    /// takes what `ItemsPropertiesUpdated` says and nothing else.
+    #[derive(Default)]
+    struct Ubuntus {
+        rows: std::collections::HashMap<i32, Vec<(String, Value)>>,
+        order: Vec<i32>,
+    }
+
+    impl Ubuntus {
+        fn pairs(named: &Value) -> Vec<(String, Value)> {
+            let Value::List(_, entries) = named else { panic!("{named:?}") };
+            let one = |entry: &Value| match entry {
+                Value::Entry(pair) => match &**pair {
+                    (Value::Text(name), Value::Any(value)) => (name.clone(), (**value).clone()),
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            };
+            entries.iter().map(one).collect()
+        }
+
+        fn put(&mut self, number: i32, name: String, value: Option<Value>) {
+            let row = self.rows.entry(number).or_default();
+            row.retain(|(n, _)| *n != name);
+            row.extend(value.map(|v| (name, v)));
+        }
+
+        fn hear(&mut self, face: &Face, signals: Vec<Signal>) {
+            for (_, _, name, body) in signals {
+                match (name, body.as_slice()) {
+                    ("LayoutUpdated", _) => self.layout(face),
+                    ("ItemsPropertiesUpdated", [Value::List(_, changed), Value::List(_, removed)]) => {
+                        for row in changed.iter().chain(removed) {
+                            let Value::Struct(row) = row else { panic!("{row:?}") };
+                            let [Value::I32(number), what] = row.as_slice() else { panic!("{row:?}") };
+                            if !self.rows.contains_key(number) {
+                                continue;
+                            }
+                            match what {
+                                Value::List(of, names) if of == "s" => {
+                                    for name in names {
+                                        let Value::Text(name) = name else { panic!("{name:?}") };
+                                        self.put(*number, name.clone(), None);
+                                    }
+                                }
+                                named => {
+                                    Ubuntus::pairs(named).into_iter().for_each(|(n, v)| self.put(*number, n, Some(v)));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn layout(&mut self, face: &Face) {
+            let two = Value::List("s".into(), vec!["type".into(), "children-display".into()]);
+            let (bar, menu) = (menu::PATH, menu::INTERFACE);
+            let answer = ask(face, bar, menu, "GetLayout", vec![Value::I32(0), Value::I32(-1), two]).0.expect("layout");
+            let [_, Value::Struct(root)] = answer.as_slice() else { panic!("{answer:?}") };
+            let Value::List(_, under) = &root[2] else { panic!("{root:?}") };
+            let mut new = Vec::new();
+            self.order.clear();
+            for row in under {
+                let Value::Any(row) = row else { panic!("{row:?}") };
+                let Value::Struct(row) = &**row else { panic!("{row:?}") };
+                let [Value::I32(number), named, _] = row.as_slice() else { panic!("{row:?}") };
+                self.order.push(*number);
+                if self.rows.contains_key(number) {
+                    Ubuntus::pairs(named).into_iter().for_each(|(n, v)| self.put(*number, n, Some(v)));
+                } else {
+                    self.rows.insert(*number, Vec::new());
+                    new.push(Value::I32(*number));
+                }
+            }
+            self.rows.retain(|number, _| self.order.contains(number));
+            if new.is_empty() {
+                return;
+            }
+            let all = vec![Value::List("i".into(), new), Value::List("s".into(), vec![])];
+            let answer = ask(face, bar, menu, "GetGroupProperties", all).0.expect("properties");
+            let [Value::List(_, told)] = answer.as_slice() else { panic!("{answer:?}") };
+            for row in told {
+                let Value::Struct(row) = row else { panic!("{row:?}") };
+                let [Value::I32(number), named] = row.as_slice() else { panic!("{row:?}") };
+                self.rows.insert(*number, Ubuntus::pairs(named));
+            }
+        }
+
+        /// What a person reads: `-` a line, `(…)` a row that cannot be pressed, `[x]` one that is on.
+        fn read(&self) -> Vec<String> {
+            let one = |number: &i32| {
+                let row = &self.rows[number];
+                let get = |name: &str| row.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
+                if get("type") == Some("separator".into()) {
+                    return "-".to_string();
+                }
+                let Some(Value::Text(label)) = get("label") else { panic!("{row:?}") };
+                match (get("enabled"), get("toggle-type"), get("toggle-state")) {
+                    (Some(Value::Bool(false)), ..) => format!("({label})"),
+                    (_, Some(_), Some(Value::I32(on))) => format!("[{}] {label}", if on == 1 { "x" } else { " " }),
+                    _ => label,
+                }
+            };
+            self.order.iter().map(one).collect()
+        }
+    }
+
+    #[test]
+    fn a_desktop_that_reads_a_known_row_only_once_is_told_what_changed_in_it() {
+        use crate::pet::{Now, Waits};
+        let waits = |n: usize| (1..=n).map(|n| Waits { id: n.to_string(), text: format!("arena: {n}") }).collect();
+        let mut now = Now { at_login: Some(false), ..Now::default() };
+        let mut face = Face::new(now.look(), now.items());
+        let mut ubuntus = Ubuntus::default();
+        ubuntus.layout(&face);
+        assert_eq!(ubuntus.read()[..3], ["Show the Pet", "-", "(Nothing waits for you)"]);
+        // The same rows with other words, another tick, one that can be pressed no longer, and a tick that goes.
+        let steps: [&dyn Fn(&mut Now); 6] = [
+            &|now| now.shown = true,
+            &|now| now.at_login = Some(true),
+            &|now| now.waits = waits(7),
+            &|now| now.name = "Anar".into(),
+            &|now| (now.waits, now.at_login) = (waits(1), None),
+            &|now| (now.waits, now.shown, now.at_login) = (Vec::new(), false, Some(false)),
+        ];
+        for step in steps {
+            step(&mut now);
+            let signals = face.set(now.look(), now.items());
+            for (path, _, name, body) in &signals {
+                if *name == "ItemsPropertiesUpdated" {
+                    assert_eq!((*path, signature(body).as_str()), (menu::PATH, "a(ia{sv})a(ias)"));
+                }
+            }
+            ubuntus.hear(&face, signals);
+            // One that reads the whole menu for the first time sees the same.
+            let mut fresh = Ubuntus::default();
+            fresh.layout(&face);
+            assert_eq!(ubuntus.read(), fresh.read());
+        }
+        assert_eq!(ubuntus.read()[..3], ["Show Anar", "-", "(Nothing waits for you)"]);
+        // Nothing changed: nothing is said.
+        assert!(face.set(now.look(), now.items()).is_empty());
     }
 
     #[test]

@@ -3,6 +3,9 @@
 //!
 //! A number belongs to one row for as long as that row is there and is never given to another one: a desktop may
 //! press a row of a menu that has changed since, and then nothing else may be done in its place.
+//!
+//! A row that keeps its number and reads otherwise is said by itself ([`Menu::changed`]): Ubuntu's desktop reads a
+//! row whose number it knows only once, and would show its first words for ever.
 
 use crate::item::{Answer, refused};
 use crate::wire::Value;
@@ -18,6 +21,16 @@ pub struct Menu {
     pub revision: u32,
     last: i32,
     rows: Vec<Row>,
+    /// The rows that kept their numbers and read otherwise since the last [`Menu::set`].
+    other: Vec<Other>,
+}
+
+/// One row that reads otherwise: its number, what it says now, and the names of what it says no longer.
+#[derive(Debug)]
+struct Other {
+    number: i32,
+    now: Vec<(&'static str, Value)>,
+    gone: Vec<&'static str>,
 }
 
 #[derive(Debug)]
@@ -26,6 +39,26 @@ struct Row {
     /// Which of those with the same name it is, counted from the top (the lines between groups have none).
     nth: usize,
     item: Item,
+}
+
+/// All that a row says of itself.
+fn told(item: &Item) -> Vec<(&'static str, Value)> {
+    match item {
+        Item::Line => vec![("type", "separator".into()), ("visible", Value::Bool(true))],
+        Item::Row { text, on, ticked, .. } => {
+            let mut all = vec![
+                // One `_` underlines the letter after it.
+                ("label", Value::Text(text.replace('_', "__"))),
+                ("enabled", Value::Bool(*on)),
+                ("visible", Value::Bool(true)),
+            ];
+            if let Some(ticked) = ticked {
+                all.push(("toggle-type", "checkmark".into()));
+                all.push(("toggle-state", Value::I32(i32::from(*ticked))));
+            }
+            all
+        }
+    }
 }
 
 fn name(item: &Item) -> Option<&str> {
@@ -37,13 +70,14 @@ fn name(item: &Item) -> Option<&str> {
 
 impl Menu {
     pub fn new(items: Vec<Item>) -> Menu {
-        let mut menu = Menu { revision: 0, last: 0, rows: Vec::new() };
+        let mut menu = Menu { revision: 0, last: 0, rows: Vec::new(), other: Vec::new() };
         menu.set(items);
         menu
     }
 
     /// Other rows; false when they are the same.
     pub fn set(&mut self, items: Vec<Item>) -> bool {
+        self.other.clear();
         if self.revision > 0 && self.rows.iter().map(|r| &r.item).eq(&items) {
             return false;
         }
@@ -51,6 +85,12 @@ impl Menu {
         for item in items {
             let nth = rows.iter().filter(|r| name(&r.item) == name(&item)).count();
             let before = self.rows.iter().find(|r| r.nth == nth && name(&r.item) == name(&item));
+            if let Some(before) = before.filter(|b| b.item != item) {
+                let (was, mut now) = (told(&before.item), told(&item));
+                let gone = was.iter().map(|(n, _)| *n).filter(|n| now.iter().all(|(m, _)| m != n)).collect();
+                now.retain(|said| !was.contains(said));
+                self.other.push(Other { number: before.number, now, gone });
+            }
             let number = before.map(|r| r.number).unwrap_or_else(|| {
                 self.last = self.last.checked_add(1).unwrap_or(1);
                 self.last
@@ -62,6 +102,19 @@ impl Menu {
         true
     }
 
+    /// What `ItemsPropertiesUpdated` says after a [`Menu::set`], `a(ia{sv})` and `a(ias)`; none when every row that
+    /// is still there reads as before.
+    pub fn changed(&self) -> Option<Vec<Value>> {
+        let now = self.other.iter().filter(|o| !o.now.is_empty());
+        let now = now.map(|o| Value::Struct(vec![Value::I32(o.number), Value::named(o.now.clone())]));
+        let gone = self.other.iter().filter(|o| !o.gone.is_empty()).map(|o| {
+            let names = o.gone.iter().map(|n| Value::from(*n)).collect();
+            Value::Struct(vec![Value::I32(o.number), Value::List("s".into(), names)])
+        });
+        let said = vec![Value::List("(ia{sv})".into(), now.collect()), Value::List("(ias)".into(), gone.collect())];
+        if self.other.is_empty() { None } else { Some(said) }
+    }
+
     fn row(&self, number: i32) -> Option<&Row> {
         self.rows.iter().find(|r| r.number == number)
     }
@@ -71,20 +124,7 @@ impl Menu {
         let all = match (number, self.row(number).map(|r| &r.item)) {
             (0, _) => vec![("children-display", "submenu".into())],
             (_, None) => return None,
-            (_, Some(Item::Line)) => vec![("type", "separator".into()), ("visible", Value::Bool(true))],
-            (_, Some(Item::Row { text, on, ticked, .. })) => {
-                let mut all = vec![
-                    // One `_` underlines the letter after it.
-                    ("label", Value::Text(text.replace('_', "__"))),
-                    ("enabled", Value::Bool(*on)),
-                    ("visible", Value::Bool(true)),
-                ];
-                if let Some(ticked) = ticked {
-                    all.push(("toggle-type", "checkmark".into()));
-                    all.push(("toggle-state", Value::I32(i32::from(*ticked))));
-                }
-                all
-            }
+            (_, Some(item)) => told(item),
         };
         let wanted = |name: &str| names.is_empty() || names.iter().any(|n| matches!(n, Value::Text(n) if n == name));
         Some(all.into_iter().filter(|(name, _)| wanted(name)).collect())
@@ -312,6 +352,31 @@ mod tests {
         // Back again: a new number.
         assert!(menu.set(vec![row("b")]));
         assert_eq!(ask(&menu, "Event", &press(5)).1, [Heard::Chosen("b".into())]);
+    }
+
+    #[test]
+    fn a_row_that_keeps_its_number_and_reads_otherwise_is_said_by_itself() {
+        let login = |on| Item::Row { id: "login".into(), text: "Start_at Login".into(), on: true, ticked: on };
+        let mut menu = Menu::new(vec![row("a"), login(Some(false)), row("b")]);
+        assert_eq!(menu.changed(), None, "a first menu is read whole");
+        // The tick alone; the row that went and the one that came are the layout's to say.
+        assert!(menu.set(vec![row("a"), login(Some(true)), row("c")]));
+        let now = Value::Struct(vec![Value::I32(2), Value::named([("toggle-state", Value::I32(1))])]);
+        let none = || Value::List("(ias)".into(), vec![]);
+        assert_eq!(menu.changed(), Some(vec![Value::List("(ia{sv})".into(), vec![now]), none()]));
+        // No tick any more: what it said of one is taken back by name.
+        assert!(menu.set(vec![row("a"), login(None), row("c")]));
+        let names = Value::List("s".into(), vec!["toggle-type".into(), "toggle-state".into()]);
+        let gone = Value::Struct(vec![Value::I32(2), names]);
+        assert_eq!(
+            menu.changed(),
+            Some(vec![Value::List("(ia{sv})".into(), vec![]), Value::List("(ias)".into(), vec![gone])])
+        );
+        // Only the order is other: no row reads otherwise. And the same again says nothing, nor repeats.
+        assert!(menu.set(vec![login(None), row("a"), row("c")]));
+        assert_eq!(menu.changed(), None);
+        assert!(!menu.set(vec![login(None), row("a"), row("c")]));
+        assert_eq!(menu.changed(), None);
     }
 
     #[test]
