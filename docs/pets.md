@@ -21,7 +21,9 @@ character or none, one of its looks, single colours, a name, the size and how mu
   it waves.
 - It moves in bouts and rests between them, and with nothing to do it stands still after some minutes. It is always still
   with `pet.motion` on `still`, with `workbench.reduceMotion`, or when the system asks for less motion (asked of GNOME's
-  setting and of macOS; where the system does not say, as on Windows, it moves only when its state changes).
+  setting on a GNOME desktop and of macOS; where the system does not say, as on Windows and on other Linux desktops, it moves
+  only when its state changes). The same holds in a folder whose own settings file sets `workbench.reduceMotion`: that file
+  stands over yours, so what you asked for is not known there.
 
 In a terminal:
 
@@ -128,6 +130,9 @@ Each has:
   more than once.
 - `ms`: how long a frame stays, one number for all or a list with one for each. 100 to 60000, 200 when left out. The PET shows
   no more than five frames a second (ten with `pet.motion` on `lively`): faster ones are left out and their time is kept.
+  A strip of frames is at most as many pixels as 64 frames of 256 by 256: of a state with more (many frames shown large, or
+  a canvas much wider than high) every second frame is left out, again and again until it fits, and the others stay as much
+  longer.
 - `play`: `loop` (goes on, in bouts with rests), `once` (and then stands), `rest` (once, then a rest, then again). `loop` when
   left out.
 - `still`: which frame of the list, from 0, it stands in while nothing moves. The first when left out. Choose one that says
@@ -161,7 +166,8 @@ Every file is named by `pet.json`, but for these, which may lie beside it: `READ
 `signature.*`, `*.sig`, and all in the folder `extra/`. They are counted and part of the SHA-256, and otherwise not read. What
 a desktop leaves behind (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `__MACOSX/`) is passed over.
 
-A pack holds 256 files, 24 MB and, zipped, 12 MB at most; `pet.json` 64 KB. Its files have names that every system takes, no
+A pack holds 256 files, 24 MB and, zipped, 12 MB at most; `pet.json` 64 KB; a folder 1024 files and folders in all. Of a
+pack's faults the first 40 are said. Its files have names that every system takes, no
 two that differ only in large and small letters, and none is a link.
 
 The SHA-256 on its page is of what the pack holds, so a folder and the zip made of it have the same: for each file, in the
