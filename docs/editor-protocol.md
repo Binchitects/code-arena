@@ -481,8 +481,8 @@ What the driver says:
   the turn's end; `after`: it is in the queue (always with `later`).
 - `queue{items, says?, held?, waits?, id?}` at each change: all that waits, first what waits for the running turn, then the
   queue in its order. An item: `{id, text, later, after?, again?, files_gone?, quote?, files?, attachments?}`. `again`: its
-  turn had begun when Code Arena ended. `files_gone`: Code Arena was started again since, and its attachments are to be
-  attached anew. `says`: how the queue stands, in words to show (left out while it is empty). `held`: nothing of it begins by itself, and why:
+  turn had begun when Code Arena ended. `files_gone`: Code Arena was started again since, and its attachments are lost: the queue
+  is held (`refused`) before such a message, and only `queue_now` for it sends it, without them. `says`: how the queue stands, in words to show (left out while it is empty). `held`: nothing of it begins by itself, and why:
   `person` (held by hand), `stopped`, `failed` (the last turn was stopped or failed), `left` (Code Arena ended before),
   `refused` (the first could not be sent; `says` has the reason). `waits`: `goal`, `plan` or `models`. `id`: the message a
   request was about.

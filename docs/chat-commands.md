@@ -49,6 +49,8 @@ the queue, continues it and clears it. The same by typing, while the agent works
 - A queued message runs with the mode, the model and the project in force **when its turn begins**, not those of the
   moment it was written: what you chose last holds. So a message queued in Yolo asks again once you are back in Ask.
 - Its quote, pieces of files and attachments stay with it. The lines of a file named in it are read when its turn begins.
+- After a restart a message's pictures and other attached files are gone, and its row says so. The queue is held before
+  such a message rather than run it without them: run that one now to send it as it is, or remove it and send it again.
 - At most 100 messages wait, 2 MB in all; one more is refused, and its words stay in the box.
 - `/clear` begins a new session; the queue stays with the one it was made in. A queued `/clear` takes the messages after
   it along.
