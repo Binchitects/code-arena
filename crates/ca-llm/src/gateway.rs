@@ -170,6 +170,8 @@ pub struct Gateway {
     /// that does not resolve or a certificate not trusted there is an outage, waited for; elsewhere a wrong address
     /// or a missing --ca, which waiting does not cure.
     reached: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// When each server was last asked to be ready ([`Gateway::warm`]), shared by every clone.
+    warmed: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
     /// Where `reached` is kept between processes (see [`Gateway::remember_reached`]).
     reached_file: Option<std::sync::Arc<std::path::PathBuf>>,
 }
@@ -211,6 +213,7 @@ impl Gateway {
             held: Default::default(),
             sampling: None,
             reached: Default::default(),
+            warmed: Default::default(),
             reached_file: None,
         })
     }
@@ -506,6 +509,43 @@ impl Gateway {
             return Err(failure(status, &text, &format!("{}{path}", self.base)));
         }
         serde_json::from_str(&text).map_err(|e| LlmError::Parse(format!("{}{path}: {e}", self.base)))
+    }
+
+    /// Has a connection to the server of `model` open, for a person who is about to ask: a small request whose answer
+    /// nobody reads, so that the question itself does not wait for the server's name, its certificate and its keys. The
+    /// server is asked once in [`WARM_FOR`] at most, whoever asks; nothing is said when it does not answer, as the
+    /// question will say it. No model is asked, and held models' server neither.
+    pub async fn warm(&self, model: &str) {
+        let model = self.router.get("quick").and_then(|r| r.model.as_deref()).unwrap_or(model);
+        if self.held_for(model).is_some() {
+            return;
+        }
+        let r = match self.route(model) {
+            Some((p, key, _)) => {
+                let r = self.http.get(format!("{}/v1/models", p.url));
+                match p.kind {
+                    Kind::Anthropic => {
+                        r.header("x-api-key", key.expose()).header("anthropic-version", ANTHROPIC_VERSION)
+                    }
+                    Kind::OpenAi => r.bearer_auth(key.expose()),
+                }
+            }
+            None if self.primary => self.http.get(format!("{}/v1/models", self.base)).bearer_auth(self.key.expose()),
+            None => return,
+        };
+        let Ok(r) = r.timeout(Duration::from_secs(3)).build() else { return };
+        {
+            let Ok(mut warmed) = self.warmed.lock() else { return };
+            let server = origin(r.url().as_str());
+            if warmed.get(&server).is_some_and(|at| at.elapsed() < WARM_FOR) {
+                return;
+            }
+            warmed.insert(server, std::time::Instant::now());
+        }
+        // Read to its end: only then is the connection free for the next request.
+        if let Ok(res) = self.http.execute(r).await {
+            let _ = res.bytes().await;
+        }
     }
 
     /// The models the key may use (`/v1/models`), with their windows where `/v1/model/info` says them. Models that
@@ -864,7 +904,7 @@ impl Gateway {
                     // is not waited for through a limit or a server error as the turn's own request is.
                     let side = matches!(
                         request.what,
-                        Some("summary" | "second-reading" | "side" | "commits" | "memory" | "inline")
+                        Some("summary" | "second-reading" | "side" | "commits" | "memory" | "inline" | "quick")
                     );
                     // Where a person is there (a chat), a side request shows nothing while it waits: it keeps its short tries
                     // for every kind of outage and fails soon, as the run goes on without it.
@@ -1346,6 +1386,8 @@ fn away_for_now(e: &ca_net::NetError) -> bool {
 const RETRIES: u32 = 5;
 /// The longest wait before a try again, a server's `Retry-After` included.
 const RETRY_CAP: Duration = Duration::from_secs(60);
+/// How long a server asked to be ready ([`Gateway::warm`]) counts as ready: less than a connection is kept unused (90 s).
+const WARM_FOR: Duration = Duration::from_secs(60);
 
 /// Whether a refusal may pass by itself: a request timeout, a full line of requests (429, which is not Arena's own
 /// "busy" wait, told apart before), a server error, an overload (529, or the word in the body).
@@ -2446,6 +2488,66 @@ mod tests {
                 "{said}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_server_made_ready_answers_the_question_over_the_same_connection_and_is_asked_once() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // A server that keeps its connections: each request by the number of its connection and its first line.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bound");
+        let base = format!("http://{}", listener.local_addr().expect("address"));
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<(usize, String)>>> = Default::default();
+        let kept = seen.clone();
+        tokio::spawn(async move {
+            for n in 0.. {
+                let Ok((mut s, _)) = listener.accept().await else { return };
+                let kept = kept.clone();
+                tokio::spawn(async move {
+                    let mut had = String::new();
+                    let mut buf = [0_u8; 4096];
+                    while let Ok(got @ 1..) = s.read(&mut buf).await {
+                        had.push_str(&String::from_utf8_lossy(&buf[..got]));
+                        let Some(end) = had.find("\r\n\r\n") else { continue };
+                        let length = had.to_ascii_lowercase().lines().find_map(|l| {
+                            l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())
+                        });
+                        if had.len() < end + 4 + length.unwrap_or(0) {
+                            continue;
+                        }
+                        let first = had.lines().next().unwrap_or("").to_string();
+                        had.clear();
+                        let (kind, body) = if first.starts_with("GET") {
+                            ("application/json", "{\"data\":[]}".to_string())
+                        } else {
+                            let one = serde_json::json!({"choices": [{"delta": {"content": "Yes."}, "finish_reason": "stop"}]});
+                            ("text/event-stream", format!("data: {one}\n\ndata: [DONE]\n\n"))
+                        };
+                        kept.lock().expect("kept").push((n, first));
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: {}\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = s.write_all(format!("{head}{body}").as_bytes()).await;
+                    }
+                });
+            }
+        });
+        let g = Gateway::new(&base, Secret::new("sk-test"), None).expect("gateway");
+        g.warm("m").await;
+        // A copy of it knows that the server was asked.
+        g.clone().warm("m").await;
+        let ask = Request {
+            model: "m".into(),
+            messages: vec![Message::user("Hello")],
+            what: Some("quick"),
+            ..Default::default()
+        };
+        g.complete(&ask, &mut Quiet).await.expect("answered");
+        let seen = seen.lock().expect("seen").clone();
+        assert_eq!(
+            seen,
+            [(0, "GET /v1/models HTTP/1.1".to_string()), (0, "POST /v1/chat/completions HTTP/1.1".to_string())]
+        );
     }
 
     #[tokio::test]

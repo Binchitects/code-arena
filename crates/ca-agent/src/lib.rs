@@ -28,6 +28,7 @@ pub mod persist;
 pub mod pictures;
 pub mod policy;
 pub mod pull_request;
+pub mod quick;
 mod redact;
 pub mod repeats;
 pub mod review;
