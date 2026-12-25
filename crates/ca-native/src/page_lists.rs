@@ -1,5 +1,5 @@
 //! What the page in a browser takes from the window, written out for it, so that the two cannot drift: the
-//! colours (`colors.json`), the sizes and fonts (`look.css`) and the icons' characters (`icons.json`), and for the page's own tests the views and a sum of
+//! colours (`colors.json`), the sizes and fonts (`look.css`) and the characters of the icons it draws (`icons.json`), and for the page's own tests the views and a sum of
 //! each theme's colours (`native.json`), all in `web/src/generated/`. The test
 //! fails when a file is not what the window has now; to write them again:
 //!
@@ -44,10 +44,20 @@ fn colors() -> String {
     format!("{{\n{}\n}}\n", rows.join(",\n"))
 }
 
-/// Each icon's character in the Codicons font (`assets/codicon.ttf`, the file the page draws them with too).
+/// The character of each icon the page draws (`web/src/icons-used.json`, kept by hand; a test of the page's fails
+/// for one it names that is not there) in the Codicons font (`assets/codicon.ttf`, the file the page draws them with
+/// too). Only those: the page carries no name it has no use for.
 fn icons() -> String {
-    let rows: Vec<String> =
-        crate::icons_table::CODICONS.iter().map(|(name, code)| format!("  {}: {code}", json!(name))).collect();
+    let used = std::fs::read_to_string(folder().join("../icons-used.json")).expect("web/src/icons-used.json");
+    let used: Vec<String> = serde_json::from_str(&used).expect("a list of names");
+    assert!(used.is_sorted() && used.windows(2).all(|w| w[0] != w[1]), "icons-used.json: in order, each once");
+    let rows: Vec<String> = used
+        .iter()
+        .map(|name| {
+            let code = crate::icons_table::CODICONS.iter().find(|(n, _)| n == name).map(|(_, code)| code);
+            format!("  {}: {}", json!(name), code.unwrap_or_else(|| panic!("{name}: the font has no such icon")))
+        })
+        .collect();
     format!("{{\n{}\n}}\n", rows.join(",\n"))
 }
 

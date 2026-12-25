@@ -8,7 +8,7 @@ import { PANEL_ICONS, SIGNS } from "./icon-names.ts";
 import { VIEWS } from "./layout.ts";
 import { MESSAGES_NOT_YET, VIEWS_NOT_YET } from "./not-yet.ts";
 import { actionOf } from "./panels.ts";
-import { sectionOf } from "./panels/model.ts";
+import { SECTIONS, sectionOf } from "./panels/model.ts";
 import { OVER_THE_CHAT, PLACES } from "./places.ts";
 
 const root = new URL("../../", import.meta.url);
@@ -110,10 +110,27 @@ test("each message only the window sends is named in not-yet.ts, and no other", 
   assert.equal(new Set(said).size, said.length, "each once");
 });
 
-test("the icons the page names are in the window's font", () => {
-  for (const name of [...Object.values(SIGNS), ...Object.values(PANEL_ICONS)]) assert.ok(name in icons, name);
-  for (const text of sources("web/src/", [".tsx"])) for (const m of text.matchAll(/<Codicon name="([^"]+)"/g)) assert.ok(m[1]! in icons, m[1]);
-  assert.ok(FIRST_MESSAGES.every((m) => m.icon in icons));
+test("every icon the page draws is one it has the window's character for", () => {
+  const has = (name: string, where: string) => assert.ok(name in icons, `${name} (${where}): add it to icons-used.json, then write the lists again (crates/ca-native/src/page_lists.rs)`);
+  for (const name of [...Object.values(SIGNS), ...Object.values(PANEL_ICONS)]) has(name, "icon-names.ts");
+  for (const v of Object.values(VIEWS)) has(v.icon, "layout.ts");
+  for (const o of OVER_THE_CHAT) has(o.icon, "places.ts");
+  for (const m of FIRST_MESSAGES) has(m.icon, "empty-words.ts");
+  const named = new Set<string>();
+  for (const text of sources("web/src/", [".tsx"])) {
+    // By name, by one of two names, and the activity bar's own buttons.
+    for (const m of text.matchAll(/<Codicon name="([^"]+)"/g)) named.add(m[1]!);
+    for (const m of text.matchAll(/<Codicon name=\{[^}]*\}/g)) for (const n of m[0].matchAll(/"([a-z-]+)"/g)) named.add(n[1]!);
+    for (const m of text.matchAll(/<Button icon="([^"]+)"/g)) named.add(m[1]!);
+    // A panel's icon goes by the panels' own names.
+    for (const m of text.matchAll(/<Icon name="([^"]+)"/g)) assert.ok(m[1]! in PANEL_ICONS, m[1]);
+  }
+  assert.ok(named.size >= 6, "the page's sources are read");
+  for (const name of named) has(name, "a page's source");
+  for (const s of SECTIONS) assert.ok(s.icon in PANEL_ICONS, s.icon);
+  // No more than it draws: a name with no use is taken out of icons-used.json.
+  const used = new Set([...Object.values(SIGNS), ...Object.values(PANEL_ICONS), ...Object.values(VIEWS).map((v) => v.icon), ...OVER_THE_CHAT.map((o) => o.icon), ...FIRST_MESSAGES.map((m) => m.icon), ...named]);
+  assert.deepEqual(Object.keys(icons).filter((n) => !used.has(n)), []);
 });
 
 test("the empty pages say what the window's say", () => {
