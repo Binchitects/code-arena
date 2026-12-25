@@ -449,8 +449,8 @@ the page has the window's own table of colours, sizes and icons (`web/src/genera
   names, follows, accessible}` to the face that asked, and again when a setting changes it. `theme` is the theme's name;
   `kind` is `dark`, `light`, `hc` or `hcLight`; `names` lists every theme there is to choose (`{name, kind, from?}`);
   `follows` says it goes with the system's dark and light; `accessible{contrast, focus, colors, motion}` is what the
-  accessibility settings ask of a page. With `window.autoDetectHighContrast` a system that asks for more contrast gets a
-  high contrast theme.
+  accessibility settings ask of a page. With `window.autoDetectHighContrast`, and while the theme goes with the system, a
+  system that asks for more contrast gets a high contrast theme; a theme chosen by name stays.
 - `look_ask{dark, preview: NAME}` answers `look{preview, …}` with that theme, for a picker. Nothing is kept.
 - `look_choose{theme}` writes what the window's theme picker writes (`workbench.colorTheme`, then
   `window.autoDetectColorScheme` off) and answers `look` at once; while a turn runs the settings are written when it ends.
@@ -461,7 +461,8 @@ the page has the window's own table of colours, sizes and icons (`web/src/genera
 A page's message may be 1 MiB at most, and a file that opens may be 5 MB. A longer text goes as `save_part{of, path, part,
 last, text}`: `of` is `save` or `backup`, the parts are numbered from 0 and sent in order, and the one with `last: true` may
 carry `modified` and `force` as a `save` does. The whole is answered as that `save` or `backup` is. A part that is missing, or
-a text over 5 MB, gives up what came and is answered `saved{path, error}` (of a `backup`: a `notice`).
+a text over 5 MB, gives up what came and is answered `saved{path, error}` (of a `backup`: a `notice`), once: the parts
+of that text still on their way are let fall.
 
 ## Safety
 

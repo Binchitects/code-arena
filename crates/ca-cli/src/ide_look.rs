@@ -82,12 +82,13 @@ fn said(s: &Settings) -> Said {
     }
 }
 
-/// The theme a page of such a system shows: one chosen and not kept yet, else high contrast when the system asks for
-/// it, else the one the window shows.
+/// The theme a page of such a system shows: one chosen and not kept yet; else, while the theme goes with the system,
+/// high contrast when the system asks for it; else the one the window shows. A theme the person chose by name stays
+/// theirs on a system that asks for more contrast too, as in the window.
 fn in_force(all: &[ca_themes::Theme], said: &Said, chosen: Option<&str>, system: System) -> ca_themes::Theme {
     let name = match chosen {
         Some(c) => c,
-        None if system.contrast && said.follow_contrast => {
+        None if system.contrast && said.follow_contrast && said.auto => {
             if system.dark {
                 "Dark High Contrast"
             } else {
@@ -269,6 +270,19 @@ mod tests {
         assert_eq!(of(false, false), "Code Arena Light");
         assert_eq!(of(true, true), "Dark High Contrast");
         assert_eq!(of(false, true), "Light High Contrast");
+    }
+
+    #[test]
+    fn a_theme_chosen_by_name_stays_on_a_system_that_asks_for_more_contrast() {
+        let all = ca_themes::built_in();
+        let loud = System { dark: true, contrast: true };
+        // What choosing one writes: the theme's name, and following the system off.
+        assert_eq!(in_force(&all, &with(false, "Nord"), None, loud).name(), "Nord");
+        assert_eq!(in_force(&all, &with(true, "Nord"), Some("Nord"), loud).name(), "Nord");
+        // Following the system again, it is the system's contrast again; not with the setting for it off.
+        assert_eq!(in_force(&all, &with(true, "Nord"), None, loud).name(), "Dark High Contrast");
+        let quiet = Said { follow_contrast: false, ..with(true, "Nord") };
+        assert_eq!(in_force(&all, &quiet, None, loud).name(), "Code Arena Dark");
     }
 
     #[test]
