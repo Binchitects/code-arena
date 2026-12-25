@@ -49,7 +49,7 @@ multiple-versions = "warn"
 # Duplicates that are known and accepted, each with the reason. Others stay warnings (60 packages appear in two or
 # more versions today; the families are described in docs/supply-chain.md under "Duplicate versions").
 skip = [
-  { crate = "thiserror@1.0.69", reason = "Wanted only by the window and graphics stack (calloop, naga, wgpu-core, wgpu-hal, smithay-client-toolkit, gpu-allocator, hassle-rs, and the android-activity, jni and ndk packages); no package of this repository uses it. Goes away when floem moves to newer wgpu and winit." },
+  { crate = "thiserror@1.0.69", reason = "Wanted only by the window and graphics stack (calloop, naga, wgpu-core, wgpu-hal, smithay-client-toolkit, gpu-allocator, hassle-rs, and the android-activity, jni and ndk packages) and by jni 0.21.1, which crates/ca-phone-jni asks for: the bridge of the Android app. Goes away when floem moves to newer wgpu and winit and the bridge to a newer jni." },
   { crate = "thiserror-impl@1.0.69", reason = "The derive half of thiserror 1.0.69 above." },
 ]
 # Workspace packages depend on each other by path, without a version requirement.
