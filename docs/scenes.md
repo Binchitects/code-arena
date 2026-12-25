@@ -73,13 +73,16 @@ once. On a system that cannot be asked, only a press moves anything. With a high
 `codeArena.accessibility.contrast` "more", no scene comes by itself either. A project's own settings file cannot undo this:
 where a folder you opened sets one of these two itself, the scenes take it that you asked for less motion or more contrast.
 
-**What it knows of you.** The time zone, the region and the languages your computer is set to. They are read here, used here and
-sent nowhere. No network is asked.
+**What it knows of you.** The time zone, the region and the languages your computer is set to. In the window they are read
+here, used here and sent nowhere, and no network is asked. A page in a browser has no calendar of its own: it tells its day,
+its hour, its time zone's name and its languages to the Code Arena that serves it, which may run on another computer of
+yours. That one works the scene out, keeps none of it, writes none of it to a log, and sends it on to nobody.
 
 ## In a page
 
-A page in a browser shows the same scenes, by the day, the time zone and the languages of the browser it runs in, with the
-same settings and with a menu on a right click. In VS Code there is none.
+A page in a browser shows the same scenes, by the day, the time zone and the languages of the browser it runs in (said to
+the Code Arena that serves the page, as above), with the same settings and with a menu on a right click. In VS Code there
+is none.
 
 ## Drawing one
 

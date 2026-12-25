@@ -145,4 +145,23 @@ async fn a_page_has_the_scene_of_its_day_and_not_today_holds_in_every_face_and_t
     until(&mut c, quiet).await;
     say(&mut c, ask("2027-03-21")).await;
     assert_eq!(until(&mut c, scene).await.pop().expect("a scene")["id"], "nowruz");
+
+    // Where the page is and what it speaks was used and is nowhere now: in no file of the home, the log among them.
+    // (The driver has answered every ask, so whatever it would write of one is written.)
+    assert_eq!(std::fs::read_to_string(home.path().join("data/scenes.json")).expect("kept").trim(), "{}");
+    let mut folders = vec![home.path().to_path_buf()];
+    let mut files = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("a folder").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                let text = String::from_utf8_lossy(&bytes);
+                files += 1;
+                assert!(!text.contains("Asia/Tehran") && !text.contains("fa-IR"), "{} keeps it", path.display());
+            }
+        }
+    }
+    assert!(files >= 3, "the home was looked through: {files} files");
 }
