@@ -21,11 +21,11 @@ use serde_json::{Value, json};
 const NEVER: Duration = Duration::from_secs(90);
 
 /// A folder of Code Arena's own, with a store in it, that is told to take bare phones.
-struct Home(tempfile::TempDir);
+struct Home(tempfile::TempDir, std::cell::OnceCell<std::fs::File>);
 
 impl Home {
     fn new() -> Home {
-        let home = Home(tempfile::tempdir().expect("home"));
+        let home = Home(tempfile::tempdir().expect("home"), Default::default());
         std::fs::create_dir_all(home.0.path().join("own/config")).expect("config");
         std::fs::create_dir_all(home.data().join("phone")).expect("data");
         std::fs::write(home.data().join("phone/bare"), "").expect("bare");
@@ -40,12 +40,18 @@ impl Home {
         Store::open(&self.data().join("sessions.db")).expect("store")
     }
 
-    /// What another program that runs says it has open.
+    /// What another program that runs says it has open. It runs for as long as this test does, however long that is: its
+    /// lock is held.
     fn open_in(&self, face: &str, session: &str, state: &str) -> PathBuf {
         let dir = self.data().join("live");
         std::fs::create_dir_all(&dir).expect("live");
+        self.1.get_or_init(|| {
+            let lock = std::fs::File::create(dir.join("1-a.lock")).expect("lock");
+            lock.try_lock().expect("held");
+            lock
+        });
         let now = chrono::Utc::now().timestamp_millis();
-        let record = json!({"pid": 1, "face": face, "locked": false, "beat": now,
+        let record = json!({"pid": 1, "face": face, "locked": true, "beat": now,
             "sessions": [{"id": session, "state": state, "since": now}]});
         // Put there whole, as the program itself does.
         let (tmp, file) = (dir.join("1-a.tmp"), dir.join("1-a.json"));

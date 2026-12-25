@@ -616,7 +616,9 @@ mod tests {
         let live = p.data.join("live");
         std::fs::create_dir_all(&live).expect("live");
         let open: Vec<Value> = ids[..129].iter().map(|id| json!({"id": id, "state": "working", "since": 1})).collect();
-        let record = json!({"pid": 1, "face": "window", "locked": false, "beat": now(), "sessions": open});
+        let lock = std::fs::File::create(live.join("1-a.lock")).expect("lock");
+        lock.try_lock().expect("held");
+        let record = json!({"pid": 1, "face": "window", "locked": true, "beat": now(), "sessions": open});
         std::fs::write(live.join("1-a.json"), record.to_string()).expect("record");
         let mut lists = Lists::default();
         let (mut m, mut told) = lists.first(&s, &p, now()).expect("read");
