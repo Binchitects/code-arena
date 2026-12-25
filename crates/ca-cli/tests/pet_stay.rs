@@ -287,7 +287,7 @@ fn a_card_that_dies_is_started_once_more_and_then_it_is_said() {
 }
 
 #[test]
-fn a_new_program_in_its_place_is_started_once_it_is_asked_for_anything() {
+fn a_new_program_in_its_place_is_started_once_it_is_asked_for_anything_and_with_none_there_it_ends() {
     let home = Home::new(json!({}));
     let at = home.at("bin/code-arena");
     std::fs::create_dir_all(at.parent().expect("bin")).expect("bin");
@@ -310,8 +310,17 @@ fn a_new_program_in_its_place_is_started_once_it_is_asked_for_anything() {
     std::fs::rename(&next, &at).expect("replaced");
     // The word that finds it out is answered by the first still.
     let other = wait("the next", || home.status().filter(|s| s["pid"] != first["pid"]));
-    home.pids.borrow_mut().push(other["pid"].as_u64().expect("pid") as u32);
+    let next = other["pid"].as_u64().expect("pid") as u32;
+    home.pids.borrow_mut().push(next);
     let _ = child.wait();
+    // The program taken away with nothing in its place (a package removed): the one that stays ends when it is next
+    // asked for anything, since it could start neither a card nor a session.
+    std::fs::remove_file(&at).expect("removed");
+    wait("it ends", || {
+        let _ = home.status();
+        gone(next).then_some(())
+    });
+    assert!(!home.data().join("pet.instance").exists());
 }
 
 /// A model that writes `made.txt` and says "Done." once it has that call's answer.

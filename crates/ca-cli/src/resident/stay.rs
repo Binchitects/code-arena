@@ -123,6 +123,11 @@ impl Program {
     fn replaced(&self) -> bool {
         self.was.is_some() && stamp(&self.path).is_some_and(|now| Some(now) != self.was && now.0 > 0)
     }
+
+    /// It was taken away, and nothing is in its place: a package that was removed runs nothing as it goes.
+    fn gone(&self) -> bool {
+        self.was.is_some() && matches!(std::fs::metadata(&self.path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
 }
 
 fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
@@ -604,6 +609,10 @@ impl Stay {
     fn look_for_newer(&mut self) {
         if self.leaves.is_none() && self.program.replaced() {
             self.leaves = Some(true);
+        } else if self.leaves.is_none() && self.program.gone() {
+            // Neither a card nor a session can be started any more.
+            crate::log::line("Code Arena's program is gone: the PET ends");
+            self.leaves = Some(false);
         }
     }
 
