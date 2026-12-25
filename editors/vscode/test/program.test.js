@@ -236,7 +236,8 @@ test("a program is known for this system's by its first bytes: Linux by its proc
   assert.ok(fits(head("pe"), "win32", "arm64") && !fits(head("elf", 62), "win32", "x64"));
 });
 
-test("a package of another system, installed from its file: its program is none, and it is said which kind of trouble it is", () => {
+// As Linux, with files that are there: a Windows host's own paths (C:\\..., on a PATH split at ":") are none of Linux's.
+test("a package of another system, installed from its file: its program is none, and it is said which kind of trouble it is", { skip: process.platform === "win32" && "it is asked as Linux, with this machine's paths" }, () => {
   const { nodeFindProgram, nodeInsideGone } = require("../out/node-host.js");
   const os = require("node:os");
   const make = (name, bytes) => {

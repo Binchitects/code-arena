@@ -2,7 +2,7 @@
 import { execFile, spawn } from "node:child_process";
 import { accessSync, chmodSync, closeSync, constants, existsSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { Child } from "./host";
 import { Found, InsideGone, findProgram, programFits, programName } from "./program";
 import { parseVersion } from "./protocol";
@@ -60,7 +60,8 @@ export function nodeFindProgram(
   arch: string = process.arch,
 ): Found | null {
   // One inside that is another system's is none: the search goes on as in the package without a program.
-  const own = inside ? join(inside, programName(platform)) : null;
+  // Joined as findProgram joins it (by the platform asked about), or the two would not be the same path.
+  const own = inside ? (platform === "win32" ? win32 : posix).join(inside, programName(platform)) : null;
   const found = findProgram(setting, { platform, env, home: homedir(), inside }, (p) => isFile(p) && (p !== own || fits(p, platform, arch)));
   if (found?.how === "inside" && platform !== "win32") makeRunnable(found.path);
   return found;
