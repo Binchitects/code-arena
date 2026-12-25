@@ -928,6 +928,30 @@ fn thread_page_told(
     facts: &CallFacts,
     of_run: &dyn Fn(&str) -> Option<Value>,
 ) -> (Vec<Value>, i64, i64, usize) {
+    thread_page_of(store, session, PAGE_TURNS, before_turn, tools, facts, of_run)
+}
+
+/// A page of at most `turns` turns of any session's thread, from the store alone: with no driver that runs it, a call's
+/// name, end and change are told as they were kept, and its subject where that was. For a phone (`phone/threads.rs`).
+#[allow(dead_code)]
+pub(crate) fn kept_page(
+    store: &ca_session::Store,
+    session: &str,
+    turns: i64,
+    before_turn: Option<i64>,
+) -> (Vec<Value>, i64, i64, usize) {
+    thread_page_of(store, session, turns, before_turn, &[], &CallFacts::default(), &|_| None)
+}
+
+fn thread_page_of(
+    store: &ca_session::Store,
+    session: &str,
+    turns: i64,
+    before_turn: Option<i64>,
+    tools: &[ToolOf],
+    facts: &CallFacts,
+    of_run: &dyn Fn(&str) -> Option<Value>,
+) -> (Vec<Value>, i64, i64, usize) {
     let questions = session::questions_in(store, session).unwrap_or_default();
     let numbers: HashMap<i64, usize> = questions.iter().map(|(n, seq, _)| (*seq, *n)).collect();
     let schemas: Vec<(String, Value)> = tools.iter().map(|(n, s, _)| (n.clone(), s.clone())).collect();
@@ -935,7 +959,7 @@ fn thread_page_told(
     let fact = |id: &str| facts.of(session, id);
     let subject_of_run = |id: &str| facts.subject(session, id);
     let decided_in_run = |id: &str| facts.decided(session, id);
-    let Ok(page) = store.page(session, PAGE_TURNS, before_turn) else { return (Vec::new(), 0, 1, 0) };
+    let Ok(page) = store.page(session, turns, before_turn) else { return (Vec::new(), 0, 1, 0) };
     let from = page.messages.first().map_or(0, |m| m.seq);
     let used = store.usages(session, from).unwrap_or_default();
     let rated = store.ratings(session, from).unwrap_or_default();
@@ -1764,6 +1788,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         (true, false) => crate::overview::face::WINDOW,
         (true, true) if crate::remote_face::editor() => crate::overview::face::EDITOR,
         (true, true) if crate::remote_face::quiet() => crate::overview::face::PET,
+        (true, true) if crate::remote_face::phone() => crate::overview::face::PHONE,
         (true, true) => crate::overview::face::REMOTE,
         (false, _) => crate::overview::face::BROWSER,
     });
@@ -2642,6 +2667,9 @@ mod tests {
         r.record(&Message::assistant("Step 5."), false);
         let s = store.lock().expect("lock");
         let (page, _, _) = thread_page(&s, &session, None, &[], &CallFacts::default(), &|_| None);
+        // The same page for a phone, read with no driver; asked for by fewer turns it says how many come before.
+        assert_eq!(kept_page(&s, &session, 10, None).0, page);
+        assert!(kept_page(&s, &session, 10, Some(1)).0.is_empty());
         let shape: Vec<String> = page
             .iter()
             .map(|m| match m["role"].as_str() {
