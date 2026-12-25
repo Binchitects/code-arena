@@ -44,7 +44,18 @@ macro_rules! colors {
                 high_contrast(theme, &mut c);
                 c
             }
+
+            /// Every colour by its field, for what is written for the page (`page_lists.rs`).
+            #[cfg(test)]
+            pub fn each(&self) -> Vec<(&'static str, Color)> {
+                vec![$((stringify!($field), self.$field),)+]
+            }
         }
+
+        /// The table below as it stands: each field, its ids, its dark and its light default.
+        #[cfg(test)]
+        pub const TABLE: &[(&str, &[&str], &str, &str)] =
+            &[$((stringify!($field), &[$($id),+], $dark, $light),)+];
     };
 }
 

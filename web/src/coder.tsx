@@ -9,9 +9,13 @@ import "monaco-editor/basic-languages/monaco.contribution";
 import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 import { For, type JSX, Match, Show, Switch, createEffect, createRoot, createSignal, on, onCleanup, onMount } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
+import { ActivityBar } from "./activity-view";
 import { type Layout as Workbench, type ViewId, VIEWS, type Where, defaults, move, normalize, reveal, toggle, toggleView } from "./layout";
 import { wroteOf } from "./calls";
 import { setEditorStatus } from "./editor-status";
+import { EmptyEditor } from "./empty-view";
+import { Codicon } from "./icon";
+import { inParts } from "./parts";
 import { current, setPickerOpen } from "./theme-store";
 import { base, monacoColors, monacoRules, terminalColors } from "./themes";
 import { type Symbol as OutlineSymbol, outline } from "./outline";
@@ -66,8 +70,6 @@ function setWorkbench(l: Workbench) {
 }
 const plain = () => structuredClone(unwrap(workbench)) as Workbench;
 const setView = (v: ViewId) => setWorkbench(reveal(plain(), v));
-/** Whether a view is on screen: its container shown, and it the one shown there. */
-const isShown = (v: ViewId) => (["primary", "secondary", "panel"] as Where[]).some((w) => workbench.shown[w] && workbench.active[w] === v);
 const [found, setFound] = createStore<{ query: string; hits: Hit[]; files: number; more: boolean; error?: string; busy: boolean }>(
   { query: "", hits: [], files: 0, more: false, busy: false },
 );
@@ -244,7 +246,7 @@ function closeTab(path: string) {
 
 function save(path: string) {
   const m = models.get(path);
-  if (m) send({ type: "save", path, text: m.model.getValue() });
+  if (m) for (const part of inParts({ type: "save", path }, m.model.getValue())) send(part);
 }
 
 listen((m) => {
@@ -277,7 +279,7 @@ listen((m) => {
         const dirty = model.getAlternativeVersionId() !== entry.saved;
         setDirty(m.path, dirty);
         clearTimeout(backupTimers.get(m.path));
-        if (dirty) backupTimers.set(m.path, window.setTimeout(() => send({ type: "backup", path: m.path, text: model.getValue() }), 1000));
+        if (dirty) backupTimers.set(m.path, window.setTimeout(() => inParts({ type: "backup", path: m.path }, model.getValue()).forEach(send), 1000));
       });
       // Changes not saved when the IDE last closed: back in the tab, still to save.
       const kept = pendingBackup.get(m.path);
@@ -319,11 +321,12 @@ listen((m) => {
         }
       }
       break;
-    // Another session (its changes are its own), files put back, or files the agent wrote.
+    // Another session (its changes are its own), files put back, or files the agent wrote. Asked for with the view hidden too: the
+    // activity bar counts them.
     case "state":
     case "rewound":
     case "turn_end":
-      if (isShown("changes")) send({ type: "changes" });
+      send({ type: "changes" });
       break;
     case "saved": {
       const had = models.get(m.path);
@@ -394,7 +397,7 @@ function Folder(props: { path: string; depth: number }) {
                     aria-expanded={entry.dir ? !!open[path] : undefined}
                     onClick={() => (entry.dir ? setOpen(path, !open[path]) : openFile(path))}
                   >
-                    <span class="twisty">{entry.dir ? (open[path] ? "▾" : "▸") : ""}</span>
+                    <span class="twisty">{entry.dir && <Codicon name={open[path] ? "chevron-down" : "chevron-right"} />}</span>
                     <span class="name">{entry.name}</span>
                     <Show when={entry.link}>
                       <span class="muted"> ↪</span>
@@ -506,11 +509,11 @@ function Editor() {
                 {t.path.split("/").pop()}
                 {t.diff ? " (changes)" : ""}
                 <Show when={t.dirty}>
-                  <span class="dirty" aria-label="changed"> ●</span>
+                  <span class="dirty" role="img" aria-label="changed"><Codicon name="circle-filled" /></span>
                 </Show>
               </button>
               <button class="tab-close" aria-label={`Close ${t.path}`} onClick={() => closeTab(t.path)}>
-                ×
+                <Codicon name="close" />
               </button>
             </div>
           )}
@@ -546,7 +549,7 @@ function Editor() {
         )}
       </Show>
       <Show when={!tabs.length}>
-        <div class="editor-empty muted">Open a file from the tree, or Ctrl+P to find one. Ctrl+S saves it.</div>
+        <EmptyEditor open={openQuick} />
       </Show>
       <div class="monaco" ref={host} classList={{ hidden: !tabs.length || !!current()?.error || !!current()?.diff }} />
       <div class="monaco" ref={diffHost} classList={{ hidden: !current()?.diff }} />
@@ -606,7 +609,7 @@ function Terminals() {
                   if (shown() === id) setShown(rest[rest.length - 1] ?? 0);
                 }}
               >
-                ×
+                <Codicon name="close" />
               </button>
             </span>
           )}
@@ -1087,10 +1090,6 @@ function dropTarget(to: Where, index?: () => number | undefined) {
   };
 }
 
-function Icon(props: { name: string }) {
-  return <span class={`codicon codicon-${props.name}`} aria-hidden="true" />;
-}
-
 function ViewBody(props: { v: ViewId; agent: () => JSX.Element }) {
   return (
     <Switch>
@@ -1115,30 +1114,6 @@ function ViewBody(props: { v: ViewId; agent: () => JSX.Element }) {
         <Terminals />
       </Match>
     </Switch>
-  );
-}
-
-/** The activity bar: the primary side bar's views as icons (VS Code's), each to show, hide or drag. */
-function ActivityBar() {
-  return (
-    <nav class="activity" aria-label="Views" {...dropTarget("primary")}>
-      <For each={workbench.primary}>
-        {(v, i) => (
-          <button
-            class="activity-item"
-            classList={{ on: workbench.shown.primary && workbench.active.primary === v }}
-            title={`${VIEWS[v].title}${VIEWS[v].keys ? ` (${VIEWS[v].keys})` : ""}`}
-            aria-label={VIEWS[v].title}
-            aria-pressed={workbench.shown.primary && workbench.active.primary === v}
-            onClick={() => setWorkbench(toggleView(plain(), v))}
-            {...viewHandle(v)}
-            {...dropTarget("primary", () => i())}
-          >
-            <Icon name={VIEWS[v].icon} />
-          </button>
-        )}
-      </For>
-    </nav>
   );
 }
 
@@ -1185,7 +1160,7 @@ function Container(props: { where: Where; agent: () => JSX.Element }) {
           aria-label={`Hide ${WHERE_NAME[props.where]}`}
           onClick={() => setWorkbench(toggle(plain(), props.where))}
         >
-          <Icon name="close" />
+          <Codicon name="close" />
         </button>
       </header>
       <For each={views()}>
@@ -1353,7 +1328,14 @@ export default function Coder(props: { agent: () => JSX.Element }) {
   const panelSide = () => workbench.panelAt !== "bottom";
   return (
     <div class="workbench" classList={{ "side-right": workbench.side === "right", dragging: !!dragging() }}>
-      <ActivityBar />
+      <ActivityBar
+        bench={workbench}
+        toggle={(v) => setWorkbench(toggleView(plain(), v))}
+        chat={() => setWorkbench(reveal(plain(), "agent"))}
+        counts={{ changes: changes.length }}
+        handle={viewHandle}
+        drop={(index) => dropTarget("primary", index)}
+      />
       <Show when={shown("primary")}>
         <div class="pane" style={{ width: `${sizes.side}px` }}>
           <Container where="primary" agent={props.agent} />

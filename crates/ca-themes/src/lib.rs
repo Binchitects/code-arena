@@ -179,6 +179,16 @@ pub fn named(all: &[Theme], choice: &str) -> Option<Theme> {
     find(&c).or_else(|| alias(&c).and_then(|to| find(&to.to_lowercase())))
 }
 
+/// The name of the theme the settings give, in the window and in the page: with `auto`
+/// (`window.autoDetectColorScheme`) the preferred one as the system is, else `setting` (`workbench.colorTheme`).
+pub fn in_force<'a>(auto: bool, system_dark: bool, setting: &'a str, dark: &'a str, light: &'a str) -> &'a str {
+    match (auto, system_dark) {
+        (true, true) => dark,
+        (true, false) => light,
+        (false, _) => setting,
+    }
+}
+
 /// The theme a choice names (its id or name, any case, or another name of it), its hard-to-read colours raised
 /// ([`readable`]). "": Dark Modern, or Light Modern when the system is light; a name none is: the nearest, Code
 /// Arena Light when it says light, else Code Arena Dark.

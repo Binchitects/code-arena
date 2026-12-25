@@ -75,10 +75,7 @@ pub fn in_force(preview: Option<&str>, pending: Option<&str>, said: &Said) -> St
     if let Some(p) = preview.or(pending) {
         return p.to_string();
     }
-    if said.auto {
-        return if said.system_dark.unwrap_or(true) { said.dark.clone() } else { said.light.clone() };
-    }
-    said.setting.clone()
+    ca_themes::in_force(said.auto, said.system_dark.unwrap_or(true), &said.setting, &said.dark, &said.light).to_string()
 }
 
 fn said(ui: Ui) -> Said {

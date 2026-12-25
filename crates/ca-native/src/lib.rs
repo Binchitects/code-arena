@@ -91,6 +91,8 @@ mod notify;
 mod open_folder;
 mod outline;
 mod output;
+#[cfg(test)]
+mod page_lists;
 mod palette;
 mod peek;
 mod pet;

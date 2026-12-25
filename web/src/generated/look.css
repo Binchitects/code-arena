@@ -1,0 +1,28 @@
+/* Written by crates/ca-native/src/page_lists.rs from the window's own sizes and fonts: do not edit. */
+:root[data-host="browser"] {
+  --w-r-sm: 4px;
+  --w-r-md: 6px;
+  --w-r-lg: 8px;
+  --w-r-xl: 12px;
+  --w-h-sm: 20px;
+  --w-h-md: 24px;
+  --w-h-lg: 28px;
+  --w-row: 22px;
+  --w-row-menu: 26px;
+  --w-column: 720px;
+  --w-gap-sm: 4px;
+  --w-gap: 8px;
+  --w-gap-lg: 12px;
+  --w-pad-button: 14px;
+  --w-text-xs: 11px;
+  --w-text-sm: 12px;
+  --w-text: 13px;
+  --w-text-lg: 15px;
+  --w-icon: 16px;
+  --w-ring: 1px;
+  --w-ring-strong: 2px;
+  --w-scrollbar: 8px;
+  --w-scrollbar-inset: 2px;
+  --w-ui-font: "Segoe UI", "SF Pro Text", "Ubuntu Sans", "Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans", sans-serif;
+  --w-mono-font: "Consolas", "Menlo", "Droid Sans Mono", "DejaVu Sans Mono", "Ubuntu Mono", "Liberation Mono", monospace;
+}

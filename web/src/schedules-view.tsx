@@ -103,7 +103,7 @@ function hear() {
   });
 }
 
-function openIt() {
+export function openSchedules() {
   hear();
   setOpen(true);
   setView("list");
@@ -116,7 +116,7 @@ function openIt() {
 export function SchedulesButton() {
   return (
     <>
-      <button class="quiet small" title="Schedules: prompts Code Arena runs on its own" onClick={openIt}>
+      <button class="quiet small" title="Schedules: prompts Code Arena runs on its own" onClick={openSchedules}>
         Schedules
       </button>
       <Show when={open()}>

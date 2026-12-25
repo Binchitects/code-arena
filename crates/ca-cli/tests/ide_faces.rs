@@ -210,3 +210,106 @@ async fn a_turn_and_a_goal_say_what_they_cost_by_the_persons_prices() {
     let end = until(&mut a, |v| v["type"] == "turn_end" && v["usage"]["prompt"] == 1000).await.pop().expect("the end");
     assert_eq!((&end["ok"], &end["usage"]["cost"]), (&json!(true), &json!(1.1)), "{end}");
 }
+
+#[tokio::test]
+async fn a_page_gets_the_windows_theme_and_one_chosen_in_it_is_the_settings_for_every_page() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let (child, url) = ide(home.path(), folder.path(), &gw.uri());
+    let mut dark = page(&url).await;
+    let mut light = page(&url).await;
+    until(&mut dark, |v| v["type"] == "tasks").await;
+    until(&mut light, |v| v["type"] == "tasks").await;
+    let look = |v: &Value| v["type"] == "look";
+    say(&mut dark, json!({"type": "look_ask", "dark": true, "high_contrast": false})).await;
+    let got = until(&mut dark, look).await.pop().expect("a look");
+    assert_eq!(
+        (&got["theme"], &got["kind"], &got["follows"]),
+        (&json!("Code Arena Dark"), &json!("dark"), &json!(true))
+    );
+    say(&mut light, json!({"type": "look_ask", "dark": false, "high_contrast": false})).await;
+    assert_eq!(until(&mut light, look).await.pop().expect("a look")["theme"], "Code Arena Light");
+
+    // Looking at one keeps nothing and is the asker's alone; a name no theme has is refused.
+    say(&mut dark, json!({"type": "look_ask", "dark": true, "preview": "Dracula"})).await;
+    let got = until(&mut dark, |v| look(v) && !v["preview"].is_null()).await.pop().expect("a look");
+    assert_eq!((&got["preview"], &got["theme"]), (&json!("Dracula"), &json!("Dracula")));
+    say(&mut dark, json!({"type": "look_choose", "theme": "no such theme here"})).await;
+    let got = until(&mut dark, |v| v["type"] == "refused").await.pop().expect("refused");
+    assert_eq!(got["of"], "look_choose");
+
+    // Chosen while a turn runs: shown at once, on both pages, and written when the turn has ended.
+    say(&mut dark, json!({"type": "send", "text": "hello there"})).await;
+    until(&mut dark, |v| v["type"] == "turn_start" || v["type"] == "user").await;
+    say(&mut dark, json!({"type": "look_choose", "theme": "nord"})).await;
+    let nord = |v: &Value| v["type"] == "look" && v["theme"] == "Nord" && v["follows"] == false;
+    until(&mut dark, nord).await;
+    let seen = until(&mut light, nord).await;
+    assert!(!seen.iter().any(|v| v["preview"] == "Dracula"), "another page's preview is not said to this one");
+    let file = home.path().join("config").join("settings.json");
+    let kept = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).expect("settings")).expect("json");
+    assert!(kept()["workbench.colorTheme"].is_null(), "a turn holds the session");
+    say(&mut dark, json!({"type": "stop"})).await;
+    let seen = until(&mut dark, |v| v["type"] == "setting_kept" && v["key"] == "window.autoDetectColorScheme").await;
+    assert!(
+        !seen.iter().any(|v| look(v) && v["theme"] != "Nord"),
+        "no page goes back to the theme from before on the way"
+    );
+    assert_eq!(
+        (&kept()["workbench.colorTheme"], &kept()["window.autoDetectColorScheme"]),
+        (&json!("Nord"), &json!(false))
+    );
+
+    // The same after a restart, and a setting changed elsewhere is said to who asked.
+    drop(child);
+    let (_child, url) = ide(home.path(), folder.path(), &gw.uri());
+    let mut again = page(&url).await;
+    until(&mut again, |v| v["type"] == "tasks").await;
+    say(&mut again, json!({"type": "look_ask", "dark": false, "high_contrast": false})).await;
+    assert_eq!(until(&mut again, look).await.pop().expect("a look")["theme"], "Nord");
+    say(&mut again, json!({"type": "set_setting", "key": "window.autoDetectColorScheme", "value": true})).await;
+    until(&mut again, |v| look(v) && v["theme"] == "Code Arena Light" && v["follows"] == true).await;
+}
+
+#[tokio::test]
+async fn a_file_of_3_mb_is_saved_from_a_page_in_parts_and_read_back() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let (_child, url) = ide(home.path(), folder.path(), &gw.uri());
+    let mut a = page(&url).await;
+    until(&mut a, |v| v["type"] == "tasks").await;
+    // Text that grows on the way: quotes, line ends and letters of more than one byte.
+    let line = "\"quoted\"\tپارسی and 🙂 a line of text to fill the file with\n";
+    let text = line.repeat(3 * 1024 * 1024 / line.len() + 1);
+    let letters: Vec<char> = text.chars().collect();
+    let parts: Vec<String> = letters.chunks(100_000).map(|c| c.iter().collect()).collect();
+    assert!(text.len() > 3 * 1024 * 1024 && parts.len() > 3);
+    let send = |i: usize, of: &str| {
+        let (text, last) = (&parts[i], i + 1 == parts.len());
+        json!({"type": "save_part", "of": of, "path": "big.txt", "part": i, "last": last, "text": text})
+    };
+    for i in 0..parts.len() {
+        let m = send(i, "backup");
+        assert!(m.to_string().len() < 1024 * 1024, "a page's message is under 1 MiB");
+        say(&mut a, m).await;
+    }
+    say(&mut a, json!({"type": "backups"})).await;
+    let kept = until(&mut a, |v| v["type"] == "backups").await.pop().expect("backups");
+    assert_eq!(kept["items"][0]["text"], text, "the changes not saved are kept aside whole");
+    for i in 0..parts.len() {
+        say(&mut a, send(i, "save")).await;
+    }
+    let saved = until(&mut a, |v| v["type"] == "saved").await.pop().expect("saved");
+    assert!(saved["error"].is_null(), "{}", saved["error"]);
+    assert!(std::fs::read_to_string(folder.path().join("big.txt")).expect("the file") == text, "byte for byte");
+    say(&mut a, json!({"type": "open", "path": "big.txt"})).await;
+    let read = until(&mut a, |v| v["type"] == "file").await.pop().expect("the file");
+    assert!(read["text"] == text, "read back whole");
+
+    // A part that is missing: the file stays as it was, and the page is told.
+    say(&mut a, send(0, "save")).await;
+    say(&mut a, send(2, "save")).await;
+    let saved = until(&mut a, |v| v["type"] == "saved").await.pop().expect("saved");
+    assert!(saved["error"].is_string(), "{saved}");
+    assert!(std::fs::read_to_string(folder.path().join("big.txt")).expect("the file") == text);
+}
