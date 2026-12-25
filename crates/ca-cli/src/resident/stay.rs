@@ -46,9 +46,6 @@ impl Waits {
 /// An answer that never comes keeps the driver no longer than this.
 const NO_ANSWER: Duration = Duration::from_secs(600);
 
-/// How long it is from one look for a newer Code Arena to the next.
-const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
-
 /// The most reminders kept for the card until the person has seen them; the oldest goes.
 const MOST_DUE: usize = 20;
 
@@ -272,7 +269,7 @@ struct Stay {
     told: Value,
     /// The reminders whose time came, until the person has said on the card that they saw them.
     due: Vec<Value>,
-    /// When it next looks whether the day's update is due.
+    /// When it next asks whether the day's update is due: of a small file, not over the network.
     looks: Instant,
     /// Wakes the thread that tells them: somebody may have kept another.
     bell: reminders::Bell,
@@ -386,7 +383,7 @@ impl Stay {
             self.show();
         }
         if self.looks <= now {
-            self.looks = now + A_DAY;
+            self.looks = now + auto::EVERY;
             self.keep_up_to_date();
         }
     }

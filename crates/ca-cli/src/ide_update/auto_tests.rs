@@ -798,3 +798,92 @@ fn what_a_face_could_not_say_is_left_for_the_next_one() {
     let log = std::fs::read_to_string(log_file(dir.path())).expect("log");
     assert_eq!(log.matches("the next Code Arena that is opened says it").count(), 1, "{log}");
 }
+
+/// No network at the start of the day (a PET started at login) is no reason to wait for the next day.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_that_reached_nobody_is_made_again_within_the_hours_a_few_times_and_then_the_next_day() {
+    let h = Here::new();
+    let nobody = Releases::local("http://127.0.0.1:9").expect("nobody").with_signing(Signing::Absent);
+    let script = facts(Way::Script);
+    for n in 1..=MOST_UNREACHED {
+        let at = NOW + i64::from(n - 1) * AGAIN;
+        h.run(&script, &nobody, "2.0.0", at).await;
+        let one = h.one();
+        assert_eq!((one.unreached, one.ended), (n, false), "{one:?}");
+        assert!(!due(Some(&one), "2.0.0", at + AGAIN - 1) && due(Some(&one), "2.0.0", at + AGAIN), "{n}");
+    }
+    let last = NOW + i64::from(MOST_UNREACHED) * AGAIN;
+    h.run(&script, &nobody, "2.0.0", last).await;
+    assert!(h.one().ended && !due(Some(&h.one()), "2.0.0", last + DAY - 1), "then left for the day: {:?}", h.one());
+    assert!(h.told().is_empty(), "not reached is no news");
+    let log = h.log();
+    assert_eq!(log.matches("Nothing was found out").count(), MOST_UNREACHED as usize + 1, "{log}");
+    assert!(!log.contains("newest"), "{log}");
+    // Reached again: counted anew.
+    let key = Throwaway::new();
+    let (archive, sums) = h.release(NEW, &says(NEW));
+    let gh = github(NEW, &archive, &sums, Some(key.sign(sums.as_bytes()))).await;
+    h.run(&script, &releases(&gh, key.signing()), "2.0.0", last + DAY).await;
+    assert_eq!((h.one().unreached, h.one().stands), (0, Stands::Installed));
+}
+
+/// The log a person reads says what was found out, and "the newest" only when that was.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_log_says_the_newest_only_when_somebody_said_so() {
+    // An Arena that serves no builds, and GitHub is not to be asked.
+    let h = Here::new();
+    let arena = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(ca_arena::downloads::ROOT))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&arena)
+        .await;
+    let client = ca_arena::ArenaClient::new(&arena.uri(), None, None).expect("client");
+    let gh = Releases::local("http://127.0.0.1:9").expect("nobody");
+    let sources = Sources { arena: Some(&client), github: &gh, mirror: None, rid: RID };
+    let policy = Policy { github: false, ..on_disk() };
+    let to = Target { exe: &h.exe, ca: None, current: "2.0.0", rid: RID, how: How { alone: true, ..How::default() } };
+    work(&h.data(), &facts(Way::Script), &sources, &policy, &to, NOW).await;
+    assert!(h.log().contains("Nobody could be asked") && !h.log().contains("newest"), "{}", h.log());
+    assert!(h.one().ended, "nothing to try again today");
+    let told = h.told();
+    assert!(told.len() == 1 && told[0].said.contains("serves no Code Arena builds"), "{told:?}");
+
+    // A pre-release is the latest: said as that.
+    let (h, key) = (Here::new(), Throwaway::new());
+    let (archive, sums) = h.release("99.0.0-rc.1", &says("99.0.0-rc.1"));
+    let gh = github("99.0.0-rc.1", &archive, &sums, Some(key.sign(sums.as_bytes()))).await;
+    h.run(&facts(Way::Script), &releases(&gh, key.signing()), "2.0.0", NOW).await;
+    assert!(h.log().contains("99.0.0-rc.1 is a pre-release") && !h.log().contains("newest"), "{}", h.log());
+
+    // Nothing newer: that is what GitHub said.
+    let h = Here::new();
+    let gh = github("2.0.0", b"", "", None).await;
+    h.run(&facts(Way::Script), &releases(&gh, Signing::Absent), "2.0.0", NOW).await;
+    assert!(h.log().contains("Code Arena 2.0.0 is the newest there is."), "{}", h.log());
+}
+
+/// A server that sends a release ever so slowly does not keep the update, and its lock, for good.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_release_that_is_not_fetched_in_time_is_let_go_and_nothing_is_left_beside_the_program() {
+    let (h, key) = (Here::new(), Throwaway::new());
+    let (archive, sums) = h.release(NEW, &says(NEW));
+    let gh = github(NEW, &archive, &sums, Some(key.sign(sums.as_bytes()))).await;
+    let r = releases(&gh, key.signing());
+    let sources = Sources { arena: None, github: &r, mirror: None, rid: RID };
+    let to = Target { exe: &h.exe, ca: None, current: "2.0.0", rid: RID, how: How { alone: true, ..How::default() } };
+    let c = here(&h.data(), &sources, &on_disk(), (NEW, Source::GitHub), &to, Duration::ZERO).await;
+    assert_eq!(c.stands, Stands::Failed);
+    assert!(c.said.contains("was not fetched within 0 minutes") && c.said.contains("nothing changed"), "{}", c.said);
+    assert_eq!(super::super::said_version(&h.exe), Ok("2.0.0".to_string()));
+    let beside: Vec<_> = std::fs::read_dir(h.exe.parent().expect("bin")).expect("bin").flatten().collect();
+    assert_eq!(beside.len(), 2, "the program and its IDE: {beside:?}");
+    // Without a key it is fetched for the click, with the same limit.
+    let r = releases(&gh, Signing::Absent);
+    let sources = Sources { arena: None, github: &r, mirror: None, rid: RID };
+    let c = here(&h.data(), &sources, &on_disk(), (NEW, Source::GitHub), &to, Duration::ZERO).await;
+    assert_eq!(c.stands, Stands::Failed, "{}", c.said);
+}

@@ -1,5 +1,5 @@
 //! The PET's process that stays (`code-arena pet stay`): one for a person, with an icon in the tray, which goes on
-//! when the IDE closes. It draws nothing and holds no session: at rest it waits on its sockets, and wakes once a day (`update.auto`).
+//! when the IDE closes. It draws nothing and holds no session: at rest it waits on its sockets, and wakes once an hour to see whether the day's update is due (`update.auto`).
 //!
 //! - The IDEs that are open join it (`resident/join.rs` is their side, `ides.rs` what is said) and say how their work
 //!   stands; the most urgent of them all is on the icon and on the card.

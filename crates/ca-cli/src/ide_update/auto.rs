@@ -32,8 +32,16 @@ use crate::installed::{Manager, Way};
 use crate::schedules::{Claim, claim_file, now};
 
 const DAY: i64 = 86_400;
-/// A run that did not come to its end (the computer went off) is made again after this long.
+/// A run that did not come to its end (the computer went off), or reached nobody (there was no network yet), is made
+/// again after this long.
 const AGAIN: i64 = 3_600;
+/// How often in a row a run that reached nobody is made again before the day's is left at that.
+const MOST_UNREACHED: u32 = 3;
+/// How long a face that stays open waits before it asks again whether a run is due: of a small file and the clock on
+/// the wall, which a computer that slept has moved on. Nobody is asked over the network for it.
+pub const EVERY: Duration = Duration::from_secs(AGAIN as u64);
+/// The most a release may take to be fetched and put in place with nobody waiting for it.
+const MOST_ALONE: Duration = Duration::from_secs(2 * 3_600);
 /// The log is cut to its newer half beyond this.
 const MOST_LOG: u64 = 128 * 1024;
 /// The words of the command that does the work.
@@ -71,6 +79,8 @@ pub struct One {
     told: String,
     /// How often in a row it did not work, for the version it is.
     failed: u32,
+    /// How often in a row a look reached nobody.
+    unreached: u32,
 }
 
 /// How a newer version stands.
@@ -305,7 +315,7 @@ fn look_as(way: Option<Way>, settings: &Settings, data: &Path) -> Vec<News> {
 }
 
 /// For a face that is open: begins the work when it is due, waits for it, and gives `tell` what the person is to be
-/// told; again each day. On a thread of its own; `settings` reads the person's anew.
+/// told; again whenever it is due. On a thread of its own; `settings` reads the person's anew.
 pub fn watch(
     data: PathBuf,
     settings: impl Fn() -> Settings + Send + 'static,
@@ -318,7 +328,7 @@ pub fn watch(
                     return;
                 }
             }
-            std::thread::sleep(Duration::from_secs(DAY as u64));
+            std::thread::sleep(EVERY);
         }
     });
 }
@@ -613,6 +623,8 @@ async fn work(data: &Path, facts: &Facts, sources: &Sources<'_>, policy: &Policy
     kept.write(data, exe);
     if let Some(dir) = exe.parent().filter(|_| plan == Plan::Here) {
         clean(dir);
+        // An Arena's build whose fetching was cut off.
+        let _ = std::fs::remove_file(super::with_suffix(exe, ".new"));
     }
     let notices: crate::session::Notices = Default::default();
     let wait = Duration::from_secs(30);
@@ -621,6 +633,8 @@ async fn work(data: &Path, facts: &Facts, sources: &Sources<'_>, policy: &Policy
         tell(data, &News { said, installed: None, offer: false, left: false });
     }
     let one = kept.one(exe);
+    let was = std::mem::take(&mut one.unreached);
+    one.ended = true;
     match asked {
         Some(Asked { version: Some(v), source, .. }) if super::newer(&v, to.current) && !v.contains('-') => {
             if one.version.as_ref() != Some(&v) {
@@ -629,17 +643,25 @@ async fn work(data: &Path, facts: &Facts, sources: &Sources<'_>, policy: &Policy
             let done = act(data, &plan, sources, policy, (&v, source), one, to).await;
             took(data, one, &v, done);
         }
-        Some(Asked { error: Some(e), .. }) => {
-            // Not reached is no news: tomorrow again.
+        Some(Asked { error: Some(e), unreached, .. }) => {
+            // Not reached is no news. It is asked again within the hours, a few times: then tomorrow.
             log(data, &format!("Nothing was found out: {e}"));
             one.said = e;
+            if unreached {
+                one.unreached = was + 1;
+                one.ended = one.unreached > MOST_UNREACHED;
+            }
         }
-        _ => {
+        // An Arena that serves no builds while GitHub is not asked: its person was told.
+        None => log(data, "Nobody could be asked for a newer Code Arena."),
+        Some(Asked { version: Some(v), .. }) if v.contains('-') && super::newer(&v, to.current) => {
+            log(data, &format!("Code Arena {v} is a pre-release: it is not installed by itself."));
+        }
+        Some(_) => {
             log(data, &format!("Code Arena {} is the newest there is.", to.current));
             (one.version, one.stands, one.said) = (None, Stands::Nothing, String::new());
         }
     }
-    one.ended = true;
     kept.write(data, exe);
 }
 
@@ -706,7 +728,7 @@ async fn act(
         Plan::Here if one.refused.iter().any(|r| r == version) => {
             came(Stands::Unfit, format!("Code Arena {version} does not run on this computer: it is not tried again."))
         }
-        Plan::Here => here(data, sources, policy, (version, source), to).await,
+        Plan::Here => here(data, sources, policy, (version, source), to, MOST_ALONE).await,
         Plan::Now(_) => match managers::homebrew(to.exe) {
             Some(runs) => {
                 let (exe, into, current) = (to.exe.to_path_buf(), manager_said(data), to.current.to_string());
@@ -732,13 +754,23 @@ async fn act(
     }
 }
 
-/// A newer release put in place of the program with nobody clicking, or fetched for a click when it may not be.
+fn too_long(version: &str, most: Duration) -> String {
+    format!(
+        "Code Arena {version} was not fetched within {} minutes, and that was ended: nothing changed. code-arena \
+         update takes as long as it needs.",
+        most.as_secs() / 60
+    )
+}
+
+/// A newer release put in place of the program with nobody clicking, or fetched for a click when it may not be;
+/// within `most`.
 async fn here(
     data: &Path,
     sources: &Sources<'_>,
     policy: &Policy,
     (version, source): (&str, Source),
     to: &Target<'_>,
+    most: Duration,
 ) -> Came {
     let found = match source {
         Source::GitHub => Look::GitHub(Ok(version.to_string())),
@@ -771,7 +803,12 @@ async fn here(
     if source.releases()
         && let Some(r) = releases.filter(|r| !r.has_keys())
     {
-        return match super::github::fetch_ahead(r, version, to.rid, &ready(data)).await {
+        let Ok(fetched) =
+            tokio::time::timeout(most, super::github::fetch_ahead(r, version, to.rid, &ready(data))).await
+        else {
+            return came(Stands::Failed, too_long(version, most));
+        };
+        return match fetched {
             Ok(()) => came(
                 Stands::Ready,
                 format!(
@@ -784,7 +821,12 @@ async fn here(
         };
     }
     let shown = (version.to_string(), source);
-    match super::put_in_place(sources, policy, found, Some(&shown), to, |_, _| {}).await {
+    let placed = super::put_in_place(sources, policy, found, Some(&shown), to, |_, _| {});
+    // Only the fetching waits, and may be cut off: what is unpacked and put in place after it is done in one go.
+    let Ok(outcome) = tokio::time::timeout(most, placed).await else {
+        return came(Stands::Failed, too_long(version, most));
+    };
+    match outcome {
         Outcome::Done(Installed { version, said }) => {
             came(Stands::Installed, format!("Code Arena {version} is installed: restart to use it. ({said})"))
         }

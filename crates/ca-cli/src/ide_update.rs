@@ -69,14 +69,20 @@ impl Area for Here {
         }
         let me = me.clone();
         tokio::spawn(async move {
+            // The look is the day's. Whether the update in the background is due is asked more often, of a small
+            // file and the clock on the wall: a computer that slept has moved that on, and not the time waited here.
+            let mut looks = tokio::time::Instant::now();
             loop {
                 if let Some(sh) = me.latest()
                     && sh.settings.bool(&ca_settings::schema::UPDATE_CHECK)
                 {
-                    check(&me, &sh, false).await;
+                    if looks <= tokio::time::Instant::now() {
+                        looks = tokio::time::Instant::now() + EVERY;
+                        check(&me, &sh, false).await;
+                    }
                     by_itself(&me, &sh).await;
                 }
-                tokio::time::sleep(EVERY).await;
+                tokio::time::sleep(auto::EVERY).await;
             }
         });
     }
@@ -525,7 +531,12 @@ struct Asked {
     version: Option<String>,
     source: Source,
     error: Option<String>,
+    /// Nobody was reached (no network, no answer): it is worth asking again before the day is over.
+    unreached: bool,
 }
+
+/// How long a look that reached nobody stands before it is made again.
+const UNREACHED: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 
 /// Asks, or (unless the policy says a person asked) reads what was found within the day from `file`, and keeps what
 /// it found there. None: nobody was asked, or an Arena that serves no builds was told of among `notices`.
@@ -540,42 +551,57 @@ async fn ask(
     let current = ca_core::VERSION;
     let base = sources.arena.map(|a| a.base().to_string());
     let base = base.as_deref();
-    // What GitHub said is kept only while GitHub may still be asked.
-    if let Some((version, source)) = kept(file, now, base, &policy) {
-        return Some(Asked { version, source, error: None });
+    let failed = |source: Source, e: String, unreached: bool| {
+        Some(Asked { version: None, source, error: Some(e), unreached })
+    };
+    // A look that reached nobody stands for an hour, not for the day: who starts Code Arena before the network is
+    // there would else never be told of a newer one.
+    let fresh = !policy.asked && !policy.serving;
+    match unreached_at(file).filter(|_| fresh).map(|at| now.signed_duration_since(at)) {
+        Some(age) if age >= chrono::TimeDelta::zero() && age < UNREACHED => {
+            return failed(Source::GitHub, "Nobody was reached at the last look: it is made again within the hour.".into(), true);
+        }
+        Some(_) => {}
+        // What GitHub said is kept only while GitHub may still be asked.
+        None => {
+            if let Some((version, source)) = kept(file, now, base, &policy) {
+                return Some(Asked { version, source, error: None, unreached: false });
+            }
+        }
     }
     let found = |v: Option<String>, source: Source| {
         let version = v.filter(|v| newer(v, current));
         keep(file, now, version.as_deref(), None, source, base);
-        Some(Asked { version, source, error: None })
+        Some(Asked { version, source, error: None, unreached: false })
     };
-    let failed = |source: Source, e: String| Some(Asked { version: None, source, error: Some(e) });
     match look(sources, policy, wait).await {
         Look::Off => None,
         Look::Arena(b) if other_client(&b.version) => {
             keep(file, now, None, None, Source::Arena, base);
             let error = policy.asked.then(|| other_client_said(base.unwrap_or_default(), &b.version, current));
-            Some(Asked { version: None, source: Source::Arena, error })
+            Some(Asked { version: None, source: Source::Arena, error, unreached: false })
         }
         Look::Arena(b) => found(b.of(sources.rid).is_some().then(|| b.version.clone()), Source::Arena),
         Look::GitHub(Ok(v)) => found(Some(v), Source::GitHub),
         Look::GitHub(Err(e)) => {
-            // A failure is kept for the day, and said only to whoever asked.
-            keep(file, now, None, None, Source::GitHub, base);
-            failed(Source::GitHub, e)
+            // A failure is kept, and said only to whoever asked.
+            keep_unreached(file, now, Source::GitHub, base);
+            failed(Source::GitHub, e, true)
         }
         Look::Mirror { version: Ok(v), .. } => found(Some(v), Source::Mirror),
         Look::Mirror { version: Err(e), github } => {
-            // Kept for the day only once the mirror was asked too.
-            keep(file, now, None, None, Source::Mirror, base);
-            failed(Source::Mirror, format!("{github} {e}"))
+            // Kept only once the mirror was asked too.
+            keep_unreached(file, now, Source::Mirror, base);
+            failed(Source::Mirror, format!("{github} {e}"), true)
         }
         Look::Barred { none_served: true, why } => {
             let text = none_served(file, base.unwrap_or_default(), current, now, policy.asked, notices)?;
-            failed(Source::Arena, format!("{text} {why}"))
+            failed(Source::Arena, format!("{text} {why}"), false)
         }
-        Look::Barred { none_served: false, why } => failed(Source::Arena, barred_said(None, false, current, &why)),
-        Look::Failed(e) => failed(Source::Arena, e),
+        Look::Barred { none_served: false, why } => {
+            failed(Source::Arena, barred_said(None, false, current, &why), false)
+        }
+        Look::Failed(e) => failed(Source::Arena, e, true),
     }
 }
 
@@ -590,7 +616,7 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
     let rid = rid();
     let sources = Sources { arena, github: &github, mirror: mirror.as_ref(), rid: &rid };
     let wait = if asked { Duration::from_secs(30) } else { WAIT };
-    let Some(Asked { version, source, error }) =
+    let Some(Asked { version, source, error, .. }) =
         ask(&file, chrono::Utc::now(), &sources, policy, wait, &sh.notices).await
     else {
         return;
@@ -639,7 +665,35 @@ fn keep(
     source: Source,
     arena: Option<&str>,
 ) {
+    keep_as(file, now, version, no_builds, source, arena, false);
+}
+
+/// A look that reached nobody (GitHub, or the mirror after it), kept as [`keep`] keeps one that found nothing, and
+/// marked: it stands for [`UNREACHED`] only.
+fn keep_unreached(file: &Path, now: chrono::DateTime<chrono::Utc>, source: Source, arena: Option<&str>) {
+    keep_as(file, now, None, None, source, arena, true);
+}
+
+/// When the look kept in `file` was made, when it reached nobody.
+fn unreached_at(file: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    let at = chrono::DateTime::parse_from_rfc3339(v["checked"].as_str()?).ok()?;
+    (v["unreached"] == true).then(|| at.with_timezone(&chrono::Utc))
+}
+
+fn keep_as(
+    file: &Path,
+    now: chrono::DateTime<chrono::Utc>,
+    version: Option<&str>,
+    no_builds: Option<&str>,
+    source: Source,
+    arena: Option<&str>,
+    unreached: bool,
+) {
     let mut kept = json!({"checked": now.to_rfc3339(), "version": version});
+    if unreached {
+        kept["unreached"] = json!(true);
+    }
     if let Some(base) = no_builds {
         kept["no_builds"] = json!(base);
     }
@@ -2280,6 +2334,43 @@ mod tests {
         let found = look(&sources, policy, Duration::from_secs(5)).await;
         let o = put_in_place(&sources, &policy, found, Some(&offered), &to, |_, _| {}).await;
         assert!(matches!(o, Outcome::Failed(ref e) if e.contains("newest")), "{o:?}");
+    }
+
+    /// Who starts Code Arena before the network is there is asked for again within the hours, not a day later.
+    #[tokio::test]
+    async fn a_look_that_reached_nobody_stands_for_an_hour_and_not_for_the_day() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("update-check.json");
+        let down = MockServer::start().await;
+        Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(503)).mount(&down).await;
+        let releases = Releases::local(&down.uri()).expect("local");
+        let sources = Sources { arena: None, github: &releases, mirror: None, rid: "linux-x64" };
+        let notices: crate::session::Notices = Default::default();
+        let now = chrono::Utc::now();
+        let wait = Duration::from_secs(5);
+        let after = |minutes: i64| now + chrono::TimeDelta::minutes(minutes);
+        let a = ask(&file, now, &sources, on(), wait, &notices).await.expect("asked");
+        assert!(a.unreached && a.error.is_some() && a.version.is_none());
+        assert_eq!(asked(&down).await, 1);
+        let a = ask(&file, after(59), &sources, on(), wait, &notices).await.expect("kept");
+        assert!(a.unreached && a.error.is_some_and(|e| e.contains("within the hour")));
+        assert_eq!(asked(&down).await, 1, "not asked again within the hour");
+        let a = ask(&file, after(61), &sources, on(), wait, &notices).await.expect("asked");
+        assert!(a.unreached);
+        assert_eq!(asked(&down).await, 2, "asked again after it");
+        // Reached: what it found stands for the day, as before.
+        let gh = fake_github().await;
+        let releases = Releases::local(&gh.uri()).expect("local");
+        let sources = Sources { arena: None, github: &releases, mirror: None, rid: "linux-x64" };
+        let a = ask(&file, after(130), &sources, on(), wait, &notices).await.expect("asked");
+        assert_eq!((a.version.as_deref(), a.unreached), (Some("99.0.0"), false));
+        let a = ask(&file, after(600), &sources, on(), wait, &notices).await.expect("kept");
+        assert_eq!(a.version.as_deref(), Some("99.0.0"));
+        assert_eq!(asked(&gh).await, 1, "kept for the day");
+        // What is not asked at all (update.github off, no Arena) is not something to try again.
+        let barred = Policy { github: false, ..on() };
+        let a = ask(&dir.path().join("other.json"), now, &sources, barred, wait, &notices).await.expect("said");
+        assert!(a.error.is_some() && !a.unreached);
     }
 
     #[test]
