@@ -406,7 +406,7 @@ async fn what_only_others_can_update_is_said_once_for_a_version_and_nothing_is_f
     for (facts, says) in [
         (apt(system::Itself::Yes("unattended-upgrades")), "your system installs apt's updates by itself"),
         (apt(system::Itself::No("off.".into())), "Update Now in the window asks for the password"),
-        (apt(system::Itself::NoRepository), "no repository to update it from"),
+        (apt(system::Itself::NoRepository), "apt has no repository of Code Arena's on this computer"),
         (facts(Way::Package(Manager::Pacman)), "update it with: yay"),
         (facts(Way::Package(Manager::Nix)), "update it with: nix"),
         (facts(Way::Package(Manager::Chocolatey)), "update it with: choco"),
@@ -539,7 +539,7 @@ fn it_is_on_unless_the_person_or_the_managed_settings_turn_it_off() {
     // (A computer with a managed file of its own reads that one instead: these tests need one without.)
     assert!(locked.managed().is_some_and(|m| m.file == managed));
     assert!(!on(&locked));
-    let lines = status_of(&locked, dir.path(), Path::new("/x/code-arena"), &facts(Way::Script), true);
+    let lines = status_of(&locked, dir.path(), Path::new("/x/code-arena"), &facts(Way::Script), (true, false));
     assert!(lines[0].starts_with("Off: update.auto is off") && lines[0].contains("managed.json"), "{lines:?}");
 }
 
@@ -548,14 +548,14 @@ fn it_is_on_unless_the_person_or_the_managed_settings_turn_it_off() {
 async fn how_things_stand_is_said_line_by_line() {
     let h = Here::new();
     let settings = Settings::defaults(ca_settings::Env::from_pairs([]));
-    let none = status_of(&settings, &h.data(), &h.exe, &facts(Way::Script), false);
+    let none = status_of(&settings, &h.data(), &h.exe, &facts(Way::Script), (false, false));
     assert!(none[0].starts_with("On: ") && none[0].contains("no release key"), "{none:?}");
     assert_eq!(none[1], "It has not looked by itself yet.");
     let key = Throwaway::new();
     let (archive, sums) = h.release(NEW, &says(NEW));
     let gh = github(NEW, &archive, &sums, Some(key.sign(sums.as_bytes()))).await;
     h.run(&facts(Way::Script), &releases(&gh, key.signing()), "2.0.0", NOW).await;
-    let said = status_of(&settings, &h.data(), &h.exe, &facts(Way::Script), true).join("\n");
+    let said = status_of(&settings, &h.data(), &h.exe, &facts(Way::Script), (true, false)).join("\n");
     for part in [
         "signed with Code Arena's release key",
         "It last looked by itself on 20",
@@ -567,9 +567,9 @@ async fn how_things_stand_is_said_line_by_line() {
     }
     let apt =
         Facts { system: Some(system::Itself::No("the system's are off.".into())), ..facts(Way::Package(Manager::Apt)) };
-    let said = status_of(&settings, &h.data(), Path::new("/usr/bin/code-arena"), &apt, false).join("\n");
+    let said = status_of(&settings, &h.data(), Path::new("/usr/bin/code-arena"), &apt, (false, false)).join("\n");
     assert!(said.contains("needs the administrator") && said.contains("The system's are off."), "{said}");
-    let own = status_of(&settings, &h.data(), &h.exe, &facts(Way::Package(Manager::VsCode)), false);
+    let own = status_of(&settings, &h.data(), &h.exe, &facts(Way::Package(Manager::VsCode)), (false, false));
     assert!(own[0].contains("VS Code updates"), "{own:?}");
 }
 
@@ -902,4 +902,36 @@ fn only_the_end_of_a_face_asks_the_manager() {
     let settings = Settings::load(&off, None, ca_settings::Env::from_pairs([]));
     assert!(look_as(Some(Way::Script), &settings, dir.path()).is_empty());
     assert!(FACE.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+/// What a person reads is true for their way of installing.
+#[test]
+fn the_sentences_fit_the_way_it_was_installed() {
+    // The window asks for no click only where the update does come by itself.
+    let yes = || true;
+    for (way, source, signed, alone) in [
+        (Way::Script, Source::GitHub, true, true),
+        (Way::Archive, Source::Mirror, true, true),
+        (Way::Script, Source::GitHub, false, false),
+        (Way::Script, Source::Arena, true, false),
+        (Way::Package(Manager::Homebrew), Source::GitHub, false, true),
+        (Way::Package(Manager::Scoop), Source::GitHub, false, true),
+        (Way::Package(Manager::Apt), Source::GitHub, true, false),
+        (Way::Package(Manager::VsCode), Source::GitHub, true, false),
+        (Way::Cargo, Source::GitHub, true, false),
+        (Way::Build, Source::GitHub, true, false),
+    ] {
+        assert_eq!(alone_as(true, way, source, signed, yes), alone, "{way:?} {source:?} {signed}");
+        assert!(!alone_as(false, way, source, signed, yes), "{way:?}: turned off");
+        assert!(!alone_as(true, way, source, signed, || false), "{way:?}: a folder of another's, a container");
+    }
+    // The Arena's signing CA beside the program: only the Arena is asked, and that is what is said.
+    let pinned = plan_said(&Plan::Here, true, true);
+    assert!(pinned.contains("only your Arena is asked") && !pinned.contains("SHA256SUMS"), "{pinned}");
+    assert!(plan_said(&Plan::Here, false, false).contains("one click installs it"));
+    // No repository of ours is seen: a copy of it under another address is not called a file.
+    let none = no_repository(Manager::Apt);
+    assert!(none.contains("docs/install.md") && none.contains("sudo apt update"), "{none}");
+    let o = as_root(Manager::Dnf, &system::Itself::NoRepository, None, Path::new("/x"), Path::new("/x"), "2.0.0");
+    assert!(matches!(o, Outcome::Failed(ref e) if e.starts_with("Nothing changed: dnf has no repository")), "{o:?}");
 }

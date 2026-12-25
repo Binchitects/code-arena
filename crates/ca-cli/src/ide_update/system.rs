@@ -56,14 +56,20 @@ pub fn itself(manager: Manager, files: &Files<'_>) -> Itself {
     }
 }
 
-/// A part of the repository's address that is in every way of writing it down.
-const REPOSITORY: &str = "Binchitects/code-arena/releases/download";
+/// A part of the repository's address that is in every way of writing it down, in small letters: GitHub takes the
+/// address in any.
+const REPOSITORY: &str = "binchitects/code-arena/releases/download";
+
+/// Whether a line of a list of repositories names ours.
+fn names_ours(line: &str) -> bool {
+    line.to_ascii_lowercase().contains(REPOSITORY)
+}
 
 fn apt(files: &Files<'_>) -> Itself {
     let mut sources = vec!["/etc/apt/sources.list".to_string()];
     let dir = "/etc/apt/sources.list.d";
     sources.extend((files.list)(dir).into_iter().map(|n| format!("{dir}/{n}")));
-    let ours = |text: String| text.lines().map(str::trim_start).any(|l| !l.starts_with('#') && l.contains(REPOSITORY));
+    let ours = |text: String| text.lines().map(str::trim_start).any(|l| !l.starts_with('#') && names_ours(l));
     if !sources.iter().filter_map(|p| (files.read)(p)).any(ours) {
         return Itself::NoRepository;
     }
@@ -231,7 +237,7 @@ fn dnf(files: &Files<'_>) -> Itself {
         .into_iter()
         .filter(|n| n.ends_with(".repo"))
         .filter_map(|n| (files.read)(&format!("{dir}/{n}")))
-        .any(|t| t.contains(REPOSITORY));
+        .any(|t| t.lines().map(str::trim_start).any(|l| !l.starts_with('#') && names_ours(l)));
     if !ours {
         return Itself::NoRepository;
     }
@@ -361,6 +367,11 @@ mod tests {
         says(&[SOURCE, PROGRAM, FIFTY, ours], "are off");
         says(&[SOURCE, ON, FIFTY, ours], "not installed");
         assert_eq!(with(Manager::Apt, &[PROGRAM, ON, FIFTY, ours]), Itself::NoRepository);
+        // The address in small letters, as GitHub takes it too, is the same repository; one taken out is none.
+        let small = (SOURCE.0, "deb https://github.com/binchitects/code-arena/releases/download apt/\n");
+        assert_eq!(with(Manager::Apt, &[small, PROGRAM, ON, FIFTY, ours]), Itself::Yes("unattended-upgrades"));
+        let out = (SOURCE.0, "# deb https://github.com/Binchitects/code-arena/releases/download apt/\n");
+        assert_eq!(with(Manager::Apt, &[out, PROGRAM, ON, FIFTY, ours]), Itself::NoRepository);
         // The administrator turned it off again, in a file read after.
         let off = ("/etc/apt/apt.conf.d/90mine", "APT::Periodic::Unattended-Upgrade \"0\";");
         says(&[SOURCE, PROGRAM, ON, FIFTY, ours, off], "are off");

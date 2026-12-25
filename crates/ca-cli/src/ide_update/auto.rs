@@ -256,16 +256,28 @@ fn on(settings: &Settings) -> bool {
 /// Whether a version found at `source` is put in place without a click, so that none is asked for.
 pub fn alone(settings: &Settings, exe: Option<&Path>, source: Option<Source>) -> bool {
     let (Some(exe), Some(source)) = (exe, source) else { return false };
-    if !on(settings) || !ours(crate::installed::of(exe)) {
-        return false;
-    }
-    match crate::installed::of(exe) {
-        Way::Script | Way::Archive => source.releases() && super::signed::Signing::compiled().has_keys(),
-        Way::Package(m @ (Manager::Homebrew | Manager::Scoop | Manager::Winget)) => {
-            managers::chosen(m, exe).is_none() && !managers::for_everyone(m, exe)
-        }
+    // What stands in the way of any update of this program (its folder is another's, it is in a container, the
+    // person chose this version) is asked of the disk, and once: the window asks this with every state it is given.
+    static FITS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let fits = || {
+        *FITS.get_or_init(|| {
+            let facts = Facts::of(exe, Releases::from_env(settings.env()).stands_in());
+            matches!(plan(&facts), Plan::Here | Plan::Now(_) | Plan::AtEnd(_))
+        })
+    };
+    let signed = super::signed::Signing::compiled().has_keys();
+    alone_as(on(settings), crate::installed::of(exe), source, signed, fits)
+}
+
+/// As [`alone`], for a program installed in `way`: `signed`, it has a release key; `fits`, nothing stands in the
+/// way of an update by itself where it is.
+fn alone_as(on: bool, way: Way, source: Source, signed: bool, fits: impl FnOnce() -> bool) -> bool {
+    let by_itself = match way {
+        Way::Script | Way::Archive => source.releases() && signed,
+        Way::Package(Manager::Homebrew | Manager::Scoop | Manager::Winget) => true,
         _ => false,
-    }
+    };
+    on && ours(way) && by_itself && fits()
 }
 
 /// Whether the daily run is to be made for this program (`version`) at `now`.
@@ -481,11 +493,7 @@ fn plan(facts: &Facts) -> Plan {
         Way::Package(m @ (Manager::Scoop | Manager::Winget)) => Plan::AtEnd(m),
         Way::Package(m @ (Manager::Apt | Manager::Dnf)) => match facts.system {
             Some(system::Itself::Yes(_)) => Plan::System(m, true),
-            Some(system::Itself::NoRepository) => Plan::Person(format!(
-                "it was installed from a file, and {} has no repository to update it from: docs/install.md says how to \
-                 add Code Arena's",
-                m.name()
-            )),
+            Some(system::Itself::NoRepository) => Plan::Person(no_repository(m)),
             _ => Plan::System(m, false),
         },
         Way::Package(m) => Plan::Person(format!("update it with: {}", m.update_command())),
@@ -494,9 +502,27 @@ fn plan(facts: &Facts) -> Plan {
     }
 }
 
-/// What happens to a newer version here, in a sentence. `signed`: this program has a release key.
-fn plan_said(plan: &Plan, signed: bool) -> String {
+/// What is said where the system's manager has no repository of ours to update from. That is so after an install
+/// from a .deb or .rpm file, and looks so where the packages come from another address than Code Arena's own.
+fn no_repository(m: Manager) -> String {
+    format!(
+        "{} has no repository of Code Arena's on this computer to update it from (docs/install.md says how to add \
+         it); from a copy of that repository under another address, update it with: {}",
+        m.name(),
+        m.update_command()
+    )
+}
+
+/// What happens to a newer version here, in a sentence. `signed`: this program has a release key. `pinned`: the
+/// Arena's signing CA is beside it, and then only the Arena is asked.
+fn plan_said(plan: &Plan, signed: bool, pinned: bool) -> String {
     match plan {
+        Plan::Here if pinned => format!(
+            "only your Arena is asked ({} is beside this program): a newer build that the Arena's CA signed is fetched, \
+             checked and put in place while you work, and used at the next start; one that is not signed waits for a \
+             click.",
+            super::SIGNING_CA_FILE
+        ),
         Plan::Here if signed => "a newer release signed with Code Arena's release key is fetched, checked and put in \
                                  place while you work, and used at the next start."
             .into(),
@@ -538,9 +564,7 @@ pub fn offered_by(exe: &Path) -> Option<String> {
             system::Itself::No(_) => {
                 "Update Now asks for the administrator's password in your system's own dialog.".into()
             }
-            system::Itself::NoRepository => {
-                "It was installed from a file: add Code Arena's repository to update it (docs/install.md).".into()
-            }
+            system::Itself::NoRepository => capital(&format!("{}.", no_repository(m))),
         }),
         Way::Package(Manager::Homebrew) => Some("Homebrew updates it.".into()),
         Way::Package(m @ (Manager::Scoop | Manager::Winget)) => {
@@ -618,7 +642,7 @@ async fn work(data: &Path, facts: &Facts, sources: &Sources<'_>, policy: &Policy
     if !std::mem::replace(&mut kept.introduced, true) {
         let said = format!(
             "Code Arena looks for a newer version of itself once a day: {} Settings, update.auto, turns this off.",
-            plan_said(&plan, sources.github.has_keys())
+            plan_said(&plan, sources.github.has_keys(), policy.pinned)
         );
         tell(data, &News { said, installed: None, offer: false, left: false });
     }
@@ -754,7 +778,7 @@ async fn act(
         ),
         Plan::System(..) | Plan::Person(_) => came(
             Stands::Person,
-            format!("Code Arena {version} is out (this is {}): {}", to.current, plan_said(plan, false)),
+            format!("Code Arena {version} is out (this is {}): {}", to.current, plan_said(plan, false, false)),
         ),
         Plan::Never(_) => came(Stands::Nothing, String::new()),
     }
@@ -997,11 +1021,7 @@ fn as_root(
     current: &str,
 ) -> Outcome {
     if *itself == system::Itself::NoRepository {
-        return Outcome::Failed(format!(
-            "Code Arena was installed from a file, and {} has no repository to update it from: nothing changed. \
-             docs/install.md says how to add Code Arena's.",
-            m.name()
-        ));
+        return Outcome::Failed(format!("Nothing changed: {}.", no_repository(m)));
     }
     let Some(run) = run else {
         return Outcome::Failed(format!(
@@ -1069,15 +1089,17 @@ fn asks_at_end(face: bool, waits: impl FnOnce() -> bool) -> bool {
 pub fn status(settings: &Settings, data: &Path) -> Vec<String> {
     let Some(exe) = super::own_exe() else { return vec!["This program's own path is not known.".into()] };
     let facts = Facts::of(&exe, Releases::from_env(settings.env()).stands_in());
-    status_of(settings, data, &exe, &facts, super::signed::Signing::compiled().has_keys())
+    let pinned = Policy::of(settings, Some(&exe), false).pinned;
+    status_of(settings, data, &exe, &facts, (super::signed::Signing::compiled().has_keys(), pinned))
 }
 
-fn status_of(settings: &Settings, data: &Path, exe: &Path, facts: &Facts, signed: bool) -> Vec<String> {
+fn status_of(settings: &Settings, data: &Path, exe: &Path, facts: &Facts, signed: (bool, bool)) -> Vec<String> {
+    let (signed, pinned) = signed;
     let plan = plan(facts);
     let mut lines = Vec::new();
     let locked = settings.managed_lock(schema::UPDATE_AUTO.key).map(|w| format!(" {w}")).unwrap_or_default();
     lines.push(if matches!(plan, Plan::Never(_)) {
-        capital(&plan_said(&plan, signed))
+        capital(&plan_said(&plan, signed, pinned))
     } else if crate::remote_face::serving() {
         "Nothing is looked for by a session of a window elsewhere: its computer brings the version.".into()
     } else if !settings.bool(&schema::UPDATE_CHECK) {
@@ -1085,7 +1107,7 @@ fn status_of(settings: &Settings, data: &Path, exe: &Path, facts: &Facts, signed
     } else if !on(settings) {
         format!("Off: update.auto is off, so nothing is installed without a click.{locked}")
     } else {
-        format!("On: {}{locked}", plan_said(&plan, signed))
+        format!("On: {}{locked}", plan_said(&plan, signed, pinned))
     });
     if let Some(system::Itself::No(why)) = &facts.system {
         lines.push(capital(why));
