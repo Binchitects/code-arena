@@ -497,6 +497,7 @@ dependencies = [
  "url",
  "walkdir",
  "wiremock",
+ "x11rb",
  "zeroize",
  "zip",
 ]

@@ -129,6 +129,14 @@ fn answer(sh: &Shared, mine: &Mine, m: &Value) -> Value {
     }
 }
 
+/// The answer to `pets` or `pet_strip` by these settings, for a face that has no session (`resident`).
+pub fn shown(folders: &Folders, m: &Value, settings: &ca_settings::Settings) -> Value {
+    match kind(m) {
+        "pet_strip" => strip(folders, m, &settings.ide("pet.colors", None)),
+        _ => list(folders, settings.ide("pet.character", None).as_str().unwrap_or_default()),
+    }
+}
+
 fn with(mut v: Value, key: &str, value: Value) -> Value {
     v[key] = value;
     v

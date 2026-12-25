@@ -15,7 +15,7 @@ path = "src/main.rs"
 [features]
 # The native window (Floem, on the GPU). Left out of the static builds, whose `ide` serves the browser page.
 default = ["native"]
-native = ["dep:ca-native", "dep:ca-desk", "ca-pets/draw"]
+native = ["dep:ca-native", "dep:ca-desk", "dep:x11rb", "ca-pets/draw"]
 
 [dependencies]
 ca-native = { workspace = true, optional = true }
@@ -75,6 +75,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # its layout and its font cache (text_metrics.rs) are read as they are in this version. No `png`: that brings a
 # second resvg.
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop's scale for X11 programs, asked for the PET's card (already in the tree, by the window library).
+x11rb = { version = "0.13", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # Also its file locks (`fs`): a schedule is run by one process at a time. Its limits (`resource`): a diagram drawn

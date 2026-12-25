@@ -181,19 +181,27 @@ fn the_pet_command_with_no_ide_open_says_so_and_ends_with_1() {
 }
 
 #[test]
-fn the_words_after_pet_that_do_nothing_yet_say_so_and_the_help_names_none_of_them() {
+fn the_help_names_what_a_person_types_and_with_none_there_the_words_say_so() {
     let home = tempfile::tempdir().expect("home");
     let help = program(home.path()).args(["pet", "--help"]).output().expect("runs");
     let text = String::from_utf8_lossy(&help.stdout).into_owned();
     assert!(help.status.success(), "{text}");
-    for word in ["stay", "card", "status", "login"] {
+    for word in ["  on ", "  off ", "  stop ", "  status ", "  login "] {
+        assert!(text.contains(word), "{word} in {text}");
+    }
+    for word in ["  stay ", "  card "] {
         assert!(!text.contains(word), "{word} in {text}");
     }
-    for words in [&["pet", "on"][..], &["pet", "status", "--json"], &["pet", "stay", "--login"], &["pet", "card"]] {
-        let said = program(home.path()).args(words).output().expect("runs");
-        assert_eq!(said.status.code(), Some(2), "{words:?}");
-        assert!(String::from_utf8_lossy(&said.stderr).contains("cannot do that yet"), "{words:?}: {said:?}");
-        assert!(said.stdout.is_empty(), "{words:?}: {said:?}");
+    let run = |words: &[&str]| program(home.path()).args(words).output().expect("runs");
+    let status = run(&["pet", "status", "--json"]);
+    let said: Value = serde_json::from_slice(&status.stdout).expect("json");
+    assert_eq!((&said["on"], &said["process"]), (&json!(false), &Value::Null), "{said}");
+    assert!(run(&["pet", "stop"]).status.success(), "nothing to stop is no fault");
+    // Off, none stays; and a home of one's own is not known to the desktop, so there is no start at login.
+    for words in [&["pet", "stay"][..], &["pet", "stay", "--login"], &["pet", "login", "on"]] {
+        let said = run(words);
+        assert_eq!(said.status.code(), Some(1), "{words:?}");
+        assert!(!said.stderr.is_empty() && said.stdout.is_empty(), "{words:?}: {said:?}");
     }
 }
 

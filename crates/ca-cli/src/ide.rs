@@ -1763,6 +1763,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     ca_session::live::set_face(match (native, crate::remote_face::serving()) {
         (true, false) => crate::overview::face::WINDOW,
         (true, true) if crate::remote_face::editor() => crate::overview::face::EDITOR,
+        (true, true) if crate::remote_face::quiet() => crate::overview::face::PET,
         (true, true) => crate::overview::face::REMOTE,
         (false, _) => crate::overview::face::BROWSER,
     });
@@ -1787,7 +1788,9 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         &app.paths.data,
     );
     let mut side = Arc::new(side);
-    side.start_watching();
+    if !crate::remote_face::quiet() {
+        side.start_watching();
+    }
     ui.say(&format!("{} {} · {} · {}", ui.bold(ca_core::PRODUCT), ca_core::VERSION, p.agent.model, ui.dim(&p.folder)));
     if let Some((url, open_it)) = &served {
         // The page's key is in its address: never in the log.

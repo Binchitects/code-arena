@@ -7,6 +7,8 @@
 //! with an error, its last words (the reason, and where its log is) are shown in a message box, since nobody sees
 //! its stderr; elsewhere they are written to stderr as they come, and shown in a box of the desktop's (zenity,
 //! kdialog) only when there is no terminal to read them in.
+//!
+//! `code-arena-ide --pet` starts the PET's process that stays and ends at once: what Windows runs at login.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::collections::VecDeque;
@@ -27,6 +29,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let program = me.with_file_name(if cfg!(windows) { "code-arena.exe" } else { "code-arena" });
+    // The PET, started by the desktop at login: this one does not wait for it.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--pet") {
+        let pet = quiet(Command::new(&program).args(["pet", "stay", "--login"])).spawn();
+        return if pet.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     let mut cmd = Command::new(&program);
     cmd.arg("ide")
         .args(ide_args(std::env::args_os().skip(1).collect(), |a| Path::new(a).is_dir(), |a| Path::new(a).is_file()))
@@ -75,6 +82,16 @@ fn main() -> ExitCode {
         show(&text);
     }
     ExitCode::from(code.unwrap_or(1).clamp(1, 255) as u8)
+}
+
+/// With nothing of a terminal: its streams nowhere, and on Windows a console of its own that is never shown.
+fn quiet(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
 }
 
 /// What `code-arena ide` is given: what this was, but paths given alone (a desktop's "Open With" or a file

@@ -1,34 +1,32 @@
 //! `code-arena pet ...`: the PET's words on the command line. `code-arena pet` alone is `instance::pet`, as it always
-//! was. Those hidden do nothing yet: each says so and ends with 2.
+//! was. `on`, `off`, `stop` and `status` speak to the process that stays (`resident`), `login` is `pet_login`'s, and
+//! `stay` and `card`, the two processes themselves, are hidden: nobody types them.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use ca_pets::{Fault, Folders, names, said};
 use clap::{Subcommand, ValueEnum};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::ide_pets;
+use crate::resident::guard;
 
 #[derive(Subcommand, Debug)]
 pub enum PetSub {
     /// Turns the PET on.
-    #[command(hide = true)]
     On,
     /// Turns the PET off, and ends its process.
-    #[command(hide = true)]
     Off,
     /// Ends the PET's process; it comes again with the next IDE.
-    #[command(hide = true)]
     Stop,
     /// How the PET is: on or off, its process, its tray icon, what it shows.
-    #[command(hide = true)]
     Status {
         #[arg(long)]
         json: bool,
     },
     /// Whether the PET comes when you log in to the desktop.
-    #[command(hide = true)]
     Login { how: Login },
     /// The PET's characters.
     List,
@@ -56,7 +54,11 @@ pub enum PetSub {
     },
     /// The PET's card, a window of its own (started by the process that stays).
     #[command(hide = true)]
-    Card,
+    Card {
+        /// The window that shows one question whole.
+        #[arg(long)]
+        question: bool,
+    },
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
@@ -66,18 +68,27 @@ pub enum Login {
     Status,
 }
 
-const NOT_YET: &str = "This version of Code Arena cannot do that yet: only code-arena pet itself, which shows or \
-                       hides the PET of the IDE open now.";
-
 /// The verbs that are processes with a desktop's loop, run on the program's first thread: their exit code. None: the
 /// verb is an ordinary one ([`run`]).
 pub fn first_thread(sub: &PetSub) -> Option<i32> {
-    matches!(sub, PetSub::Stay { .. } | PetSub::Card).then(not_yet)
+    match sub {
+        PetSub::Stay { login } => Some(crate::resident::stay(*login)),
+        PetSub::Card { question } => Some(card(*question)),
+        // A question of the process that stays: no session is read for it.
+        PetSub::Stop => Some(stop(&crate::app::paths().data)),
+        _ => None,
+    }
 }
 
-fn not_yet() -> i32 {
-    eprintln!("{NOT_YET}");
-    2
+#[cfg(feature = "native")]
+fn card(question: bool) -> i32 {
+    crate::ide_media::native::own_program();
+    ca_native::launch_card(question, crate::resident::hints)
+}
+
+#[cfg(not(feature = "native"))]
+fn card(_question: bool) -> i32 {
+    crate::resident::stay(false)
 }
 
 /// An ordinary verb: its exit code.
@@ -104,7 +115,15 @@ pub fn run(app: &App, sub: &PetSub) -> i32 {
             println!("{at} holds a character to begin with, {id}. Its README.md says what is what.");
             println!("  code-arena pet check {at}");
         }),
-        _ => return not_yet(),
+        PetSub::On => return on(app),
+        PetSub::Off => write(app, ENABLED, &Value::Bool(false)).map(|()| {
+            stop(&app.paths.data);
+            println!("The PET is off.");
+        }),
+        PetSub::Status { json } => return status(app, *json),
+        PetSub::Login { how } => return crate::pet_login::command(*how),
+        // The first thread's ([`first_thread`]).
+        PetSub::Stop | PetSub::Stay { .. } | PetSub::Card { .. } => return 1,
     };
     match done {
         Ok(()) => 0,
@@ -164,19 +183,157 @@ fn choose(app: &App, folders: &Folders, id: &str) -> Result<(), String> {
             return Err(format!("{shown} is new here. Look at what it holds first: code-arena pet import {at}"));
         }
     }
-    if let Some(why) =
-        crate::edition::setting_locked(app.edition(), CHARACTER).or_else(|| app.settings.managed_lock(CHARACTER))
-    {
-        return Err(why);
-    }
-    let file = app.paths.config.join("settings.json");
-    ca_settings::settings::keep(&file, CHARACTER, &Value::from(id)).map_err(|e| format!("{}: {e}", file.display()))?;
+    write(app, CHARACTER, &Value::from(id))?;
     match id {
         "none" => println!("No character is shown from now on."),
         id => println!("{id} is the PET's character from now on."),
     }
     Ok(())
 }
+
+/// Keeps a setting in the person's own file.
+fn write(app: &App, key: &str, value: &Value) -> Result<(), String> {
+    if let Some(why) = crate::edition::setting_locked(app.edition(), key).or_else(|| app.settings.managed_lock(key)) {
+        return Err(why);
+    }
+    let file = app.paths.config.join("settings.json");
+    ca_settings::settings::keep(&file, key, value).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// How long the process that stays has to end, or to come.
+const SOON: Duration = Duration::from_secs(12);
+
+/// Turned on, and shown: by an IDE that is open or by the process that stays.
+fn on(app: &App) -> i32 {
+    if let Err(e) = write(app, ENABLED, &Value::Bool(true)) {
+        eprintln!("{e}");
+        return 1;
+    }
+    println!("The PET is on.");
+    if app.settings.ide("pet.background", None) != true {
+        println!("It comes with the IDE, and goes with it (pet.background is off).");
+        return 0;
+    }
+    comes(&app.paths.data, true)
+}
+
+/// The process that stays shown, or started when there is none.
+pub fn comes(data: &Path, quiet: bool) -> i32 {
+    if !cfg!(feature = "native") {
+        return crate::resident::stay(false);
+    }
+    if guard::there(data).is_some_and(|t| t.say(guard::Verb::Ping).is_ok()) {
+        if !quiet {
+            println!("The PET is here already.");
+        }
+        return 0;
+    }
+    if let Err(e) = crate::resident::start(&ide_pets::program(), false) {
+        eprintln!("The PET could not be started: {e}");
+        return 1;
+    }
+    let until = Instant::now() + SOON;
+    while Instant::now() < until {
+        if let Some(said) = guard::there(data).and_then(|t| t.say(guard::Verb::Ping).ok()) {
+            return match said["why"].as_str() {
+                Some(why) => {
+                    eprintln!("{why}");
+                    1
+                }
+                None => 0,
+            };
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("The PET did not come: code-arena.log in {} says more.", data.join("logs").display());
+    1
+}
+
+/// `code-arena pet`: shown or hidden, by the process that stays, else by the IDE that is open; with neither it comes
+/// where it is wanted.
+pub fn toggle(app: &App) -> anyhow::Result<i32> {
+    let data = &app.paths.data;
+    if guard::there(data).is_some_and(|t| t.say(guard::Verb::Pet).is_ok()) {
+        return Ok(0);
+    }
+    let is = |key: &str| app.settings.ide(key, None) == true;
+    let wanted = is(ENABLED) && app.settings.ide("pet.background", None) == true && cfg!(feature = "native");
+    if wanted && crate::instance::signal(data, crate::instance::Verb::Ping).is_err() {
+        return Ok(comes(data, true));
+    }
+    crate::instance::pet(data)
+}
+
+/// That it came at login when the program was taken away: an update by a package manager may be both, a removal and an
+/// install.
+const CAME: &str = "pet.login";
+
+/// The program is taken away: its process ended, its start at login gone.
+pub fn leave(data: &Path) {
+    stop(data);
+    if crate::pet_login::is_on() == Ok(true) && crate::pet_login::set(false).is_ok() {
+        println!("The PET no longer comes when you log in.");
+        let _ = std::fs::write(data.join(CAME), "");
+    }
+}
+
+/// The program is there again: so is its start at login, when [`leave`] took it away.
+pub fn back(data: &Path) {
+    if std::fs::remove_file(data.join(CAME)).is_ok() && crate::pet_login::set(true).is_ok() {
+        println!("The PET comes when you log in, as before.");
+    }
+}
+
+/// Ends the process that stays, and waits until its program's file is nobody's.
+pub fn stop(data: &Path) -> i32 {
+    let there = guard::there(data).is_some_and(|t| t.say(guard::Verb::Stop).is_ok());
+    if !data.is_dir() {
+        return 0;
+    }
+    match guard::lock(data, if there { SOON } else { Duration::ZERO }) {
+        Ok(Some(_)) => 0,
+        Ok(None) => {
+            eprintln!("The PET's process does not end.");
+            1
+        }
+        Err(e) => {
+            eprintln!("{}: {e}", data.display());
+            1
+        }
+    }
+}
+
+fn status(app: &App, as_json: bool) -> i32 {
+    let is = |key: &str| app.settings.ide(key, None) == true;
+    let said = guard::there(&app.paths.data).and_then(|t| t.say(guard::Verb::Ping).ok());
+    let login = crate::pet_login::is_on();
+    if as_json {
+        let all = json!({"on": is(ENABLED), "background": app.settings.ide("pet.background", None) == true,
+            "login": login.as_ref().ok(), "process": said});
+        println!("{all}");
+        return 0;
+    }
+    println!("The PET is {}.", if is(ENABLED) { "on" } else { "off: code-arena pet on" });
+    match &said {
+        None => println!("  process   none"),
+        Some(s) => {
+            println!("  process   {} (Code Arena {})", s["pid"], names::line(s["version"].as_str().unwrap_or("?"), 40));
+            println!("  card      {}", names::line(s["card"].as_str().unwrap_or("?"), 40));
+            println!("  tray      {}", if s["tray"] == true { "its icon is shown" } else { "no icon is shown" });
+            println!("  state     {}, {} IDE open", names::line(s["state"].as_str().unwrap_or("?"), 40), s["ides"]);
+            if let Some(why) = s["why"].as_str() {
+                println!("  {}", names::line(why, 300));
+            }
+        }
+    }
+    match login {
+        Ok(on) => println!("  at login  {}", if on { "yes" } else { "no" }),
+        Err(why) => println!("  at login  no. {why}"),
+    }
+    0
+}
+
+const ENABLED: &str = "pet.enabled";
 
 /// Shows a pack's page, asks, and brings it in.
 fn import(folders: &Folders, path: &Path, yes: bool) -> Result<(), String> {

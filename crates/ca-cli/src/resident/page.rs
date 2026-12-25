@@ -1,0 +1,59 @@
+//! What the card asks that needs no session, answered by the process that stays from the person's files: its
+//! settings, the themes, where it was put, the characters. A card that only lies there has no driver.
+
+use std::path::PathBuf;
+
+use ca_core::Paths;
+use ca_settings::{Env, Settings};
+use serde_json::{Value, json};
+
+use crate::{ide_pets, ide_places, ide_settings, ide_themes};
+
+/// Whose files are read.
+#[derive(Clone, Debug)]
+pub struct Person {
+    pub paths: Paths,
+    /// The home folder; none when `CODE_ARENA_HOME` says that all of it is elsewhere.
+    pub home: Option<PathBuf>,
+}
+
+impl Person {
+    pub fn here() -> Person {
+        let env = Env::from_process();
+        let home = if env.get("CODE_ARENA_HOME").is_some() { None } else { dirs::home_dir() };
+        Person { paths: crate::app::paths(), home }
+    }
+
+    /// The person's settings as their file has them now: no project's are read.
+    pub fn settings(&self) -> Settings {
+        Settings::load(&self.paths.settings_file(), None, Env::from_process())
+    }
+
+    /// The `settings` the card's parts read theirs from.
+    pub fn settings_message(&self) -> Value {
+        let none = self.paths.data.join("pet");
+        ide_settings::message(&self.settings(), &ide_settings::Files::of(&self.paths, &none))
+    }
+
+    /// The answer to a message of the card's, or none when it is not one of these. It may take a while (a character
+    /// drawn).
+    pub fn answer(&self, m: &Value) -> Option<Value> {
+        let settings = self.settings();
+        Some(match m["type"].as_str()? {
+            "hello" | "state" => json!({"type": "state", "folder": "", "version": ca_core::VERSION, "messages": [],
+                "running": false, "theme": settings.string(&ca_settings::schema::COLOR_THEME),
+                "places": ide_places::kept(&self.paths.data)}),
+            "settings" => self.settings_message(),
+            "themes" => {
+                let none = self.paths.data.join("pet");
+                let folders = ide_themes::folders(&self.paths.config, self.home.as_deref(), &none);
+                json!({"type": "themes", "items": ide_themes::all(&folders)})
+            }
+            "pets" | "pet_strip" => {
+                let folders = ide_pets::folders(&self.paths, self.home.as_deref());
+                ide_pets::shown(&folders, m, &settings)
+            }
+            _ => return None,
+        })
+    }
+}

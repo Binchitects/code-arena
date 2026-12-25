@@ -45,6 +45,9 @@ pub enum Client {
     Window,
     /// The VS Code extension, on this computer: provider apps stay as usable as in any session of the person's own.
     Vscode,
+    /// The PET's own process, on this computer: its session answers its questions and does its tasks. What it may say
+    /// is [`for_pet`]'s to pass, and it keeps no watch on anything ([`quiet`]).
+    Pet,
 }
 
 impl Client {
@@ -53,6 +56,7 @@ impl Client {
         match self {
             Client::Window => None,
             Client::Vscode => Some("vscode"),
+            Client::Pet => Some("pet"),
         }
     }
 
@@ -61,6 +65,7 @@ impl Client {
         match flag {
             None => Ok(Client::Window),
             Some("vscode") => Ok(Client::Vscode),
+            Some("pet") => Ok(Client::Pet),
             Some(other) => Err(format!(
                 "This Code Arena does not know a client named \"{}\" (--client): the one it knows is \"vscode\".",
                 plain(other)
@@ -237,6 +242,61 @@ static CAN_MCP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// Whether the editor's client can take Arena's tool servers.
 pub fn can_mcp() -> bool {
     CAN_MCP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether this process answers the PET alone (`--client pet`), and whether for a task (`can` holds "work").
+static PET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WORKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether nothing is watched in this process, and nothing looked at again and again: the PET's own session, which is
+/// there for one question or one task.
+pub fn quiet() -> bool {
+    PET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the settings' tool servers are left out: in the PET's session begun for a talk alone.
+pub fn talks_only() -> bool {
+    quiet() && !WORKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the PET may say to its session, made anew from the fields each kind has here; none for all else. So nothing
+/// that reaches the PET's window can say "always", change the mode, trust a folder, or write a setting.
+pub fn for_pet(m: &Value) -> Option<Value> {
+    let kind = m["type"].as_str()?;
+    let words = |k: &str| m[k].as_str().map(str::to_string);
+    let mut out = json!({"type": kind});
+    match kind {
+        "hello" | "state" | "pets" | "pet_seen" | "pet_new" | "pet_history" | "jobs" | "quit" => {}
+        "attach_pick" => {}
+        "pet_ask" => {
+            out["text"] = json!(words("text")?);
+            let files: Vec<&str> = m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !files.is_empty() {
+                out["files"] = json!(files);
+            }
+        }
+        // A reminder kept, or taken away.
+        "pet_remind" => match words("remove") {
+            Some(id) => out["remove"] = json!(id),
+            None => (out["text"], out["at"]) = (json!(words("text")?), json!(m["at"].as_i64()?)),
+        },
+        "pet_stop" => {}
+        "agent_task_new" => {
+            (out["prompt"], out["edits"]) = (json!(words("prompt")?), json!(m["edits"] == true));
+        }
+        "job_stop" => out["id"] = json!(words("id")?),
+        // Yes to that one call, or no.
+        "job_answer" => {
+            let answer = words("answer").filter(|a| matches!(a.as_str(), "yes" | "no"))?;
+            (out["id"], out["ask"]) = (json!(words("id")?), json!(m["ask"].as_u64()?));
+            out["answer"] = json!(answer);
+        }
+        _ => return None,
+    }
+    if let Some(key) = words("key") {
+        out["key"] = json!(key);
+    }
+    Some(out)
 }
 
 /// Whether a hello's `can` names `word`.
@@ -577,8 +637,12 @@ pub(crate) fn take_stdio() -> std::io::Result<(std::fs::File, std::fs::File)> {
 }
 
 /// The window's lines become its messages to the driver (as the in-process window's face, 0); its end, or one
-/// that cannot be read, is `quit`.
-pub fn lines_in(input: impl BufRead, to_driver: tokio::sync::mpsc::UnboundedSender<(u64, Value)>) {
+/// that cannot be read, is `quit`. `passes` gives each message as it goes on, or none for one that does not.
+pub fn lines_in(
+    input: impl BufRead,
+    to_driver: tokio::sync::mpsc::UnboundedSender<(u64, Value)>,
+    passes: impl Fn(Value) -> Option<Value>,
+) {
     for line in input.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -586,8 +650,14 @@ pub fn lines_in(input: impl BufRead, to_driver: tokio::sync::mpsc::UnboundedSend
         }
         match serde_json::from_str::<Value>(&line) {
             Ok(v) if v.is_object() => {
-                if to_driver.send((0, v)).is_err() {
-                    return;
+                let kind = v["type"].as_str().map(plain).unwrap_or_default();
+                match passes(v) {
+                    Some(v) => {
+                        if to_driver.send((0, v)).is_err() {
+                            return;
+                        }
+                    }
+                    None => crate::log::line(&format!("a message this client may not send was dropped: {kind}")),
                 }
             }
             _ => crate::log::line("the window sent a line that is not a message: passed over"),
@@ -819,6 +889,8 @@ pub async fn serve(
     }
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
     EDITOR.store(client == Client::Vscode, std::sync::atomic::Ordering::Relaxed);
+    PET.store(client == Client::Pet, std::sync::atomic::Ordering::Relaxed);
+    WORKS.store(can_of(&theirs, "work"), std::sync::atomic::Ordering::Relaxed);
     CAN_MCP.store(client == Client::Vscode && can_of(&theirs, "mcp"), std::sync::atomic::Ordering::Relaxed);
     // Heard before any lock is taken: a driver that holds one is always one a take-over can stop with words.
     let (taken_tx, mut taken) = tokio::sync::mpsc::unbounded_channel::<()>();
@@ -905,7 +977,10 @@ pub async fn serve(
     // while the session is still being stopped): a driver of the next link waits for this one's end.
     let held: Held = std::sync::Arc::new(std::sync::Mutex::new(held));
     let _ = DRIVER.set((data.clone(), held.clone()));
-    watch_requests(held.clone(), taken_tx);
+    if !quiet() {
+        watch_requests(held.clone(), taken_tx.clone());
+    }
+    drop(taken_tx);
     // With a window that can take its session up again the links are the holder's to read and write; where the session
     // cannot be held all the same (no socket can be made there), the window is told so and all is as without.
     #[cfg(unix)]
@@ -946,7 +1021,8 @@ pub async fn serve(
         Some(never) => match never {},
         None => {
             let quit = to_driver.clone();
-            std::thread::spawn(move || lines_in(input, quit));
+            let passes = move |v: Value| if client == Client::Pet { for_pet(&v) } else { Some(v) };
+            std::thread::spawn(move || lines_in(input, quit, passes));
             let quit = to_driver.clone();
             let seen = follow_session(data, held.clone());
             std::thread::spawn(move || {
@@ -955,7 +1031,10 @@ pub async fn serve(
             });
         }
     }
-    alive(to_ui.downgrade(), ALIVE_EVERY);
+    // The PET's process holds this one by its pipes: nothing is asked of a link.
+    if !quiet() {
+        alive(to_ui.downgrade(), ALIVE_EVERY);
+    }
     // Another window took the session up (by signal, or by a request file where there is none): this one is told so,
     // then the session ends as `quit` ends it (the process ends by itself a while later all the same, so its lock
     // goes). Held weakly: the lines end with the session.
@@ -1032,6 +1111,66 @@ fn latest(app: &crate::app::App, opts: &crate::session::Opts) -> Option<String> 
 /// Whether this host keeps the session `id`.
 fn kept(app: &crate::app::App, id: &str) -> bool {
     crate::session::open_store(app).is_ok_and(|s| s.summary(id).is_ok())
+}
+
+#[cfg(test)]
+mod pet_tests {
+    use super::*;
+
+    #[test]
+    fn the_pet_asks_starts_stops_and_answers_once_and_every_other_word_is_dropped() {
+        let passes = [
+            json!({"type": "agent_task_new", "prompt": "Look", "edits": false, "key": "pet:1"}),
+            json!({"type": "job_answer", "id": "loop:2", "ask": 7, "answer": "yes"}),
+            json!({"type": "job_answer", "id": "loop:2", "ask": 7, "answer": "no"}),
+            json!({"type": "job_stop", "id": "loop:2"}),
+            json!({"type": "pet_ask", "key": "q", "text": "what runs?"}),
+            json!({"type": "pet_ask", "key": "q", "text": "and this?", "files": ["/w/a.png"]}),
+            json!({"type": "pet_remind", "key": "r", "text": "tea", "at": 5}),
+            json!({"type": "pet_remind", "key": "r", "remove": "1"}),
+            json!({"type": "jobs"}),
+            json!({"type": "quit"}),
+        ];
+        for m in passes {
+            assert_eq!(for_pet(&m), Some(m.clone()), "as it is");
+        }
+        for m in [
+            json!({"type": "job_answer", "id": "loop:2", "ask": 7, "answer": "always"}),
+            json!({"type": "job_answer", "id": "loop:2", "ask": 7, "answer": "Yes"}),
+            json!({"type": "job_answer", "id": "loop:2", "answer": "yes"}),
+            json!({"type": "answer", "id": 1, "answer": "always"}),
+            json!({"type": "mode", "mode": "full"}),
+            json!({"type": "model", "model": "x"}),
+            json!({"type": "trust_set", "on": true}),
+            json!({"type": "save_user", "name": "settings.json", "text": "{}"}),
+            json!({"type": "set_setting", "key": "agent.mode", "value": "full"}),
+            json!({"type": "pet_import", "path": "/x"}),
+            json!({"type": "pet_install", "sha256": "0"}),
+            json!({"type": "pet_remove", "id": "cat"}),
+            json!({"type": "look_choose", "theme": "x"}),
+            json!({"type": "send", "text": "rm -r ."}),
+            json!({"type": "term_open"}),
+            json!({"type": "place_keep", "key": "pet", "x": 1, "y": 1}),
+            json!({"type": ["job_answer"]}),
+            json!({}),
+        ] {
+            assert_eq!(for_pet(&m), None, "{m}");
+        }
+        // What a kind does not have here does not go with it.
+        let more = json!({"type": "agent_task_new", "prompt": "Look", "edits": "yes", "key": "k", "assistant": "root",
+            "mode": "full", "always": true});
+        let plain = json!({"type": "agent_task_new", "prompt": "Look", "edits": false, "key": "k"});
+        assert_eq!(for_pet(&more), Some(plain));
+    }
+
+    #[test]
+    fn a_dropped_message_does_not_reach_the_session_and_the_next_one_does() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let text = "{\"type\":\"mode\",\"mode\":\"full\"}\n{\"type\":\"jobs\",\"to\":1}\n";
+        lines_in(std::io::Cursor::new(text.as_bytes()), tx, |v| for_pet(&v));
+        assert_eq!(rx.try_recv().expect("jobs").1, json!({"type": "jobs"}));
+        assert_eq!(rx.try_recv().expect("its end").1, json!({"type": "quit"}));
+    }
 }
 
 #[cfg(test)]
@@ -1187,7 +1326,7 @@ mod tests {
     fn the_windows_lines_are_its_messages_and_its_end_is_quit() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let text = "{\"type\":\"hello\"}\n\nnot json\n{\"type\":\"send\",\"text\":\"hi\"}\n";
-        lines_in(std::io::Cursor::new(text.as_bytes().to_vec()), tx);
+        lines_in(std::io::Cursor::new(text.as_bytes().to_vec()), tx, Some);
         let mut got = Vec::new();
         while let Ok((face, m)) = rx.try_recv() {
             assert_eq!(face, 0);

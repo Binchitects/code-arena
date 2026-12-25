@@ -18,12 +18,18 @@ pub struct App {
     pub home: Option<PathBuf>,
 }
 
+/// This person's folders, with nothing else read.
+pub fn paths() -> Paths {
+    let env = Env::from_process();
+    let var = |name: &str| env.get(name).map(PathBuf::from);
+    Paths::resolve(var("CODE_ARENA_HOME"), var("XDG_CONFIG_HOME"), var("XDG_DATA_HOME"))
+}
+
 impl App {
     /// `project_settings`: the project's `.code-arena/settings.json`, when there is a project.
     pub fn load(project_settings: Option<PathBuf>) -> anyhow::Result<Self> {
         let env = Env::from_process();
-        let var = |name: &str| env.get(name).map(PathBuf::from);
-        let paths = Paths::resolve(var("CODE_ARENA_HOME"), var("XDG_CONFIG_HOME"), var("XDG_DATA_HOME"));
+        let paths = paths();
         let settings = Settings::load(&paths.settings_file(), project_settings.as_deref(), env.clone());
         // Edited by hand too: a copy of what reads well stands in for it on the day it does not.
         ca_settings::settings::keep_good(&paths.settings_file());

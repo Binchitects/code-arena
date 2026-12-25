@@ -2520,8 +2520,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let own_names = own_tool_names(app, ws.root(), &memory);
     // Core Intel's address is Arena's to say: asked first only when none is kept, and not for long.
     let joining = async {
-        crate::core_intel::learn(app).await;
-        let (configured, notes) = crate::servers::configured(app, &own_names, chat_scope.clone());
+        // The PET's session begun for a talk uses none.
+        let (configured, notes) = if crate::remote_face::talks_only() {
+            Default::default()
+        } else {
+            crate::core_intel::learn(app).await;
+            crate::servers::configured(app, &own_names, chat_scope.clone())
+        };
         let servers: crate::servers::Servers = Arc::new(configured);
         let connecting = crate::servers::connect(&servers);
         (servers, notes, connecting)

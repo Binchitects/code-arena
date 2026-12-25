@@ -733,7 +733,11 @@ macro_rules! areas {
 
         /// Every area's background work begins.
         pub fn start(sh: &Shared) {
-            $(<crate::$area::Here as Area>::start(sh);)*
+            // The PET's own session watches nothing: of the areas only those begin that have something to end with it.
+            let begins = |area| !crate::remote_face::quiet() || ["ide_dap", "ide_goal", "ide_lsp", "ide_tasks"].contains(&area);
+            $(if begins(stringify!($area)) {
+                <crate::$area::Here as Area>::start(sh);
+            })*
         }
 
         /// Every area's part in a message the person sent.

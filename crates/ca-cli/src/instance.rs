@@ -338,13 +338,13 @@ fn heard_on(mut s: TcpStream, key: &str, open: &AtomicBool) -> Option<Verb> {
 }
 
 /// Whether two keys are the same, in a time that does not say how much of them is.
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 /// `text` written to `file`, readable by the person only: to a new file beside it, renamed over it, so a launch
 /// reading it meanwhile finds the one before or this one whole.
-fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     let tmp = file.with_extension("instance.tmp");
     let _ = std::fs::remove_file(&tmp);
     #[cfg(unix)]

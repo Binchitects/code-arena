@@ -102,7 +102,7 @@ pub fn command(install: bool) -> anyhow::Result<i32> {
 }
 
 /// `code-arena-ide`, beside this program.
-fn ide_program() -> anyhow::Result<PathBuf> {
+pub(crate) fn ide_program() -> anyhow::Result<PathBuf> {
     let me = std::env::current_exe().context("this program's own path")?;
     let name = if cfg!(windows) { "code-arena-ide.exe" } else { "code-arena-ide" };
     // A link to code-arena is followed on Unix. Windows' canonical form (`\\?\C:\…`) is not one Explorer and
@@ -165,12 +165,12 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-fn xml_escape(s: &str) -> String {
+pub(crate) fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// The first line of every file made here, so that `uninstall` takes away only its own.
-const MADE_BY: &str = "Made by code-arena install; code-arena uninstall takes it away.";
+pub(crate) const MADE_BY: &str = "Made by code-arena install; code-arena uninstall takes it away.";
 
 /// What "Open With" offers Code Arena on: folders, and the text files of code and settings.
 const MIME_TYPES: &str = "inode/directory;text/plain;text/markdown;text/x-csrc;text/x-chdr;text/x-c++src;\
@@ -791,7 +791,7 @@ pub fn windows_keys() -> [String; 3] {
         .map(|k| format!(r"HKCU\Software\Classes\{k}\{WINDOWS_KEY}"))
 }
 
-fn run(program: &str, args: &[String]) -> anyhow::Result<()> {
+pub(crate) fn run(program: &str, args: &[String]) -> anyhow::Result<()> {
     let out = Command::new(program).args(args).output().with_context(|| format!("running {program}"))?;
     if !out.status.success() {
         anyhow::bail!("{program} failed: {}", String::from_utf8_lossy(&out.stderr).trim());

@@ -40,6 +40,8 @@ pub mod face {
     pub const SERVED: &str = "served task";
     /// An editor's extension, or one that starts the agent itself.
     pub const EDITOR: &str = "editor";
+    /// The PET's own session (`resident`).
+    pub const PET: &str = "pet";
 }
 
 /// Whether the face of this process may be shown the sessions of every folder: the person's own window. A page and an
@@ -439,6 +441,7 @@ pub fn may_open(r: &Row) -> Result<(), String> {
             Some(face::TERMINAL) => "It is open in a terminal: close it there first".into(),
             Some(face::BROWSER) => "It is open in a browser's page: close it there first".into(),
             Some(face::EDITOR) => "It is open in an editor: close it there first".into(),
+            Some(face::PET) => "It is the PET's own: it ends by itself a moment after its work".into(),
             Some(face::REMOTE) => "It is open in a window on another computer: close it there first".into(),
             Some(face::HELD) => format!(
                 "It goes on by itself since the connection to its window dropped: that window takes it up once it is back, \

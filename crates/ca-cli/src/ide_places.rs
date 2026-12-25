@@ -49,6 +49,18 @@ fn file_of(data: &Path) -> PathBuf {
     data.join(FILE)
 }
 
+/// The places kept in the data folder now, for a face that has no session (`resident`).
+pub fn kept(data: &Path) -> Map<String, Value> {
+    read(&file_of(data))
+}
+
+/// What a `place_keep` asks to keep, kept in the data folder.
+pub fn keep(data: &Path, m: &Value) {
+    if let Some((key, x, y)) = place_of(m) {
+        Places::default().keep(&file_of(data), &key, x, y);
+    }
+}
+
 /// The places in hand, read from the file the first time they are asked for. A keep reads the file again and writes
 /// it under the same lock, so two keeps write in the order they were made, each with all that was kept before it,
 /// here or by another IDE under the same data folder.
