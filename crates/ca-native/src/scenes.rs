@@ -225,7 +225,7 @@ impl crate::ext::State for Scenes {
         let region = settings::memo(ui, "codeArena.scenes.region", || None);
         let days = settings::memo(ui, "codeArena.scenes.days", || None);
         let pick = settings::memo(ui, "codeArena.scenes.pick", || None);
-        let contrast = settings::memo(ui, CONTRAST, || None);
+        let contrast = settings::memo(ui, "codeArena.accessibility.contrast", || None);
         let now = s.create_rw_signal(None);
         let system = s.create_rw_signal(system::Said::default());
         let not = s.create_rw_signal(String::new());
