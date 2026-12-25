@@ -701,6 +701,13 @@ fn round(
     })
 }
 
+/// Whether a button of the two ways has its name beside its icon. The queue's has it at every width: of two icons
+/// alone nobody knows which one keeps the message for later. The other is the arrow that has always sent, and is named
+/// where there is room.
+fn way_named(queue: bool, width: Width) -> bool {
+    queue || width != Width::Narrow
+}
+
 /// A button of the two ways a message goes while an answer is written: into the queue (`queue`) or into this run. Its
 /// words beside its icon where the view has room; its name and its key in the tooltip always. `other`: Enter does the
 /// other one.
@@ -708,7 +715,7 @@ fn way(ui: Ui, send: Send, queue: bool, other: bool) -> impl IntoView {
     let (t, me) = (ui.colors, ui.state::<Composer>());
     let name = if queue { queue_bar::QUEUE } else { queue_bar::INTO };
     let words =
-        label(move || name).style(move |s| s.font_size(12.0).apply_if(me.width.get() == Width::Narrow, |s| s.hide()));
+        label(move || name).style(move |s| s.font_size(12.0).apply_if(!way_named(queue, me.width.get()), |s| s.hide()));
     let face = h_stack((icon(if queue { "list-ordered" } else { "arrow-up" }, 14.0), words)).style(|s| s.gap(4.0));
     let button = pressable(face.style(|s| s.items_center()), move || {
         submit(ui, &send, other);
@@ -717,7 +724,7 @@ fn way(ui: Ui, send: Send, queue: bool, other: bool) -> impl IntoView {
     .style(move |s| {
         let c = t.get();
         let s = s.height(look::H_MD).min_width(look::H_MD).items_center().justify_center().border_radius(look::R_XL);
-        let s = if me.width.get() == Width::Narrow { s } else { s.padding_horiz(8.0) };
+        let s = if way_named(queue, me.width.get()) { s.padding_horiz(8.0) } else { s };
         let s = s.cursor(CursorStyle::Pointer).selectable(false);
         if other {
             let s =
@@ -1315,6 +1322,14 @@ mod tests {
 
     fn list(texts: &[&str]) -> Vec<String> {
         texts.iter().map(|t| t.to_string()).collect()
+    }
+
+    #[test]
+    fn the_queues_button_says_queue_at_every_width() {
+        for width in [Width::Narrow, Width::Hints, Width::AllHints, Width::Wide] {
+            assert!(way_named(true, width), "{width:?}");
+            assert_eq!(way_named(false, width), width != Width::Narrow, "{width:?}");
+        }
     }
 
     #[test]
