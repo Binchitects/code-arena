@@ -831,6 +831,11 @@ struct Dot {
     seen: f32,
 }
 
+/// How far apart one dot is from the one before, across and down, as parts of the room: two numbers of which no
+/// multiples make a row, so the dots lie evenly and in no lines.
+const ACROSS: f64 = 0.754_877_666_246_692_7;
+const DOWN: f64 = 0.569_840_290_998_053_2;
+
 /// The dots at a tick: none at rest. The same ones each time, by their number.
 fn dots(art: &Art, run: Run) -> Vec<Dot> {
     let m = &art.moves;
@@ -846,15 +851,18 @@ fn dots(art: &Art, run: Run) -> Vec<Dot> {
     let seconds = f64::from(run.gone) / 10.0;
     (0..m.count as u64)
         .map(|n| {
-            let own = 0.7 + 0.6 * spread(3 * n + 2);
-            let gone = (spread(3 * n + 1) + seconds * m.speed * own / h).fract();
+            let own = 0.7 + 0.6 * spread(n);
+            let gone = (n as f64 * DOWN + seconds * m.speed * own / h).fract();
             let side = 3.0 * (seconds * 1.3 + n as f64).sin();
-            let radius = 1.0 + 0.8 * spread(3 * n + 5);
+            let radius = 1.0 + 0.8 * spread(n + 5);
             // It comes and goes softly at the ends of its way.
             let edge = (gone.min(1.0 - gone) * 8.0).min(1.0);
             let down = if up { 1.0 - gone } else { gone };
             Dot {
-                at: Point::new((x + spread(3 * n) * w + side).clamp(x + radius, x + w - radius), y + down * h),
+                at: Point::new(
+                    (x + (n as f64 * ACROSS).fract() * w + side).clamp(x + radius, x + w - radius),
+                    y + down * h,
+                ),
                 radius,
                 seen: (0.75 * edge * strength(run)) as f32,
             }
