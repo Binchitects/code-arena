@@ -105,13 +105,16 @@ impl Queue {
         }
     }
 
-    /// The next one, when it begins now.
+    /// The next one, when it begins now. It is kept as begun at once, so that a terminal closed during its turn does
+    /// not offer it again once the session has its request (`left::was_read`). Nothing else waits where this is called:
+    /// what was typed for the turn before went first.
     pub fn next(&mut self, p: &Prepared) -> Option<String> {
         if !self.line.ready(waits(p)) || self.line.lacks_files() {
             return None;
         }
         let seq = p.store.lock().map(|s| left::last_seq(&s, &p.session)).unwrap_or(-1);
         let item = self.line.begin(seq)?;
+        self.keep(&p.store, &p.session, &[]);
         self.told.clear();
         Some(read_here(&item, &p.agent.ctx.workspace))
     }
