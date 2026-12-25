@@ -113,6 +113,13 @@ pub fn at_end(manager: Manager, exe: &Path) -> Option<Run> {
     }
 }
 
+/// Windows' own PowerShell, from Windows' own folder (`root`, %SystemRoot%): never one that merely comes first on the
+/// search path. By name only where it is not there.
+pub fn powershell(root: Option<&Path>) -> PathBuf {
+    let own = root.map(|r| r.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe"));
+    own.filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("powershell.exe"))
+}
+
 /// What PowerShell does once the last Code Arena is about to end: waits a moment for it, goes away when another is
 /// there still, and else runs the manager, keeping what it said in `said`.
 pub fn script(run: &Run, said: &Path) -> String {
@@ -245,6 +252,17 @@ mod tests {
         assert!(s.contains(r"& 'C:\Users\O''Neil\scoop.cmd' 'update'"), "{s}");
         let (wait, go) = (s.find("Wait-Process").expect("waits"), s.find("& 'C:").expect("runs"));
         assert!(wait < go && s[wait..go].contains("exit"), "{s}");
+    }
+
+    #[test]
+    fn powershell_is_windows_own_and_not_one_on_the_search_path() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert_eq!(powershell(Some(dir.path())), Path::new("powershell.exe"), "none there");
+        assert_eq!(powershell(None), Path::new("powershell.exe"));
+        let home = dir.path().join("System32").join("WindowsPowerShell").join("v1.0");
+        std::fs::create_dir_all(&home).expect("folder");
+        std::fs::write(home.join("powershell.exe"), "").expect("program");
+        assert_eq!(powershell(Some(dir.path())), home.join("powershell.exe"));
     }
 
     #[cfg(unix)]

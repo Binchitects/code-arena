@@ -979,7 +979,8 @@ pub fn at_end(paths: &ca_core::Paths) {
     let Some(exe) = super::own_exe() else { return };
     let Some(run) = crate::installed::of(&exe).manager().and_then(|m| managers::at_end(m, &exe)) else { return };
     let script = managers::script(&run, &manager_said(&paths.data));
-    let mut c = Command::new("powershell.exe");
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let mut c = Command::new(managers::powershell(root.as_deref()));
     c.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script]);
     // Not in the program's own folder, which Scoop moves.
     c.current_dir(&paths.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

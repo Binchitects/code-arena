@@ -635,9 +635,16 @@ fn single(_meta: &std::fs::Metadata) -> bool {
     true
 }
 
+/// The system's own tar, from where the system keeps it: an update that nobody clicked for runs no program that
+/// merely comes first on the search path. By name only where it is in neither place.
+fn tar() -> PathBuf {
+    let own = ["/usr/bin/tar", "/bin/tar"].into_iter().map(PathBuf::from).find(|p| p.is_file());
+    own.unwrap_or_else(|| PathBuf::from("tar"))
+}
+
 /// A .tar.gz, with the system's tar: its names listed and checked first, then unpacked as this person.
 fn untar(archive: &Path, into: &Path, version: &str, rid: &str) -> Result<(), String> {
-    let listed = std::process::Command::new("tar")
+    let listed = std::process::Command::new(tar())
         .arg("-tzf")
         .arg(archive)
         .output()
@@ -651,7 +658,7 @@ fn untar(archive: &Path, into: &Path, version: &str, rid: &str) -> Result<(), St
             return Err(format!("holds {}, which is not a file of Code Arena's package", one_line(name)));
         }
     }
-    let done = std::process::Command::new("tar")
+    let done = std::process::Command::new(tar())
         .args(["-x", "-z", "-o", "-f"])
         .arg(archive)
         .arg("-C")

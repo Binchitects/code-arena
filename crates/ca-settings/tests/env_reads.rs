@@ -63,6 +63,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/ide_files.rs", "std::env::var(\"COMSPEC\")"),
     // Windows' own folder, where Hyper-V's PowerShell module is looked for: the system's business, not a setting.
     ("ca-tools/src/vm/mod.rs", "std::env::var_os(\"SystemRoot\")"),
+    // The same folder, where the PowerShell is that asks Scoop or winget for an update once Code Arena has ended.
+    ("ca-cli/src/ide_update/auto.rs", "std::env::var_os(\"SystemRoot\")"),
     // Where a Chrome (or Chromium, Edge, Brave) is installed: on PATH, or where the system puts programs.
     ("ca-tools/src/browser/mod.rs", "std::env::var_os(\"PATH\")"),
     ("ca-tools/src/browser/mod.rs", "std::env::var_os(\"HOME\")"),

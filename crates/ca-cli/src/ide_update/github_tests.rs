@@ -766,3 +766,12 @@ fn the_one_before_is_never_copied_through_a_link_or_over_a_file() {
     assert_eq!(std::fs::metadata(&aside).expect("meta").permissions().mode() & 0o777, 0o755);
     assert!(copy_new(&program, &aside).is_err(), "nor over a file");
 }
+
+/// A `tar` that comes first on the search path is not the one an update unpacks with.
+#[cfg(unix)]
+#[test]
+fn the_archive_is_unpacked_by_the_systems_own_tar_not_by_one_on_the_search_path() {
+    let own = super::tar();
+    assert!(own.is_absolute() && own.is_file(), "{}", own.display());
+    assert!(["/usr/bin", "/bin"].iter().any(|d| own.parent() == Some(Path::new(d))), "{}", own.display());
+}
