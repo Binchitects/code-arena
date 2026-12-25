@@ -34,6 +34,8 @@ said at the start and left out):
 - `tools.hideSecrets`: whether secrets in what tools give are hidden (below).
 - `remote.keepAfterDrop`: for how many minutes a session on this host goes on when its window's connection drops (0: it
   ends with it; [reliability.md](reliability.md#remote-window-ssh)).
+- `update.auto`: whether Code Arena puts a newer version of itself in place without a click (`false` locks that off). It
+  changes nothing in how the system updates its packages ([install.md](install.md#updates-by-themselves)).
 - `telemetry.otlp`: the key being there at all (`{}`) keeps numbers from being sent to a collector
   ([telemetry.md](telemetry.md)); an address in it is not used.
 - `mcp.allowedServers`: the names of the MCP servers that may start (the person's own, a plugin's, the Context7

@@ -306,7 +306,17 @@ pub static UPDATE_CHECK: Setting = Setting {
     key: "update.check",
     kind: Kind::Bool,
     default: "true",
-    description: "Ask once a day whether there is a newer Code Arena: the Arena, or, when it serves no Code Arena builds (Arena 8.2 and later) or none is signed in, Code Arena's releases on github.com (see update.github). Nothing installs until you click Update Now. Off: no one is asked unless you click Check for Updates or Update Now (then only the Arena and its mirror of the releases, see update.arena), and github.com never.",
+    description: "Ask once a day whether there is a newer Code Arena: the Arena, or, when it serves no Code Arena builds (Arena 8.2 and later) or none is signed in, Code Arena's releases on github.com (see update.github). Whether what is found is also put in place by itself is update.auto's to say. Off: nothing is put in place by itself either, and no one is asked unless you click Check for Updates or Update Now (then only the Arena and its mirror of the releases, see update.arena), and github.com never.",
+    scope: Scope::User,
+    env: None,
+    section: "Code Arena on this computer",
+};
+
+pub static UPDATE_AUTO: Setting = Setting {
+    key: "update.auto",
+    kind: Kind::Bool,
+    default: "true",
+    description: "Keep Code Arena up to date by itself, once a day, in the background. Installed by the script or from an archive: a newer release is fetched and checked, and put in place without a click when its signature is Code Arena's release key's (a build that has no such key yet fetches it, and one click installs it). Installed by Homebrew, Scoop or winget as you: their own command updates Code Arena, and nothing else. Installed by apt or dnf: this setting changes nothing in your system; the system's own automatic updates install it where they are on, and else one click asks for the administrator's password in the system's dialog. Nothing is restarted by itself: the new version is used at the next start. Never an older version or a pre-release. Off, or with update.check off: nothing is put in place without a click.",
     scope: Scope::User,
     env: None,
     section: "Code Arena on this computer",
@@ -1112,6 +1122,7 @@ pub static ALL: &[&Setting] = &[
     &FORGES,
     &PROJECT_FOLDER,
     &UPDATE_CHECK,
+    &UPDATE_AUTO,
     &UPDATE_GITHUB,
     &UPDATE_ARENA,
     &COLOR,
