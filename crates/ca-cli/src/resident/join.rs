@@ -165,8 +165,9 @@ impl Link {
     /// The person asked for the PET: the one there shows it or hides it; none there: one is started, which shows it.
     fn asked(&mut self) {
         let data = &self.person.paths.data;
-        let there = self.out.is_some() && guard::there(data).is_some_and(|t| t.say(Verb::Pet).is_ok());
-        if !there && !self.join() {
+        let how = how(super::wanted(&self.person.settings()), self.out.is_some());
+        let there = how == How::Word && guard::there(data).is_some_and(|t| t.say(Verb::Pet).is_ok());
+        if !there && (how == How::Own || !self.join()) {
             self.window(&json!({"type": "pet_toggle", "own": true}));
         }
     }
@@ -224,6 +225,26 @@ impl Link {
     }
 }
 
+/// How the PET the person asks for comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    /// This IDE's own, at once: no process stays by the settings as they are now (turned off while this IDE was open),
+    /// and one started would only say so, after the window had waited for it.
+    Own,
+    /// A word to the one that is joined.
+    Word,
+    /// One is joined first, started when none is there.
+    Join,
+}
+
+fn how(wanted: bool, joined: bool) -> How {
+    match (wanted, joined) {
+        (false, _) => How::Own,
+        (true, true) => How::Word,
+        (true, false) => How::Join,
+    }
+}
+
 /// What the window is told for a word of the process that stays: all that it can have it do.
 fn asks(what: Do) -> Value {
     match what {
@@ -254,6 +275,23 @@ mod tests {
         ] {
             assert_eq!(up(no.clone()), None, "{no}");
         }
+    }
+
+    #[test]
+    fn with_the_pet_that_stays_turned_off_meanwhile_the_ides_own_comes_and_none_is_started_or_waited_for() {
+        assert_eq!((how(false, false), how(false, true)), (How::Own, How::Own));
+        assert_eq!((how(true, true), how(true, false)), (How::Word, How::Join));
+        let home = tempfile::tempdir().expect("home");
+        let paths = ca_core::Paths { config: home.path().join("config"), data: home.path().join("data") };
+        let (to_ui, mut said) = broadcast::channel(4);
+        let (orders, _heard) = mpsc::channel();
+        let person = Person { paths, home: None };
+        let mut link = Link { person, folder: "/w".into(), to_ui, orders, out: None, n: 0, now: None };
+        // No settings file: the PET is off.
+        link.asked();
+        let told: Value = serde_json::from_str(&said.try_recv().expect("told at once")).expect("json");
+        assert_eq!(told, json!({"type": "pet_toggle", "own": true}));
+        assert!(!home.path().join("data").exists(), "nothing was started, and nothing looked for");
     }
 
     #[test]
