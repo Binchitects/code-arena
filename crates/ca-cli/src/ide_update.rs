@@ -957,7 +957,7 @@ pub async fn put_in_place(
                     crate::log::line(&format!("Updating Code Arena {current} from {}", arena.base()));
                     let done =
                         install(arena, &builds, to.exe, current, rid, &trust, UnixTime::now(), to.how, progress).await;
-                    done.map_or_else(failed, Outcome::Done)
+                    done.map_or_else(|f| refused(builds.version.clone(), f), Outcome::Done)
                 }
                 Err(e) => failed(e),
             },
@@ -1249,7 +1249,8 @@ pub struct Installed {
 }
 
 /// The Arena's newer build (of those it lists, `builds`) put in `exe`'s place: downloaded beside it, checked, made
-/// runnable, renamed over it. What it did, or why it did not (nothing is changed then).
+/// runnable, renamed over it. What it did, or why it did not (nothing is changed then), and whether that is because
+/// the build does not run on this computer.
 #[allow(clippy::too_many_arguments)]
 pub async fn install(
     arena: &ca_arena::ArenaClient,
@@ -1261,20 +1262,22 @@ pub async fn install(
     now: UnixTime,
     how: How<'_>,
     mut progress: impl FnMut(&str, u8),
-) -> Result<Installed, String> {
+) -> Result<Installed, github::Failure> {
     replaceable(exe)?;
     if other_client(&builds.version) {
-        return Err(other_client_said(arena.base(), &builds.version, current));
+        return Err(other_client_said(arena.base(), &builds.version, current).into());
     }
     let Some(build) = builds.of(rid).filter(|_| newer(&builds.version, current)) else {
-        return Err(format!("Code Arena {current} is the newest this Arena has for {rid}."));
+        return Err(format!("Code Arena {current} is the newest this Arena has for {rid}.").into());
     };
     let version = builds.version.clone();
     // Any CA of the system's may stand behind a certificate for code signing: without a click, only the one CA that was
     // put beside this program for it.
     let pinned = exe.parent().is_some_and(|d| d.join(SIGNING_CA_FILE).is_file());
     if how.alone && !(builds.signed() && pinned) {
-        return Err(format!("Code Arena {version} from Arena is not put in place without a click: nothing changed."));
+        return Err(
+            format!("Code Arena {version} from Arena is not put in place without a click: nothing changed.").into()
+        );
     }
     let temporary = with_suffix(exe, ".new");
     let fetched = fetch(arena, rid, build.size, &temporary, |pct| progress(&version, pct)).await;
@@ -1292,7 +1295,7 @@ pub async fn install(
         Ok(s) => s,
         Err(e) => {
             let _ = std::fs::remove_file(&temporary);
-            return Err(e);
+            return Err(e.into());
         }
     };
     if builds.signed() {
@@ -1303,21 +1306,24 @@ pub async fn install(
         };
         if let Some(p) = problem {
             let _ = std::fs::remove_file(&temporary);
-            return Err(format!("The download is not the one Arena's CA signed ({p}): nothing changed."));
+            return Err(format!("The download is not the one Arena's CA signed ({p}): nothing changed.").into());
         }
     }
     let tried = runnable(&temporary).map_err(|e| e.to_string()).and_then(|()| how.starts(&temporary, &version));
     if let Err(e) = tried {
         let _ = std::fs::remove_file(&temporary);
-        return Err(format!("Code Arena {version} does not run on this computer ({e}): nothing changed."));
+        return Err(github::Failure::unfit(format!(
+            "Code Arena {version} does not run on this computer ({e}): nothing changed."
+        )));
     }
     let aside = with_suffix(exe, ".old");
     if let Err((e, back)) = github::swap_one(&temporary, exe, &aside, true) {
         let _ = std::fs::remove_file(&temporary);
-        return Err(github::failed_said(exe, &e, back));
+        return Err(github::failed_said(exe, &e, back).into());
     }
     if let Err(e) = how.starts(exe, &version) {
-        return Err(github::did_not_start(&version, &e, github::put_back(&[(exe.to_path_buf(), Some(aside))])));
+        let back = github::put_back(&[(exe.to_path_buf(), Some(aside))]);
+        return Err(github::Failure::unfit(github::did_not_start(&version, &e, back)));
     }
     let by = if builds.signed() { ", signed by Arena's CA" } else { "" };
     Ok(Installed { said: format!("Code Arena {current} → {version}{by}: restart to run it."), version })
@@ -1568,7 +1574,8 @@ mod tests {
         progress: impl FnMut(&str, u8),
     ) -> Result<Installed, String> {
         let builds = client.builds().await.map_err(|e| e.to_string())?;
-        install(client, &builds, exe, current, rid, trust, now, How { untried: true, ..How::default() }, progress).await
+        let how = How { untried: true, ..How::default() };
+        install(client, &builds, exe, current, rid, trust, now, how, progress).await.map_err(|f| f.said)
     }
 
     #[test]

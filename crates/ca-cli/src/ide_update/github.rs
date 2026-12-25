@@ -100,7 +100,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn here(said: impl Into<String>) -> Self {
+    pub(super) fn here(said: impl Into<String>) -> Self {
         Self { said: said.into(), elsewhere: false, unfit: false }
     }
 
@@ -108,8 +108,14 @@ impl Failure {
         Self { said: said.into(), elsewhere: true, unfit: false }
     }
 
-    fn unfit(said: impl Into<String>) -> Self {
+    pub(super) fn unfit(said: impl Into<String>) -> Self {
         Self { said: said.into(), elsewhere: false, unfit: true }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(said: String) -> Self {
+        Self::here(said)
     }
 }
 

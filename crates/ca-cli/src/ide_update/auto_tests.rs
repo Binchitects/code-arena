@@ -740,3 +740,46 @@ async fn a_window_on_another_computer_has_no_manager_of_this_one_asked() {
     assert!(matches!(o, Outcome::Failed(ref e) if e.contains("on that computer")), "{o:?}");
     assert!(!asked.exists(), "Homebrew was not asked");
 }
+
+async fn builds_fetched(server: &MockServer) -> usize {
+    let all = server.received_requests().await.expect("kept");
+    all.iter().filter(|r| r.url.path().ends_with("/linux-x64")).count()
+}
+
+/// An Arena's build that does not run here is not fetched again by itself, and only the version that was looked at
+/// is taken: never what the Arena lists by the time it is fetched.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_arenas_build_that_does_not_run_is_not_tried_again_and_another_than_the_one_looked_at_is_not_taken() {
+    use super::super::tests::{CA, SIG, arena};
+    let h = Here::new();
+    let server = arena(SIG, true).await;
+    let client = ca_arena::ArenaClient::new(&server.uri(), None, None).expect("client");
+    std::fs::write(h.exe.with_file_name(super::super::SIGNING_CA_FILE), CA).expect("the CA");
+    let gh = Releases::local("http://127.0.0.1:9").expect("nobody");
+    let sources = Sources { arena: Some(&client), github: &gh, mirror: None, rid: RID };
+    let policy = Policy { pinned: true, ..on_disk() };
+    // The fixture's build is no program: it is tried, and does not start.
+    let to = Target { exe: &h.exe, ca: None, current: "2.0.0", rid: RID, how: How { alone: true, ..How::default() } };
+    work(&h.data(), &facts(Way::Script), &sources, &policy, &to, NOW).await;
+    let one = h.one();
+    assert_eq!((one.stands, one.refused.as_slice()), (Stands::Unfit, [NEW.to_string()].as_slice()), "{one:?}");
+    assert_eq!(super::super::said_version(&h.exe), Ok("2.0.0".to_string()), "the one before is there");
+    assert_eq!(builds_fetched(&server).await, 1);
+    work(&h.data(), &facts(Way::Script), &sources, &policy, &to, NOW + DAY).await;
+    assert_eq!(builds_fetched(&server).await, 1, "not fetched again");
+    assert_eq!(h.told().len(), 1, "said once");
+
+    // The day's look found 98.0.0; the Arena lists 99.0.0 by now.
+    let h = Here::new();
+    std::fs::write(h.exe.with_file_name(super::super::SIGNING_CA_FILE), CA).expect("the CA");
+    let kept = serde_json::json!({"checked": chrono::Utc::now().to_rfc3339(), "version": "98.0.0", "arena": client.base()});
+    std::fs::write(h.data().join("update-check.json"), kept.to_string()).expect("kept");
+    let to = Target { exe: &h.exe, ca: None, current: "2.0.0", rid: RID, how: How { alone: true, ..How::default() } };
+    work(&h.data(), &facts(Way::Script), &sources, &policy, &to, NOW).await;
+    let one = h.one();
+    assert_eq!(one.stands, Stands::Failed, "{one:?}");
+    assert!(one.said.contains("Arena lists Code Arena 99.0.0 now, not 98.0.0"), "{one:?}");
+    assert_eq!(builds_fetched(&server).await, 1, "nothing of it was fetched");
+    assert_eq!(super::super::said_version(&h.exe), Ok("2.0.0".to_string()));
+}

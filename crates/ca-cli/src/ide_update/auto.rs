@@ -737,7 +737,16 @@ async fn here(
                 ),
             );
         }
-        Source::Arena => super::look(sources, *policy, Duration::from_secs(30)).await,
+        // Only the version that was looked at: what the Arena lists by now may be another, or a pre-release.
+        Source::Arena => match super::look(sources, *policy, Duration::from_secs(30)).await {
+            Look::Arena(b) if b.version != version => {
+                return came(
+                    Stands::Failed,
+                    format!("Arena lists Code Arena {} now, not {version}: nothing changed.", b.version),
+                );
+            }
+            found => found,
+        },
     };
     let releases = match source {
         Source::Mirror => sources.mirror(policy),
