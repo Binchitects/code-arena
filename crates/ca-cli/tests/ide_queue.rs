@@ -654,7 +654,7 @@ async fn in_the_terminal_ctrl_o_queues_and_what_ctrl_c_holds_is_there_after_a_re
     let third = p.asked();
     assert!(third.words().contains("shelf"), "{}", third.words());
     chat.press(b"\x03");
-    chat.until("/queued send continues");
+    chat.until("Held, as you stopped the answer");
     p.not_asked();
     drop(third);
     chat.pty.stop();
