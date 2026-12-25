@@ -220,6 +220,13 @@ async fn a_question_is_answered_beside_a_turn_and_what_runs_is_said_with_no_serv
     let last = body["messages"][1]["content"].as_str().expect("words");
     assert!(last.starts_with("Is water wet?\n\n(Code Arena: it is ") && last.contains("the agent's answer"), "{last}");
 
+    // The turn's own request may come later than all this: it is no answer to what is asked now.
+    let come = async {
+        while model.asked() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), come).await.expect("the turn asks its model");
     let before = model.asked();
     ask(&mut page, "q2", "What is running?").await;
     let rows = until(&mut page, of("pet_rows", "q2")).await.pop().expect("rows");
