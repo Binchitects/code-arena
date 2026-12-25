@@ -1,0 +1,585 @@
+//! The desk of the phone process (`phone/serve.rs`) as a phone meets it: the list, a session's thread and the search,
+//! from the program itself and a store on the disk. The phones here are bare: each is a line with rights, given to the
+//! program over its input without the door (no key, no TLS), which only a debug build takes (`phone/serve/bare.rs`).
+//! Each line still goes through what the door sends every phone's through (`passes`), in both ways.
+#![cfg(debug_assertions)]
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use ca_llm::{Message, ToolCall};
+use ca_phone::wire::names::{self, Right, Way};
+use ca_phone::wire::{limits, shape};
+use ca_session::Store;
+use serde_json::{Value, json};
+
+/// How long an answer is waited for before the test says it never came. None waits so long on a machine that works.
+const NEVER: Duration = Duration::from_secs(90);
+
+/// A folder of Code Arena's own, with a store in it, that is told to take bare phones.
+struct Home(tempfile::TempDir);
+
+impl Home {
+    fn new() -> Home {
+        let home = Home(tempfile::tempdir().expect("home"));
+        std::fs::create_dir_all(home.0.path().join("own/config")).expect("config");
+        std::fs::create_dir_all(home.data().join("phone")).expect("data");
+        std::fs::write(home.data().join("phone/bare"), "").expect("bare");
+        home
+    }
+
+    fn data(&self) -> PathBuf {
+        self.0.path().join("own/data")
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.data().join("sessions.db")).expect("store")
+    }
+
+    /// What another program that runs says it has open.
+    fn open_in(&self, face: &str, session: &str, state: &str) -> PathBuf {
+        let dir = self.data().join("live");
+        std::fs::create_dir_all(&dir).expect("live");
+        let now = chrono::Utc::now().timestamp_millis();
+        let record = json!({"pid": 1, "face": face, "locked": false, "beat": now,
+            "sessions": [{"id": session, "state": state, "since": now}]});
+        // Put there whole, as the program itself does.
+        let (tmp, file) = (dir.join("1-a.tmp"), dir.join("1-a.json"));
+        std::fs::write(&tmp, record.to_string()).expect("record");
+        std::fs::rename(&tmp, &file).expect("record");
+        file
+    }
+}
+
+/// The program with its bare phones.
+struct Desk {
+    child: Child,
+    to: ChildStdin,
+    from: Receiver<(u64, Value)>,
+    /// What came for another line than the one listened to.
+    kept: Vec<(u64, Value)>,
+    /// Every line as it came.
+    raw: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Desk {
+    fn of(home: &Home) -> Desk {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_code-arena"))
+            .args(["phone", "serve"])
+            .current_dir(home.0.path())
+            .env("CODE_ARENA_HOME", home.0.path().join("own"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("runs");
+        let (said, from) = channel();
+        let out = BufReader::new(child.stdout.take().expect("out"));
+        let raw = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let kept = raw.clone();
+        std::thread::spawn(move || {
+            for line in out.lines() {
+                let Ok(line) = line else { return };
+                kept.lock().expect("raw").push_str(&line);
+                let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+                if said.send((v["line"].as_u64().expect("whose"), v["m"].clone())).is_err() {
+                    return;
+                }
+            }
+        });
+        let to = child.stdin.take().expect("in");
+        Desk { child, to, from, kept: Vec::new(), raw }
+    }
+
+    fn put(&mut self, v: &Value) {
+        writeln!(self.to, "{v}").and_then(|()| self.to.flush()).expect("the program takes it");
+    }
+
+    /// A phone's line is up, or its rights are others now.
+    fn may(&mut self, line: u64, rights: &[&str]) {
+        self.put(&json!({"line": line, "rights": rights}));
+    }
+
+    fn say(&mut self, line: u64, m: &Value) {
+        self.put(&json!({"line": line, "m": m}));
+    }
+
+    /// The next message for `line`, which must be one of the protocol's, whole and no longer than a line may be.
+    fn hear(&mut self, line: u64) -> Value {
+        let until = Instant::now() + NEVER;
+        let m = match self.kept.iter().position(|(l, _)| *l == line) {
+            Some(at) => self.kept.remove(at).1,
+            None => loop {
+                let left = until.saturating_duration_since(Instant::now());
+                let (l, m) = self.from.recv_timeout(left).unwrap_or_else(|e| panic!("nothing came for {line}: {e}"));
+                if l == line {
+                    break m;
+                }
+                self.kept.push((l, m));
+            },
+        };
+        let (_, read) = shape::read(Way::ComputerToPhone, &m).unwrap_or_else(|e| panic!("{e}: {m}"));
+        assert_eq!(read, m, "a field that is in no list");
+        assert!(m.to_string().len() < limits::LINE_TO_PHONE, "{} bytes", m.to_string().len());
+        m
+    }
+
+    /// What answers `m`, by its number; what is said by itself meanwhile is passed over.
+    fn ask(&mut self, line: u64, m: Value) -> Value {
+        static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+        let n = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut m = m;
+        m["n"] = json!(n);
+        self.say(line, &m);
+        loop {
+            let a = self.hear(line);
+            if a["n"] == json!(n) {
+                return a;
+            }
+        }
+    }
+
+    fn raw(&self) -> String {
+        self.raw.lock().expect("raw").clone()
+    }
+}
+
+fn user(s: &Store, id: &str, words: &str) -> i64 {
+    s.append(id, &Message::user(words), true).expect("user")
+}
+
+fn says(s: &Store, id: &str, words: &str) {
+    s.append(id, &Message::assistant(words), false).expect("assistant");
+}
+
+fn ended(s: &Store, id: &str, seq: i64, how: &str) {
+    let mut f = serde_json::Map::new();
+    f.insert("ended".into(), json!(how));
+    s.merge_details(id, seq, &f).expect("ended");
+}
+
+/// A session of one turn that ended well.
+fn asked(s: &Store, folder: &str, words: &str, answer: &str) -> String {
+    let id = s.create(folder, "m", "ask").expect("create");
+    let q = user(s, &id, words);
+    says(s, &id, answer);
+    ended(s, &id, q, "ok");
+    id
+}
+
+fn examples() -> Vec<Value> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/phone");
+    let mut all = Vec::new();
+    for f in std::fs::read_dir(dir).expect("examples") {
+        let path = f.expect("file").path();
+        if path.extension().is_some_and(|e| e == "jsonl") {
+            let text = std::fs::read_to_string(&path).expect("read");
+            let lines = text.lines().map(|l| serde_json::from_str::<Value>(l).expect("json"));
+            all.extend(lines.filter(|v| v["way"] == "phone>computer").map(|v| v["m"].clone()));
+        }
+    }
+    assert!(all.len() > 40);
+    all
+}
+
+#[test]
+fn every_message_is_answered_once_by_the_right_the_phone_has_and_by_what_is_served() {
+    let home = Home::new();
+    asked(&home.store(), "/w", "one", "two");
+    let mut desk = Desk::of(&home);
+    for (line, rights) in [&[][..], &["look"], &["look", "answer"], &["look", "answer", "work"]].iter().enumerate() {
+        let line = line as u64 + 1;
+        let right = Right::of(rights.iter().copied());
+        desk.may(line, rights);
+        let mut wanted = HashMap::new();
+        for (n, mut m) in examples().into_iter().enumerate() {
+            let what = names::find(Way::PhoneToComputer, m["type"].as_str().expect("type")).expect("known");
+            m["n"] = json!(n);
+            desk.say(line, &m);
+            let want = match what.name {
+                _ if what.right == Right::Nobody => "wrong",
+                _ if right < what.right => "rights",
+                // It only says that the line lives.
+                "alive" => continue,
+                "phone_list" | "phone_thread" | "phone_find" => what.name,
+                _ => "not_there_yet",
+            };
+            wanted.insert(n as u64, (want, what.name));
+        }
+        // What is asked last is answered last, but for a search, which holds up nothing.
+        while !wanted.is_empty() {
+            let a = desk.hear(line);
+            let Some(n) = a["n"].as_u64() else { continue };
+            let (want, of) = wanted.remove(&n).unwrap_or_else(|| panic!("answered twice: {a}"));
+            if a["type"] == "phone_refused" {
+                assert_eq!((&a["why"], &a["of"]), (&json!(want), &json!(of)), "{a}");
+            } else {
+                assert_eq!(a["type"], want, "{a}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_right_taken_away_holds_at_once_and_a_phone_without_one_hears_nothing() {
+    let home = Home::new();
+    let s = home.store();
+    let id = asked(&s, "/w", "one", "two");
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look"]);
+    desk.may(2, &["look"]);
+    for line in [1, 2] {
+        assert_eq!(desk.ask(line, json!({"type": "phone_list"}))["part"], "first");
+    }
+    desk.may(1, &[]);
+    assert_eq!(desk.ask(1, json!({"type": "phone_thread", "session": id}))["why"], "rights");
+    // Both had the list; one is told of the change, and by then the other would have been.
+    home.open_in("terminal", &id, "working");
+    let change = desk.hear(2);
+    assert_eq!((&change["part"], &change["rows"][0]["state"]), (&json!("change"), &json!("working")), "{change}");
+    assert_eq!(desk.ask(1, json!({"type": "phone_list"}))["why"], "rights");
+    assert!(!desk.kept.iter().any(|(line, _)| *line == 1), "{:?}", desk.kept);
+}
+
+#[test]
+fn a_thread_holds_no_thinking_and_nothing_that_is_not_in_the_lists() {
+    let home = Home::new();
+    let s = home.store();
+    let id = s.create("/w", "m", "ask").expect("create");
+    let q = user(&s, &id, "Look at the basket");
+    s.append(&id, &Message::system("SYSTEM-WORDS of the prompt"), false).expect("system");
+    let mut a = Message::assistant("I look.");
+    a.reasoning = Some("HIDDEN-THOUGHT about it".into());
+    a.tool_calls.push(ToolCall { id: "c1".into(), name: "read_file".into(), arguments: r#"{"path":"a.rs"}"#.into() });
+    s.append(&id, &a, false).expect("call");
+    s.append(&id, &Message::tool("c1", "fn total() {}"), false).expect("result");
+    says(&s, &id, "It is fine.");
+    ended(&s, &id, q, "ok");
+    s.set_rating(&id, 4, Some(&json!({"up": true, "comment": "RATING-WORDS"}))).expect("rated");
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look"]);
+    let t = desk.ask(1, json!({"type": "phone_thread", "session": id}));
+    let all = t["messages"].as_array().expect("messages");
+    assert_eq!(all.iter().map(|m| m["role"].as_str().expect("role")).collect::<Vec<_>>(), ["user", "assistant", "assistant"]);
+    let call = &all[1]["tool_calls"][0];
+    assert_eq!((&call["name"], &call["text"]), (&json!("read_file"), &json!("fn total() {}")), "{t}");
+    assert_eq!((&all[2]["text"], &all[2]["ended"]), (&json!("It is fine."), &json!("ok")));
+    assert_eq!((&t["title"], &t["mode"], &t["earlier"]), (&json!("Look at the basket"), &json!("ask"), &json!(0)));
+    // Not by the search either: the prompt's own words are nobody's to find.
+    for words in ["HIDDEN-THOUGHT", "SYSTEM-WORDS", "RATING-WORDS"] {
+        assert_eq!(desk.ask(1, json!({"type": "phone_find", "words": words}))["hits"], json!([]), "{words}");
+    }
+    desk.ask(1, json!({"type": "phone_list"}));
+    let raw = desk.raw();
+    for words in ["HIDDEN-THOUGHT about", "SYSTEM-WORDS of", "reasoning", "rating"] {
+        assert!(!raw.contains(words), "{words}: {raw}");
+    }
+}
+
+#[test]
+fn reading_wakes_no_session_and_changes_nothing() {
+    let home = Home::new();
+    let s = home.store();
+    let id = asked(&s, "/w", "one", "two");
+    // Its turn is open: whoever took it up would close it.
+    let q = user(&s, &id, "three");
+    ended(&s, &id, q, "running");
+    let as_it_is = |s: &Store| {
+        (s.summary(&id).expect("s"), s.standing(&id, 2).expect("s"), s.details(&id, 0).expect("d"), s.held(&id).expect("h"))
+    };
+    let before = as_it_is(&s);
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look", "answer", "work"]);
+    let list = desk.ask(1, json!({"type": "phone_list"}));
+    assert_eq!(list["rows"][0]["state"], "interrupted", "{list}");
+    let t = desk.ask(1, json!({"type": "phone_thread", "session": id}));
+    let last = t["messages"].as_array().and_then(|m| m.last()).expect("a message");
+    assert_eq!(last["ended"], "interrupted", "nobody runs it any more: {t}");
+    desk.ask(1, json!({"type": "phone_find", "words": "three"}));
+    assert_eq!(as_it_is(&s), before);
+    assert!(!home.data().join("live").exists(), "it says it has nothing open");
+}
+
+#[test]
+fn a_place_in_the_list_that_was_never_given_is_refused_and_a_turn_that_is_not_there_is_no_harm() {
+    let home = Home::new();
+    let s = home.store();
+    let id = asked(&s, "/w", "one", "two");
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look"]);
+    for after in ["", ":", "x", "1", "1:", "-1:a", "99999999999999999999:a", "1 OR 1=1:a", "1.5:a"] {
+        let a = desk.ask(1, json!({"type": "phone_list", "after": after}));
+        assert_eq!((&a["type"], &a["why"]), (&json!("phone_refused"), &json!("wrong")), "{after:?}: {a}");
+    }
+    for after in ["", "x", "t", "t-1", "z5", "m1 ", "m99999999999999999999"] {
+        let a = desk.ask(1, json!({"type": "phone_find", "words": "one", "after": after}));
+        assert_eq!((&a["type"], &a["why"]), (&json!("phone_refused"), &json!("wrong")), "{after:?}: {a}");
+    }
+    // A name nobody has, and one that would be a question of the store's.
+    let a = desk.ask(1, json!({"type": "phone_list", "after": "99:' OR 1=1 --"}));
+    assert_eq!(a["rows"], json!([]), "{a}");
+    for (before, messages) in [(0, 0), (1, 0), (2, 2), (900, 2), (1_u64 << 53, 2)] {
+        let t = desk.ask(1, json!({"type": "phone_thread", "session": id, "before": before}));
+        assert_eq!(t["messages"].as_array().map(Vec::len), Some(messages), "{before}: {t}");
+        assert_eq!(t["earlier"], 0, "{before}: {t}");
+    }
+    for words in ["\"", "* OR *", "one\" OR \"two", "NEAR(", "   ", "-", "(((", "text:one", "%", "_"] {
+        let a = desk.ask(1, json!({"type": "phone_find", "words": words}));
+        assert_eq!((&a["type"], &a["error"]), (&json!("phone_find"), &Value::Null), "{words:?}: {a}");
+    }
+    let t = desk.ask(1, json!({"type": "phone_thread", "session": "nobody's"}));
+    assert_eq!((&t["messages"], &t["session"]), (&json!([]), &json!("nobody's")));
+    assert!(t["error"].as_str().is_some_and(|e| e.contains("not there any more")), "{t}");
+}
+
+#[test]
+fn a_session_open_where_it_cannot_be_joined_is_only_read_and_says_why() {
+    let home = Home::new();
+    let s = home.store();
+    let id = asked(&s, "/w", "one", "two");
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look", "answer", "work"]);
+    for (face, open, why) in [
+        ("terminal", "terminal", "terminal"),
+        ("run", "run", "run"),
+        ("served task", "run", "another agent"),
+        ("remote window", "elsewhere", "another computer"),
+        ("held window", "elsewhere", "goes on by itself"),
+    ] {
+        home.open_in(face, &id, "working");
+        let list = desk.ask(1, json!({"type": "phone_list"}));
+        let row = &list["rows"][0];
+        assert_eq!((&row["id"], &row["state"], &row["open"]), (&json!(id), &json!("working"), &json!(open)), "{row}");
+        assert_eq!((&row["follow"], &row["write"]), (&json!(false), &json!(false)));
+        assert!(row["why"].as_str().is_some_and(|w| w.contains(why)), "{face}: {row}");
+    }
+    // It asks before nothing: what a phone wrote would run with nobody asked.
+    let yolo = s.create("/w", "m", "yolo").expect("create");
+    user(&s, &yolo, "anything goes");
+    let list = desk.ask(1, json!({"type": "phone_list"}));
+    let row = list["rows"].as_array().and_then(|r| r.iter().find(|r| r["id"] == json!(yolo))).expect("it").clone();
+    assert!(row["write"] == false && row["why"].as_str().is_some_and(|w| w.contains("yolo")), "{row}");
+}
+
+#[test]
+fn the_list_has_what_runs_first_and_every_session_once_over_its_pages() {
+    let home = Home::new();
+    let s = home.store();
+    let mut ids: Vec<String> = Vec::new();
+    for n in 0..230 {
+        let id = s.create(&format!("/w/{}", n % 7), "m", "ask").expect("create");
+        user(&s, &id, &format!("session {n}"));
+        ids.push(id);
+    }
+    // The oldest of all works, and one nearly as old waits.
+    home.open_in("terminal", &ids[0], "working");
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look"]);
+    let mut page = desk.ask(1, json!({"type": "phone_list"}));
+    assert_eq!((&page["part"], &page["rows"][0]["id"]), (&json!("first"), &json!(ids[0])), "{page}");
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut times = Vec::new();
+    let mut pages = 1;
+    loop {
+        let rows = page["rows"].as_array().expect("rows");
+        assert!(rows.len() <= limits::ROWS);
+        for r in rows {
+            if r["state"] != "working" {
+                times.push(r["updated"].as_i64().expect("time"));
+                assert!(seen.insert(r["id"].as_str().expect("id").into()), "twice: {r}");
+            }
+        }
+        let Some(after) = page["after"].as_str() else { break };
+        page = desk.ask(1, json!({"type": "phone_list", "after": after}));
+        assert_eq!(page["part"], "next");
+        pages += 1;
+    }
+    seen.insert(ids[0].clone());
+    assert_eq!((seen, pages), (ids.into_iter().collect(), 3));
+    assert!(times.is_sorted_by(|a, b| a >= b), "newest first");
+}
+
+#[test]
+fn what_changes_is_told_by_itself_to_who_has_the_list_and_to_nobody_else() {
+    let home = Home::new();
+    let s = home.store();
+    let id = asked(&s, "/w", "one", "two");
+    asked(&s, "/w", "another", "yes");
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look"]);
+    desk.may(2, &["look"]);
+    desk.ask(1, json!({"type": "phone_list"}));
+    desk.ask(2, json!({"type": "phone_thread", "session": id}));
+    let record = home.open_in("window", &id, "waiting");
+    let c = desk.hear(1);
+    assert_eq!((&c["part"], c["rows"].as_array().map(Vec::len)), (&json!("change"), Some(1)), "{c}");
+    let row = &c["rows"][0];
+    assert_eq!((&row["id"], &row["state"], &row["open"]), (&json!(id), &json!("waiting"), &json!("window")));
+    // It is closed there, and a new one is begun.
+    std::fs::remove_file(record).expect("closed");
+    let new = asked(&s, "/w", "brand new", "yes");
+    let mut left = HashSet::from([id, new]);
+    while !left.is_empty() {
+        let c = desk.hear(1);
+        assert_eq!((&c["type"], &c["part"]), (&json!("phone_list"), &json!("change")), "{c}");
+        for r in c["rows"].as_array().expect("rows") {
+            if r["state"] == "done" {
+                left.remove(r["id"].as_str().expect("id"));
+            }
+        }
+    }
+    assert!(!desk.kept.iter().any(|(line, _)| *line == 2), "it never asked for the list: {:?}", desk.kept);
+}
+
+/// Every turn of a session, over its pages from the last one to the first.
+fn turns(desk: &mut Desk, id: &str) -> (Vec<i64>, usize) {
+    let (mut turns, mut pages, mut before) = (Vec::new(), 0, None);
+    loop {
+        let mut m = json!({"type": "phone_thread", "session": id});
+        if let Some(b) = before {
+            m["before"] = json!(b);
+        }
+        let t = desk.ask(1, m);
+        let all = t["messages"].as_array().expect("messages");
+        assert!(t.to_string().len() <= limits::PAGE, "{} bytes", t.to_string().len());
+        let mut here: Vec<i64> = all.iter().filter_map(|m| m["turn"].as_i64()).collect();
+        here.dedup();
+        assert!(!here.is_empty() && here.len() <= limits::PAGE_TURNS, "{here:?}");
+        assert_eq!(t["first_turn"].as_i64(), here.first().copied(), "{here:?}");
+        assert_eq!(t["earlier"].as_i64(), Some(here[0] - 1));
+        here.extend(turns);
+        (turns, pages) = (here, pages + 1);
+        if t["earlier"] == 0 {
+            return (turns, pages);
+        }
+        before = t["first_turn"].as_i64();
+    }
+}
+
+#[test]
+fn a_long_thread_comes_in_pages_that_fit_and_leave_no_turn_out() {
+    let home = Home::new();
+    let s = home.store();
+    // Short turns, ten a page; and turns of which only a few fit.
+    let (short, fat) = (s.create("/w", "m", "ask").expect("s"), s.create("/w", "m", "ask").expect("s"));
+    for n in 0..25 {
+        user(&s, &short, &format!("question {n}"));
+        says(&s, &short, "answer");
+    }
+    for n in 0..12 {
+        user(&s, &fat, &format!("question {n}"));
+        // Half of it takes two bytes in JSON.
+        says(&s, &fat, &"a\"".repeat(70_000));
+    }
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look"]);
+    assert_eq!(turns(&mut desk, &short), ((1..=25).collect(), 3));
+    let (all, pages) = turns(&mut desk, &fat);
+    assert_eq!(all, (1..=12).collect::<Vec<i64>>());
+    assert!((4..=6).contains(&pages), "{pages}");
+}
+
+#[test]
+fn a_turn_longer_than_a_page_is_told_with_its_longest_texts_cut_and_its_ends_whole() {
+    let home = Home::new();
+    let s = home.store();
+    let id = s.create("/w", "m", "ask").expect("create");
+    let q = user(&s, &id, "Do all of it");
+    for n in 0..1_500 {
+        let mut a = Message::assistant(format!("step {n}"));
+        let call = format!("c{n}");
+        a.tool_calls.push(ToolCall { id: call.clone(), name: "run_shell".into(), arguments: r#"{"command":"ls"}"#.into() });
+        s.append(&id, &a, false).expect("call");
+        s.append(&id, &Message::tool(call, "line\n".repeat(1_000)), false).expect("result");
+    }
+    says(&s, &id, "All of it is done.");
+    ended(&s, &id, q, "ok");
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look"]);
+    let t = desk.ask(1, json!({"type": "phone_thread", "session": id}));
+    assert!(t.to_string().len() <= limits::PAGE, "{}", t.to_string().len());
+    let all = t["messages"].as_array().expect("messages");
+    assert_eq!(all[0]["text"], "Do all of it");
+    let last = all.last().expect("last");
+    assert_eq!((&last["text"], &last["ended"]), (&json!("All of it is done."), &json!("ok")));
+    let cut = all.iter().filter(|m| m["tool_calls"][0]["cut"] == true).count();
+    assert!(cut > 500, "{cut} of {}", all.len());
+
+    // More messages than a page may hold at all.
+    let many = s.create("/w", "m", "ask").expect("create");
+    user(&s, &many, "Count");
+    for n in 0..5_200 {
+        says(&s, &many, &format!("{n}"));
+    }
+    let t = desk.ask(1, json!({"type": "phone_thread", "session": many}));
+    let all = t["messages"].as_array().expect("messages");
+    assert_eq!((&all[0]["text"], &all.last().expect("last")["text"]), (&json!("Count"), &json!("5199")));
+    assert!(all.iter().any(|m| m["role"] == "mark"), "it says that some are left out");
+}
+
+#[test]
+fn a_hit_of_the_search_opens_at_its_message_and_titles_come_first() {
+    let home = Home::new();
+    let s = home.store();
+    let id = s.create("/w/shop", "m", "ask").expect("create");
+    for n in 1..=14 {
+        user(&s, &id, &format!("question {n}"));
+        says(&s, &id, if n == 3 { "The coupon was\ntaken off twice" } else { "nothing here" });
+    }
+    let titled = asked(&s, "/w/site", "Coupon page", "fine");
+    let persian = asked(&s, "/w/فروشگاه", "نام یک فروشگاه", "سه پیشنهاد دارم");
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look"]);
+    let a = desk.ask(1, json!({"type": "phone_find", "words": "COUP"}));
+    let hits = a["hits"].as_array().expect("hits");
+    assert_eq!((&a["words"], &hits[0]["session"], &hits[0]["title"]), (&json!("COUP"), &json!(titled), &json!("Coupon page")), "{a}");
+    let hit = hits.iter().find(|h| h["session"] == json!(id)).expect("in the text");
+    assert_eq!((&hit["turn"], &hit["folder"], &hit["title"]), (&json!(3), &json!("/w/shop"), &json!("question 1")), "{hit}");
+    assert!(hit["text"].as_str().is_some_and(|t| t.contains("coupon was taken")), "a line: {hit}");
+    let before = hit["turn"].as_u64().expect("turn") + 1;
+    let t = desk.ask(1, json!({"type": "phone_thread", "session": id, "before": before}));
+    let last = t["messages"].as_array().and_then(|m| m.last()).expect("last");
+    assert!(last["text"].as_str().is_some_and(|t| t.contains("coupon")), "{t}");
+    // By the folder alone, by a word that is only in the answer, and one that is nowhere.
+    let first = |desk: &mut Desk, words: &str| desk.ask(1, json!({"type": "phone_find", "words": words}))["hits"][0]["session"].clone();
+    assert_eq!(first(&mut desk, "site"), json!(titled));
+    assert_eq!(first(&mut desk, "پیشنهاد"), json!(persian));
+    assert_eq!(first(&mut desk, "nowhere"), Value::Null);
+}
+
+#[test]
+fn a_search_gives_all_its_hits_over_its_pages() {
+    let home = Home::new();
+    let s = home.store();
+    let mut want = HashSet::new();
+    for n in 0..70 {
+        want.insert((asked(&s, "/w/needle", &format!("talk {n}"), "a needle in it"), Some(1)));
+    }
+    for (id, _) in want.clone() {
+        want.insert((id, None));
+    }
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look"]);
+    let mut got = HashSet::new();
+    let mut m = json!({"type": "phone_find", "words": "needle"});
+    loop {
+        let a = desk.ask(1, m.clone());
+        for h in a["hits"].as_array().expect("hits") {
+            let hit = (h["session"].as_str().expect("session").to_string(), h["turn"].as_i64());
+            assert!(got.insert(hit), "twice: {h}");
+        }
+        let Some(after) = a["after"].as_str() else { break };
+        m["after"] = json!(after);
+    }
+    assert_eq!(got, want);
+}
