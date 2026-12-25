@@ -121,6 +121,53 @@ jobs:
         if: ${{ failure() && steps.attack.outcome == 'failure' }}
         run: log show --last 15m --style compact --predicate 'sender == "Sandbox"' | tail -n 400
 
+  # What a release does when GitHub has no Mac with Apple silicon for it (release.yml): the same build on an Intel Mac.
+  mac-cross:
+    name: Apple silicon's program, built on an Intel Mac
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain (rust-toolchain.toml)
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --target aarch64-apple-darwin --no-self-update
+          rustup default "$toolchain"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: The IDE's page
+        working-directory: web
+        run: npm ci && npm run build
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: weekly-mac-cross
+      - run: cargo build --release --locked -p ca-cli --target aarch64-apple-darwin
+      - run: sh scripts/mac-arch.sh osx-arm64 target/aarch64-apple-darwin/release/code-arena target/aarch64-apple-darwin/release/code-arena-ide
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program-mac-cross
+          path: target/aarch64-apple-darwin/release/code-arena
+          retention-days: 3
+
+  mac-cross-starts:
+    name: Apple silicon's program starts there
+    needs: mac-cross
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: program-mac-cross
+      - run: |
+          chmod +x code-arena
+          said=$(./code-arena --version)
+          echo "$said"
+          case $said in *"$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"*) ;; *) echo "::error::another version"; exit 1 ;; esac
+
   timer:
     name: The system's own timer (${{ matrix.os }})
     needs: program

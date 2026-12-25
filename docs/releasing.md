@@ -18,6 +18,10 @@ it finds is mended in the next one. It installs no outside tool: `crates/ca-cli/
 - a job that got no machine: after 10 minutes, then 30, then an hour, and no more;
 - a job that failed at its work: once, after a minute.
 
+GitHub can be short of Macs with Apple silicon for hours. So from the second attempt on, that package is built on an Intel
+Mac for Apple silicon, without the tests, which CI has run there on the same commit. `weekly.yml` builds one that way and
+starts it on Apple silicon.
+
 A run you cancelled is left alone. Once a later attempt has every file, the release is made public and the package
 repositories (`packages.yml`) follow by themselves, once (`scripts/packages-due.sh`). It becomes the latest unless a newer
 version is public by then.

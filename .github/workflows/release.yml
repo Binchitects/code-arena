@@ -36,7 +36,10 @@ jobs:
           - { rid: osx-x64, os: macos-15-intel, target: x86_64-apple-darwin }
           - { rid: win-x64, os: windows-2025, target: x86_64-pc-windows-msvc }
           - { rid: win-arm64, os: windows-11-arm, target: aarch64-pc-windows-msvc }
-    runs-on: ${{ matrix.os }}
+    # GitHub runs short of Macs with Apple silicon, for hours at times, and has Intel ones: from the second attempt on
+    # the Apple silicon package is built on one of those, by the same toolchain for the same target. CI has run the tests
+    # of this commit on Apple silicon; weekly.yml proves that a program built this way starts there.
+    runs-on: ${{ matrix.rid == 'osx-arm64' && github.run_attempt > 1 && 'macos-15-intel' || matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - name: Toolchain and target
@@ -60,7 +63,7 @@ jobs:
         with:
           key: release-${{ matrix.rid }}
       - name: Test
-        if: "!startsWith(matrix.rid, 'linux-')"
+        if: "!startsWith(matrix.rid, 'linux-') && !(matrix.rid == 'osx-arm64' && github.run_attempt > 1)"
         run: cargo test --workspace --locked --no-fail-fast
         # CI is the gate; here a failing test is shown but the package is still built.
         continue-on-error: true
@@ -74,6 +77,10 @@ jobs:
       - name: Package
         shell: bash
         run: scripts/package.sh ${{ matrix.target }} ${{ matrix.rid }} "${GITHUB_REF_NAME#v}"
+      # A program for Apple silicon starts only with a signature, which the linker gives it, on any Mac.
+      - name: The Mac's programs are what the package's name says
+        if: startsWith(matrix.rid, 'osx-')
+        run: sh scripts/mac-arch.sh ${{ matrix.rid }} target/${{ matrix.target }}/release/code-arena target/${{ matrix.target }}/release/code-arena-ide
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.rid }}

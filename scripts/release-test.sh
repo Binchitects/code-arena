@@ -299,5 +299,21 @@ check "and packages.yml begins with the question" grep -qF 'sh scripts/packages-
 check "in a line where it puts out none that was asked for by name" \
   grep -qF "group: packages\${{ github.event.workflow_run.run_attempt > 1 && '-told' || '' }}" "$flows/packages.yml"
 
+# ---- the Macs ----
+check "from the second attempt on Apple silicon's package is built on an Intel Mac" \
+  grep -qF "runs-on: \${{ matrix.rid == 'osx-arm64' && github.run_attempt > 1 && 'macos-15-intel' || matrix.os }}" "$flows/release.yml"
+check "and every Mac's programs are looked at" grep -qF 'sh scripts/mac-arch.sh ${{ matrix.rid }} ' "$flows/release.yml"
+mkdir "$work/mac"
+printf '#!/bin/sh\ncat "$2"\n' >"$work/mac/lipo"
+printf '#!/bin/sh\n[ ! -e "$2.unsigned" ]\n' >"$work/mac/codesign"
+chmod +x "$work/mac/lipo" "$work/mac/codesign"
+echo arm64 >"$work/mac/arm"; echo x86_64 >"$work/mac/intel"; echo arm64 >"$work/mac/bare"; : >"$work/mac/bare.unsigned"
+arch() { PATH="$work/mac:$PATH" sh "$here/mac-arch.sh" "$@" >/dev/null 2>&1; }
+check "a program for Apple silicon is one" arch osx-arm64 "$work/mac/arm"
+check "an Intel one is not" fails arch osx-arm64 "$work/mac/arm" "$work/mac/intel"
+check "nor one without a signature" fails arch osx-arm64 "$work/mac/bare"
+check "an Intel one is Intel's" arch osx-x64 "$work/mac/intel"
+check "and one that is not there is neither" fails arch osx-x64 "$work/mac/none"
+
 [ "$failed" -eq 0 ] || { printf '%s checks failed\n' "$failed" >&2; exit 1; }
 echo "All checks passed."
