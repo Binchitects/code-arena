@@ -136,7 +136,8 @@ The page in the browser
   in the window that asks about the PET's own task, for that one call. It cannot say always, change the mode or trust a
   folder that way. The IDE's window is as open there. On Wayland this is not so.
 - How quick the quick chat is depends on the model and its server. A server that answers one request at a time makes it wait
-  for the agent's answer; a `quick` route to another model helps.
+  for the agent's answer; a `quick` route to another model helps. One that has not used the model for a while loads it first,
+  which can take a minute or two; the PET says so after five seconds.
 - The page in the browser has no git view, debugger, test list, problems, output, ports or extensions yet, and no PET.
 - A page cannot save a file that grew past 5 MB, and says so. It shows Code Arena Dark or Light for a theme that an editor
   extension brings. Most browsers keep Ctrl+T for a new tab, so Ctrl+K Ctrl+T opens its theme picker only where the browser

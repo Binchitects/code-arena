@@ -89,6 +89,9 @@ model's server is made ready, at most once a minute; nothing is asked of a model
 A server that answers one request at a time makes a quick question wait for the agent's answer when both use the same model: the
 PET says so. A `quick` route to another model, or another server, is what helps there.
 
+A server that has not used the model for a while loads it first, which can take a minute or two. After five seconds with no
+word the PET says that too; Stop is there all the while.
+
 ## Limits
 
 - How quick it is depends on the server and the model. Tried on 2026-12-25 through Arena's gateway with a 35B model

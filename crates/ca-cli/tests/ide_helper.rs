@@ -165,6 +165,11 @@ impl Model {
         self.quick.lock().expect("quick").push(serde_json::from_str(&body).expect("json"));
         let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
         let one = |t: &str| format!("data: {}\n\n", json!({"choices": [{"delta": {"content": t}}]}));
+        // A server that loads its model first: no word at all until the test lets it.
+        if body.contains("while-it-loads") {
+            let Ok(go) = self.go.acquire().await else { return };
+            go.forget();
+        }
         let _ = s.write_all(format!("{head}{}", one("Yes, ")).as_bytes()).await;
         let _ = s.flush().await;
         let Ok(go) = self.go.acquire().await else { return };
@@ -227,6 +232,21 @@ async fn a_question_is_answered_beside_a_turn_and_what_runs_is_said_with_no_serv
     let rows = until(&mut page, of("pet_rows", "q4")).await.pop().expect("rows");
     assert_eq!(rows["rows"][0]["turn"], true, "{rows}");
     assert_eq!(model.asked(), before, "no model was asked");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_says_nothing_for_long_is_said_to_load_its_model_perhaps() {
+    let (model, home) = (Model::start().await, home(json!({})));
+    let folder = tempfile::tempdir().expect("folder");
+    let (_ide, mut page) = ide(home.path(), folder.path(), &model.url).await;
+    ask(&mut page, "q1", "Are you there while-it-loads?").await;
+    let seen = until(&mut page, of("pet_note", "q1")).await;
+    let note = seen.last().expect("note");
+    assert!(note["text"].as_str().is_some_and(|t| t.contains("loads it first")), "{note}");
+    assert!(!seen.iter().any(of("pet_words", "q1")));
+    model.go.add_permits(2);
+    let said = until(&mut page, of("pet_said", "q1")).await.pop().expect("said");
+    assert_eq!(said["text"], "Yes, it is.", "{said}");
 }
 
 /// The messages a turn's question is made of pass the driver as they do in a window: what waits is read from them.

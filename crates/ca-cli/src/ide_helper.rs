@@ -37,6 +37,8 @@ const QUIET: Duration = Duration::from_secs(12 * 3600);
 const PACE: Duration = Duration::from_millis(50);
 /// No word after this long, and another answer of the same model is being written: the person is told so.
 const WAITS: Duration = Duration::from_millis(1_500);
+/// No word after this long, and no reason known: the person is told what it most often is.
+const SILENT: Duration = Duration::from_secs(5);
 /// The most of a file that goes with a question, and the most files.
 const MOST_FILE: usize = 24 * 1024;
 const MOST_FILES: usize = 5;
@@ -438,7 +440,8 @@ async fn asked(
     // The first word is sent as it comes, those after it together, `PACE` apart.
     let mut unsent = String::new();
     let mut sent: Option<tokio::time::Instant> = None;
-    let mut waits = Some(tokio::time::Instant::now() + WAITS);
+    let begun = tokio::time::Instant::now();
+    let mut waits = Some(begun + WAITS);
     let take = |(is_text, text): (bool, String), unsent: &mut String, sent: &mut Option<tokio::time::Instant>| {
         if !is_text {
             return told("pet_note", "text", &text);
@@ -460,14 +463,29 @@ async fn asked(
         };
         tokio::select! {
             biased;
-            Some(got) = rx.recv() => take(got, &mut unsent, &mut sent),
+            Some(got) = rx.recv() => {
+                // The gateway's own word on why it waits stands.
+                if !got.0 {
+                    waits = None;
+                }
+                take(got, &mut unsent, &mut sent);
+            }
             said = &mut answer => break said,
             () = moment => if sent.is_none() {
-                waits = None;
+                let first = waits.take() == Some(begun + WAITS);
                 let busy = held(&mine.work).turn && sh.was.model == model
                     || elsewhere(sh).iter().any(|o| o.1 == live::State::Working && o.2 == model);
                 if busy {
                     told("pet_note", "text", "The model is writing another answer: this one waits in its line.");
+                } else if first {
+                    waits = Some(begun + SILENT);
+                } else {
+                    told(
+                        "pet_note",
+                        "text",
+                        "No word yet. A server that has not used the model for a while loads it first, which can take a \
+                         minute or two.",
+                    );
                 }
             } else {
                 told("pet_words", "delta", &std::mem::take(&mut unsent));
