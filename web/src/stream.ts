@@ -15,6 +15,7 @@ import { type Pr, prOf, samePr, saysCard } from "./pr.ts";
 import { type Watch, sameWatch, saysWatchCard, watchOf } from "./pr-watch.ts";
 import { PLAN_REPLIES, planReply } from "./replies.ts";
 import { type Legacy, legacyAfter } from "./legacy.ts";
+import { newerAfter, noNewer } from "./update.ts";
 import { NO_PAGING, OLDER_WAIT_MS, type Paging, isUnreadableNotice, olderFailed, olderRequest, pagingIdle, olderWanted, pagingAfter, pagingOfState, prepend } from "./older.ts";
 import { type Gate, type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
 
@@ -188,6 +189,9 @@ export const vscode = inVsCode();
  */
 export const [legacyChats, setLegacyChats] = createSignal<Legacy>({ offer: null, done: null });
 
+/** A newer Code Arena is out, or in place (update.ts). In VS Code the extension says it. */
+export const [newer, setNewer] = createSignal(noNewer());
+
 /** What the driver says of those chats, taken into the signal. */
 export function legacyFrom(m: any): void {
   const next = legacyAfter(legacyChats(), m);
@@ -261,6 +265,7 @@ export function onMessage(m: any): void {
   if (m.type !== "text" && m.type !== "reasoning") words.flush();
   for (const f of listeners) f(m);
   legacyFrom(m);
+  setNewer((n) => newerAfter(n, m));
   switch (m.type) {
     case "state":
       setSession({

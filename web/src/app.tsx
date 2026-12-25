@@ -25,6 +25,8 @@ import {
   lastOfQuestion,
   legacyChats,
   setLegacyChats,
+  newer,
+  setNewer,
   lastOfTurn,
   send,
   listen,
@@ -67,6 +69,7 @@ import { RestrictedBanner, TrustDialogs } from "./trust-view";
 import { pageKey, panel as viewPanel } from "./panel-store";
 import { MoreButton, PanelsHost } from "./panels/view";
 import { wirePanelCommands } from "./panels/store";
+import { putAway } from "./update.ts";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
 
@@ -1360,6 +1363,16 @@ export function App() {
             )}
           </Show>
         </div>
+      </Show>
+      <Show when={!vscode && newer().said}>
+        {(said) => (
+          <div class="legacy-banner" role="status">
+            <span class="grow">{said()}</span>
+            <button class="quiet small" onClick={() => setNewer(putAway)}>
+              Close
+            </button>
+          </div>
+        )}
       </Show>
       <Show when={!vscode}>
       <header class="top">
