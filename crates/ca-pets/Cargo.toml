@@ -13,11 +13,11 @@ draw = ["dep:resvg", "dep:image"]
 
 [dependencies]
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 zip.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "webp"], optional = true }
 # The one the window draws an SVG's preview with; no text and no fonts of the system are asked for here.
-resvg = { version = "0.43", default-features = false, optional = true }
+resvg = { version = "0.51", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # The drawing process' own limits.
