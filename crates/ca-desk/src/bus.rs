@@ -15,8 +15,9 @@ pub const SOON: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 5 });
 
 /// Where the session bus is, by its variable, else in the place systemd gives it.
 pub fn address() -> Option<String> {
-    let of = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    of("DBUS_SESSION_BUS_ADDRESS").or_else(|| Some(format!("unix:path={}/bus", of("XDG_RUNTIME_DIR")?)))
+    let said = |v: std::result::Result<String, std::env::VarError>| v.ok().filter(|v| !v.is_empty());
+    said(std::env::var("DBUS_SESSION_BUS_ADDRESS"))
+        .or_else(|| Some(format!("unix:path={}/bus", said(std::env::var("XDG_RUNTIME_DIR"))?)))
 }
 
 /// One way to a bus.
