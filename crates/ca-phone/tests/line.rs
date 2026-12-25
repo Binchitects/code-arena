@@ -354,8 +354,9 @@ fn what_was_not_answered_when_the_line_broke_is_said_and_not_sent_again() {
     let note = p.shell.page(|m| m["type"] == "app_note" && m["key"] == "k2");
     assert!(note["text"].as_str().unwrap().contains("not known"), "{note}");
     assert_eq!(p.shell.page(|m| m["type"] == "app_note" && m["n"] == 9)["of"], "phone_flows");
-    c.signed_in(2);
     p.shell.forget();
+    c.signed_in(2);
+    p.up();
     p.page(json!({"type": "jobs", "row": "s:7f3a9c1e"}));
     c.heard(is("jobs"));
     let again: Vec<_> = c.all().into_iter().filter(|(line, _)| *line == 2).map(|(_, m)| m).collect();

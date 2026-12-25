@@ -35,8 +35,11 @@ pub(crate) async fn heard(core: &Arc<Core>, bytes: &[u8]) {
         core.dropped.fetch_add(1, Ordering::Relaxed);
         return;
     };
+    if what.name == "phone_thread" || what.name == "phone_follow" {
+        draft(core, &m).await;
+    }
     match what.name {
-        "page_ready" => ready(core),
+        "page_ready" => ready(core).await,
         "page_open" => open(core, &m).await,
         n if list::PAGE.contains(&n) => list::page(core, &m).await,
         n if thread::PAGE.contains(&n) => thread::page(core, &m).await,
@@ -53,10 +56,63 @@ fn through_arena(core: &Core, m: &Value) -> bool {
     m["row"].as_str().is_some_and(|r| matches!(core.list.goes(r), Some(Goes::Arena { .. })))
 }
 
-fn ready(core: &Core) {
-    core.calls.page(&json!({
-        "type": "app_state", "computer": {"known": false}, "arena": {"known": false}, "can": [], "rights": [],
-        "version": core.setup.app,
+async fn ready(core: &Arc<Core>) {
+    pair::known(core);
+    {
+        let mut line = core.line.held();
+        line.told.clear();
+        // The page knows nothing yet: how things stand is said even if it is as it was.
+        line.said = None;
+    }
+    state(core);
+    list::page(core, &json!({"type": "phone_list"})).await;
+}
+
+/// How things stand, told to the page when it is not what it was told last.
+pub(crate) fn state(core: &Core) {
+    let mut m = json!({
+        "type": "app_state", "arena": arena(core), "can": [], "rights": [], "version": core.setup.app,
+        "newer": core.line.held().newer,
+    });
+    core.line.tells(&mut m, core.clock.now());
+    let mut line = core.line.held();
+    if line.said.as_ref() != Some(&m) {
+        // Under the lock, so that two who tell it at once do not tell the older one last.
+        core.calls.page(&m);
+        line.said = Some(m);
+    }
+}
+
+/// How Arena stands (`app_state.arena`): lane H's to say, and not known until it does.
+fn arena(_core: &Core) -> Value {
+    json!({"known": false})
+}
+
+/// What stood in a row's box when the page was here last: told when the page first asks for the row, before the answer.
+async fn draft(core: &Core, m: &Value) {
+    let row = m["row"].as_str().unwrap_or("");
+    if !core.line.held().told.insert(row.to_string()) {
+        return;
+    }
+    if let Ok(Some(text)) = core.keep.draft(row).await {
+        core.calls.page(&json!({"type": "app_draft", "row": row, "text": text}));
+    }
+}
+
+/// What the shell's settings and About show.
+pub(crate) async fn settings(core: &Arc<Core>) {
+    pair::known(core);
+    let on = async |name| !matches!(core.keep.fact(name).await, Ok(Some(v)) if v == "off");
+    let (newer, keep) = (on(newer::SWITCH).await, on("keep").await);
+    let fault = std::fs::read_to_string(core.folder.last_fault()).ok();
+    let computers: Vec<Value> = {
+        let line = core.line.held();
+        let all = line.paired.as_ref().map(|p| p.computers.as_slice()).unwrap_or_default();
+        all.iter().map(|c| json!({"id": c.id, "name": words::line::named(&c.name), "seen": c.seen})).collect()
+    };
+    core.calls.shell(&json!({
+        "type": "show_settings", "version": core.setup.app, "newer": newer, "keep": keep, "computers": computers,
+        "fault": fault.as_deref().map(str::trim),
     }));
 }
 
@@ -64,6 +120,9 @@ fn ready(core: &Core) {
 async fn open(core: &Arc<Core>, m: &Value) {
     if m["what"] == "ask" {
         return sheet::open(core, m).await;
+    }
+    if m["what"] == "settings" || m["what"] == "about" {
+        settings(core).await;
     }
     core.calls.shell(&json!({"type": "show_screen", "what": m["what"]}));
 }
@@ -101,6 +160,10 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
             if core.keep.set_fact(name, on).await.is_err() {
                 core.note(&m, words::NOT_KEPT);
             }
+            if name == newer::SWITCH {
+                newer::switched(core, m["on"] == true).await;
+            }
+            settings(core).await;
         }
         "shell_forget" => {
             let id = m["id"].as_str();
@@ -110,6 +173,7 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
                 _ => {
                     pair::forget(core, None).await;
                     arena::signin::forget(core).await;
+                    let _ = core.keep.forget(None).await;
                 }
             }
         }
