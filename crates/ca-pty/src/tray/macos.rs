@@ -6,8 +6,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
@@ -25,6 +26,8 @@ const SIDE: f64 = 18.0;
 
 /// AppKit's loop runs, or is about to: only then does the main queue's work get done.
 static RUNS: AtomicBool = AtomicBool::new(false);
+/// [`run`] came back.
+static OVER: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 /// Prepares AppKit: no Dock picture, no menu bar of our own. False when this is not the program's first thread:
 /// then there is no loop and no icon.
@@ -44,38 +47,50 @@ pub fn run() {
         NSApplication::sharedApplication(first).run();
     }
     RUNS.store(false, Ordering::Release);
+    *OVER.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    OVER.1.notify_all();
 }
 
-/// Takes the icons away and ends [`run`]. From any thread; also before `run` began, which then ends at once.
+/// Takes the icons away and ends [`run`]; comes back once it has ended. From any thread but the first; also before
+/// `run` began, which then ends at once.
 pub fn leave() {
-    on_first(|first| {
+    on_first(|_| {
         let left: Vec<Held> = SHOWN.with(|s| s.borrow_mut().drain().map(|(_, held)| held).collect());
         left.iter().for_each(Held::remove);
-        let app = NSApplication::sharedApplication(first);
-        app.stop(None);
-        // The loop looks whether it was stopped after an event only: it is given one that means nothing.
-        const APPLICATION_DEFINED: usize = 15;
-        // SAFETY: NSEvent's documented constructor with its own argument types (no graphics context), on the first
-        // thread, and the event posted to the application itself.
-        #[allow(unsafe_code)]
-        unsafe {
-            let event: Option<Retained<AnyObject>> = msg_send_id![
-                class!(NSEvent),
-                otherEventWithType: APPLICATION_DEFINED,
-                location: NSPoint::new(0.0, 0.0),
-                modifierFlags: 0usize,
-                timestamp: 0.0f64,
-                windowNumber: 0isize,
-                context: None::<&AnyObject>,
-                subtype: 0i16,
-                data1: 0isize,
-                data2: 0isize
-            ];
-            if let Some(event) = event {
-                let _: () = msg_send![&*app, postEvent: &*event, atStart: true];
-            }
-        }
     });
+    // Asked again until it is heard: a loop that is only just starting may forget that it was stopped.
+    let mut over = OVER.0.lock().unwrap_or_else(PoisonError::into_inner);
+    while !*over {
+        on_first(stop);
+        over = OVER.1.wait_timeout(over, Duration::from_millis(250)).unwrap_or_else(PoisonError::into_inner).0;
+    }
+}
+
+fn stop(first: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(first);
+    app.stop(None);
+    // The loop looks whether it was stopped after an event only: it is given one that means nothing.
+    const APPLICATION_DEFINED: usize = 15;
+    // SAFETY: NSEvent's documented constructor with its own argument types (no graphics context), on the first
+    // thread, and the event posted to the application itself.
+    #[allow(unsafe_code)]
+    unsafe {
+        let event: Option<Retained<AnyObject>> = msg_send_id![
+            class!(NSEvent),
+            otherEventWithType: APPLICATION_DEFINED,
+            location: NSPoint::new(0.0, 0.0),
+            modifierFlags: 0usize,
+            timestamp: 0.0f64,
+            windowNumber: 0isize,
+            context: None::<&AnyObject>,
+            subtype: 0i16,
+            data1: 0isize,
+            data2: 0isize
+        ];
+        if let Some(event) = event {
+            let _: () = msg_send![&*app, postEvent: &*event, atStart: true];
+        }
+    }
 }
 
 /// The system's queue for the first thread.
