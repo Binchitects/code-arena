@@ -2,6 +2,7 @@ package codearena.shell;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Locale;
 
 /**
  * One line of the shell's for the engine (docs/phone-protocol.md, "From shell to engine"), as JSON in UTF-8. Written by
@@ -58,7 +59,7 @@ final class Line {
             if (c == '"' || c == '\\') {
                 text.append('\\').append(c);
             } else if (c < ' ') {
-                text.append(String.format("\\u%04x", (int) c));
+                text.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
             } else {
                 text.append(c);
             }

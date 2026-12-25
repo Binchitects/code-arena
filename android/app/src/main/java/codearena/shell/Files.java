@@ -13,7 +13,7 @@ final class Files {
      */
     static final String POLICY =
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self';"
-                    + " img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+                    + " img-src 'self' data:; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
     /** The first Chrome that knows color-mix(), which the page's colours are made with. */
     private static final int CHROME = 111;

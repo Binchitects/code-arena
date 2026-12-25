@@ -57,7 +57,7 @@ final class Shown {
         return true;
     }
 
-    /** The person pressed "allow", "deny" or "close" on sheet number; whether that sheet is open, and it is to be said. */
+    /** The person pressed "allow", "deny" or "close" on sheet number; whether it is open, and the press to be said. */
     synchronized boolean press(long number, String press) {
         if (number == 0 || number != sheet) return false;
         allowed = 0;

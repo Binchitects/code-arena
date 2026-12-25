@@ -37,6 +37,17 @@ public class FilesTest {
         for (String url : others) assertFalse(url, Files.isPage(url));
     }
 
+    /** Sent beside the page's own policy, so that neither can be lost without the other holding. */
+    @Test
+    public void thePageMayReachNothing() {
+        assertTrue(Files.POLICY.startsWith("default-src 'none'; script-src 'self'; "));
+        assertTrue(Files.POLICY.contains("worker-src 'none'"));
+        assertTrue(Files.POLICY.contains("form-action 'none'"));
+        assertFalse(Files.POLICY.contains("http"));
+        assertFalse(Files.POLICY.contains("connect-src"));
+        assertFalse(Files.POLICY.contains("unsafe-eval"));
+    }
+
     @Test
     public void anOldWebViewIsKnownByItsNumber() {
         assertTrue(Files.tooOld("110.0.5481.65"));
