@@ -116,6 +116,23 @@ pub fn said(m: &Value) -> Option<(What, String, String)> {
     }
 }
 
+/// The number of the question that this message says is over, here or on another face; none: it ends none. A watch's
+/// may ask again.
+pub fn closes(m: &Value) -> Option<u64> {
+    let id = m["id"].as_u64().unwrap_or(0);
+    match m["type"].as_str().unwrap_or("") {
+        "answered" | "question_closed" => Some(id),
+        "vm_login_done" => Some(VM_LOGIN + id),
+        "pr_watch" if m["state"] != "question" => Some(WATCH + id),
+        _ => None,
+    }
+}
+
+/// Whether a question of that number goes with the turn it was asked in: a watch's is no turn's.
+pub fn of_a_turn(n: Option<u64>) -> bool {
+    n.is_some_and(|n| n < WATCH)
+}
+
 impl What {
     /// The number of what waits for the person's word (none: it only tells).
     fn waits(&self) -> Option<u64> {
@@ -552,11 +569,10 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     match m["type"].as_str().unwrap_or("") {
         // A session's first word, or one of another driver's (a host's link made again): it is told where they are.
         "state" => send(json!({"type": "in_front", "front": ui.state::<Notices>().at_it.get_untracked()})),
-        "answered" | "question_closed" => answered(ui, m["id"].as_u64().unwrap_or(0)),
-        "vm_login_done" => answered(ui, VM_LOGIN + m["id"].as_u64().unwrap_or(0)),
+        "answered" | "question_closed" | "vm_login_done" => answered(ui, closes(m).unwrap_or(0)),
         // The question was answered, here or on another face, or the watch has ended. It may ask again.
         "pr_watch" if m["state"] != "question" => {
-            let gone = Some(WATCH + m["id"].as_u64().unwrap_or(0));
+            let gone = closes(m);
             let s = ui.state::<Notices>();
             if s.list.with_untracked(|l| l.iter().any(|n| n.what.waits() == gone)) {
                 s.list.update(|l| l.retain(|n| n.what.waits() != gone));
@@ -576,7 +592,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             let waiting: Vec<u64> = ui
                 .state::<Notices>()
                 .list
-                .with_untracked(|l| l.iter().filter_map(|n| n.what.waits()).filter(|n| *n < WATCH).collect());
+                .with_untracked(|l| l.iter().filter_map(|n| n.what.waits()).filter(|n| of_a_turn(Some(*n))).collect());
             for call in waiting {
                 answered(ui, call);
             }
