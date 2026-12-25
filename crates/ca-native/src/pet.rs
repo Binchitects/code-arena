@@ -251,9 +251,10 @@ pub fn keeps_alive() -> bool {
     matches!(WINDOW.with(Cell::get), Shown::Open(_))
 }
 
-/// Whether the windows are Wayland's, as the window library chooses: where its variable says something.
+/// Whether the windows are Wayland's, as the window library chooses: where its variable says something. One that is
+/// not text says nothing to it, and the windows are X11's then.
 fn on_wayland(linux: bool, display: Option<std::ffi::OsString>) -> bool {
-    linux && display.is_some_and(|d| !d.is_empty())
+    linux && display.is_some_and(|d| d.to_str().is_some_and(|d| !d.is_empty()))
 }
 
 /// The main window's close (its title bar's, or the system's), taken here while the PET is shown: the window is
@@ -540,6 +541,12 @@ mod tests {
         assert!(on_wayland(true, Some("wayland-0".into())));
         assert!(!on_wayland(true, Some("".into())) && !on_wayland(true, None));
         assert!(!on_wayland(false, Some("wayland-0".into())), "only Linux has it");
+        // The window library takes a name that is not text as none, and opens X11's windows.
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            assert!(!on_wayland(true, Some(std::ffi::OsString::from_vec(vec![b'w', 0xff]))));
+        }
     }
 
     /// The states a run of presses goes through, and what each did.

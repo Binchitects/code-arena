@@ -454,6 +454,12 @@ mod tests {
         assert!(trusted("windows", None) && trusted("macos", None) && trusted("linux", some("wayland-0")));
         // X11, XWayland (the variable is taken away or empty then), and what is not known.
         assert!(!trusted("linux", None) && !trusted("linux", some("")) && !trusted("freebsd", some("wayland-0")));
+        // A name the window library cannot read leaves it with X11's windows: no yes is taken there.
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            assert!(!trusted("linux", Some(std::ffi::OsString::from_vec(vec![b'w', 0xff]))));
+        }
         let w = Wait::of(&ask(json!({"command": "ls"}))).expect("a question");
         assert!(w.offered(true).is_some() && w.offered(false).is_none());
     }
