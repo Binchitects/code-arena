@@ -87,7 +87,8 @@ pub fn check(text: &str) -> Result<Svg, Bad> {
     let mut ids: HashMap<String, usize> = HashMap::new();
     let (mut uses, mut closed) = (0, false);
     let mut svg = Svg::default();
-    if read.rest().starts_with("<?xml") {
+    // The declaration alone: `<?xml-stylesheet …?>` begins alike and names a file.
+    if read.rest().strip_prefix("<?xml").is_some_and(|r| r.starts_with([' ', '\t', '\r', '\n'])) {
         read.past("?>")?;
     }
     loop {
@@ -216,7 +217,13 @@ fn attribute(element: &str, key: &str, value: &str) -> Result<Option<String>, St
     let mut from = 0;
     while let Some(at) = rest.find("url") {
         let begins = from + at + 3;
-        let inside = value[begins..].trim_start().strip_prefix('(').and_then(|r| r.split_once(')')).map(|(i, _)| i);
+        // The letters alone are a word like any other (an id "curl"); with a bracket after them they name something.
+        let Some(named) = value[begins..].trim_start().strip_prefix('(') else {
+            from = begins;
+            rest = &lower[from..];
+            continue;
+        };
+        let inside = named.split_once(')').map(|(i, _)| i);
         let id = inside.and_then(|i| i.strip_prefix('#')).filter(|id| is_part(id));
         let id = id.ok_or_else(|| format!("{} may name a part of the drawing only (\"url(#id)\").", short(key)))?;
         found = Some(id.to_string());
@@ -409,6 +416,8 @@ mod tests {
             "<![CDATA[x]]>",
             "<!DOCTYPE svg>",
             "<?xml-stylesheet href=\"x.css\"?>",
+            "<rect fill=\"url (http://x/y)\"/>",
+            "<rect fill=\"curl url(x)\"/>",
             "<rect",
             "<g>",
             "</g>",
@@ -420,9 +429,23 @@ mod tests {
         }
         let entity = "<!DOCTYPE svg [<!ENTITY x \"y\">]>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
         assert_eq!(check(entity).expect_err("an entity").line, 1);
+        // A style sheet named before the drawing begins is none of the declaration.
+        let sheet = "<?xml-stylesheet href=\"file:///x.css\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        assert_eq!(check(sheet).expect_err("a style sheet").line, 1);
+        assert!(check("<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>").is_ok());
         assert!(check("").is_err() && check("<html/>").is_err());
         assert!(check("<svg xmlns=\"http://www.w3.org/2000/svg\"/><svg/>").is_err());
         assert!(check("<svg xmlns=\"http://www.w3.org/1999/xhtml\"/>").is_err());
+    }
+
+    #[test]
+    fn a_part_may_be_called_by_a_word_with_url_in_it() {
+        let text = whole(
+            "<defs><clipPath id=\"curl\"><rect width=\"4\" height=\"4\"/></clipPath></defs>\
+             <g id=\"hurl-url\" clip-path=\"url(#curl)\"><rect width=\"9\" height=\"9\" fill=\"#fff\"/></g>\
+             <use href=\"#hurl-url\"/>",
+        );
+        check(&text).expect("taken");
     }
 
     #[test]
