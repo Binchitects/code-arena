@@ -88,6 +88,11 @@ A program that replaces itself with nobody looking is worth attacking, so:
   once cannot be used to bring back an older one.
 - The new program is started with `--version`, first where it was unpacked, then in its place; if it does not say its
   version, the one before is put back.
+- Only where the program and its folder are yours alone: in a folder that other users of the computer can write,
+  any of them could put a link or a program of theirs where the update's files go, and nothing is installed by itself.
+- `tar` (`/usr/bin/tar`, `/bin/tar`) and, on Windows, PowerShell (under `%SystemRoot%`) are started from the system's
+  own folders, not as whichever program of that name comes first on the search path; only where they are in none of
+  these places are they started by name.
 - By package managers: their own command for this one package, with their own checks. Commands are fixed lists of
   words, never a line of shell put together from what was downloaded; the one that needs root goes through the
   system's own dialog (`pkexec`), from a click only.

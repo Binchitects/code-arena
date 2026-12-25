@@ -100,7 +100,8 @@ A running Code Arena goes on as it is: nothing is restarted, no answer, job or s
 restart to use it" is said. An older version or a pre-release is never installed by itself. The new program is started
 once with `--version` before it counts; if that fails, the one before is put back and that version is not tried again by itself. The one
 before stays beside it as `code-arena.old`. Code Arena never asks for, sees or keeps an administrator's password. In a
-container, or in a folder you cannot write, it only says that there is a newer one. `code-arena update --check` and
+container, in a folder you cannot write, or in one that other users of the computer can write, it only says that there is
+a newer one. Started before the network is there, it looks again within the hours. `code-arena update --check` and
 `code-arena doctor` say what is on, which way applies, when it last looked and why something did not work; what was
 done is in `updates.log` in the data folder. `update.auto: false` turns it off, and so does `update.check: false`. More for
 each package manager is in [docs/install.md](docs/install.md#updates-by-themselves).
