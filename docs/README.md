@@ -41,6 +41,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [profile.md](profile.md) | `code-arena profile`: where a command's time goes, by this project's functions, and which of two commands is faster |
 | [questions.md](questions.md) | The agent's questions with options: how to answer or skip, when none is asked, the setting |
 | [arena-chats.md](arena-chats.md) | Chats kept with Arena: what is said when the web's side cannot be read whole, and how the model's view is kept valid |
+| [pets.md](pets.md) | The PET's characters: choosing, colouring and bringing one in, and how to draw one of your own |
 | [panels.md](panels.md) | Settings, Skills, Memory, Hooks, Plugins, Providers, MCP servers and Permissions in one view, in the browser and in VS Code |
 | [mcp-sign-in.md](mcp-sign-in.md) | Signing in to your own MCP servers: the commands, the settings, where it is kept, what is checked |
 | [trackers.md](trackers.md) | Jira and Linear through their makers' own MCP servers: `code-arena mcp add` |
