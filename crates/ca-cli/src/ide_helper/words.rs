@@ -79,6 +79,9 @@ const REMINDERS: &[&str] = &[
 const STOP: &[&str] = &["stop", "stop it", "stop that", "stop the work", "بس کن", "متوقف کن", "متوقفش کن", "نگه دار"];
 
 const REMIND: &[&str] = &["remind me", "set a reminder", "reminder"];
+/// After "remind me": the words that ask to be told something now, not later.
+const TELL: &[&str] =
+    &["what", "whats", "how", "why", "who", "whom", "where", "which", "whether", "if", "when", "again", "of"];
 const REMIND_FA: &[&str] =
     &["به من یادآوری کن", "یادآوری کن", "یادم بنداز", "یادم بینداز", "یادم بیانداز", "یادم بیار", "یادم بیاور"];
 
@@ -131,13 +134,21 @@ pub fn wish(text: &str) -> Option<Wish> {
         return Some(Wish::Stop(String::new()));
     }
     let line = plain(text);
-    if REMIND.iter().any(|w| line == *w || line.starts_with(&format!("{w} ")))
-        || REMIND_FA.iter().any(|w| line.contains(&plain(w)))
-    {
+    let asks = text.trim_end().ends_with(['?', '؟']);
+    let after =
+        REMIND.iter().find_map(|w| line.strip_prefix(w).filter(|rest| rest.is_empty() || rest.starts_with(' ')));
+    if after.is_some() || REMIND_FA.iter().any(|w| line.contains(&plain(w))) {
+        // "remind me how a rebase works" asks to be told something now, and "reminder apps" are a subject: both are the
+        // model's, unless a time stands in the line all the same.
+        let first = after.and_then(|rest| rest.split(' ').find(|w| !w.is_empty()));
+        let told = first.is_some_and(|w| TELL.contains(&w)) || (line.starts_with("reminder ") && first.is_some());
+        if (asks || told) && reminder(text, chrono::Local::now().naive_local()).is_err() {
+            return None;
+        }
         return Some(Wish::Remind(text.trim().to_string()));
     }
     // A question about stopping something is one for the model.
-    if text.trim_end().ends_with(['?', '؟']) {
+    if asks {
         return None;
     }
     let named = line
@@ -365,6 +376,11 @@ mod tests {
             assert_eq!(wish(line), Some(wish_), "{line}");
         }
         for line in [
+            "remind me how a rebase works",
+            "Remind me what a mutex is",
+            "remind me to stretch?",
+            "reminder apps for linux",
+            "چطور یادآوری کن را در گوشی خاموش کنم؟",
             "What is running in a mutex?",
             "What is a stop word?",
             "stop words in nlp?",
@@ -375,6 +391,10 @@ mod tests {
             "",
         ] {
             assert_eq!(wish(line), None, "{line}");
+        }
+        // A time in the line, or nothing a model could be asked: it is a reminder, or is told how one is said.
+        for line in ["remind me", "remind me to stretch", "reminder at 5 to call Sara", "remind me at 5 to call?"] {
+            assert!(matches!(wish(line), Some(Wish::Remind(_))), "{line}");
         }
         assert!(names("dev", "npm run dev") && !names("", "x") && !names("prod", "npm run dev"));
     }

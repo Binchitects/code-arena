@@ -700,7 +700,10 @@ fn stops(key: &str, named: &str, work: &Work, jobs: &[Job]) -> (Value, Option<St
     all.extend(meant.iter().map(|j| row_of(j)));
     let title = match (all.is_empty(), named.is_empty()) {
         (true, true) => "Nothing is at work.".to_string(),
-        (true, false) => format!("Nothing at work is called \"{}\".", short(named, MOST_TITLE)),
+        (true, false) => format!(
+            "Nothing at work is called \"{}\". To ask the model about it, end the line with a question mark.",
+            short(named, MOST_TITLE)
+        ),
         (false, _) => "Which one? Press its Stop:".to_string(),
     };
     (rows(key, &title, all), None)
@@ -812,7 +815,8 @@ mod tests {
         assert_eq!(stops("k", "npm test", &idle, &two).1.as_deref(), Some("shell:2"));
         let (v, id) = stops("k", "npm", &idle, &two);
         assert_eq!((v["rows"].as_array().map(Vec::len), id), (Some(2), None));
-        assert_eq!(stops("k", "yarn", &idle, &two).0["title"], "Nothing at work is called \"yarn\".");
+        let none = stops("k", "yarn", &idle, &two).0;
+        assert!(none["title"].as_str().is_some_and(|t| t.starts_with("Nothing at work is called \"yarn\". To ask")));
         // The chat's own answer is never stopped by a word alone.
         let (v, id) = stops("k", "", &Work { turn: true, ..Default::default() }, &[]);
         assert_eq!((&v["rows"][0]["turn"], id), (&json!(true), None));
