@@ -5,7 +5,7 @@ import { HEARS, SAYS, heard } from "./lines.ts";
 
 /** Every example of docs/phone-protocol.md, one a line: `{"way": "engine>page", "m": {...}}`. */
 const examples = new URL("../../../crates/ca-cli/tests/fixtures/phone/", import.meta.url);
-type Example = { way: string; m: { type: string; row?: string; session?: string } };
+type Example = { way: string; m: { type: string } };
 
 function all(): Example[] {
   if (!existsSync(examples)) return []; // the page built apart from the program's sources
@@ -25,7 +25,7 @@ test("the page says and hears the messages of the protocol, and no other", () =>
 test("each example for the page is read as it is, and names a row where the computer's names a session", () => {
   for (const { way, m } of all()) {
     if (way === "engine>page") assert.deepEqual(heard(JSON.stringify(m)), m);
-    if (way === "engine>page" || way === "page>engine") assert.equal(m.session, undefined, m.type);
+    if (way === "engine>page" || way === "page>engine") assert.doesNotMatch(JSON.stringify(m), /"session":/, m.type);
   }
   for (const line of ["", "null", "[]", '"state"', '{"type":"phone_challenge"}', '{"type":5}']) assert.equal(heard(line), null, line);
 });

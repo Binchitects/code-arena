@@ -30,11 +30,12 @@ pub fn read(way: Way, m: &Value) -> Result<(&'static Message, Value), Wrong> {
     let mut out = Map::new();
     out.insert("type".into(), json!(what.name));
     for f in names::head(way, what).chain(what.fields) {
-        match m.get(f.name) {
+        let name = names::said(way, f);
+        match m.get(name) {
             Some(v) if !v.is_null() => {
-                out.insert(f.name.into(), strict(&f.kind, v).ok_or(Wrong::Field(f.name))?);
+                out.insert(name.into(), strict(way, &f.kind, v).ok_or(Wrong::Field(name))?);
             }
-            _ if f.must => return Err(Wrong::Missing(f.name)),
+            _ if f.must => return Err(Wrong::Missing(name)),
             _ => {}
         }
     }
@@ -53,15 +54,16 @@ pub fn tell(way: Way, m: &Value) -> Option<Value> {
     let what = names::find(way, m["type"].as_str()?)?;
     let mut out = Map::new();
     out.insert("type".into(), json!(what.name));
-    fill(&mut out, names::head(way, what).chain(what.fields), m)?;
+    fill(way, &mut out, names::head(way, what).chain(what.fields), m)?;
     Some(Value::Object(out))
 }
 
-fn fill<'a>(out: &mut Map<String, Value>, fields: impl Iterator<Item = &'a Field>, m: &Value) -> Option<()> {
+fn fill<'a>(way: Way, out: &mut Map<String, Value>, fields: impl Iterator<Item = &'a Field>, m: &Value) -> Option<()> {
     for f in fields {
-        match m.get(f.name).filter(|v| !v.is_null()).and_then(|v| loose(&f.kind, v)) {
+        let name = names::said(way, f);
+        match m.get(name).filter(|v| !v.is_null()).and_then(|v| loose(way, &f.kind, v)) {
             Some(v) => {
-                out.insert(f.name.into(), v);
+                out.insert(name.into(), v);
             }
             None if f.must => return None,
             None => {}
@@ -78,7 +80,7 @@ fn whole(v: &Value) -> Option<Value> {
     (n <= WHOLE).then(|| json!(n))
 }
 
-fn strict(kind: &Kind, v: &Value) -> Option<Value> {
+fn strict(way: Way, kind: &Kind, v: &Value) -> Option<Value> {
     match kind {
         Kind::Text(most) => v.as_str().filter(|s| s.len() <= *most).map(|s| json!(s)),
         Kind::Word(words) => v.as_str().filter(|s| words.contains(s)).map(|s| json!(s)),
@@ -95,15 +97,16 @@ fn strict(kind: &Kind, v: &Value) -> Option<Value> {
         }
         Kind::List(of, most) => {
             let all = v.as_array().filter(|a| a.len() <= *most)?;
-            all.iter().map(|v| strict(of, v)).collect::<Option<Vec<_>>>().map(Value::Array)
+            all.iter().map(|v| strict(way, of, v)).collect::<Option<Vec<_>>>().map(Value::Array)
         }
         Kind::Object(fields) => {
             v.as_object()?;
             let mut out = Map::new();
             for f in *fields {
-                match v.get(f.name) {
+                let name = names::said(way, f);
+                match v.get(name) {
                     Some(v) if !v.is_null() => {
-                        out.insert(f.name.into(), strict(&f.kind, v)?);
+                        out.insert(name.into(), strict(way, &f.kind, v)?);
                     }
                     _ if f.must => return None,
                     _ => {}
@@ -115,20 +118,20 @@ fn strict(kind: &Kind, v: &Value) -> Option<Value> {
     }
 }
 
-fn loose(kind: &Kind, v: &Value) -> Option<Value> {
+fn loose(way: Way, kind: &Kind, v: &Value) -> Option<Value> {
     match kind {
         Kind::Text(most) => v.as_str().map(|s| json!(cut(s, *most))),
         // One bad row does not lose the list.
         Kind::List(of, most) => {
-            Some(Value::Array(v.as_array()?.iter().filter_map(|v| loose(of, v)).take(*most).collect()))
+            Some(Value::Array(v.as_array()?.iter().filter_map(|v| loose(way, of, v)).take(*most).collect()))
         }
         Kind::Object(fields) => {
             v.as_object()?;
             let mut out = Map::new();
-            fill(&mut out, fields.iter(), v)?;
+            fill(way, &mut out, fields.iter(), v)?;
             Some(Value::Object(out))
         }
-        _ => strict(kind, v),
+        _ => strict(way, kind, v),
     }
 }
 

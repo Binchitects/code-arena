@@ -87,11 +87,25 @@ fn every_message_and_every_field_of_it_has_an_example() {
             let m = names::find(way, name).unwrap();
             // `n` is every message's, and shown with some.
             for f in names::head(way, m).skip(1).chain(m.fields) {
-                asked(&mut missing, at, &format!("{} {name}", way.name()), "", f);
+                asked(&mut missing, at, (way, name), "", f);
             }
         }
     }
     assert!(missing.is_empty(), "no example of:\n{}", missing.join("\n"));
+}
+
+/// The page knows rows alone: no line of the bridge names a session, at any depth.
+#[test]
+fn between_page_and_engine_a_row_stands_where_a_session_stood() {
+    for (name, way, m) in examples() {
+        if matches!(way, Way::PageToEngine | Way::EngineToPage) {
+            let mut at = BTreeSet::new();
+            within(&mut at, "", &m);
+            assert!(!at.iter().any(|f| f.ends_with(".session")), "{} {name}: {m}", way.name());
+        }
+    }
+    let m = serde_json::json!({"type": "phone_new", "key": "k", "session": "x"});
+    assert!(shape::read(Way::EngineToPage, &m).unwrap().1["session"].is_null());
 }
 
 /// The names of a value's fields, each with those above it.
@@ -104,10 +118,11 @@ fn within(at: &mut BTreeSet<String>, path: &str, v: &Value) {
     }
 }
 
-fn asked(missing: &mut Vec<String>, at: &BTreeSet<String>, message: &str, above: &str, f: &Field) {
-    let path = if above.is_empty() { f.name.to_string() } else { format!("{above}.{}", f.name) };
+fn asked(missing: &mut Vec<String>, at: &BTreeSet<String>, message: (Way, &str), above: &str, f: &Field) {
+    let name = names::said(message.0, f);
+    let path = if above.is_empty() { name.to_string() } else { format!("{above}.{name}") };
     if !at.contains(&path) {
-        missing.push(format!("{message}: {path}"));
+        missing.push(format!("{} {}: {path}", message.0.name(), message.1));
         return;
     }
     let mut kind = &f.kind;
@@ -116,7 +131,7 @@ fn asked(missing: &mut Vec<String>, at: &BTreeSet<String>, message: &str, above:
     }
     // A thread's messages and a call's fields are the same wherever they stand: `state` shows them all.
     if let Kind::Object(fields) = kind
-        && !(path.starts_with("messages") && !message.contains("phone_thread"))
+        && !(path.starts_with("messages") && message.1 != "phone_thread")
     {
         fields.iter().filter(|f| path != "messages.tool_calls" || f.must).for_each(|f| {
             asked(missing, at, message, &path, f);

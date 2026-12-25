@@ -271,8 +271,9 @@ meaning. A new word of `can` says that something new is served. App and program 
 
 ## Every message
 
-How to read the lists: **about** is empty for a message of the line itself; *session* and *driver* carry `session` (on the
-bridge `row`), the first answered by the phone process, the second by the session's driver. A field with `?` may be missing.
+How to read the lists: **about** is empty for a message of the line itself; *session* and *driver* carry `session`,
+the first answered by the phone process, the second by the session's driver. Between page and engine every field named
+`session`, in lists too, is `row` and holds a row's name (`s:7f3a9c1e`). A field with `?` may be missing.
 *text 512* is at most 512 bytes of UTF-8; `one` `of` `these` is one of the words; *number* is whole, 0 to 2^53; *amount* any number;
 *id* a number or a text of at most 128 bytes.
 

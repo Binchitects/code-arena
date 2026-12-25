@@ -1682,15 +1682,24 @@ pub fn find(way: Way, name: &str) -> Option<&'static Message> {
     names.contains(&name).then(|| own(from).iter().find(|m| m.name == name)).flatten()
 }
 
+fn bridge(way: Way) -> bool {
+    matches!(way, Way::PageToEngine | Way::EngineToPage)
+}
+
+/// The name a field goes by the way `way`. Between page and engine a message taken over from the computer's line names
+/// a row wherever that one names a session, in its lists too: the page knows rows alone.
+pub fn said(way: Way, f: &Field) -> &'static str {
+    if bridge(way) && f.name == "session" { "row" } else { f.name }
+}
+
 /// The fields at the head of every message of its sort, before its own.
 pub fn head(way: Way, m: &Message) -> std::slice::Iter<'static, Field> {
     const LINE_HEAD: &[Field] = &[N];
     const SESSION_HEAD: &[Field] = &[N, SESSION];
     const ROW_HEAD: &[Field] = &[N, ROW];
-    let bridge = matches!(way, Way::PageToEngine | Way::EngineToPage);
     match m.about {
         About::Line => LINE_HEAD,
-        _ if bridge => ROW_HEAD,
+        _ if bridge(way) => ROW_HEAD,
         _ => SESSION_HEAD,
     }
     .iter()
