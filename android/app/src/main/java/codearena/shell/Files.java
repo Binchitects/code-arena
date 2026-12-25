@@ -7,10 +7,37 @@ final class Files {
 
     static final String START = ORIGIN + "/phone.html";
 
+    /**
+     * Sent with every file, beside the policy the page carries itself: whatever a chat's text might make of the page, it
+     * has no connection, no frame, no worker and no form.
+     */
+    static final String POLICY =
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self';"
+                    + " img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+    /** The first Chrome that knows color-mix(), which the page's colours are made with. */
+    private static final int CHROME = 111;
+
     private Files() {}
+
+    /** Whether an address is the page's own, wherever in it the person is. */
+    static boolean isPage(String url) {
+        return url != null && (url.equals(START) || url.startsWith(START + "#"));
+    }
+
+    /** Whether the phone's web view (its version, as 110.0.5481.65) is older than the page needs. */
+    static boolean tooOld(String version) {
+        if (version == null) return false;
+        try {
+            return Integer.parseInt(version.split("\\.", 2)[0]) < CHROME;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
 
     /** The asset an address stands for; null for every address that is not the page's. */
     static String asset(String url) {
+        if (isPage(url)) url = START;
         if (!url.startsWith(ORIGIN + "/")) return null;
         String path = url.substring(ORIGIN.length() + 1);
         for (int i = 0; i < path.length(); i++) {
