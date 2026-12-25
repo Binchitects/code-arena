@@ -450,7 +450,8 @@ the page has the window's own table of colours, sizes and icons (`web/src/genera
   `kind` is `dark`, `light`, `hc` or `hcLight`; `names` lists every theme there is to choose (`{name, kind, from?}`);
   `follows` says it goes with the system's dark and light; `accessible{contrast, focus, colors, motion}` is what the
   accessibility settings ask of a page. With `window.autoDetectHighContrast`, and while the theme goes with the system, a
-  system that asks for more contrast gets a high contrast theme; a theme chosen by name stays.
+  system that asks for more contrast gets a high contrast theme; a theme chosen by name stays. A face is told again only a
+  look that is another than its last.
 - `look_ask{dark, preview: NAME}` answers `look{preview, …}` with that theme, for a picker. Nothing is kept.
 - `look_choose{theme}` writes what the window's theme picker writes (`workbench.colorTheme`, then
   `window.autoDetectColorScheme` off) and answers `look` at once; while a turn runs the settings are written when it ends.

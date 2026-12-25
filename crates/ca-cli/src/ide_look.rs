@@ -2,7 +2,7 @@
 //! is too long for one message comes here too, in parts ([`parts`]).
 //!
 //! - `look_ask{dark, high_contrast}` [T] says how the page's system is, and is answered with `look` (below) for that
-//!   page alone; the page is told again whenever a setting makes another theme its own. With `preview: NAME` it is
+//!   page alone; the page is told again whenever a setting makes its look another (and not when one does not). With `preview: NAME` it is
 //!   answered with that theme (`look{preview}`), for a picker, and nothing is kept.
 //! - `look_choose{theme}` [T] writes what the window's theme picker writes: `workbench.colorTheme` by the theme's name,
 //!   then `window.autoDetectColorScheme` off when it was on. The page is answered `look` at once, with the theme it
@@ -33,7 +33,7 @@ mod parts;
 const MOST_FACES: usize = 64;
 
 /// How a page's system is.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct System {
     dark: bool,
     contrast: bool,
@@ -43,6 +43,8 @@ struct System {
 #[derive(Default)]
 struct Looks {
     faces: BTreeMap<u64, System>,
+    /// What each face was last told, as a sum of the message: the same again is not said.
+    told: BTreeMap<u64, u64>,
     chosen: Option<String>,
 }
 
@@ -142,15 +144,38 @@ fn with_themes(sh: &Shared, answer: impl FnOnce(&Shared, &[ca_themes::Theme]) + 
 }
 
 /// Says the look to these faces as it is when they are told: the state is held meanwhile, so of two answers made at
-/// once the later one is the newer.
+/// once the later one is the newer. A face that asked (`to`) is answered whatever it was told before; the others
+/// hear only a look that is another than their last, so a setting that changes no look costs a page nothing.
 fn tell(sh: &Shared, all: &[ca_themes::Theme], to: Option<u64>) {
     let kept = sh.kept.of::<Kept>();
-    let looks = kept.looks();
+    let mut looks = kept.looks();
     let said = said(&crate::ide_settings::current(sh));
-    for (face, system) in looks.faces.iter().filter(|(f, _)| to.is_none_or(|t| t == **f)) {
-        let theme = in_force(all, &said, looks.chosen.as_deref(), *system);
-        send_to(&sh.out, Some(*face), message(all, &theme, &said, looks.chosen.is_some()));
+    for (face, look) in looks_to_say(&mut looks, all, &said, to) {
+        send_to(&sh.out, Some(face), look);
     }
+}
+
+fn looks_to_say(looks: &mut Looks, all: &[ca_themes::Theme], said: &Said, to: Option<u64>) -> Vec<(u64, Value)> {
+    use std::hash::{Hash, Hasher};
+    let mut out = Vec::new();
+    // Faces of the same system get the same look: made once.
+    let mut made: Vec<(System, Value, u64)> = Vec::new();
+    let faces: Vec<(u64, System)> =
+        looks.faces.iter().filter(|(f, _)| to.is_none_or(|t| t == **f)).map(|(f, s)| (*f, *s)).collect();
+    for (face, system) in faces {
+        if !made.iter().any(|(s, _, _)| *s == system) {
+            let theme = in_force(all, said, looks.chosen.as_deref(), system);
+            let look = message(all, &theme, said, looks.chosen.is_some());
+            let mut sum = std::collections::hash_map::DefaultHasher::new();
+            look.to_string().hash(&mut sum);
+            made.push((system, look, sum.finish()));
+        }
+        let Some((_, look, sum)) = made.iter().find(|(s, _, _)| *s == system) else { continue };
+        if looks.told.insert(face, *sum) != Some(*sum) || to == Some(face) {
+            out.push((face, look.clone()));
+        }
+    }
+    out
 }
 
 /// The settings changed: the pages that asked are told their look again.
@@ -179,7 +204,9 @@ fn ask(sh: &Shared, m: &Value) {
         let mut looks = kept.looks();
         looks.faces.insert(face, System { dark: m["dark"] == true, contrast: m["high_contrast"] == true });
         while looks.faces.len() > MOST_FACES {
-            looks.faces.pop_first();
+            if let Some((gone, _)) = looks.faces.pop_first() {
+                looks.told.remove(&gone);
+            }
         }
     }
     with_themes(sh, move |sh, all| tell(sh, all, Some(face)));
@@ -283,6 +310,29 @@ mod tests {
         assert_eq!(in_force(&all, &with(true, "Nord"), None, loud).name(), "Dark High Contrast");
         let quiet = Said { follow_contrast: false, ..with(true, "Nord") };
         assert_eq!(in_force(&all, &quiet, None, loud).name(), "Code Arena Dark");
+    }
+
+    #[test]
+    fn a_page_is_told_a_look_once_and_again_only_when_it_is_another_or_asked_for() {
+        let all = ca_themes::built_in();
+        let mut looks = Looks::default();
+        looks.faces.insert(1, System { dark: true, contrast: false });
+        looks.faces.insert(2, System { dark: false, contrast: false });
+        let faces = |said: &[(u64, Value)]| {
+            said.iter().map(|(f, m)| (*f, m["theme"].as_str().unwrap_or("").to_string())).collect::<Vec<_>>()
+        };
+        let auto = with(true, "");
+        let first = looks_to_say(&mut looks, &all, &auto, None);
+        assert_eq!(faces(&first), [(1, "Code Arena Dark".to_string()), (2, "Code Arena Light".to_string())]);
+        // A setting that changes no look: nothing is said. The face that asks is answered all the same.
+        assert!(looks_to_say(&mut looks, &all, &auto, None).is_empty());
+        assert_eq!(faces(&looks_to_say(&mut looks, &all, &auto, Some(2))), [(2, "Code Arena Light".to_string())]);
+        // Another theme for the light system only: only that page hears of it.
+        let other = Said { light: "Nord Light".into(), ..with(true, "") };
+        assert_eq!(faces(&looks_to_say(&mut looks, &all, &other, None)), [(2, "Nord Light".to_string())]);
+        // An accessibility setting is part of the look.
+        let still = Said { accessible: json!({"motion": true}), ..other };
+        assert_eq!(looks_to_say(&mut looks, &all, &still, None).len(), 2);
     }
 
     #[test]
