@@ -1,5 +1,6 @@
 // The two empty pages, as the window has them: the editor with no file open, and the chat with nothing said yet. The
-// words, the icons and the keys are in `empty-words.ts`. Behind the words of both is a place for a scene (`scene-view.tsx`).
+// words, the icons and the keys are in `empty-words.ts`. A scene (`scene-view.tsx`) has its place behind the editor's words,
+// and under the chat's box and its cards, where as much is free as the words over the box have.
 // The editor extension's chat keeps words of its own.
 import { For, Show } from "solid-js";
 import { ASKS, FIRST_MESSAGES, KEY_ROWS, welcomeLine } from "./empty-words";
@@ -7,7 +8,7 @@ import { Codicon } from "./icon";
 import { Scene, type ScenePlace } from "./scene-view";
 import { items, projectGate, send, session } from "./stream";
 
-/** The scene's box: it fills the empty page, under the words. */
+/** The scene's box: it fills the empty page, under its words. */
 function Behind(props: { place: ScenePlace }) {
   return (
     <div class="scene-place" aria-hidden="true">
@@ -49,7 +50,6 @@ export function EmptyEditor(props: { open: () => void }) {
 export function EmptyChat() {
   return (
     <div class="empty-chat">
-      <Behind place="chat" />
       <div class="empty-words">
         <h1>{ASKS}</h1>
         <p>{welcomeLine(session.folder, session.mode)}</p>
@@ -71,6 +71,17 @@ export function FirstCards() {
             </button>
           )}
         </For>
+      </div>
+    </Show>
+  );
+}
+
+/** What is free under the cards while nothing was said yet: the scene's. */
+export function FreeRoom() {
+  return (
+    <Show when={!items.length}>
+      <div class="free-room">
+        <Behind place="chat" />
       </div>
     </Show>
   );

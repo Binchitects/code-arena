@@ -1,6 +1,6 @@
-// A scene of the season in an empty page: behind the words of the empty editor and of the empty chat (scene.ts says
-// where, docs/scenes.md the rest). The driver is asked for the scene of this browser's day, time zone and languages, once
-// an empty place is there, and again when the day or a setting is another. In the editor extension there is none.
+// A scene of the season in an empty page: beside the words of the empty editor, or under the empty chat's box (scene.ts
+// says where, docs/scenes.md the rest). The driver is asked for the scene of this browser's day, time zone and languages,
+// once an empty place is there, and again when the day or a setting is another. In the editor extension there is none.
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import "./scene.css";

@@ -1,14 +1,14 @@
 # Scenes
 
 Where there is nothing to show, an editor with no file open and a chat with nothing said yet, a small picture may stand
-behind the words: a snowman in winter, a table laid for Nowruz, kites, plum blossom. It belongs to the season and to the
+beside the words: a snowman in winter, a table laid for Nowruz, kites, plum blossom. It belongs to the season and to the
 place you are in. It changes no colour of the window and no words, makes no sound, and says no greeting; its name stands in
 the tip under the pointer and in the picker.
 
-It is there while the place is empty and has room for it: a strip of 420 by 160 beside the words, never nearer to them than
-12 pixels. Where the room is narrow or low (a small window, an editor over a terminal) it is drawn smaller, down to six tenths
-of that; there is nothing at all in a place that is less than 300 wide or 112 high beside the words. If an empty editor and
-an empty chat are both in sight, the editor has it.
+It is there while the place is empty and has room for it: a strip of 420 by 160 over or under the editor's words, or under
+the chat's box and the first messages it offers, never nearer to any words than 12 pixels. Where the room is narrow or low (a
+small window, an editor over a terminal) it is drawn smaller, down to six tenths of that; there is nothing at all where less
+than 300 across or 112 down is free. If an empty editor and an empty chat both have the room, the editor has it.
 
 ## Playing with it
 
@@ -69,9 +69,10 @@ countries two days more are kept quiet, but in Iran for the years 1405 and 1406,
 
 **Less motion.** With `workbench.reduceMotion` "on", or the system's own switch for it (GNOME's Animations, macOS's Reduce
 Motion, Windows' Animation effects), no scene comes by itself; one you chose stands still, and a press shows the next step at
-once. On a system that cannot be asked, only a press moves anything. With a high contrast theme, or
-`codeArena.accessibility.contrast` "more", no scene comes by itself either. A project's own settings file cannot undo this:
-where a folder you opened sets one of these two itself, the scenes take it that you asked for less motion or more contrast.
+once. On a system that cannot be asked (a Linux desktop other than GNOME), only a press moves anything. With a high contrast
+theme, or `codeArena.accessibility.contrast` "more", no scene comes by itself either. A project's own settings file cannot
+undo this: where a folder you opened sets one of these two itself, the scenes take it that you asked for less motion or more
+contrast.
 
 **What it knows of you.** The time zone, the region and the languages your computer is set to. In the window they are read
 here, used here and sent nowhere, and no network is asked. A page in a browser has no calendar of its own: it tells its day,

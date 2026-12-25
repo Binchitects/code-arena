@@ -8,7 +8,7 @@ import { type Change, asks, choices, mark, more, moreLines, riskLine, said, show
 import { percentShown, planShown } from "./shown";
 import { openAsks, showsRow } from "./thread";
 import { editorStatus } from "./editor-status";
-import { EmptyChat, FirstCards } from "./empty-view";
+import { EmptyChat, FirstCards, FreeRoom } from "./empty-view";
 import { Glyph } from "./glyph";
 import { InFront } from "./in-front";
 import { pickerOpen, setPickerOpen } from "./theme-store";
@@ -1249,6 +1249,7 @@ function Agent() {
           <Box />
           {BROWSER && <FirstCards />}
         </div>
+        {BROWSER && <FreeRoom />}
       </div>
     </>
   );

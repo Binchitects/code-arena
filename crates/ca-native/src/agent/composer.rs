@@ -39,7 +39,7 @@ use floem::views::editor::keypress::key::KeyInput;
 use floem::views::editor::keypress::press::KeyPress;
 use floem::views::editor::text::{Styling, WrapMethod};
 use floem::views::{
-    Decorators, container, empty, h_stack, h_stack_from_iter, label, stack, text_editor_keys, v_stack,
+    Decorators, container, dyn_container, empty, h_stack, h_stack_from_iter, label, stack, text_editor_keys, v_stack,
     v_stack_from_iter,
 };
 use floem::{AnyView, IntoView, View, ViewId};
@@ -413,7 +413,7 @@ fn focus_now(ui: Ui) {
     }
 }
 
-/// A press on what lies behind an empty chat's words: the box has the keys after it when it had them before.
+/// A press on the scene under an empty chat's box: the box has the keys after it when it had them before.
 pub fn keep_keys(ui: Ui) {
     if ui.state::<Composer>().focused.get_untracked() {
         focus_soon(ui);
@@ -645,20 +645,15 @@ pub(super) fn welcome(ui: Ui) -> impl IntoView {
         }),
     ))
     .style(|s| s.items_center().width_full().min_width(0.0).max_width(WIDEST));
-    let place = container(words)
-        .style(|s| {
-            s.size_full()
-                .min_height(0.0)
-                .min_width(0.0)
-                .items_end()
-                .justify_center()
-                .padding_horiz(16.0)
-                .padding_bottom(10.0)
-        })
-        // Only words: a press beside them is the layer's behind.
-        .pointer_events(|| false);
-    let place = floem::views::stack((scenes::layer(ui, scenes::Place::Chat), place))
-        .style(|s| s.size_full().min_height(0.0).min_width(0.0));
+    let place = container(words).style(|s| {
+        s.size_full()
+            .min_height(0.0)
+            .min_width(0.0)
+            .items_end()
+            .justify_center()
+            .padding_horiz(16.0)
+            .padding_bottom(10.0)
+    });
     floem::views::clip(place).style(|s| s.size_full().min_height(0.0).min_width(0.0))
 }
 
@@ -1041,7 +1036,15 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     });
     let boxed = v_stack((container(frame).style(|s| s.width_full().min_width(0.0).justify_center()), hint))
         .style(|s| s.width_full().min_width(0.0).items_center().gap(6.0).padding(12.0).padding_top(6.0));
-    let room = empty().style(move |s| if at_first() { s.flex_grow(1.0_f32).flex_basis(0.0) } else { s.hide() });
+    // As much room as the words over the box have, and nothing in it: the scene's place. (Beside the words it would
+    // have what they leave, which in a low window is nothing.)
+    let room = dyn_container(
+        move || none_yet.get(),
+        move |none| if none { scenes::layer(ui, scenes::Place::Chat) } else { empty().into_any() },
+    )
+    .style(
+        move |s| if at_first() { s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width_full() } else { s.hide() },
+    );
     let all = v_stack((boxed, cards(ui, send.clone(), at_first), room))
         .on_resize(move |rect| {
             let width = width_of(rect.width());

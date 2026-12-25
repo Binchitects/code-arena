@@ -550,9 +550,7 @@
   overflow: hidden;
 }
 
-/* Only words: a press beside them, or on them, is the scene's behind. */
 :root[data-host="browser"] .empty-chat .empty-words {
-  pointer-events: none;
   padding-bottom: 10px;
   gap: 8px;
 }
@@ -561,6 +559,20 @@
   flex: 1 1 auto;
   border-top: 0;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+:root[data-host="browser"] .thread:has(.empty-chat) + .bottom > .column {
+  flex: none;
+  width: 100%;
+}
+
+/* As much as is over the box, and nothing in it: a scene's place. */
+:root[data-host="browser"] .free-room {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
 }
 
 :root[data-host="browser"] .first-cards {

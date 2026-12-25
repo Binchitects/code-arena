@@ -1,10 +1,11 @@
-//! The small scenes of the season behind the words of an empty editor and an empty chat (`ca_core::season` says which
-//! belongs to a day, `docs/scenes.md` the rest).
+//! The small scenes of the season in an empty editor and an empty chat (`ca_core::season` says which belongs to a day,
+//! `docs/scenes.md` the rest).
 //!
-//! A scene is a strip of 420 by 160 in the largest free room beside the words, never over them, and in no layout but
-//! its own. It is a still picture. While the pointer is over it a little of it moves, for [`HOVER`] at most; a press
-//! plays its next step. Both go by the window's clock (`anim.rs`), so a scene at rest arms no timer and asks for no
-//! frame. A key let go, or the window going behind, ends the movement at once.
+//! A scene is a strip of 420 by 160 in the largest free room beside the editor's words, or in what is free under the
+//! chat's box, never over any words, and in no layout but its own. It is a still picture. While the pointer is over it
+//! a little of it moves, for [`HOVER`] at most; a press plays its next step. Both go by the window's clock (`anim.rs`),
+//! so a scene at rest arms no timer and asks for no frame. A key let go, or the window going behind, ends the movement
+//! at once.
 //!
 //! Which day it is, is read as the window starts and comes to the front, and never in a test: there no scene is
 //! shown but one picked (`codeArena.scenes.pick`).
@@ -75,7 +76,7 @@ const ASK_AGAIN: Duration = Duration::from_secs(600);
 pub enum Place {
     /// The editor with no file open.
     Editor,
-    /// The chat with no thread yet.
+    /// The chat with no thread yet: what is free under its box and its cards.
     Chat,
 }
 
@@ -646,6 +647,10 @@ pub fn layer(ui: Ui, place: Place) -> AnyView {
                 if there.try_get_untracked() == Some(Some(id)) {
                     there.set(None);
                 }
+            }
+            // Gone as it moved (a first message sent by a press beside the box): nothing ticks on for it.
+            if s.run.try_get_untracked().is_some_and(|r| r != REST) {
+                s.run.set(REST);
             }
         })
         .style(|s| s.absolute().inset(0.0))
