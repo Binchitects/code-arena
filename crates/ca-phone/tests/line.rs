@@ -503,8 +503,11 @@ fn new_addresses_are_taken_from_a_code_by_a_phone_that_is_paired() {
     let p = Phone::paired(&c);
     // The computer says where it is: where this phone will not find it.
     c.welcome(json!({"addresses": [], "port": 1}));
+    p.shell.forget();
     c.cut();
     c.signed_in(2);
+    p.up();
+    p.shell.forget();
     c.cut();
     p.shell.page(|m| m["type"] == "app_state" && m["computer"]["away"] == true);
     p.shell.forget();
