@@ -25,6 +25,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/account.rs", "std::env::var_os(\"PATH\")"),
     // Which windows the system gives (Wayland's cannot be hidden), as the window library reads it itself.
     ("ca-native/src/pet.rs", "std::env::var_os(\"WAYLAND_DISPLAY\")"),
+    // The same, for whether another program could press the PET's Allow.
+    ("ca-native/src/pet/card/asks.rs", "std::env::var_os(\"WAYLAND_DISPLAY\")"),
     // An app's variables: every one goes through `scrubbed_env`, which keeps the system's and the locale's alone.
     ("ca-agent/src/apps/mod.rs", "scrubbed_env(std::env::vars_os()"),
     // A safe run's variables: every one goes through `safe_env`, which keeps the locale's and the system's alone.
