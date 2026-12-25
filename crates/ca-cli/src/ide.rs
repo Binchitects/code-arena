@@ -1896,7 +1896,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                     // A name of the driver's own is not a face's to send.
                     Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => {
                         face = Some(f);
-                        m
+                        ide_ext::stamped(m, f)
                     }
                     Some(_) => continue,
                     None => break,
@@ -2274,7 +2274,7 @@ async fn turn(
             let (face, m) = tokio::select! {
                 r = &mut running => break Some(r),
                 m = w.from_page.recv() => match m {
-                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => (Some(f), m),
+                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => (Some(f), ide_ext::stamped(m, f)),
                     Some(_) => continue,
                     // The faces are gone: the IDE ends, the turn first.
                     None => {
@@ -2489,7 +2489,7 @@ async fn check_goal(
             let (face, m) = tokio::select! {
                 said = &mut running => break Some(Some(said)),
                 m = w.from_page.recv() => match m {
-                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => (Some(f), m),
+                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => (Some(f), ide_ext::stamped(m, f)),
                     Some(_) => continue,
                     None => {
                         w.quit = true;

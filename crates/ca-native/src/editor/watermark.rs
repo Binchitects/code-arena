@@ -3,8 +3,9 @@
 
 use floem::IntoView;
 use floem::reactive::{SignalGet, SignalWith, create_memo};
-use floem::views::{Decorators, clip, dyn_container, dyn_stack, h_stack, label, v_stack};
+use floem::views::{Decorators, clip, dyn_container, dyn_stack, h_stack, label, stack, v_stack};
 
+use crate::scenes::{self, Place};
 use crate::state::Ui;
 use crate::widgets::look;
 use crate::window_icon::{MARK_LARGE, mark};
@@ -17,7 +18,9 @@ pub(super) fn watermark(ui: Ui) -> impl IntoView {
         move || only.get(),
         move |only| {
             if only {
-                welcome(ui).into_any()
+                stack((scenes::layer(ui, Place::Editor), welcome(ui)))
+                    .style(|s| s.size_full().items_center().justify_center())
+                    .into_any()
             } else {
                 label(|| "Drag a tab here, or open a file.")
                     .style(move |s| s.font_size(look::TEXT).color(t.get().desc))

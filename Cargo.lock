@@ -452,11 +452,13 @@ dependencies = [
  "ca-agent",
  "ca-arena",
  "ca-core",
+ "ca-desk",
  "ca-llm",
  "ca-mcp",
  "ca-memory",
  "ca-native",
  "ca-net",
+ "ca-pets",
  "ca-pty",
  "ca-server",
  "ca-session",
@@ -507,6 +509,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "ca-desk"
+version = "2.10.0"
+dependencies = [
+ "ca-pty",
+ "image",
+ "nix 0.30.1",
+ "tempfile",
+ "x11rb",
 ]
 
 [[package]]
@@ -569,6 +582,7 @@ dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
  "ca-core",
+ "ca-pets",
  "ca-settings",
  "ca-themes",
  "chrono",
@@ -602,11 +616,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ca-pets"
+version = "2.10.0"
+dependencies = [
+ "ca-pty",
+ "image",
+ "nix 0.30.1",
+ "resvg",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "ca-pty"
 version = "2.11.0"
 dependencies = [
  "libc",
  "nix 0.30.1",
+ "objc2 0.5.3",
+ "objc2-app-kit",
+ "objc2-foundation 0.2.2",
  "tempfile",
  "windows-sys 0.61.2",
 ]

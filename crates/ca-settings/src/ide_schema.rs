@@ -1233,6 +1233,102 @@ pub static ALL: &[&Setting] = &[
         "Code Arena",
         "The PET: a small window that stays on top, with the jobs at work (Allow once or Deny for one that waits), a quick task and the way back to the IDE. Shown when the IDE opens and with View: Toggle PET or `code-arena pet` (a key of the desktop's may call it); while it is shown, closing the main window hides it and the IDE goes on, until the PET's Quit.",
     ),
+    &row(
+        "pet.background",
+        Kind::Bool,
+        "true",
+        Scope::User,
+        "Code Arena",
+        "With the PET on: it stays, with its icon in the tray, when the IDE closes. Off: it closes with the IDE.",
+    ),
+    &row(
+        "pet.character",
+        Kind::String,
+        "\"\"",
+        Scope::User,
+        "Code Arena",
+        "The PET's character, by its id. Empty: the first of the ones built in; none: no character.",
+    ),
+    &row(
+        "pet.name",
+        Kind::String,
+        "\"\"",
+        Scope::User,
+        "Code Arena",
+        "What the PET is called. Empty: its character's own name.",
+    ),
+    &row(
+        "pet.size",
+        Kind::Enum(&["small", "medium", "large"]),
+        "\"medium\"",
+        Scope::User,
+        "Code Arena",
+        "How tall the PET's character is: small (96 px), medium (144) or large (192).",
+    ),
+    &row(
+        "pet.motion",
+        Kind::Enum(&["still", "calm", "lively"]),
+        "\"calm\"",
+        Scope::User,
+        "Code Arena",
+        "How much the PET's character moves. It is still too while motion is reduced (workbench.reduceMotion, or the system's own switch).",
+    ),
+    &row(
+        "pet.colors",
+        Kind::Object,
+        "{}",
+        Scope::User,
+        "Code Arena",
+        "The colours of the PET's characters, by id: {\"anar\": {\"look\": \"night\", \"skin\": \"#b3202a\"}}: one of its looks, and single colours over it.",
+    ),
+    &row(
+        "pet.speaks",
+        Kind::StringList,
+        "[\"asks\", \"done\", \"failed\"]",
+        Scope::User,
+        "Code Arena",
+        "The states the PET says in words beside its character: asks, failed, done, working. Its badge shows each of them always.",
+    ),
+    &row(
+        "pet.folder",
+        Kind::String,
+        "\"\"",
+        Scope::User,
+        "Code Arena",
+        "The folder the PET's tasks are done in when no IDE is open. Empty: the trusted folder opened last.",
+    ),
+    &row(
+        "codeArena.scenes.show",
+        Kind::Enum(&["on", "still", "off"]),
+        "\"on\"",
+        Scope::User,
+        "Code Arena",
+        "A small scene of the season behind the words of an empty editor and an empty chat, by the date and where you are: on, still (its picture only) or off. It changes no colour and no text, and nothing about you leaves this computer for it.",
+    ),
+    &row(
+        "codeArena.scenes.region",
+        Kind::String,
+        "\"\"",
+        Scope::User,
+        "Code Arena",
+        "The country whose days the scenes go by, as two letters (IR, CN, DE). Empty: this computer's own time zone and languages.",
+    ),
+    &row(
+        "codeArena.scenes.days",
+        Kind::StringList,
+        "[]",
+        Scope::User,
+        "Code Arena",
+        "Groups of days added to the country's own, or taken away with a - before them: [\"persian\", \"-newyear\"].",
+    ),
+    &row(
+        "codeArena.scenes.pick",
+        Kind::String,
+        "\"\"",
+        Scope::User,
+        "Code Arena",
+        "One scene shown whatever the day, by its id. Empty: by the day.",
+    ),
 ];
 
 #[cfg(test)]
@@ -1391,7 +1487,7 @@ mod tests {
         for key in OLD {
             assert!(find(key).is_some(), "{key} is not in the schema");
         }
-        assert_eq!(ALL.len(), 156, "a row added here is added to the count; tests/settings_read.rs wants it read");
+        assert_eq!(ALL.len(), 168, "a row added here is added to the count; tests/settings_read.rs wants it read");
         for s in ALL {
             assert!(SECTIONS.contains(&s.section), "{} is under {:?}, which is no section", s.key, s.section);
             assert!(s.env.is_none(), "{} is not read from the environment", s.key);

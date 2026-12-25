@@ -1,0 +1,28 @@
+[package]
+name = "ca-desk"
+description = "The desktop's tray: an icon and its menu on Linux (the session bus, spoken by hand), Windows and macOS behind one interface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Windows' and macOS' own calls: the one crate that may have unsafe code.
+ca-pty.workspace = true
+# The icon's pictures as the systems take them.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(unix)'.dependencies]
+# The bus asks who we are (`user`), and its socket is waited on together with our own word (`poll`).
+nix = { workspace = true, features = ["poll", "user"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# What an X11 desktop says of itself (its scale, whether a program is full screen).
+x11rb = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -14,6 +14,8 @@ alacritty_terminal = "0.26.0"
 base64 = "0.22"
 # What the window and its process read alike (a link to a machine's own localhost).
 ca-core.workspace = true
+# What the PET's character shows, by the same names as the driver.
+ca-pets.workspace = true
 ca-settings.workspace = true
 ca-themes.workspace = true
 # A snippet's CURRENT_* variables: the date and time where the person is.

@@ -16,6 +16,7 @@ pub mod contain;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod process;
 mod stdio_guard;
+pub mod tray;
 
 #[cfg(windows)]
 pub use stdio_guard::take_stdio;

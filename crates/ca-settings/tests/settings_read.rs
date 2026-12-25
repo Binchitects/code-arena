@@ -157,6 +157,18 @@ const NOT_READ_YET: &[&str] = &[
     "codeArena.languageServers.html.enabled",
     "codeArena.languageServers.yaml.enabled",
     "codeArena.languageServers.bash.enabled",
+    "pet.background",
+    "pet.character",
+    "pet.name",
+    "pet.size",
+    "pet.motion",
+    "pet.colors",
+    "pet.speaks",
+    "pet.folder",
+    "codeArena.scenes.show",
+    "codeArena.scenes.region",
+    "codeArena.scenes.days",
+    "codeArena.scenes.pick",
 ];
 
 /// The other settings that no code names by its item, each with why it is declared all the same.

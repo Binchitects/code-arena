@@ -28,6 +28,8 @@ ca-workspace = { path = "crates/ca-workspace" }
 ca-session = { path = "crates/ca-session" }
 ca-sync = { path = "crates/ca-sync" }
 ca-memory = { path = "crates/ca-memory" }
+ca-desk = { path = "crates/ca-desk" }
+ca-pets = { path = "crates/ca-pets" }
 
 anyhow = "1"
 async-trait = "0.1"

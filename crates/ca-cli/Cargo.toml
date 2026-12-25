@@ -15,10 +15,12 @@ path = "src/main.rs"
 [features]
 # The native window (Floem, on the GPU). Left out of the static builds, whose `ide` serves the browser page.
 default = ["native"]
-native = ["dep:ca-native"]
+native = ["dep:ca-native", "dep:ca-desk", "ca-pets/draw"]
 
 [dependencies]
 ca-native = { workspace = true, optional = true }
+ca-desk = { workspace = true, optional = true }
+ca-pets.workspace = true
 ca-server.workspace = true
 ca-pty.workspace = true
 ignore.workspace = true

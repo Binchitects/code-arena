@@ -171,3 +171,20 @@ fn the_pet_command_with_no_ide_open_says_so_and_ends_with_1() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("No Code Arena IDE is open."), "{said}");
 }
+
+#[test]
+fn the_words_after_pet_that_do_nothing_yet_say_so_and_the_help_names_none_of_them() {
+    let home = tempfile::tempdir().expect("home");
+    let help = program(home.path()).args(["pet", "--help"]).output().expect("runs");
+    let text = String::from_utf8_lossy(&help.stdout).into_owned();
+    assert!(help.status.success(), "{text}");
+    for word in ["stay", "card", "import", "login"] {
+        assert!(!text.contains(word), "{word} in {text}");
+    }
+    for words in [&["pet", "list"][..], &["pet", "status", "--json"], &["pet", "stay", "--login"], &["pet", "card"]] {
+        let said = program(home.path()).args(words).output().expect("runs");
+        assert_eq!(said.status.code(), Some(2), "{words:?}");
+        assert!(String::from_utf8_lossy(&said.stderr).contains("cannot do that yet"), "{words:?}: {said:?}");
+        assert!(said.stdout.is_empty(), "{words:?}: {said:?}");
+    }
+}
