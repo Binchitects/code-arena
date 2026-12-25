@@ -636,6 +636,8 @@ mod tests {
         assert_eq!(at(&c, &Published::Unknown), both("core-intel.llm.example.com"), "the guess");
         assert_eq!(at(&c, &given("https://tools.elsewhere.test/mcp")), both("core-intel.llm.example.com"));
         assert_eq!(at(&c, &given("https://llm.example.com/core/mcp")), None, "Arena's own name");
+        // A name that only ends as Arena's does is not under it: Arena's word for it is not taken at all.
+        assert_eq!(at(&c, &given("https://evilllm.example.com/mcp")), both("core-intel.llm.example.com"));
         assert_eq!(at(&c, &Published::Off), None);
         // Over http there is no certificate to say who answers.
         let plain = arena("http://llm.example.com");
