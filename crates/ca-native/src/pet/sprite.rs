@@ -42,8 +42,9 @@ use crate::widgets::{action, bold, look, pressable};
 const SMALL: f64 = 48.0;
 /// What the key of a strip begins with of which only the frame it stands in is kept.
 const STANDS: &str = "stands ";
-/// How many strips are kept.
+/// How many strips are kept, and how many bytes of pictures: the ones of long ago go first.
 const MOST_KEPT: usize = 48;
+const MOST_BYTES: usize = 32 * 1024 * 1024;
 
 /// One colour each: a look's name under `look`, a single colour under its id, as `pet.colors` has them.
 pub(super) type Paints = BTreeMap<String, String>;
@@ -240,6 +241,23 @@ fn put(ui: Ui, key: &str, got: Got) {
         if let Some(slot) = all.iter_mut().find(|(k, _)| k == key) {
             slot.1 = got;
         }
+        thin(all, key);
+    });
+}
+
+/// Drops the oldest strips past [`MOST_BYTES`], but for the one of this key. A view goes on with the one it holds.
+fn thin(all: &mut Vec<(String, Got)>, but: &str) {
+    let bytes = |got: &Got| match got {
+        Got::There(s) => s.frames.iter().map(|f| f.image.data.data().len()).sum(),
+        _ => 0,
+    };
+    let mut sum: usize = all.iter().map(|(_, g)| bytes(g)).sum();
+    all.retain(|(key, got)| {
+        let goes = sum > MOST_BYTES && key != but && bytes(got) > 0;
+        if goes {
+            sum -= bytes(got);
+        }
+        !goes
     });
 }
 
@@ -361,8 +379,9 @@ pub(super) fn standing(
     });
     create_effect(move |_| match wanted.get().map(|w| got(ui, &w)) {
         Some(Some(Got::There(s))) => strip.set(Some(s)),
-        Some(Some(Got::Asked)) => {}
-        _ => strip.set(None),
+        None | Some(Some(Got::Not(_))) => strip.set(None),
+        // Not there yet, or kept no more: the one shown stays.
+        _ => {}
     });
     drawn(strip, frame, scale, false).style(move |s| s.size(tall, tall).flex_shrink(0.0_f32)).into_any()
 }
@@ -542,7 +561,10 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
     });
     // The strip shown is the last one there: the one before stays while another is drawn.
     create_effect(move |_| match wanted.get().map(|w| got(ui, &w)) {
-        None | Some(Some(Got::Not(_))) => strip.set(None),
+        None => strip.set(None),
+        // A wave that could not be drawn is over: what it stands for is asked for next.
+        Some(Some(Got::Not(_))) if state.get_untracked() == State::Greets => greets.set(false),
+        Some(Some(Got::Not(_))) => strip.set(None),
         Some(Some(Got::There(now)))
             if strip.with_untracked(|was| was.as_ref().is_none_or(|w| !Rc::ptr_eq(w, &now))) =>
         {
@@ -735,6 +757,22 @@ mod tests {
         assert!(take(ui, &json!({"type": "pet_strip", "key": key, "error": "no window"})));
         assert_eq!(got(ui, &want), Some(Got::Not("no window".into())));
         assert_eq!(got(ui, &Wanted { stands: true, ..want }), Some(Got::Asked));
+    }
+
+    #[test]
+    fn the_oldest_pictures_go_when_there_are_too_many_bytes_of_them() {
+        let of = |mb: usize| {
+            let image = peniko::Image::new(Blob::new(Arc::new(vec![0_u8; mb << 20])), peniko::Format::Rgba8, 1, 1);
+            let frames = vec![Picture { image, hash: Vec::new() }];
+            Got::There(Rc::new(Strip { frames, ms: vec![200], play: Play::Once, still: 0 }))
+        };
+        let mut all = vec![("a".into(), of(20)), ("b".into(), Got::Asked), ("c".into(), of(10)), ("d".into(), of(10))];
+        thin(&mut all, "d");
+        assert_eq!(all.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["b", "c", "d"]);
+        // One larger than all of it is kept while it is the one just asked for.
+        let mut all = vec![("a".into(), of(40)), ("b".into(), of(1))];
+        thin(&mut all, "a");
+        assert_eq!(all.len(), 1);
     }
 
     #[test]

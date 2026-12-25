@@ -287,3 +287,55 @@ fn a_character_is_made_checked_brought_in_chosen_and_taken_away_on_the_command_l
     let (code, _, why) = run(&["pet", "check", at]);
     assert!(code == Some(1) && why.contains("idle/1.svg: Line 1"), "{why}");
 }
+
+#[test]
+fn a_hostile_character_is_refused_with_its_fault_and_harms_nothing() {
+    let (home, folder) = setting_up();
+    let own = folder.path().join("my-cat");
+    let at = own.to_str().expect("text");
+    let run = |words: &[&str]| {
+        let out = program(home.path()).args(words).stdin(std::process::Stdio::null()).output().expect("runs");
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    assert_eq!(run(&["pet", "new", at]).0, Some(0));
+    let art = own.join("idle").join("1.svg");
+    let good = std::fs::read_to_string(&art).expect("read");
+    // Drawings that would be millions of shapes, run something, or name a file.
+    let mut many = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\"><g id=\"a0\"><path d=\"M0 0h1\"/></g>");
+    for i in 1..20 {
+        many.push_str(&format!("<g id=\"a{i}\">{}</g>", format!("<use href=\"#a{}\"/>", i - 1).repeat(8)));
+    }
+    many.push_str("</svg>");
+    let around = |inside: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{inside}</svg>");
+    for bad in [
+        many,
+        around("<g id=\"a\"><use href=\"#a\"/></g>"),
+        around("<image href=\"file:///etc/passwd\"/>"),
+        around("<rect onload=\"x()\"/>"),
+        "<!DOCTYPE svg [<!ENTITY a \"b\">]><svg/>".to_string(),
+        "<svg".to_string(),
+    ] {
+        std::fs::write(&art, &bad).expect("written");
+        let (code, why) = run(&["pet", "import", at, "--yes"]);
+        assert!(code == Some(1) && why.contains("idle/1.svg"), "{}: {why}", &bad[..bad.len().min(80)]);
+    }
+    std::fs::write(&art, good).expect("written");
+    // A picture that says it is far larger than its bytes: refused by what it says, before any of it is unpacked.
+    let png = image_of_60000();
+    std::fs::write(own.join("idle").join("big.png"), png).expect("written");
+    let json = std::fs::read_to_string(own.join("pet.json")).expect("read");
+    std::fs::write(own.join("pet.json"), json.replacen("idle/1.svg", "idle/big.png", 1)).expect("written");
+    let (code, why) = run(&["pet", "import", at, "--yes"]);
+    assert!(code == Some(1) && why.contains("idle/big.png"), "{why}");
+    assert!(!home.path().join("data").join("pets").join("my-cat").exists());
+}
+
+/// The beginning of a PNG of 60000 by 60000, with no picture after it.
+fn image_of_60000() -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    out.extend(60_000_u32.to_be_bytes());
+    out.extend(60_000_u32.to_be_bytes());
+    out.extend([8, 6, 0, 0, 0]);
+    out.extend([0; 4]);
+    out
+}

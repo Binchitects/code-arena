@@ -108,14 +108,7 @@ fn answer(sh: &Shared, mine: &Mine, m: &Value) -> Value {
         "pet_import" | "pet_install" if !trusted => {
             json!({"type": "pet_shown", "sha256": m["sha256"], "error": THE_WINDOW})
         }
-        "pet_import" => {
-            let path = m["path"].as_str().unwrap_or_default();
-            // As a person writes it, who has their own folder in mind.
-            match (path.strip_prefix("~/"), &sh.home) {
-                (Some(rest), Some(home)) => look(&folders, mine, &home.join(rest).to_string_lossy()),
-                _ => look(&folders, mine, path),
-            }
-        }
+        "pet_import" => look(&folders, mine, &whole(m["path"].as_str().unwrap_or_default(), sh.home.as_deref())),
         "pet_install" => match install(&folders, mine, m["sha256"].as_str().unwrap_or_default()) {
             Ok(id) => with(list(&folders, &chosen(sh)), "installed", json!(id)),
             Err(e) => json!({"type": "pet_shown", "sha256": m["sha256"], "error": e}),
@@ -188,6 +181,14 @@ fn strip(folders: &Folders, m: &Value, colors: &Value) -> Value {
 fn faults(all: &[Fault]) -> (String, Value) {
     let first = all.first().map(said).unwrap_or_default();
     (first, json!(all.iter().map(|f| json!({"file": f.file, "why": f.why})).collect::<Vec<_>>()))
+}
+
+/// A path as a person writes it, `~/` for their home folder.
+fn whole(path: &str, home: Option<&std::path::Path>) -> String {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+        _ => path.to_string(),
+    }
 }
 
 /// The page of a pack: nothing is brought in.
@@ -364,6 +365,16 @@ mod tests {
         assert!(install(&folders, &mine, "").expect_err("no hash, nothing shown").contains("look at it again"));
         assert_eq!(look(&folders, &mine, "a.capet")["error"], "Its whole path is needed.");
         assert!(mine.shown.lock().expect("held").is_none());
+    }
+
+    #[test]
+    fn a_path_may_begin_with_the_home_folder_s_sign() {
+        let home = std::path::Path::new("home");
+        assert_eq!(std::path::Path::new(&whole("~/pets/owl.capet", Some(home))), home.join("pets").join("owl.capet"));
+        for as_it_is in ["/x/~/owl", "~mina/owl", "owl.capet"] {
+            assert_eq!(whole(as_it_is, Some(home)), as_it_is);
+        }
+        assert_eq!(whole("~/owl", None), "~/owl");
     }
 
     #[tokio::test]
