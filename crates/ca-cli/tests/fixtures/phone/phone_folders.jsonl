@@ -1,0 +1,4 @@
+{"way": "phone>computer", "m": {"type": "phone_folders", "n": 7}}
+{"way": "page>engine", "m": {"type": "phone_folders", "n": 7}}
+{"way": "computer>phone", "m": {"type": "phone_folders", "n": 7, "folders": [{"path": "/home/sara/shop", "name": "shop", "model": "qwen3-coder", "used": 1798230360000}]}}
+{"way": "engine>page", "m": {"type": "phone_folders", "n": 7, "folders": [{"path": "/home/sara/shop", "name": "shop", "model": "qwen3-coder", "used": 1798230360000}]}}

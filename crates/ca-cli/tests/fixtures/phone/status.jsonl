@@ -1,0 +1,2 @@
+{"way": "computer>phone", "m": {"type": "status", "session": "7f3a9c1e", "model": "qwen3-coder", "mode": "ask", "branch": "main", "running": false, "context": {"used": 18233, "size": 262144, "compact_at": 209715}, "while_working": "queue"}}
+{"way": "engine>page", "m": {"type": "status", "row": "s:7f3a9c1e", "model": "qwen3-coder", "mode": "ask", "branch": "main", "running": false, "context": {"used": 18233, "size": 262144, "compact_at": 209715}, "while_working": "queue"}}

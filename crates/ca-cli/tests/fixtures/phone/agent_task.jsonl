@@ -1,0 +1,6 @@
+{"way": "phone>computer", "m": {"type": "agent_task", "session": "7f3a9c1e", "id": "you-1"}}
+{"way": "page>engine", "m": {"type": "agent_task", "row": "s:7f3a9c1e", "id": "you-1"}}
+{"way": "computer>phone", "m": {"type": "agent_task", "session": "7f3a9c1e", "id": "you-1", "title": "Dead code", "status": "done", "prompt": "Look for dead code in src/.", "report": "Two functions are never called.", "work": ["Reads src/", "Looks for total("], "mode": "plan"}}
+{"way": "engine>page", "m": {"type": "agent_task", "row": "s:7f3a9c1e", "id": "you-1", "title": "Dead code", "status": "done", "prompt": "Look for dead code in src/.", "report": "Two functions are never called.", "work": ["Reads src/", "Looks for total("], "mode": "plan"}}
+{"way": "computer>phone", "m": {"type": "agent_task", "session": "7f3a9c1e", "id": "you-9", "error": "There is no such task in this session."}}
+{"way": "engine>page", "m": {"type": "agent_task", "row": "s:7f3a9c1e", "id": "you-9", "error": "There is no such task in this session."}}

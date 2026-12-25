@@ -1,0 +1,4 @@
+{"way": "phone>computer", "m": {"type": "phone_leave"}}
+{"way": "page>engine", "m": {"type": "phone_leave"}}
+{"way": "computer>phone", "m": {"type": "phone_leave", "session": "7f3a9c1e", "why": "It was closed on the computer."}}
+{"way": "engine>page", "m": {"type": "phone_leave", "row": "s:7f3a9c1e", "why": "It was closed on the computer."}}

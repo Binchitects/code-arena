@@ -1,0 +1,8 @@
+{"way": "phone>computer", "m": {"type": "phone_flow_run", "n": 10, "id": "schedule:nightly"}}
+{"way": "page>engine", "m": {"type": "phone_flow_run", "n": 10, "id": "schedule:nightly"}}
+{"way": "phone>computer", "m": {"type": "phone_flow_run", "n": 11, "id": "arena:12", "text": "For December."}}
+{"way": "page>engine", "m": {"type": "phone_flow_run", "n": 11, "id": "arena:12", "text": "For December."}}
+{"way": "computer>phone", "m": {"type": "phone_flow_run", "n": 10, "id": "schedule:nightly", "run": "20261225-2210"}}
+{"way": "engine>page", "m": {"type": "phone_flow_run", "n": 10, "id": "schedule:nightly", "run": "20261225-2210"}}
+{"way": "computer>phone", "m": {"type": "phone_flow_run", "n": 11, "id": "arena:12", "error": "Arena did not start it: it is switched off."}}
+{"way": "engine>page", "m": {"type": "phone_flow_run", "n": 11, "id": "arena:12", "error": "Arena did not start it: it is switched off."}}

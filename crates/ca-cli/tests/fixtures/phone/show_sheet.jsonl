@@ -1,0 +1,2 @@
+{"way": "engine>shell", "m": {"type": "show_sheet", "sheet": 4, "kind": "ask", "title": "SHOP-PC asks: run a command?", "rows": [{"label": "Folder", "text": "/home/sara/shop"}, {"label": "Command", "text": "npm test -- --grep \"basket\"", "code": true}], "warning": "It runs this project's own tests.", "allow": true, "state": "open", "text": ""}}
+{"way": "engine>shell", "m": {"type": "show_sheet", "sheet": 5, "kind": "pair", "title": "Pair with SHOP-PC?", "rows": [{"text": "The next screen shows six digits: compare them with the computer's."}], "allow": true}}

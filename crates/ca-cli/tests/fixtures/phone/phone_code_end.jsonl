@@ -1,0 +1,2 @@
+{"way": "local>computer", "m": {"type": "phone_code_end"}}
+{"way": "computer>local", "m": {"type": "phone_code_end", "why": "two_phones"}}

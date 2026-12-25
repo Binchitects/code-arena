@@ -1,0 +1,6 @@
+{"way": "phone>computer", "m": {"type": "phone_flow_stop", "id": "schedule:nightly", "run": "20261225-2210"}}
+{"way": "page>engine", "m": {"type": "phone_flow_stop", "id": "schedule:nightly", "run": "20261225-2210"}}
+{"way": "computer>phone", "m": {"type": "phone_flow_stop", "id": "schedule:nightly", "said": "nightly was stopped."}}
+{"way": "engine>page", "m": {"type": "phone_flow_stop", "id": "schedule:nightly", "said": "nightly was stopped."}}
+{"way": "computer>phone", "m": {"type": "phone_flow_stop", "id": "arena:12", "error": "Arena has no way to stop a run from here."}}
+{"way": "engine>page", "m": {"type": "phone_flow_stop", "id": "arena:12", "error": "Arena has no way to stop a run from here."}}

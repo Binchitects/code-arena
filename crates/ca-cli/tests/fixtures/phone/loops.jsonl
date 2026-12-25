@@ -1,0 +1,4 @@
+{"way": "phone>computer", "m": {"type": "loops", "session": "7f3a9c1e"}}
+{"way": "page>engine", "m": {"type": "loops", "row": "s:7f3a9c1e"}}
+{"way": "computer>phone", "m": {"type": "loops", "session": "7f3a9c1e", "items": [{"id": 1, "every_words": "every 10 minutes", "prompt": "Is the build green?", "edits": false, "runs": 4, "skipped": 1, "last": "ok"}]}}
+{"way": "engine>page", "m": {"type": "loops", "row": "s:7f3a9c1e", "items": [{"id": 1, "every_words": "every 10 minutes", "prompt": "Is the build green?", "edits": false, "runs": 4, "skipped": 1, "last": "ok"}]}}

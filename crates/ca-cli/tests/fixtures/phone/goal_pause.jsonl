@@ -1,0 +1,6 @@
+{"way": "phone>computer", "m": {"type": "goal_pause", "session": "7f3a9c1e"}}
+{"way": "page>engine", "m": {"type": "goal_pause", "row": "s:7f3a9c1e"}}
+{"way": "computer>phone", "m": {"type": "goal_pause", "session": "7f3a9c1e", "said": "The goal is paused."}}
+{"way": "engine>page", "m": {"type": "goal_pause", "row": "s:7f3a9c1e", "said": "The goal is paused."}}
+{"way": "computer>phone", "m": {"type": "goal_pause", "session": "7f3a9c1e", "error": "There is no goal."}}
+{"way": "engine>page", "m": {"type": "goal_pause", "row": "s:7f3a9c1e", "error": "There is no goal."}}

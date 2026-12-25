@@ -1,0 +1,2 @@
+{"way": "engine>shell", "m": {"type": "show_fault", "text": "The app had a fault and started once more."}}
+{"way": "engine>shell", "m": {"type": "show_fault", "text": "The app had a fault again.", "down": true}}

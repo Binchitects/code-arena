@@ -1,0 +1,6 @@
+{"way": "computer>phone", "m": {"type": "question_closed", "session": "7f3a9c1e", "id": 3, "answers": [{"picked": ["Both"], "text": "The first one first."}]}}
+{"way": "engine>page", "m": {"type": "question_closed", "row": "s:7f3a9c1e", "id": 3, "answers": [{"picked": ["Both"], "text": "The first one first."}]}}
+{"way": "computer>phone", "m": {"type": "question_closed", "session": "7f3a9c1e", "id": 3, "skipped": true}}
+{"way": "engine>page", "m": {"type": "question_closed", "row": "s:7f3a9c1e", "id": 3, "skipped": true}}
+{"way": "computer>phone", "m": {"type": "question_closed", "session": "7f3a9c1e", "id": 3, "why": "the turn ended"}}
+{"way": "engine>page", "m": {"type": "question_closed", "row": "s:7f3a9c1e", "id": 3, "why": "the turn ended"}}

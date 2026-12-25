@@ -1,0 +1,8 @@
+{"way": "phone>computer", "m": {"type": "phone_find", "n": 5, "words": "coupon"}}
+{"way": "page>engine", "m": {"type": "phone_find", "n": 5, "words": "coupon"}}
+{"way": "phone>computer", "m": {"type": "phone_find", "n": 6, "words": "coupon", "after": "20"}}
+{"way": "page>engine", "m": {"type": "phone_find", "n": 6, "words": "coupon", "after": "20"}}
+{"way": "computer>phone", "m": {"type": "phone_find", "n": 5, "words": "coupon", "hits": [{"session": "7f3a9c1e", "title": "Fix the basket's total", "folder": "/home/sara/shop", "turn": 4, "text": "…The coupon was taken off twice…", "at": 1798230000000}], "after": "20"}}
+{"way": "computer>phone", "m": {"type": "phone_find", "n": 6, "words": "coupon", "hits": [], "error": "The search did not end in time."}}
+{"way": "engine>page", "m": {"type": "phone_find", "n": 5, "words": "coupon", "way": "computer", "hits": [{"row": "s:7f3a9c1e", "title": "Fix the basket's total", "folder": "/home/sara/shop", "before": "5", "text": "…The coupon was taken off twice…", "at": 1798230000000}], "after": "20"}}
+{"way": "engine>page", "m": {"type": "phone_find", "n": 6, "words": "coupon", "way": "kept", "hits": [], "error": "Only what is kept on this phone could be searched."}}

@@ -1,0 +1,6 @@
+{"way": "phone>computer", "m": {"type": "phone_new", "folder": "/home/sara/shop", "kind": "task", "text": "List what is out of date in package.json.", "edits": false, "key": "p-42"}}
+{"way": "page>engine", "m": {"type": "phone_new", "folder": "/home/sara/shop", "kind": "task", "text": "List what is out of date in package.json.", "edits": false, "key": "p-42"}}
+{"way": "computer>phone", "m": {"type": "phone_new", "key": "p-42", "session": "92bb01f0"}}
+{"way": "engine>page", "m": {"type": "phone_new", "key": "p-42", "session": "92bb01f0"}}
+{"way": "computer>phone", "m": {"type": "phone_new", "key": "p-43", "error": "This folder is not trusted on the computer."}}
+{"way": "engine>page", "m": {"type": "phone_new", "key": "p-43", "error": "This folder is not trusted on the computer."}}

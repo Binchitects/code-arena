@@ -1,0 +1,2 @@
+{"way": "local>computer", "m": {"type": "phones"}}
+{"way": "computer>local", "m": {"type": "phones", "phones": [{"id": "d809597228821beb60cfad38a0412020", "name": "Pixel 8", "rights": ["look", "answer", "work"], "added": 1797366600000, "seen": 1798230600000, "here": true}], "addresses": ["192.168.1.20"], "port": 47931, "text": ""}}

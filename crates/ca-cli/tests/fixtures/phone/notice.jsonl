@@ -1,0 +1,4 @@
+{"way": "computer>phone", "m": {"type": "notice", "session": "7f3a9c1e", "text": "The gateway is asked again."}}
+{"way": "engine>page", "m": {"type": "notice", "row": "s:7f3a9c1e", "text": "The gateway is asked again."}}
+{"way": "computer>phone", "m": {"type": "notice", "session": "7f3a9c1e", "text": "Read: Also check the empty basket.", "took_in": 12}}
+{"way": "engine>page", "m": {"type": "notice", "row": "s:7f3a9c1e", "text": "Read: Also check the empty basket.", "took_in": 12}}

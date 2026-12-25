@@ -1,0 +1,6 @@
+{"way": "phone>computer", "m": {"type": "loop_stop", "session": "7f3a9c1e", "id": 1}}
+{"way": "page>engine", "m": {"type": "loop_stop", "row": "s:7f3a9c1e", "id": 1}}
+{"way": "computer>phone", "m": {"type": "loop_stop", "session": "7f3a9c1e", "id": 1, "said": "Loop 1 stopped."}}
+{"way": "engine>page", "m": {"type": "loop_stop", "row": "s:7f3a9c1e", "id": 1, "said": "Loop 1 stopped."}}
+{"way": "computer>phone", "m": {"type": "loop_stop", "session": "7f3a9c1e", "id": 9, "error": "No loop 9."}}
+{"way": "engine>page", "m": {"type": "loop_stop", "row": "s:7f3a9c1e", "id": 9, "error": "No loop 9."}}

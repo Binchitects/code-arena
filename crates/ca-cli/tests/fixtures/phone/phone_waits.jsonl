@@ -1,0 +1,2 @@
+{"way": "computer>phone", "m": {"type": "phone_waits", "why": "pair", "ends": 118000}}
+{"way": "computer>phone", "m": {"type": "phone_waits", "why": "long_away", "ends": 120000}}

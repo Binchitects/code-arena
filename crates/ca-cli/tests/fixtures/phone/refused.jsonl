@@ -1,0 +1,2 @@
+{"way": "computer>phone", "m": {"type": "refused", "session": "7f3a9c1e", "of": "phone_send", "key": "p-46", "reason": "A session in yolo is not written in from a phone."}}
+{"way": "engine>page", "m": {"type": "refused", "row": "s:7f3a9c1e", "of": "phone_send", "key": "p-46", "reason": "A session in yolo is not written in from a phone."}}
