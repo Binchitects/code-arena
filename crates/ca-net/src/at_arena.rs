@@ -7,13 +7,14 @@
 //! A name that can be looked up is used as it is, and it is looked up for each new connection. Only https is spoken: at
 //! an address the name did not lead to, the certificate alone says who answers. Through a proxy of the environment the
 //! proxy looks the name up, and nothing here is asked. A client made here is held by who asked for it: it is not among
-//! those [`crate::client`] shares.
+//! those [`crate::client`] shares. It is made once for a runtime and a CA, so that a connection made again does not
+//! read the system's CAs again.
 
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
@@ -33,6 +34,8 @@ pub struct AtArena {
     look_up: LookUp,
     /// The last look-up of the name ended at Arena's address.
     used: Arc<AtomicBool>,
+    /// The client made last, with the runtime it is of and the CA it trusts.
+    kept: Arc<Mutex<Option<(crate::SharedKey, reqwest::Client)>>>,
 }
 
 impl AtArena {
@@ -44,12 +47,14 @@ impl AtArena {
             return None;
         }
         let look_up: LookUp = Arc::new(|host| Box::pin(system(host)));
-        Some(AtArena { name: name.into(), arena: arena.into(), look_up, used: Arc::default() })
+        Some(AtArena { name: name.into(), arena: arena.into(), look_up, used: Arc::default(), kept: Arc::default() })
     }
 
     /// The same, its names looked up by `look_up`: a test's stand-in for the system's.
     pub fn looked_up_by(mut self, look_up: LookUp) -> Self {
         self.look_up = look_up;
+        // A client made before asks the one before.
+        self.kept = Arc::default();
         self
     }
 
@@ -79,16 +84,45 @@ impl AtArena {
         }
     }
 
-    /// A client that finds the name so, trusting what [`crate::client`] trusts.
+    /// A client that finds the name so, trusting what [`crate::client`] trusts. Within one runtime and for the same CA
+    /// it is the one made before, its open connection with it: nobody else is given it.
     pub fn client(&self, ca: Option<&Path>) -> Result<reqwest::Client, NetError> {
-        // What the one before it did says nothing of this one.
-        self.used.store(false, Ordering::SeqCst);
-        crate::builder(ca)?
+        let made = self.made(ca);
+        if made.is_err() {
+            // No connection is made with it: what the one before did says nothing of this try.
+            self.used.store(false, Ordering::SeqCst);
+        }
+        made
+    }
+
+    fn made(&self, ca: Option<&Path>) -> Result<reqwest::Client, NetError> {
+        let pem = match ca {
+            Some(path) => Some(
+                std::fs::read(path)
+                    .map_err(|e| NetError::CaFile { path: path.display().to_string(), message: e.to_string() })?,
+            ),
+            None => None,
+        };
+        // A connection belongs to the runtime that made it; outside any, a client is made afresh.
+        let key = tokio::runtime::Handle::try_current().ok().map(|rt| (rt.id(), pem));
+        let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let (Some(key), Some((of, c))) = (&key, kept.as_ref())
+            && key == of
+        {
+            return Ok(c.clone());
+        }
+        // The client's own copy keeps no client: one holding the other would never be let go.
+        let finds = AtArena { kept: Arc::default(), ..self.clone() };
+        let c = crate::builder(ca)?
             .cookie_store(false)
             .https_only(true)
-            .dns_resolver(Arc::new(self.clone()))
+            .dns_resolver(Arc::new(finds))
             .build()
-            .map_err(|e| NetError::Other(e.to_string()))
+            .map_err(|e| NetError::Other(e.to_string()))?;
+        // What the one before it did says nothing of this one.
+        self.used.store(false, Ordering::SeqCst);
+        *kept = key.map(|k| (k, c.clone()));
+        Ok(c)
     }
 }
 
@@ -125,9 +159,35 @@ impl Resolve for AtArena {
                 let found = some((me.look_up)(host.clone()).await, &host)?;
                 return Ok(Box::new(found.into_iter()) as Addrs);
             }
+            // Until this look-up has ended, nothing is at Arena's address.
+            me.used.store(false, Ordering::SeqCst);
             let found = me.found().await;
             me.used.store(matches!(found, Ok((_, true))), Ordering::SeqCst);
             Ok(Box::new(found?.0.into_iter()) as Addrs)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn its_client_is_kept_for_itself_and_never_among_the_shared() {
+        let mine = |kept: &[(crate::SharedKey, reqwest::Client)]| {
+            let rt = tokio::runtime::Handle::current().id();
+            kept.iter().filter(|(k, _)| k.0 == rt).count()
+        };
+        let at = AtArena::new("tools.arena.invalid", "arena.invalid").expect("a subdomain");
+        at.client(None).expect("client");
+        assert!(at.kept.lock().expect("kept").is_some(), "made once for this runtime");
+        assert_eq!(mine(&crate::SHARED.lock().expect("shared")), 0, "nobody else is given it");
+        // The one all share is made beside it, and making this one again adds none.
+        crate::client(None).expect("shared");
+        at.client(None).expect("client");
+        assert_eq!(mine(&crate::SHARED.lock().expect("shared")), 1);
+        // Another of the same name has a client of its own.
+        let other = AtArena::new("tools.arena.invalid", "arena.invalid").expect("a subdomain");
+        assert!(other.kept.lock().expect("kept").is_none());
     }
 }

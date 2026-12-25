@@ -7,11 +7,12 @@ mod tls;
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use ca_net::NetError;
-use ca_net::at_arena::{AtArena, LookUp};
+use ca_net::at_arena::{AtArena, Found, LookUp};
 use tls::{OK, certs, serve};
 
 const ARENA: &str = "arena.invalid";
@@ -188,7 +189,7 @@ async fn http_is_not_spoken_even_when_a_redirect_asks_for_it() {
 }
 
 #[tokio::test]
-async fn no_other_name_and_no_other_client_is_sent_to_arenas_address() {
+async fn no_other_name_is_sent_to_arenas_address() {
     if proxied() {
         return;
     }
@@ -200,11 +201,101 @@ async fn no_other_name_and_no_other_client_is_sent_to_arenas_address() {
     let err = ask(&c, &url).await.unwrap_err();
     assert!(matches!(err, NetError::Resolve { .. }), "{err:?}");
     assert_eq!(names.asked(), [format!("other.{ARENA}")]);
-    // The client everybody shares, for the same CA in the same runtime, is another.
-    let shared = ca_net::client(Some(&certs().join("ca.pem"))).unwrap();
-    assert!(ask(&shared, &format!("https://{NAME}:{}/mcp", s.at.port())).await.is_err());
-    assert_eq!(names.asked(), [""; 0]);
     assert_eq!(s.heard.load(Ordering::SeqCst), 0);
+}
+
+/// A stand-in that answers `[]` for the names in `empty` and never answers for those in `silent`.
+fn odd(names: &Names, empty: &'static [&'static str], silent: &'static [&'static str]) -> LookUp {
+    let known = names.look_up();
+    Arc::new(move |host: String| -> Pin<Box<dyn Future<Output = Found> + Send>> {
+        if silent.contains(&host.as_str()) {
+            return Box::pin(std::future::pending());
+        }
+        if empty.contains(&host.as_str()) {
+            return Box::pin(async { Ok(Vec::new()) });
+        }
+        known(host)
+    })
+}
+
+#[tokio::test]
+async fn a_look_up_that_gives_no_address_is_one_that_failed() {
+    if proxied() {
+        return;
+    }
+    let s = serve("arena", OK).await;
+    let names = Names::of(&[ARENA]);
+    let at = AtArena::new(NAME, ARENA).unwrap().looked_up_by(odd(&names, &[NAME], &[]));
+    assert!(at.needed().await);
+    let url = format!("https://{NAME}:{}/mcp", s.at.port());
+    assert_eq!(ask(&client(&at, "ca.pem"), &url).await.unwrap(), "ok");
+    assert!(at.used());
+    // Arena's own with none either: the name's error, as with neither known.
+    let at = AtArena::new(NAME, ARENA).unwrap().looked_up_by(odd(&names, &[NAME, ARENA], &[]));
+    assert!(!at.needed().await);
+    let err = ask(&client(&at, "ca.pem"), &url).await.unwrap_err();
+    assert!(matches!(err, NetError::Resolve { .. }), "{err:?}");
+    assert!(!at.used());
+}
+
+/// The time to connect (15 s) is the limit of a look-up too, as it is for the client all share; this test waits it out.
+#[tokio::test]
+async fn a_look_up_that_never_answers_ends_as_a_connection_that_took_too_long() {
+    if proxied() {
+        return;
+    }
+    let s = serve("arena", OK).await;
+    for silent in [&[NAME][..], &[ARENA][..]] {
+        let names = Names::of(&[ARENA]);
+        let silent: &'static [&'static str] = silent;
+        let at = AtArena::new(NAME, ARENA).unwrap().looked_up_by(odd(&names, &[], silent));
+        let url = format!("https://{NAME}:{}/mcp", s.at.port());
+        let c = client(&at, "ca.pem");
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(120), ask(&c, &url));
+        let err = asked.await.unwrap().unwrap_err();
+        assert!(matches!(err, NetError::Timeout { .. }), "{silent:?}: {err:?}");
+        assert!(!at.used(), "{silent:?}");
+    }
+    assert_eq!(s.heard.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_client_asked_for_again_is_the_one_made_before_with_its_open_connection() {
+    if proxied() {
+        return;
+    }
+    let s = serve("arena", OK).await;
+    let names = Names::of(&[ARENA]);
+    let at = at_arena(&names);
+    let url = format!("https://{NAME}:{}/mcp", s.at.port());
+    assert_eq!(ask(&client(&at, "ca.pem"), &url).await.unwrap(), "ok");
+    names.asked();
+    assert_eq!(ask(&client(&at, "ca.pem"), &url).await.unwrap(), "ok");
+    assert_eq!(names.asked(), [""; 0], "no name was looked up again");
+    assert_eq!(*s.named.lock().unwrap(), [NAME], "one connection");
+    assert!(at.used(), "it is still the connection made at Arena's address");
+}
+
+/// A redirect to another host is followed as by any client, and the key does not go with it.
+#[tokio::test]
+async fn a_redirect_to_another_host_does_not_take_the_key_along() {
+    if proxied() {
+        return;
+    }
+    let other = serve("other-name", OK).await;
+    let to = format!("https://elsewhere.invalid:{}/mcp", other.at.port());
+    let answer: &'static str = Box::leak(
+        format!("HTTP/1.1 307 Temporary Redirect\r\nlocation: {to}\r\ncontent-length: 0\r\n\r\n").into_boxed_str(),
+    );
+    let s = serve("arena", answer).await;
+    let names = Names::of(&[ARENA, "elsewhere.invalid"]);
+    let at = at_arena(&names);
+    let url = format!("https://{NAME}:{}/mcp", s.at.port());
+    assert_eq!(ask(&client(&at, "ca.pem"), &url).await.unwrap(), "ok");
+    assert_eq!(names.asked(), [NAME, ARENA, "elsewhere.invalid"], "the other name is looked up as ever");
+    assert!(s.said.lock().unwrap().pop().unwrap().contains(KEY), "the first was sent it");
+    let said = other.said.lock().unwrap().pop().unwrap();
+    assert!(!said.contains(KEY) && !said.to_ascii_lowercase().contains("authorization"), "{said}");
 }
 
 #[test]
