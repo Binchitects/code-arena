@@ -177,11 +177,6 @@ impl Line {
         self.held().up.is_some()
     }
 
-    /// The shown computer's id; none: none is paired.
-    pub fn shown(&self) -> Option<String> {
-        self.held().paired.as_ref().and_then(|p| p.shown.clone())
-    }
-
     /// The shown computer's name, for a sentence.
     pub(crate) fn name(&self) -> String {
         let state = self.held();
@@ -309,6 +304,12 @@ pub(crate) fn anew(core: &Arc<Core>) {
     core.line.wake.notify_one();
 }
 
+/// The id of the paired computer whose rows are shown; none: none is paired.
+pub fn shown(core: &Core) -> Option<String> {
+    pair::known(core);
+    core.line.held().paired.as_ref().and_then(|p| p.shown.clone())
+}
+
 /// Another of the paired computers is the shown one from now on: the line to the one before ends. False: there is no
 /// such computer.
 pub async fn show(core: &Arc<Core>, id: &str) -> bool {
@@ -361,16 +362,27 @@ async fn keep(core: Arc<Core>) {
                 tries = 0;
                 serve(&core, *given).await
             }
-            Next::Dial(computer, own) => match sign_in(&core, &computer, &own).await {
-                Ok(given) => {
-                    tries = 0;
-                    serve(&core, given).await
+            Next::Dial(computer, own) => {
+                let mut rung = false;
+                let signed = tokio::select! {
+                    signed = sign_in(&core, &computer, &own) => signed,
+                    _ = unwanted(&core, &computer.id, &mut rung) => continue,
+                };
+                match signed {
+                    Ok(given) => {
+                        tries = 0;
+                        serve(&core, given).await
+                    }
+                    Err(e) => {
+                        away(&core, &computer.id, e.clone());
+                        if rung {
+                            tries = 0;
+                            continue;
+                        }
+                        Ended::Lost(e)
+                    }
                 }
-                Err(e) => {
-                    away(&core, &computer.id, e.clone());
-                    Ended::Lost(e)
-                }
-            },
+            }
         };
         match ended {
             Ended::LetGo | Ended::Anew => {}
@@ -381,6 +393,18 @@ async fn keep(core: Arc<Core>) {
                 }
             }
         }
+    }
+}
+
+/// Comes back when the computer that is dialled is not the one that is wanted any more. `rung`: something else changed
+/// meanwhile, such as the network.
+async fn unwanted(core: &Core, id: &str, rung: &mut bool) {
+    loop {
+        core.line.wake.notified().await;
+        if !stays(&core.line.held(), id) {
+            return;
+        }
+        *rung = true;
     }
 }
 
@@ -885,6 +909,9 @@ fn heard(core: &Arc<Core>, name: &str, m: Value, rows: &mpsc::UnboundedSender<Va
         }
         ("phone_list", _) => drop(rows.send(m)),
         (name, waits) if TO_PAGE_PASSES.contains(&name) => {
+            if name == "turn_end" {
+                stopped(core, &m);
+            }
             let row = |session: &str| Some(list::row_of_session(session));
             if let Some(mut told) = turned(Way::ComputerToPhone, name, m, "session", "row", &row) {
                 // The number on the line is the engine's own: the page gets its own again. Null counts as none.
@@ -912,6 +939,15 @@ fn answers(core: &Core, m: &Value) -> Option<Waits> {
     let of = |w: &Waits| matches!(w, Waits::Page(said, _) if said["key"] == key);
     let n = waits.iter().find(|(_, w)| of(w)).map(|(n, _)| *n)?;
     waits.remove(&n)
+}
+
+/// A turn is over, and with it every Stop that was said to it: nothing else answers one.
+fn stopped(core: &Core, m: &Value) {
+    let row = m["session"].as_str().map(list::row_of_session);
+    if let Some(up) = core.line.held().up.as_mut() {
+        let of = |said: &Value| said["type"] == "phone_stop" && said["row"].as_str() == row.as_deref();
+        up.waits.retain(|_, w| !matches!(w, Waits::Page(said, _) if of(said)));
+    }
 }
 
 // ---- what the page says ----

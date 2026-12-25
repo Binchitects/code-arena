@@ -364,6 +364,23 @@ fn what_was_not_answered_when_the_line_broke_is_said_and_not_sent_again() {
     assert!(!p.shell.pages().iter().any(|m| m["key"] == "k1"));
 }
 
+/// A Stop is answered by the end of its turn: a line that breaks later casts no doubt on it. One whose turn did not
+/// end is said to be unsure.
+#[test]
+fn a_stop_whose_turn_ended_is_done_and_one_with_no_end_is_unsure() {
+    let c = Computer::start();
+    let p = Phone::paired(&c);
+    p.page(json!({"type": "phone_stop", "row": "s:a", "turn": 1}));
+    p.page(json!({"type": "phone_stop", "row": "s:b", "turn": 2}));
+    c.heard_so_many(2, is("phone_stop"));
+    c.say(json!({"type": "turn_end", "session": "a", "ok": false, "stopped": true}));
+    p.shell.page(is("turn_end"));
+    c.cut();
+    p.shell.page(|m| m["type"] == "app_note" && m["row"] == "s:b");
+    p.shell.page(|m| m["type"] == "app_state" && m["computer"]["away"] == true);
+    assert!(!p.shell.pages().iter().any(|m| m["type"] == "app_note" && m["row"] == "s:a"));
+}
+
 /// A line of the computer's with no end is not read for ever, and ends the line.
 #[test]
 fn a_line_too_long_ends_the_line() {
@@ -500,6 +517,50 @@ fn a_second_code_ends_the_first_pairing() {
     a.ended(1);
     b.signed_in(1);
     assert_eq!(p.up()["computers"].as_array().unwrap().len(), 1);
+}
+
+/// Paired with a second one while the first does not answer: the new line is taken up at once, not after the first's.
+#[test]
+fn a_line_that_pairing_made_does_not_wait_for_another_computer() {
+    let (a, b) = (Computer::start(), Computer::other(([127, 0, 0, 1], 0).into()));
+    let p = Phone::paired(&a);
+    a.lets(Lets::Silent);
+    a.cut();
+    a.heard_so_many(1, is("phone_proof"));
+    let asked = Instant::now();
+    p.reads(&b.code(), "allow");
+    b.heard(is("phone_list"));
+    // A silent line is given up after 15 seconds.
+    assert!(asked.elapsed() < Duration::from_secs(12), "{:?}", asked.elapsed());
+    assert_eq!(b.connections(), 1);
+}
+
+/// One computer at a time: the page chooses, and the line to the one before ends.
+#[test]
+fn another_of_the_paired_computers_is_shown_when_the_page_asks() {
+    let (a, b) = (Computer::start(), Computer::other(([127, 0, 0, 1], 0).into()));
+    let p = Phone::paired(&a);
+    p.reads(&b.code(), "allow");
+    b.signed_in(1);
+    a.ended(1);
+    let shown = |id: String| {
+        move |m: &Value| {
+            let all = m["computers"].as_array().into_iter().flatten();
+            let shown: Vec<_> = all.filter(|c| c["shown"] == true).collect();
+            m["computer"]["away"] == false && shown.len() == 1 && shown[0]["id"] == id
+        }
+    };
+    p.shell.page(shown(b.id()));
+    p.shell.forget();
+    p.page(json!({"type": "page_computer", "id": a.id()}));
+    b.ended(1);
+    a.signed_in(2);
+    let state = p.shell.page(shown(a.id()));
+    assert_eq!(state["computers"].as_array().unwrap().len(), 2);
+    // One that is not paired changes nothing.
+    p.page(json!({"type": "page_computer", "id": "ab".repeat(32)}));
+    p.page(json!({"type": "phone_flows"}));
+    a.heard(is("phone_flows"));
 }
 
 // ---- the line ----
