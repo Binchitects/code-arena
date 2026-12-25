@@ -1,9 +1,10 @@
 // The Node pieces the host core takes by parameter: spawn, `--version`, where the program is on this machine.
 import { execFile, spawn } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { Child } from "./host";
-import { Found, findProgram } from "./program";
+import { Found, findProgram, programName } from "./program";
 import { parseVersion } from "./protocol";
 
 // No shell is used, so a program path with spaces (C:/Users/Ann Lee/.../code-arena.exe) needs no quoting, and
@@ -47,9 +48,31 @@ export function isFile(p: string): boolean {
   }
 }
 
-/** The program on this machine: the setting, else PATH, else the install folders (see program.ts). Never the extension's own folder. */
-export function nodeFindProgram(setting: string, platform: string = process.platform, env: Record<string, string | undefined> = process.env): Found | null {
-  return findProgram(setting, { platform, env, home: homedir() }, isFile);
+/**
+ * The program: the setting, else the one inside the extension (`inside` is its folder), else PATH, else the install
+ * folders (see program.ts).
+ */
+export function nodeFindProgram(setting: string, platform: string = process.platform, env: Record<string, string | undefined> = process.env, inside?: string): Found | null {
+  const found = findProgram(setting, { platform, env, home: homedir(), inside }, isFile);
+  if (found?.how === "inside" && platform !== "win32") makeRunnable(found.path);
+  return found;
 }
+
+/** A package unpacked by a tool that drops the files' modes leaves a program that cannot be started: it is put right. */
+function makeRunnable(file: string): void {
+  try {
+    accessSync(file, constants.X_OK);
+  } catch {
+    try {
+      chmodSync(file, 0o755);
+    } catch {
+      /* not ours to change: the start fails, and the view says "permission denied" */
+    }
+  }
+}
+
+/** Whether the package had a program inside that is there no more (the file beside it still is). */
+export const nodeProgramLost = (inside: string, platform: string = process.platform): boolean =>
+  isFile(join(inside, "installed-by")) && !isFile(join(inside, programName(platform)));
 
 export const nodeExists = (path: string): boolean => existsSync(path);

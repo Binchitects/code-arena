@@ -1,6 +1,6 @@
 "use strict";
-// Where the program is, which version it must be, what is said when there is none; and that no program travels with the
-// extension: no bin/ in the manifest or the package script, nothing in the sources that runs a bundled one.
+// Where the program is (inside the extension, or on the machine), which version it must be, and what is said when there
+// is none.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -40,7 +40,7 @@ test("finding the program: the setting, then PATH, then the install folders, els
   }
 });
 
-test("finding the program: an unreadable folder is passed over; the extension's own folder is never a place", () => {
+test("finding the program: an unreadable folder is passed over, and only the known places are asked", () => {
   const throwing = (p) => { if (p.startsWith("/a/")) throw new Error("EACCES"); return p === "/b/code-arena"; };
   assert.equal(P.findProgram("", unix({ PATH: "/a:/b" }), throwing).path, "/b/code-arena");
   const asked = [];
@@ -181,23 +181,48 @@ test("the welcome view of a missing program in the manifest says the same things
   assert.ok(!/download program|Download Code Arena|downloadProgram/i.test(text), "the extension downloads nothing");
 });
 
-test("no program is bundled: not in the manifest, the package script, the sources or the checks", () => {
-  assert.ok(!/bin\//.test(read("package.json")), "package.json names no bin/");
-  for (const f of ["scripts/build-vsix.sh", "scripts/vsix-manifest.js"]) {
-    const code = read(f).split("\n").filter((l) => !/^\s*(#|\/\/)/.test(l)).join("\n");
-    assert.ok(!/(?<![.\w])bin\//.test(code), `${f} stages no bin/ folder`);
-    assert.ok(!/TargetPlatform/.test(code), `${f} makes no platform package`);
+test("the program inside: before the machine's, after the person's own, and updated by VS Code", () => {
+  const INSIDE = "/x/binchitects.binchitects-code-arena-2.13.0-linux-x64/bin";
+  const env = { ...unix({ PATH: "/usr/bin" }), inside: INSIDE };
+  const both = files(`${INSIDE}/code-arena`, "/usr/bin/code-arena");
+  assert.deepEqual(P.findProgram("", env, both), { path: `${INSIDE}/code-arena`, how: "inside" });
+  assert.deepEqual(P.findProgram("/opt/ca", env, both), { path: "/opt/ca", how: "setting" });
+  assert.deepEqual(P.findProgram("", env, files("/usr/bin/code-arena")), { path: "/usr/bin/code-arena", how: "path" }, "the universal package has none");
+  const w = { ...win({ Path: "C:\\tools" }), inside: "C:\\x\\bin" };
+  assert.deepEqual(P.findProgram("", w, files("C:\\x\\bin\\code-arena.exe", "C:\\tools\\code-arena.exe")), { path: "C:\\x\\bin\\code-arena.exe", how: "inside" });
+  for (const said of [P.updateHint("linux", "2.13.0", "inside"), P.tooOldText("1.7.0", "linux", undefined, undefined, "inside"), P.protocolText({ protocol: 1, version: "1.9.0" }, 2, "win32", undefined, "inside")]) {
+    assert.match(said, /VS Code updates the two together/);
+    assert.ok(!/code-arena update|install command|curl|irm /.test(said), said);
   }
-  const build = read("scripts/build-vsix.sh");
-  assert.ok(!/--binary\)|--target\)/.test(build), "the script takes no --binary or --target");
+  assert.match(P.updateHint("linux", "2.13.0", "path"), /run `code-arena update`/);
+});
+
+test("the program inside runs even where the unpacking lost its mode; one that is gone is known by the file beside it", { skip: process.platform === "win32" && "Windows has no such mode" }, () => {
+  const { nodeFindProgram, nodeProgramLost } = require("../out/node-host.js");
+  const d = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "ca-inside-"));
+  const file = path.join(d, "code-arena");
+  const find = () => nodeFindProgram("", process.platform, { PATH: "" }, d);
+  assert.equal(nodeProgramLost(d), false, "the universal package never had one");
+  fs.writeFileSync(path.join(d, "installed-by"), "vscode\n");
+  assert.equal(nodeProgramLost(d), true);
+  fs.writeFileSync(file, "#!/bin/sh\necho code-arena 9.9.9\n", { mode: 0o644 });
+  assert.equal(nodeProgramLost(d), false);
+  assert.deepEqual(find(), { path: file, how: "inside" });
+  assert.equal(fs.statSync(file).mode & 0o777, 0o755);
+  assert.match(require("node:child_process").execFileSync(file, { encoding: "utf8" }), /9\.9\.9/);
+  // The person's own program is left as it is: its mode is theirs.
+  fs.chmodSync(file, 0o644);
+  nodeFindProgram(file, process.platform, {}, d);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o644);
+  fs.rmSync(d, { recursive: true });
+});
+
+test("the extension's id is new, its shown name, publisher and settings are what they were, and it runs where the folder is", () => {
   const pkg = JSON.parse(read("package.json"));
-  assert.ok(!JSON.stringify(pkg).includes("TargetPlatform"));
-  assert.deepEqual(pkg.extensionKind, ["workspace"], "the extension runs where the folder is, so it finds the program of that machine");
-  for (const f of fs.readdirSync(path.join(root, "src")).filter((x) => x.endsWith(".ts") && !x.endsWith(".d.ts"))) {
-    const s = read(`src/${f}`);
-    assert.ok(!/extensionPath|join\([^)]*extensionUri[^)]*"bin"|bundled|chmod/i.test(s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")), `${f} runs no bundled program`);
-  }
-  assert.ok(!fs.existsSync(path.join(root, "bin")), "no bin/ folder");
+  assert.deepEqual([pkg.publisher, pkg.name, pkg.displayName], ["binchitects", "binchitects-code-arena", "Code Arena"]);
+  assert.deepEqual(pkg.extensionKind, ["workspace"], "it finds the program of that machine, and the package's own is that machine's");
+  assert.ok(Object.keys(pkg.contributes.configuration.properties).every((k) => k.startsWith("codeArena.")));
+  assert.ok(!fs.existsSync(path.join(root, "bin")), "a program is put in the package alone, never in the source folder");
 });
 
 test("no downloader: no command, no activation event, no settings key, no URL fetch of a program", () => {

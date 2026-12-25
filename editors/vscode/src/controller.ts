@@ -12,7 +12,9 @@ import { oneLine } from "./errors";
 import { InFront } from "./in-front";
 import { PROTOCOL, isErrorLine, isHelloLine, lineRead, redact } from "./protocol";
 import {
+  FoundHow,
   INSTALL_PAGE_URL,
+  LOST_TEXT,
   NoProgramView,
   hostKindOf,
   installOs,
@@ -35,8 +37,10 @@ import { PANEL_COMMANDS, PANEL_COMMAND_IDS, PanelOpener } from "./panels";
 export interface Deps {
   spawn(cli: string, args: string[], cwd: string): Child;
   getVersion(cli: string): Promise<string>;
-  /** The program on this machine: the setting as it is, else PATH, else the install folders; null when there is none. */
-  findProgram(setting: string): { path: string } | null;
+  /** The program: the setting as it is, else the one inside, else PATH, else the install folders; null when there is none. */
+  findProgram(setting: string): { path: string; how?: FoundHow } | null;
+  /** Whether the package had a program inside that is gone. */
+  programLost?(): boolean;
   readFile(path: string): string;
   /** Whether a path is there (none given: nothing is). */
   exists?(path: string): boolean;
@@ -157,6 +161,8 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   let seenVersion: string | null = null;
   /** The last look found no program at all (nocli, then, means not installed rather than cannot run). */
   let notInstalled = false;
+  /** How the program was found (the one inside is updated with the extension). */
+  let how: FoundHow | undefined;
 
   let view: VS.WebviewView | null = null;
   let host: HostCore | null = null;
@@ -200,7 +206,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     show: showChat,
     ready: isReady,
     version: () => seenVersion,
-    updateHint: () => updateHint(deps.platform, seenVersion),
+    updateHint: () => updateHint(deps.platform, seenVersion, how),
     context: (k, v) => exec("setContext", k, v),
   });
   const reviews = new Reviews(vs, { send: sendLine, request, ready: isReady, show: showChat, ask: asks, clock: deps.clock ?? realClock });
@@ -358,10 +364,12 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       return;
     }
     const found = deps.findProgram(config().cliPath);
-    notInstalled = !found;
+    const lost = !found && deps.programLost?.() === true;
+    notInstalled = !found && !lost;
+    how = found?.how;
     if (!found) {
       host = null;
-      onStatus({ state: "nocli", text: noProgram.text });
+      onStatus({ state: "nocli", text: lost ? LOST_TEXT : noProgram.text });
       return;
     }
     const cli = found.path;
@@ -373,11 +381,11 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       getVersion: deps.getVersion,
       checkVersion: (v) => {
         seenVersion = v;
-        return isTooOld(v) ? tooOldText(v, deps.platform, remoteName) : null;
+        return isTooOld(v) ? tooOldText(v, deps.platform, remoteName, undefined, how) : null;
       },
-      protocolProblem: (found) => ({ text: protocolText(found, PROTOCOL, deps.platform, remoteName), update: protocolNeedsProgramUpdate(found, PROTOCOL) }),
+      protocolProblem: (found) => ({ text: protocolText(found, PROTOCOL, deps.platform, remoteName, how), update: protocolNeedsProgramUpdate(found, PROTOCOL) }),
       isMismatch: isMismatchRefusal,
-      updateHint: () => updateHint(deps.platform, seenVersion),
+      updateHint: () => updateHint(deps.platform, seenVersion, how),
       onLine: (line) => {
         if (isErrorLine(line) && broker.onError(line)) return;
         try {
