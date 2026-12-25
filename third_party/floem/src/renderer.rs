@@ -58,6 +58,9 @@ use floem_vger_renderer::VgerRenderer;
 use peniko::kurbo::{self, Affine, Rect, Shape, Size, Stroke};
 use peniko::BrushRef;
 
+/// Code Arena: what the program ends with when neither the graphics card nor the processor can draw its window.
+pub const NO_GRAPHICS: i32 = 97;
+
 #[allow(clippy::large_enum_variant)]
 pub enum Renderer<W> {
     #[cfg(feature = "vello")]
@@ -76,7 +79,7 @@ pub enum Renderer<W> {
 impl<W: wgpu::WindowHandle> Renderer<W> {
     pub fn new(
         window: W,
-        gpu_resources: GpuResources,
+        gpu_resources: Result<GpuResources, String>,
         scale: f64,
         size: Size,
         font_embolden: f32,
@@ -93,13 +96,16 @@ impl<W: wgpu::WindowHandle> Renderer<W> {
 
         #[cfg(feature = "vello")]
         let vger_err = if !force_tiny_skia {
-            match VelloRenderer::new(
-                gpu_resources,
-                size.width as u32,
-                size.height as u32,
-                scale,
-                font_embolden,
-            ) {
+            match gpu_resources.and_then(|gpu| {
+                VelloRenderer::new(
+                    gpu,
+                    size.width as u32,
+                    size.height as u32,
+                    scale,
+                    font_embolden,
+                )
+                .map_err(|e| e.to_string())
+            }) {
                 Ok(vger) => return Self::Vello(vger),
                 Err(err) => Some(err),
             }
@@ -109,13 +115,16 @@ impl<W: wgpu::WindowHandle> Renderer<W> {
 
         #[cfg(not(feature = "vello"))]
         let vger_err = if !force_tiny_skia {
-            match VgerRenderer::new(
-                gpu_resources,
-                size.width as u32,
-                size.height as u32,
-                scale,
-                font_embolden,
-            ) {
+            match gpu_resources.and_then(|gpu| {
+                VgerRenderer::new(
+                    gpu,
+                    size.width as u32,
+                    size.height as u32,
+                    scale,
+                    font_embolden,
+                )
+                .map_err(|e| e.to_string())
+            }) {
                 Ok(vger) => return Self::Vger(vger),
                 Err(err) => Some(err),
             }
@@ -134,11 +143,10 @@ impl<W: wgpu::WindowHandle> Renderer<W> {
             Err(err) => err,
         };
 
-        if !force_tiny_skia {
-            panic!("Failed to create VgerRenderer: {}\nFailed to create TinySkiaRenderer: {tiny_skia_err}", vger_err.unwrap());
-        } else {
-            panic!("Failed to create TinySkiaRenderer: {tiny_skia_err}");
-        }
+        // Code Arena: said in words, with a code of its own for a process that waits for this one.
+        let gpu = vger_err.map(|e| format!("{e}; ")).unwrap_or_default();
+        eprintln!("This window cannot be drawn: {gpu}{tiny_skia_err}");
+        std::process::exit(NO_GRAPHICS);
     }
 
     pub fn resize(&mut self, scale: f64, size: Size) {

@@ -111,7 +111,25 @@ impl Default for Application {
 
 impl Application {
     pub fn new() -> Self {
-        let event_loop = EventLoopBuilder::with_user_event()
+        Self::of(EventLoopBuilder::with_user_event())
+    }
+
+    /// Code Arena: a program of a window beside the others ([`crate::window::WindowConfig::aside`]): on macOS it has no
+    /// picture in the Dock and no menu bar, and does not come to the front as it starts.
+    pub fn aside() -> Self {
+        #[allow(unused_mut)]
+        let mut builder = EventLoopBuilder::with_user_event();
+        #[cfg(target_os = "macos")]
+        {
+            use floem_winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            builder.with_activation_policy(ActivationPolicy::Accessory);
+            builder.with_activate_ignoring_other_apps(false);
+        }
+        Self::of(builder)
+    }
+
+    fn of(mut builder: EventLoopBuilder<UserEvent>) -> Self {
+        let event_loop = builder
             .build()
             .expect("can't start the event loop");
         let event_loop_proxy = event_loop.create_proxy();

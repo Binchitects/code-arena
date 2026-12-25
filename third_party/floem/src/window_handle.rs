@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use web_time::{Duration, Instant};
 
 use floem_reactive::{with_scope, RwSignal, Scope, SignalGet, SignalUpdate};
-use floem_renderer::gpu_resources::GpuResources;
+use floem_renderer::gpu_resources::{GpuResourceError, GpuResources};
 use floem_renderer::Renderer;
 use floem_winit::{
     dpi::{LogicalPosition, LogicalSize},
@@ -90,6 +90,7 @@ impl WindowHandle {
         apply_default_theme: bool,
         size: Option<LogicalSize<f64>>,
         font_embolden: f32,
+        by_processor: bool,
     ) -> Self {
         let scope = Scope::new();
         let window_id = window.id();
@@ -136,14 +137,20 @@ impl WindowHandle {
 
         let window = Arc::new(window);
         store_window_id_mapping(id, window_id, &window);
-        let gpu_resources = GpuResources::request(
-            move |window_id| {
-                event_proxy
-                    .send_event(UserEvent::GpuResourcesUpdate { window_id })
-                    .unwrap();
-            },
-            window.clone(),
-        );
+        let ready = move |window_id| {
+            event_proxy
+                .send_event(UserEvent::GpuResourcesUpdate { window_id })
+                .unwrap();
+        };
+        // Code Arena: `Aside`: no graphics card is asked for, and so the processor draws it.
+        let gpu_resources = if by_processor {
+            let (tx, rx) = crossbeam::channel::bounded(1);
+            let _ = tx.send(Err(GpuResourceError::AdapterNotFoundError));
+            ready(window_id);
+            rx
+        } else {
+            GpuResources::request(ready, window.clone())
+        };
         let paint_state = PaintState::new(
             window.clone(),
             gpu_resources,

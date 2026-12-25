@@ -17,7 +17,7 @@ use floem_winit::{
     window::WindowId,
 };
 
-use peniko::kurbo::{Point, Size};
+use peniko::kurbo::{Point, Rect, Size};
 
 use crate::{
     action::{Timer, TimerToken},
@@ -293,6 +293,7 @@ impl ApplicationHandle {
             window_icon,
             app_id,
             dock_icon,
+            aside,
             title,
             enabled_buttons,
             resizable,
@@ -320,6 +321,22 @@ impl ApplicationHandle {
             .with_window_icon(window_icon)
             .with_resizable(resizable)
             .with_enabled_buttons(enabled_buttons);
+
+        // Code Arena: shown once `aside`'s hints are on it, and where it belongs from the first.
+        let mut position = position;
+        if let Some(aside) = &aside {
+            window_builder = window_builder.with_active(false).with_visible(false);
+            let monitor = event_loop
+                .primary_monitor()
+                .or_else(|| event_loop.available_monitors().next());
+            position = position.or_else(|| {
+                let m = monitor?;
+                let at: LogicalPosition<f64> = m.position().to_logical(m.scale_factor());
+                let size: LogicalSize<f64> = m.size().to_logical(m.scale_factor());
+                let whole = Rect::new(at.x, at.y, at.x + size.width, at.y + size.height);
+                Some((aside.first)(whole))
+            });
+        }
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -382,6 +399,7 @@ impl ApplicationHandle {
             // Code Arena: see above.
             window_builder = window_builder.with_taskbar_icon(taskbar_icon);
             window_builder = window_builder.with_undecorated_shadow(undecorated_shadow);
+            window_builder = window_builder.with_skip_taskbar(aside.is_some());
         }
 
         #[cfg(target_os = "macos")]
@@ -450,6 +468,11 @@ impl ApplicationHandle {
         let Ok(window) = window_builder.build(event_loop) else {
             return;
         };
+        let by_processor = aside.is_some();
+        if let Some(aside) = aside {
+            (aside.hints)(window.id().into());
+            window.set_visible(true);
+        }
         // Code Arena: the Dock's picture, set by the first window that has one.
         #[cfg(target_os = "macos")]
         if let Some(png) = dock_icon {
@@ -473,6 +496,7 @@ impl ApplicationHandle {
             apply_default_theme,
             logical_size,
             font_embolden,
+            by_processor,
         );
         self.window_handles.insert(window_id, window_handle);
     }

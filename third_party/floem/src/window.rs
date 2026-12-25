@@ -5,7 +5,7 @@ pub use floem_winit::window::Theme;
 pub use floem_winit::window::WindowButtons;
 pub use floem_winit::window::WindowId;
 pub use floem_winit::window::WindowLevel;
-use peniko::kurbo::{Point, Size};
+use peniko::kurbo::{Point, Rect, Size};
 
 use crate::app::{add_app_update_event, AppUpdateEvent};
 use crate::view::IntoView;
@@ -25,6 +25,8 @@ pub struct WindowConfig {
     pub(crate) app_id: Option<String>,
     // Code Arena: the macOS Dock's picture, a PNG file's bytes.
     pub(crate) dock_icon: Option<&'static [u8]>,
+    // Code Arena: a window beside the others ([`WindowConfig::aside`]).
+    pub(crate) aside: Option<Aside>,
     pub(crate) title: String,
     pub(crate) enabled_buttons: WindowButtons,
     pub(crate) resizable: bool,
@@ -36,6 +38,17 @@ pub struct WindowConfig {
     #[allow(dead_code)]
     pub(crate) mac_os_config: Option<MacOSWindowConfig>,
     pub(crate) web_config: Option<WebWindowConfig>,
+}
+
+/// Code Arena: a small window that lies beside the person's others: with no entry in the task bar and without the keys
+/// as it comes, where the system can do that (Windows by itself, X11 by what `hints` writes on the window). The
+/// processor draws it: a graphics card's driver takes hundreds of MB and wakes its threads while nothing is drawn.
+#[derive(Debug, Clone, Copy)]
+pub struct Aside {
+    /// Given the window's number (X11's own there) once it is made and before it is shown.
+    pub hints: fn(u64),
+    /// Its place on a monitor, when the config names none.
+    pub first: fn(Rect) -> Point,
 }
 
 impl Default for WindowConfig {
@@ -50,6 +63,7 @@ impl Default for WindowConfig {
             window_icon: None,
             app_id: None,
             dock_icon: None,
+            aside: None,
             title: "Floem window".to_owned(),
             enabled_buttons: WindowButtons::all(),
             resizable: true,
@@ -85,6 +99,13 @@ impl WindowConfig {
     /// Code Arena: the least size set with [`WindowConfig::min_size`], if any.
     pub fn least_size(&self) -> Option<Size> {
         self.min_size
+    }
+
+    /// Code Arena: a window that lies beside the person's others ([`Aside`]).
+    #[inline]
+    pub fn aside(mut self, aside: Aside) -> Self {
+        self.aside = Some(aside);
+        self
     }
 
     /// Sets a desired initial position for the window.

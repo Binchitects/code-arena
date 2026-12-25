@@ -36,6 +36,12 @@ pub(crate) fn add_update_message(msg: UpdateMessage) {
     });
 }
 
+/// Code Arena: the root view of the window whose event is being taken in (the last one's, between two): where
+/// [`add_overlay`] puts its layer.
+pub fn current_root() -> ViewId {
+    get_current_view()
+}
+
 /// Toggle whether the window is maximized or not
 pub fn toggle_window_maximized() {
     add_update_message(UpdateMessage::ToggleWindowMaximized);

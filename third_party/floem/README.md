@@ -99,6 +99,16 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   winit's window icon does nothing on macOS.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.
+- `src/window.rs`, `src/app_handle.rs`, `src/window_handle.rs`, `src/app.rs`: `WindowConfig::aside(Aside)` and
+  `Application::aside()`, for the PET's window: it comes with no entry in the task bar and without taking the keys
+  (`with_skip_taskbar` on Windows, no Dock picture and no menu bar on macOS, on X11 what the caller writes on the window
+  before it is shown), at a place computed from the first monitor when it has none, and the processor draws it. With a
+  graphics card its process held 550 MB and the driver's threads woke some 110 times a second while nothing was drawn.
+- `src/context.rs`, `src/renderer.rs`: a window for which no graphics adapter is found is drawn by the processor, where
+  Floem panicked before it tried. When that fails as well the program ends with a line that says why and with
+  `renderer::NO_GRAPHICS` (97).
+- `src/action.rs`: `current_root()`, the root view of the window that is being handled now, so that a dialog can be
+  sized from the window it is asked in.
 
 ## CODE_ARENA_MEMDIAG
 
