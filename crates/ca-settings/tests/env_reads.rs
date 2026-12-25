@@ -103,6 +103,9 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-tools/src/profile.rs", "std::env::var_os(\"PATH\")"),
     // `${env:NAME}` in a tasks.json or launch.json: a variable the person names there (never a key).
     ("ca-cli/src/ide_vars.rs", "std::env::var(name).ok()"),
+    // Which days a scene of the season keeps: the time zone and the languages of the person's own system.
+    ("ca-native/src/scenes/system.rs", "std::env::var(\"TZ\")"),
+    ("ca-native/src/scenes/system.rs", "languages_of(|name| std::env::var(name).ok())"),
     // A build script's own variables, set by Cargo while it builds: not the program's environment.
     ("ca-server/build.rs", "std::env::var(\"CARGO_MANIFEST_DIR\")"),
     ("ca-server/build.rs", "std::env::var(\"OUT_DIR\")"),

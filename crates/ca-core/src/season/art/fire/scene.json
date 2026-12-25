@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "fire",
+  "name": "Fire (Chaharshanbe Suri)",
+  "toy": "light",
+  "canvas": {"width": 420, "height": 160},
+  "pieces": [
+    {"svg": "ground", "x": 0, "y": 120, "w": 420, "h": 40, "tint": "text"},
+    {"svg": "night", "x": 20, "y": 4, "w": 380, "h": 60, "tint": "text"},
+    {"svg": "wood1", "x": 171, "y": 110, "w": 76, "h": 38, "tint": null},
+    {"svg": "wood2", "x": 94, "y": 110, "w": 58, "h": 38, "tint": null},
+    {"svg": "wood3", "x": 266, "y": 110, "w": 58, "h": 38, "tint": null},
+    {"svg": "spark", "x": 196, "y": 118, "w": 28, "h": 26, "tint": null},
+    {"svg": "fire1", "x": 179, "y": 67, "w": 60, "h": 77, "tint": null},
+    {"svg": "fire2", "x": 100, "y": 84, "w": 46, "h": 60, "tint": null},
+    {"svg": "fire3", "x": 272, "y": 84, "w": 46, "h": 60, "tint": null},
+    {"svg": "glow", "x": 76, "y": 122, "w": 268, "h": 28, "tint": null}
+  ],
+  "steps": [
+    [1, 0, 2, 3, 4],
+    [1, 0, 2, 3, 4, 5],
+    [1, 0, 2, 3, 4, 6],
+    [1, 0, 2, 3, 4, 6, 7],
+    [1, 0, 2, 3, 4, 6, 7, 8],
+    [1, 0, 2, 3, 4, 6, 7, 8, 9]
+  ],
+  "still": 5,
+  "move": {"kind": "release", "count": 14, "speed": 18, "area": [96, 20, 228, 88], "color": "#E2873A"}
+}

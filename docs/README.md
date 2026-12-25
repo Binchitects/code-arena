@@ -42,6 +42,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [questions.md](questions.md) | The agent's questions with options: how to answer or skip, when none is asked, the setting |
 | [arena-chats.md](arena-chats.md) | Chats kept with Arena: what is said when the web's side cannot be read whole, and how the model's view is kept valid |
 | [panels.md](panels.md) | Settings, Skills, Memory, Hooks, Plugins, Providers, MCP servers and Permissions in one view, in the browser and in VS Code |
+| [scenes.md](scenes.md) | The small scenes of the season in an empty editor and an empty chat: whose days, how to play, how to have none, and what the dates are from |
 | [mcp-sign-in.md](mcp-sign-in.md) | Signing in to your own MCP servers: the commands, the settings, where it is kept, what is checked |
 | [trackers.md](trackers.md) | Jira and Linear through their makers' own MCP servers: `code-arena mcp add` |
 | [mcp-serve.md](mcp-serve.md) | `code-arena mcp serve`: another agent gives Code Arena tasks in a folder you name; what it can and cannot do |

@@ -1,0 +1,66 @@
+/* The scene of the season behind an empty page's words (scene-view.tsx). Its box lets every press through but those on
+   the scene itself. Its colours are the drawing's own and the theme's quiet text colour. */
+.scene {
+  position: absolute;
+  inset: 0;
+  color: var(--muted);
+}
+
+.scene-strip {
+  position: absolute;
+  user-select: none;
+}
+
+.scene-strip.toy {
+  cursor: pointer;
+}
+
+.scene-strip > * {
+  position: absolute;
+  pointer-events: none;
+}
+
+.scene-tinted {
+  background: currentColor;
+  mask-size: 100% 100%;
+  -webkit-mask-size: 100% 100%;
+}
+
+.scene-strip > i {
+  border-radius: 50%;
+}
+
+.scene-menu-back {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+
+.scene-menu {
+  position: fixed;
+  z-index: 61;
+  min-width: 180px;
+  padding: 4px 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 36%);
+}
+
+.scene-menu button {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-size: 13px;
+  text-align: start;
+  padding: 4px 14px;
+}
+
+.scene-menu button:hover:not(:disabled),
+.scene-menu button:focus-visible {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}

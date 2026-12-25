@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "id": "lunar",
+  "name": "Lunar New Year",
+  "toy": "light",
+  "canvas": {"width": 420, "height": 160},
+  "pieces": [
+    {"svg": "branch", "x": 20, "y": 0, "w": 380, "h": 80, "tint": "text"},
+    {"svg": "buds", "x": 50, "y": 0, "w": 310, "h": 80, "tint": null},
+    {"svg": "flowers1", "x": 76, "y": 0, "w": 226, "h": 86, "tint": null},
+    {"svg": "flowers2", "x": 50, "y": 0, "w": 312, "h": 62, "tint": null},
+    {"svg": "lantern1", "x": 181, "y": 23, "w": 54, "h": 113, "tint": null},
+    {"svg": "lantern2", "x": 120, "y": 18, "w": 44, "h": 95, "tint": null},
+    {"svg": "lantern3", "x": 263, "y": 26, "w": 46, "h": 95, "tint": null},
+    {"svg": "lantern4", "x": 317, "y": 16, "w": 35, "h": 82, "tint": null},
+    {"svg": "light", "x": 100, "y": 44, "w": 260, "h": 70, "tint": null}
+  ],
+  "steps": [
+    [0, 1],
+    [0, 1, 4],
+    [0, 1, 4, 5],
+    [0, 1, 4, 5, 6],
+    [0, 1, 4, 5, 6, 7],
+    [0, 1, 4, 5, 6, 7, 2],
+    [0, 1, 4, 5, 6, 7, 2, 3],
+    [0, 1, 4, 5, 6, 7, 2, 3, 8]
+  ],
+  "still": 7,
+  "move": {"kind": "scatter", "count": 14, "speed": 12, "area": [20, 20, 380, 130], "color": "#DB7F9C"}
+}

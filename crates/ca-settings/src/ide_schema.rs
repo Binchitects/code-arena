@@ -1303,7 +1303,7 @@ pub static ALL: &[&Setting] = &[
         "\"on\"",
         Scope::User,
         "Code Arena",
-        "A small scene of the season behind the words of an empty editor and an empty chat, by the date and where you are: on, still (its picture only) or off. It changes no colour and no text, and nothing about you leaves this computer for it.",
+        "A small scene of the season behind the words of an empty editor and an empty chat, by the date and where you are: on, still (its picture only) or off. It changes no colour and no text, and nothing about you is sent to any service for it.",
     ),
     &row(
         "codeArena.scenes.region",

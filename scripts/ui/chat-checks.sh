@@ -37,7 +37,7 @@ held_at() { i=0; until [ "$($u sh 'cat /tmp/longturn.held 2>/dev/null')" = "$1" 
 $u start
 case $part in
   held)
-    $u sh "echo '{\"arena.syncChats\": false, \"mcp.arenaTools\": false, \"mcp.coreIntelTools\": false, \"agent.mode\": \"yolo\"}' >/tmp/home/config/settings.json"
+    $u sh "echo '{\"arena.syncChats\": false, \"mcp.arenaTools\": false, \"mcp.coreIntelTools\": false, \"codeArena.scenes.show\": \"off\", \"agent.mode\": \"yolo\"}' >/tmp/home/config/settings.json"
     $u restart
     $u sh 'rm -f /tmp/longturn.jsonl /tmp/longturn.held; echo 51 >/tmp/longturn.hold'
     send 'longturn 300'; held_at 51; sleep 2; s held-01-at51-following

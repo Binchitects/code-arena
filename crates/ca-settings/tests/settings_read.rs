@@ -165,10 +165,6 @@ const NOT_READ_YET: &[&str] = &[
     "pet.colors",
     "pet.speaks",
     "pet.folder",
-    "codeArena.scenes.show",
-    "codeArena.scenes.region",
-    "codeArena.scenes.days",
-    "codeArena.scenes.pick",
 ];
 
 /// The other settings that no code names by its item, each with why it is declared all the same.

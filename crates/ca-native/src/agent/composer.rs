@@ -413,6 +413,13 @@ fn focus_now(ui: Ui) {
     }
 }
 
+/// A press on what lies behind an empty chat's words: the box has the keys after it when it had them before.
+pub fn keep_keys(ui: Ui) {
+    if ui.state::<Composer>().focused.get_untracked() {
+        focus_soon(ui);
+    }
+}
+
 /// The chat shown, the keys in its box.
 fn open_chat(ui: Ui) {
     ui.reveal(crate::layout::View::Agent);

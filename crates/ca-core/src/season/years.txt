@@ -1,0 +1,185 @@
+Iran
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-02-26 00h  winter
+  2027-03-16 12h to 2027-03-17 00h  fire
+  2027-03-18 00h to 2027-04-02 00h  nowruz
+  2027-04-02 00h to 2027-04-03 00h  kite
+  2027-12-01 00h to 2027-12-21 12h  winter
+  2027-12-21 12h to 2027-12-22 04h  yalda
+  2027-12-22 04h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-02-15 00h  winter
+  2028-02-21 00h to 2028-03-01 00h  winter
+  2028-03-14 12h to 2028-03-15 00h  fire
+  2028-03-17 00h to 2028-03-22 00h  nowruz
+  2028-03-22 00h to 2028-03-23 00h  nowruz.
+  2028-03-23 00h to 2028-04-01 00h  nowruz
+  2028-04-01 00h to 2028-04-02 00h  kite
+  2028-12-01 00h to 2028-12-20 12h  winter
+  2028-12-20 12h to 2028-12-21 04h  yalda
+  2028-12-21 04h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Afghanistan
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-03-01 00h  winter
+  2027-12-01 00h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-03-01 00h  winter
+  2028-12-01 00h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Azerbaijan
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-03-01 00h  winter
+  2027-03-20 00h to 2027-03-24 00h  nowruz
+  2027-12-01 00h to 2027-12-21 12h  winter
+  2027-12-21 12h to 2027-12-22 04h  yalda
+  2027-12-22 04h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-03-01 00h  winter
+  2028-03-20 00h to 2028-03-24 00h  nowruz
+  2028-12-01 00h to 2028-12-20 12h  winter
+  2028-12-20 12h to 2028-12-21 04h  yalda
+  2028-12-21 04h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Tajikistan
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-03-01 00h  winter
+  2027-03-20 00h to 2027-03-24 00h  nowruz
+  2027-12-01 00h to 2027-12-21 12h  winter
+  2027-12-21 12h to 2027-12-22 04h  yalda
+  2027-12-22 04h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-03-01 00h  winter
+  2028-03-20 00h to 2028-03-24 00h  nowruz
+  2028-12-01 00h to 2028-12-20 12h  winter
+  2028-12-20 12h to 2028-12-21 04h  yalda
+  2028-12-21 04h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Uzbekistan
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-03-01 00h  winter
+  2027-03-20 00h to 2027-03-24 00h  nowruz
+  2027-12-01 00h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-03-01 00h  winter
+  2028-03-20 00h to 2028-03-24 00h  nowruz
+  2028-12-01 00h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Iraq
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-12-31 12h to 2029-01-01 00h  newyear
+China
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-02-05 00h  winter
+  2027-02-05 00h to 2027-02-12 00h  lunar
+  2027-02-12 00h to 2027-02-19 00h  winter
+  2027-02-19 00h to 2027-02-21 00h  lanterns
+  2027-02-21 00h to 2027-03-01 00h  winter
+  2027-09-14 00h to 2027-09-17 00h  lanterns
+  2027-12-01 00h to 2027-12-13 00h  winter
+  2027-12-14 00h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-01-25 00h  winter
+  2028-01-25 00h to 2028-02-01 00h  lunar
+  2028-02-01 00h to 2028-02-08 00h  winter
+  2028-02-08 00h to 2028-02-10 00h  lanterns
+  2028-02-10 00h to 2028-03-01 00h  winter
+  2028-10-02 00h to 2028-10-05 00h  lanterns
+  2028-12-01 00h to 2028-12-13 00h  winter
+  2028-12-14 00h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Singapore
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-02-05 00h to 2027-02-12 00h  lunar
+  2027-02-19 00h to 2027-02-21 00h  lanterns
+  2027-09-14 00h to 2027-09-17 00h  lanterns
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-25 00h to 2028-02-01 00h  lunar
+  2028-02-08 00h to 2028-02-10 00h  lanterns
+  2028-10-02 00h to 2028-10-05 00h  lanterns
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Korea
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-02-06 00h  winter
+  2027-02-06 00h to 2027-02-13 00h  lunar
+  2027-02-13 00h to 2027-03-01 00h  winter
+  2027-09-14 00h to 2027-09-17 00h  lanterns
+  2027-12-01 00h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-01-26 00h  winter
+  2028-01-26 00h to 2028-02-02 00h  lunar
+  2028-02-02 00h to 2028-03-01 00h  winter
+  2028-10-02 00h to 2028-10-05 00h  lanterns
+  2028-12-01 00h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Vietnam
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-02-05 00h to 2027-02-12 00h  lunar
+  2027-09-14 00h to 2027-09-17 00h  lanterns
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-25 00h to 2028-02-01 00h  lunar
+  2028-10-02 00h to 2028-10-05 00h  lanterns
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Japan
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-03-01 00h  winter
+  2027-09-14 00h to 2027-09-17 00h  lanterns
+  2027-12-01 00h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-03-01 00h  winter
+  2028-10-02 00h to 2028-10-05 00h  lanterns
+  2028-12-01 00h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Germany
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-03-01 00h  winter
+  2027-12-01 00h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-03-01 00h  winter
+  2028-12-01 00h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Germany, in Persian
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-03-01 00h  winter
+  2027-03-16 12h to 2027-03-17 00h  fire
+  2027-03-18 00h to 2027-04-02 00h  nowruz
+  2027-04-02 00h to 2027-04-03 00h  kite
+  2027-12-01 00h to 2027-12-21 12h  winter
+  2027-12-21 12h to 2027-12-22 04h  yalda
+  2027-12-22 04h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-03-01 00h  winter
+  2028-03-14 12h to 2028-03-15 00h  fire
+  2028-03-17 00h to 2028-04-01 00h  nowruz
+  2028-04-01 00h to 2028-04-02 00h  kite
+  2028-12-01 00h to 2028-12-20 12h  winter
+  2028-12-20 12h to 2028-12-21 04h  yalda
+  2028-12-21 04h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+United States
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-03-01 00h  winter
+  2027-12-01 00h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-03-01 00h  winter
+  2028-12-01 00h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Australia
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-06-01 00h to 2027-09-01 00h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-06-01 00h to 2028-09-01 00h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Nigeria
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-12-31 12h to 2029-01-01 00h  newyear
+Not known
+  2027-01-01 00h to 2027-01-02 00h  newyear
+  2027-01-02 00h to 2027-03-01 00h  winter
+  2027-12-01 00h to 2027-12-31 12h  winter
+  2027-12-31 12h to 2028-01-02 00h  newyear
+  2028-01-02 00h to 2028-03-01 00h  winter
+  2028-12-01 00h to 2028-12-31 12h  winter
+  2028-12-31 12h to 2029-01-01 00h  newyear

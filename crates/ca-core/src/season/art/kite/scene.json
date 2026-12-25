@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "id": "kite",
+  "name": "Kite (Sizdah Bedar)",
+  "toy": "fly",
+  "canvas": {"width": 420, "height": 160},
+  "pieces": [
+    {"svg": "field", "x": 0, "y": 96, "w": 420, "h": 64, "tint": "text"},
+    {"svg": "grass", "x": 0, "y": 130, "w": 420, "h": 26, "tint": null},
+    {"svg": "tuft", "x": 126, "y": 122, "w": 34, "h": 32, "tint": null},
+    {"svg": "knot", "x": 122, "y": 118, "w": 42, "h": 36, "tint": null},
+    {"svg": "lying", "x": 196, "y": 112, "w": 76, "h": 38, "tint": null},
+    {"svg": "low", "x": 196, "y": 58, "w": 96, "h": 94, "tint": null},
+    {"svg": "high", "x": 188, "y": 6, "w": 148, "h": 144, "tint": null},
+    {"svg": "small", "x": 50, "y": 20, "w": 80, "h": 130, "tint": null}
+  ],
+  "steps": [
+    [0, 1, 2, 4],
+    [0, 1, 2, 5],
+    [0, 1, 2, 6],
+    [0, 1, 2, 6, 7],
+    [0, 1, 6, 7, 3]
+  ],
+  "still": 4,
+  "move": {"kind": "fly", "speed": 2, "pieces": [5, 6, 7], "reach": [8, 4]}
+}

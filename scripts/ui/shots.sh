@@ -33,7 +33,7 @@ answer=${UI_AT_ANSWER:-1010 370}
 window() {
   $u start
   case $p in *light)
-    $u sh 'printf "%s\n" "{\"arena.syncChats\":false,\"mcp.arenaTools\":false,\"mcp.coreIntelTools\":false,\"workbench.colorTheme\":\"Code Arena Light\",\"window.autoDetectColorScheme\":false}" >/tmp/home/config/settings.json'
+    $u sh 'printf "%s\n" "{\"arena.syncChats\":false,\"mcp.arenaTools\":false,\"mcp.coreIntelTools\":false,\"codeArena.scenes.show\":\"off\",\"workbench.colorTheme\":\"Code Arena Light\",\"window.autoDetectColorScheme\":false}" >/tmp/home/config/settings.json'
     $u restart ;;
   esac
 }

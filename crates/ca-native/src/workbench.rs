@@ -65,7 +65,10 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
             }
         })
         // A key let go, not one pressed: what is typed in an editor or a box never comes here as it is pressed.
-        .on_event_cont(EventListener::KeyUp, move |_| crate::notify::used(ui, &types))
+        .on_event_cont(EventListener::KeyUp, move |_| {
+            crate::scenes::typed(ui);
+            crate::notify::used(ui, &types);
+        })
         .on_event_cont(EventListener::PointerDown, move |e| {
             if let Event::PointerDown(p) = e {
                 ui.pressed_at(p.pos);
