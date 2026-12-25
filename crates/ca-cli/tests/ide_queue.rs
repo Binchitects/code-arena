@@ -558,6 +558,49 @@ async fn a_command_in_it_is_run_in_its_place_and_those_after_it_follow() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn closed_while_an_answer_is_written_it_is_all_there_held_and_each_runs_once() {
+    let p = Place::new();
+    let (mut ide, url) = p.opened(&[]);
+    let (mut a, state) = page(&url).await;
+    let session = state["session"].as_str().expect("a session").to_string();
+    say(&mut a, json!({"type": "send", "text": "begin"})).await;
+    let first = p.asked();
+    queue(&mut a, "one").await;
+    queue(&mut a, "two").await;
+    // One for the run, which the answer has not read as the program is told to end (as a take-over tells it).
+    say(&mut a, json!({"type": "send", "text": "into the run", "when": "now"})).await;
+    until(&mut a, |v| v["type"] == "queued" && v["text"] == "into the run").await;
+    say(&mut a, json!({"type": "quit"})).await;
+    let by = std::time::Instant::now() + LONG;
+    while ide.0.try_wait().expect("asked").is_none() {
+        assert!(std::time::Instant::now() < by, "it did not end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(first);
+
+    let (_ide, url) = p.opened(&["--resume", &session]);
+    let (mut a, state) = page(&url).await;
+    let left = json!({"items": state["queued"]});
+    let mut all = texts(&left);
+    all.sort_unstable();
+    assert_eq!(all, ["into the run", "one", "two"], "each once: {left}");
+    let (one, two) = (texts(&left).iter().position(|t| *t == "one"), texts(&left).iter().position(|t| *t == "two"));
+    assert!(one < two, "in their order: {left}");
+    assert_eq!(state["queue"]["held"], "left");
+    at_rest(&mut a).await;
+    p.not_asked();
+    say(&mut a, json!({"type": "queue_continue"})).await;
+    for text in texts(&left) {
+        let asked = p.asked();
+        assert!(asked.words().contains(text), "{text}: {}", asked.words());
+        asked.says("Done.");
+    }
+    until(&mut a, |v| v["type"] == "queue" && texts(v).is_empty()).await;
+    at_rest(&mut a).await;
+    p.not_asked();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_whose_files_a_restart_lost_is_not_run_without_them_unasked() {
     let p = Place::new();
     let (ide, url) = p.opened(&[]);
