@@ -62,7 +62,12 @@ impl std::fmt::Debug for ArenaClient {
 impl ArenaClient {
     /// `base` is `https://DOMAIN`, without a trailing slash.
     pub fn new(base: &str, key: Option<Secret>, ca: Option<&Path>) -> Result<Self, ArenaError> {
-        Ok(Self { base: base.trim_end_matches('/').to_string(), key, http: ca_net::client(ca)? })
+        Ok(Self::with_client(base, key, ca_net::client(ca)?))
+    }
+
+    /// One that asks through a client made by who calls (`ca_net::way`).
+    pub fn with_client(base: &str, key: Option<Secret>, http: reqwest::Client) -> Self {
+        Self { base: base.trim_end_matches('/').to_string(), key, http }
     }
 
     pub fn base(&self) -> &str {

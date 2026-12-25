@@ -185,12 +185,17 @@ impl std::fmt::Debug for Gateway {
 impl Gateway {
     /// `base` without `/v1`.
     pub fn new(base: &str, key: Secret, ca: Option<&Path>) -> Result<Self, LlmError> {
-        Ok(Self {
+        Ok(Self::with_client(base, key, ca_net::client(ca)?))
+    }
+
+    /// One that asks through a client made by who calls (`ca_net::way`). `base` without `/v1`.
+    pub fn with_client(base: &str, key: Secret, http: reqwest::Client) -> Self {
+        Self {
             base: base.trim_end_matches('/').trim_end_matches("/v1").to_string(),
             key,
             primary: true,
             providers: vec![],
-            http: ca_net::client(ca)?,
+            http,
             retries: RETRIES,
             retry_delay: Duration::from_secs(2),
             outage_wait: Duration::ZERO,
@@ -215,7 +220,7 @@ impl Gateway {
             reached: Default::default(),
             warmed: Default::default(),
             reached_file: None,
-        })
+        }
     }
 
     /// The servers that answered are kept in `file` and known from it at the next start, so that after a reboot a
