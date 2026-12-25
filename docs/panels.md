@@ -59,11 +59,14 @@ Said plainly, so a gap is not taken for a bug of the view:
 ## What the browser page takes from the window
 
 - **The theme.** The page shows the theme the window shows, from the same settings, and goes with the system's dark and light
-  when the window does. Its picker (Ctrl+K Ctrl+T) offers every theme by name, shows the one marked, and keeps a choice
-  where the window's picker keeps it. A theme that an editor extension brings is known to the window only: the page then
-  shows Code Arena Dark, or Code Arena Light when the name says light.
-- **Colours, sizes, fonts and icons** are written for the page from the window's own (`web/src/generated/`), and a test
-  fails when they are old: `scripts/in-builder.sh env WRITE_PAGE_LISTS=1 cargo test -p ca-native page_lists` writes them again.
+  when the window does. Its picker (the Theme button at the top, the palette icon at the foot of the activity bar, or
+  Ctrl+K Ctrl+T where the browser lets the page have those keys: most keep Ctrl+T for a new tab) offers every theme by
+  name, shows the one marked, and keeps a choice where the window's picker keeps it. On a system that asks for more
+  contrast the page shows a high contrast theme while the theme goes with the system; a theme chosen by name stays. A
+  theme that an editor extension brings is known to the window only: the page then shows Code Arena Dark, or Code Arena
+  Light when the name says light.
+- **Colours, sizes, fonts and the icons it draws** are written for the page from the window's own
+  (`web/src/generated/`), and a test fails when they are old: `scripts/in-builder.sh env WRITE_PAGE_LISTS=1 cargo test -p ca-native page_lists` writes them again.
 - **The activity bar** has the page's views, the ones it opens over the chat, and at its foot the terminal, the colour theme,
   the accounts and the settings.
 - **What the page does not have** is listed in `web/src/not-yet.ts`, each with why and the release it is meant for: twelve of
