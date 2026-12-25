@@ -301,6 +301,17 @@ impl HttpTransport {
         live: Option<crate::LiveHeaders>,
         ca: Option<&Path>,
     ) -> Result<Self, McpError> {
+        Ok(Self::by(ca_net::client(ca)?, url, key, headers, live))
+    }
+
+    /// The same, its requests sent by `http`.
+    pub(crate) fn by(
+        http: reqwest::Client,
+        url: &str,
+        key: Option<Secret>,
+        headers: Vec<(String, Secret)>,
+        live: Option<crate::LiveHeaders>,
+    ) -> Self {
         let conn = Conn {
             url: url.to_string(),
             key,
@@ -308,12 +319,12 @@ impl HttpTransport {
             live,
             sign_in: None,
             sent: Mutex::default(),
-            http: ca_net::client(ca)?,
+            http,
             session: Mutex::new(None),
             version: Mutex::new(None),
             hub: Arc::default(),
         };
-        Ok(Self { conn: Arc::new(conn), listener: None, listen_idle: LISTEN_IDLE })
+        Self { conn: Arc::new(conn), listener: None, listen_idle: LISTEN_IDLE }
     }
 
     /// The same, the token of each request asked of `sign_in`.

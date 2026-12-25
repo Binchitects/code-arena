@@ -304,6 +304,18 @@ impl Client {
         Ok(Self::over(Box::new(http::HttpTransport::new(url, key, headers, live, ca)?.signed(sign_in))))
     }
 
+    /// [`http_live`](Self::http_live), its requests sent by a client of the caller's own (one that finds the server
+    /// another way than the client all share).
+    pub fn http_by(
+        client: reqwest::Client,
+        url: &str,
+        key: Option<Secret>,
+        headers: Vec<(String, Secret)>,
+        live: Option<LiveHeaders>,
+    ) -> Self {
+        Self::over(Box::new(http::HttpTransport::by(client, url, key, headers, live)))
+    }
+
     pub async fn stdio(spec: StdioSpec) -> Result<Self, McpError> {
         Ok(Self::over(Box::new(stdio::StdioTransport::start(spec).await?)))
     }
