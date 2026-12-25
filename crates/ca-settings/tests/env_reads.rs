@@ -27,6 +27,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-agent/src/apps/mod.rs", "scrubbed_env(std::env::vars_os()"),
     // A safe run's variables: every one goes through `safe_env`, which keeps the locale's and the system's alone.
     ("ca-agent/src/code_mode.rs", "safe_env(std::env::vars()"),
+    // Whether a test writes the page's lists again, or only compares them.
+    ("ca-native/src/page_lists.rs", "std::env::var_os(\"WRITE_PAGE_LISTS\")"),
     // Whether the safe-run tests must run (the builder with bubblewrap), in a test.
     ("ca-agent/src/code_mode.rs", "std::env::var(\"SAFE_TESTS_REQUIRED\")"),
     ("ca-cli/tests/sandbox_hide.rs", "std::env::var(\"SAFE_TESTS_REQUIRED\")"),
