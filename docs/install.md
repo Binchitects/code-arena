@@ -97,7 +97,8 @@ replaces it when it starts (with a package's entry there, it takes yours away), 
 The [PET](pet.md) stays when the IDE closes, and so its program's file is in use. Linux and macOS replace it all the same.
 On Windows:
 
-- Scoop leaves an app that runs as it is and says so: `code-arena pet stop`, then `scoop update code-arena`.
+- Scoop leaves an app that runs as it is and says so: `code-arena pet stop`, then `scoop update code-arena`. (By itself
+  Code Arena asks Scoop only once the PET has ended too: "Quit ... and Update" in its menu.)
 - winget may fail for the same reason: `code-arena pet stop` first.
 - Chocolatey ends the PET itself before it changes the package.
 - `code-arena uninstall` ends the PET and takes its start at login away. When the next version's `code-arena install` runs
@@ -119,10 +120,40 @@ On macOS and Windows every method holds the build that opens its own window. `ca
 source: the IDE's page is not in it unless `web/` is built first (`npm ci && npm run build` in `web/`), so `code-arena ide`
 without a built page opens the window only.
 
+## Updates by themselves
+
+With `update.auto` on, as it is at first, Code Arena looks once a day and has the package manager update it where you may
+do that without an administrator:
+
+- **Homebrew:** `brew update`, then `brew upgrade --formula code-arena`: this one formula, with nothing else upgraded and
+  nothing cleaned away. `code-arena@2.4.1` and a pinned formula (`brew pin code-arena`) stay as they are.
+- **Scoop, winget:** Windows does not replace a program that runs, so they are asked once the last Code Arena of yours
+  has ended, in a hidden window; the next Code Arena says how it went. The PET counts as one: its menu then offers to quit
+  and update. A held app (`scoop hold`), and one installed for all users, are left alone.
+- **pacman, Nix, Chocolatey, `cargo install`, and a system package of unknown origin:** only said, with the command.
+
+apt and dnf need an administrator, and Code Arena never asks for, sees or keeps that password. There are two ways:
+
+**The system does it.** Many systems install updates by themselves, and Code Arena takes part. Code Arena turns this
+neither on nor off, and `update.auto` does not change it: it is the administrator's.
+
+- *Debian, Ubuntu* (`unattended-upgrades`; Ubuntu has it on at first, `sudo dpkg-reconfigure unattended-upgrades` turns
+  it on or off for the whole system). It takes only the repositories it is told of. From 2.13 the package brings
+  `/etc/apt/apt.conf.d/51code-arena`, which names one: Code Arena's own. To keep Code Arena out of it, put `//` before the
+  line in that file, or delete the file: apt keeps your choice at every update. `sudo apt purge code-arena` removes the file
+  with the package (after `apt remove` it stays, as all such files do, and does nothing).
+- *Fedora, RHEL* (`dnf-automatic`, off at first): it takes every repository that is on. `sudo dnf install dnf5-plugin-automatic`
+  (`dnf-automatic` on RHEL), then `apply_updates = yes` in `/etc/dnf/automatic.conf` and
+  `sudo systemctl enable --now dnf5-automatic.timer` (`dnf-automatic.timer`). With `upgrade_type = security` Code Arena is left
+  out, because its repository marks none of its updates as security updates. `excludepkgs=code-arena` in that file keeps it out.
+
+**One click.** Otherwise Update Now in the window runs the manager's command for Code Arena alone, as root, through the
+system's own password dialog (`pkexec`). Where there is none, in a terminal and in a browser, the command is said.
+
 ## Updates when a package manager installed it
 
-A program a package manager owns is never replaced by Code Arena itself. `code-arena update` (and Update Now in the
-IDE) refuses and names the manager's command, and `code-arena version` and `code-arena doctor` say how it was
+A program a package manager owns is never replaced by Code Arena itself: the package manager does it. `code-arena update`
+refuses and names the manager's command (`--check` still says whether there is a newer one), and `code-arena version` and `code-arena doctor` say how it was
 installed (`code-arena --version` stays one line, the version, because the install scripts and editor extensions read it):
 
     $ code-arena version

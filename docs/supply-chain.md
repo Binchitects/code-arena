@@ -75,10 +75,33 @@ A tag `vX.Y.Z` starts `.github/workflows/release.yml` (steps in `docs/releasing.
    public key before upload. The installers check that signature.
 5. The files are uploaded to the GitHub release.
 
+## Updates by themselves (`update.auto`)
+
+A program that replaces itself with nobody looking is worth attacking, so:
+
+- From GitHub or an Arena's mirror it is installed without a click only when `SHA256SUMS.sig` is a signature by the
+  release key inside the running program over the exact `SHA256SUMS`, and the archive has the SHA-256 written there. With no
+  key in the program it is fetched and checked against `SHA256SUMS`, nothing of it is run, and it waits for a click, at
+  which the list is read anew.
+- From an Arena that serves builds: only when they are signed and the Arena's signing CA is kept beside the program.
+- Only a version newer than the one running and the one on the disk, and no pre-release. So a release that was signed
+  once cannot be used to bring back an older one.
+- The new program is started with `--version`, first where it was unpacked, then in its place; if it does not say its
+  version, the one before is put back.
+- By package managers: their own command for this one package, with their own checks. Commands are fixed lists of
+  words, never a line of shell put together from what was downloaded; the one that needs root goes through the
+  system's own dialog (`pkexec`), from a click only.
+- The .deb brings `/etc/apt/apt.conf.d/51code-arena`, which lets `unattended-upgrades` take Code Arena's own repository
+  where the administrator has turned that on. It is a conffile, it names this repository alone (origin, label, suite and
+  site must all match), and the package has no script that is run as root. It does mean that, there, whoever holds the
+  key of the package repositories can bring a new version to the system with nobody clicking.
+
 ## What is not done yet
 
 - **No signing key is published.** `keys/release-keys.pem` is empty, so releases are currently not signed. The checksums
-  protect against a damaged download, not against someone who can replace both the archive and `SHA256SUMS`.
+  protect against a damaged download, not against someone who can replace both the archive and `SHA256SUMS`. For that
+  reason a Code Arena without the key never installs a release from GitHub without a click (see below). How the owner
+  makes the key is in `docs/releasing.md`.
 - **No SBOM.** No software bill of materials is generated or attached to releases.
 - **No build provenance attestations.** Releases carry no attestation that links an archive to the commit and workflow
   that built it.

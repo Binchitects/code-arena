@@ -67,10 +67,9 @@ above). The releases are not signed yet: until they are, the scripts say that no
 
 **Updates.** Once a day Code Arena asks your Arena whether it serves a newer Code Arena. An Arena from 8.2 on
 serves no Code Arena builds: then, and when no Arena is signed in, Code Arena asks github.com instead, once a day,
-which version is the latest release here (it sends no key, no Arena address and no version of its own). A newer
-one is offered, saying where it comes from, and nothing is installed until you click Update Now; it is then checked
-against the release's `SHA256SUMS`, as the install scripts check it, and against its signature once Code Arena is
-built with the release key. When github.com cannot be reached (or `update.github` is off), Code Arena asks your
+which version is the latest release here (it sends no key, no Arena address and no version of its own). What it then
+does by itself is told below; whatever it installs is checked against the release's `SHA256SUMS`, as the install scripts
+check it, and against its signature once Code Arena is built with the release key. When github.com cannot be reached (or `update.github` is off), Code Arena asks your
 Arena's mirror of the releases, when its admins keep one: a release there must be signed with Code Arena's release
 key, so a Code Arena built without the key never uses it, and it is asked with no key of yours and follows no
 redirect. A download from GitHub that fails is taken from the mirror when it holds the same version. Only a version
@@ -80,9 +79,31 @@ Arena signed. Three settings turn this off: `update.github: false` keeps Code Ar
 `update.arena: false` from asking the mirror, and `update.check: false` asks no one unless you click Check for
 Updates or Update Now (then only your Arena and its mirror, never github.com). In a window on another computer over
 SSH, the host asks no one: the computer the window runs on is the one updated. `code-arena update` does the same from
-a terminal (`--check` only says what it found: the only way for a `-static` build, whose IDE in a browser shows no
-notice), and `code-arena doctor` says which source applies, what the mirror holds and whether this build has the
+a terminal, and `code-arena doctor` says which source applies, what the mirror holds and whether this build has the
 release key.
+
+**Updates by themselves.** `update.auto` (on; in the settings under "Code Arena on this computer") keeps Code Arena up
+to date in the background. It is your own setting: no project can change it, and an administrator can lock it. Code Arena
+says so once, the first time. How it goes depends on how Code Arena was installed:
+
+| Installed by | By itself | Otherwise |
+| --- | --- | --- |
+| Install script, archive | fetched, checked and put in place, **once the releases are signed**: until then it is fetched and checked, and one click on Update Now (or `code-arena update`) installs it | |
+| Homebrew | `brew upgrade` for Code Arena alone | a version you chose or pinned stays |
+| Scoop, winget (as you) | their own update of Code Arena alone, once every Code Arena is closed | for all users: the administrator's |
+| apt | where the system installs updates by itself (`unattended-upgrades`) | Update Now asks for the administrator's password in the system's own dialog |
+| dnf | where the system installs updates by itself (`dnf-automatic`) | as apt |
+| pacman, Nix, Chocolatey, `cargo install` | never | the command is said |
+| the VS Code extension | VS Code updates it | |
+
+A running Code Arena goes on as it is: nothing is restarted, no answer, job or schedule is stopped, and "2.x is installed:
+restart to use it" is said. An older version or a pre-release is never installed by itself. The new program is started
+once with `--version` before it counts; if that fails, the one before is put back and that version is not tried again by itself. The one
+before stays beside it as `code-arena.old`. Code Arena never asks for, sees or keeps an administrator's password. In a
+container, or in a folder you cannot write, it only says that there is a newer one. `code-arena update --check` and
+`code-arena doctor` say what is on, which way applies, when it last looked and why something did not work; what was
+done is in `updates.log` in the data folder. `update.auto: false` turns it off, and so does `update.check: false`. More for
+each package manager is in [docs/install.md](docs/install.md#updates-by-themselves).
 
 ### Sign in and use it
 
