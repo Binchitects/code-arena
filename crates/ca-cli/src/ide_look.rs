@@ -88,7 +88,11 @@ fn in_force(all: &[ca_themes::Theme], said: &Said, chosen: Option<&str>, system:
     let name = match chosen {
         Some(c) => c,
         None if system.contrast && said.follow_contrast => {
-            if system.dark { "Dark High Contrast" } else { "Light High Contrast" }
+            if system.dark {
+                "Dark High Contrast"
+            } else {
+                "Light High Contrast"
+            }
         }
         None => ca_themes::in_force(said.auto, system.dark, &said.setting, &said.dark, &said.light),
     };
@@ -121,10 +125,9 @@ fn message(all: &[ca_themes::Theme], theme: &ca_themes::Theme, said: &Said, chos
 
 /// Every theme there is: the built-in ones, then the person's own.
 fn themes(folders: &[(String, PathBuf)]) -> Vec<ca_themes::Theme> {
-    let own = crate::ide_themes::all(folders).into_iter().map(|json| ca_themes::Theme {
-        id: json["id"].as_str().unwrap_or_default().to_string(),
-        json,
-    });
+    let own = crate::ide_themes::all(folders)
+        .into_iter()
+        .map(|json| ca_themes::Theme { id: json["id"].as_str().unwrap_or_default().to_string(), json });
     ca_themes::built_in().into_iter().chain(own).collect()
 }
 

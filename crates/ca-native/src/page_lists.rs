@@ -55,11 +55,7 @@ fn native() -> String {
     let lines = |of: Vec<String>, (open, close): (char, char)| format!("{open}\n    {}\n  {close}", of.join(",\n    "));
     let views = layout::VIEWS.into_iter().map(|v| view(v).to_string()).collect();
     let sums = ca_themes::built_in().iter().map(|t| format!("{}: {}", json!(t.id), sum(t))).collect();
-    format!(
-        "{{\n  \"views\": {},\n  \"themes\": {}\n}}\n",
-        lines(views, ('[', ']')),
-        lines(sums, ('{', '}')),
-    )
+    format!("{{\n  \"views\": {},\n  \"themes\": {}\n}}\n", lines(views, ('[', ']')), lines(sums, ('{', '}')),)
 }
 
 fn look_css() -> String {
@@ -111,12 +107,8 @@ fn the_page_has_the_windows_views_colours_sizes_and_fonts_as_they_are_now() {
     layout::ready_as_written();
     let write = std::env::var_os("WRITE_PAGE_LISTS").is_some();
     let mut old = Vec::new();
-    let files = [
-        ("native.json", native()),
-        ("colors.json", colors()),
-        ("icons.json", icons()),
-        ("look.css", look_css()),
-    ];
+    let files =
+        [("native.json", native()), ("colors.json", colors()), ("icons.json", icons()), ("look.css", look_css())];
     for (name, now) in files {
         let file = folder().join(name);
         if write {

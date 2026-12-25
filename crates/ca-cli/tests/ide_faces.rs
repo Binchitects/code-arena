@@ -223,7 +223,10 @@ async fn a_page_gets_the_windows_theme_and_one_chosen_in_it_is_the_settings_for_
     let look = |v: &Value| v["type"] == "look";
     say(&mut dark, json!({"type": "look_ask", "dark": true, "high_contrast": false})).await;
     let got = until(&mut dark, look).await.pop().expect("a look");
-    assert_eq!((&got["theme"], &got["kind"], &got["follows"]), (&json!("Code Arena Dark"), &json!("dark"), &json!(true)));
+    assert_eq!(
+        (&got["theme"], &got["kind"], &got["follows"]),
+        (&json!("Code Arena Dark"), &json!("dark"), &json!(true))
+    );
     say(&mut light, json!({"type": "look_ask", "dark": false, "high_contrast": false})).await;
     assert_eq!(until(&mut light, look).await.pop().expect("a look")["theme"], "Code Arena Light");
 
@@ -252,7 +255,10 @@ async fn a_page_gets_the_windows_theme_and_one_chosen_in_it_is_the_settings_for_
         !seen.iter().any(|v| look(v) && v["theme"] != "Nord"),
         "no page goes back to the theme from before on the way"
     );
-    assert_eq!((&kept()["workbench.colorTheme"], &kept()["window.autoDetectColorScheme"]), (&json!("Nord"), &json!(false)));
+    assert_eq!(
+        (&kept()["workbench.colorTheme"], &kept()["window.autoDetectColorScheme"]),
+        (&json!("Nord"), &json!(false))
+    );
 
     // The same after a restart, and a setting changed elsewhere is said to who asked.
     drop(child);
