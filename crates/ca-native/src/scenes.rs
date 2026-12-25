@@ -100,6 +100,8 @@ struct Asked {
     preview: Option<String>,
     /// Less motion is wanted, or a theme for eyes that need contrast: no scene comes by itself.
     plain: bool,
+    /// Whether the system has said where it is and whether less is to move: until then none comes by itself.
+    known: bool,
 }
 
 /// The scene for all of it.
@@ -119,7 +121,7 @@ fn decide(a: &Asked) -> Option<Shown> {
     if let Some(scene) = season::find(choice.pick.trim()) {
         return Some(Shown { scene, toy: !still });
     }
-    if a.plain && a.preview.is_none() {
+    if (a.plain && a.preview.is_none()) || !a.known {
         return None;
     }
     let (day, hour) = a.now?;
@@ -190,6 +192,10 @@ struct Scenes {
     not: RwSignal<String>,
     /// Whether the person's settings are known: until then no scene flashes up that they turned off.
     told: RwSignal<bool>,
+    /// Whether the driver has said what it keeps: until then none flashes up that the person put away.
+    heard: RwSignal<bool>,
+    /// Whether the system has answered: until then none comes by itself, for a place or a motion not yet known.
+    answered: RwSignal<bool>,
     /// Whether the window is in front.
     front: RwSignal<bool>,
     preview: RwSignal<Option<String>>,
@@ -219,11 +225,13 @@ impl crate::ext::State for Scenes {
         let region = settings::memo(ui, "codeArena.scenes.region", || None);
         let days = settings::memo(ui, "codeArena.scenes.days", || None);
         let pick = settings::memo(ui, "codeArena.scenes.pick", || None);
-        let contrast = settings::memo(ui, "codeArena.accessibility.contrast", || None);
+        let contrast = settings::memo(ui, CONTRAST, || None);
         let now = s.create_rw_signal(None);
         let system = s.create_rw_signal(system::Said::default());
         let not = s.create_rw_signal(String::new());
         let told = s.create_rw_signal(false);
+        let heard = s.create_rw_signal(false);
+        let answered = s.create_rw_signal(false);
         let preview = s.create_rw_signal(None::<String>);
         let text = |v: Value| v.as_str().unwrap_or("").to_string();
         let shown = create_memo(move |_| {
@@ -238,9 +246,13 @@ impl crate::ext::State for Scenes {
                 at: system.with(|s| s.at.clone()),
                 not: not.get(),
                 preview: preview.get(),
-                plain: less_motion(ui, &system.get()) || contrast.get().as_str() == Some("more") || strong_theme(ui),
+                plain: less_motion(ui, &system.get())
+                    || contrast.get().as_str() == Some("more")
+                    || spoken_over(ui, CONTRAST)
+                    || strong_theme(ui),
+                known: answered.get(),
             };
-            told.get().then(|| decide(&asked)).flatten()
+            (told.get() && heard.get()).then(|| decide(&asked)).flatten()
         });
         Scenes {
             now,
@@ -248,6 +260,8 @@ impl crate::ext::State for Scenes {
             asked: s.create_rw_signal(None),
             not,
             told,
+            heard,
+            answered,
             front: s.create_rw_signal(true),
             preview,
             picking: s.create_rw_signal(false),
@@ -264,9 +278,25 @@ impl crate::ext::State for Scenes {
     }
 }
 
-/// Whether the setting or the system's own switch asks for less motion. Followed.
+/// The settings of motion and contrast: a project's files may set them too.
+const MOTION: &str = "workbench.reduceMotion";
+const CONTRAST: &str = "codeArena.accessibility.contrast";
+
+/// Whether the setting or the system's own switch asks for less motion, or a project's file speaks over what the
+/// person set themselves. Followed.
 fn less_motion(ui: Ui, system: &system::Said) -> bool {
-    accessibility::still(ui) || system.less == Some(true)
+    accessibility::still(ui) || system.less == Some(true) || spoken_over(ui, MOTION)
+}
+
+/// Whether the value in force of `key` is a project's and not the person's own: what they asked for themselves is
+/// then not known here, and a folder they opened does not get to say that more may move or less contrast will do.
+/// Followed.
+fn spoken_over(ui: Ui, key: &str) -> bool {
+    ui.state::<settings::Settings>().said.with(|said| {
+        let from = said.sources.get(key).and_then(Value::as_str).unwrap_or("");
+        let own = from.is_empty() || from == said.user_file || from == "flag" || from == "managed";
+        !(own || from.starts_with("env:"))
+    })
 }
 
 /// Whether the theme is one for eyes that need contrast. Followed (by the colours, which change with the theme).
@@ -304,6 +334,9 @@ fn ask(ui: Ui) {
     let done = create_ext_action(ui.scope, move |said: system::Said| {
         if s.system.with_untracked(|had| *had != said) {
             s.system.set(said);
+        }
+        if !s.answered.get_untracked() {
+            s.answered.set(true);
         }
     });
     std::thread::spawn(move || done(system::ask()));
@@ -514,6 +547,7 @@ fn choose(ui: Ui, send: &Send) {
         },
         now: s.now.get_untracked(),
         at: s.system.with_untracked(|y| y.at.clone()),
+        known: s.answered.get_untracked(),
         ..Asked::default()
     };
     let at = if asked.show == "off" { "off".to_string() } else { asked.choice.pick.clone() };
@@ -928,7 +962,12 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             return false;
         }
         // (An older driver says nothing of it.)
-        Some("state") => &m["scenes"]["not"],
+        Some("state") => {
+            if !s.heard.get_untracked() {
+                s.heard.set(true);
+            }
+            &m["scenes"]["not"]
+        }
         Some("scene_quiet") => &m["not"],
         _ => return false,
     };
@@ -952,17 +991,36 @@ mod tests {
         (Rc::new(move |v: Value| to.borrow_mut().push(v)), said)
     }
 
-    /// A window whose person has these settings, and whose system says `less`.
+    /// A window whose person has these settings, and whose system says `less`: the driver and the system have spoken.
     fn window(settings: Value, less: Option<bool>) -> (Ui, Send, Rc<RefCell<Vec<Value>>>) {
+        let (ui, send, said) = unheard(json!({"values": settings}));
+        take(ui, &json!({"type": "state", "scenes": {"not": ""}}), &send);
+        ui.state::<Scenes>().system.update(|y| y.less = less);
+        ui.state::<Scenes>().answered.set(true);
+        (ui, send, said)
+    }
+
+    /// A window that was told its settings (`values`, and `sources` and `files` where given) and nothing else yet.
+    fn unheard(settings: Value) -> (Ui, Send, Rc<RefCell<Vec<Value>>>) {
         let ui = Ui::new();
         let (send, said) = sender();
         register(ui, &send);
-        let m =
-            json!({"type": "settings", "values": settings, "by_lang": {}, "sources": {}, "problems": [], "files": {}});
+        let mut m =
+            json!({"type": "settings", "values": {}, "by_lang": {}, "sources": {}, "problems": [], "files": {}});
+        for (key, value) in settings.as_object().into_iter().flatten() {
+            m[key] = value.clone();
+        }
         crate::settings::take(ui, &m, &send);
         take(ui, &m, &send);
-        ui.state::<Scenes>().system.update(|y| y.less = less);
         (ui, send, said)
+    }
+
+    fn shown(ui: Ui) -> Option<&'static str> {
+        ui.state::<Scenes>().shown.get_untracked().map(|x| x.scene.id)
+    }
+
+    fn oslo(less: Option<bool>) -> system::Said {
+        system::Said { at: season::Where { zone: "Europe/Oslo".into(), ..season::Where::default() }, less }
     }
 
     fn day(text: &str) -> Option<(Day, u8)> {
@@ -971,7 +1029,7 @@ mod tests {
 
     fn asked(day_of: &str) -> Asked {
         let at = season::Where { zone: "Asia/Tehran".into(), ..season::Where::default() };
-        Asked { show: "on".into(), now: day(day_of), at, ..Asked::default() }
+        Asked { show: "on".into(), now: day(day_of), at, known: true, ..Asked::default() }
     }
 
     #[test]
@@ -990,6 +1048,9 @@ mod tests {
         assert_eq!(id(&Asked { plain: true, ..a.clone() }), None);
         let pick = Choice { pick: "kite".into(), ..Choice::default() };
         assert_eq!(id(&Asked { plain: true, choice: pick.clone(), ..a.clone() }), Some(("kite", true)));
+        // Before the system has said where it is and what may move, only a chosen one.
+        assert_eq!(id(&Asked { known: false, ..a.clone() }), None);
+        assert_eq!(id(&Asked { known: false, choice: pick.clone(), ..a.clone() }), Some(("kite", true)));
         // Without a day (a test, a window not started) only a chosen one.
         assert_eq!(id(&Asked { now: None, ..a.clone() }), None);
         assert_eq!(id(&Asked { now: None, choice: pick.clone(), ..a.clone() }), Some(("kite", true)));
@@ -1005,13 +1066,83 @@ mod tests {
         let ui = Ui::new();
         let (send, _) = sender();
         register(ui, &send);
-        let shown = |ui: Ui| ui.state::<Scenes>().shown.get_untracked().map(|x| x.scene.id);
         ui.state::<Scenes>().now.set(day("2027-01-15"));
         assert_eq!(shown(ui), None);
         let (ui, ..) = window(json!({}), Some(false));
         assert_eq!(shown(ui), None, "the date shows in a test");
         let (ui, ..) = window(json!({"codeArena.scenes.pick": "winter"}), Some(false));
         assert_eq!(shown(ui), Some("winter"));
+    }
+
+    /// The settings come when they are asked for, what the driver keeps with the session's state, and the system's
+    /// answer from a thread: in any order. Nothing is shown that one of them would have kept away.
+    #[test]
+    fn nothing_flashes_up_before_the_driver_and_the_system_have_spoken() {
+        let (ui, send, _) = unheard(json!({"values": {"codeArena.scenes.pick": "winter"}}));
+        assert_eq!(shown(ui), None, "the person may have said: not until I say");
+        take(ui, &json!({"type": "state", "scenes": {"not": "told"}}), &send);
+        assert_eq!(shown(ui), None);
+        let (ui, send, _) = unheard(json!({"values": {"codeArena.scenes.pick": "winter"}}));
+        take(ui, &json!({"type": "state"}), &send);
+        assert_eq!(shown(ui), Some("winter"), "an older driver keeps nothing, and says so by its state");
+        // By the day: a place nobody knows yet has the north's winter, and where the person is there may be no snow.
+        let (ui, send, _) = unheard(json!({}));
+        let s = ui.state::<Scenes>();
+        s.now.set(day("2027-01-15"));
+        take(ui, &json!({"type": "state", "scenes": {"not": ""}}), &send);
+        assert_eq!(shown(ui), None, "the system has not said where it is");
+        let dubai = season::Where { zone: "Asia/Dubai".into(), ..season::Where::default() };
+        s.system.set(system::Said { at: dubai, less: Some(false) });
+        s.answered.set(true);
+        assert_eq!(shown(ui), None);
+        s.system.set(oslo(Some(false)));
+        assert_eq!(shown(ui), Some("winter"));
+    }
+
+    /// What decides in the window itself, from its settings to the scene: each of these alone keeps away a scene that
+    /// comes by itself, and leaves one the person chose.
+    #[test]
+    fn less_motion_and_more_contrast_keep_away_a_scene_that_comes_by_itself() {
+        let by_day = |settings: Value, less: Option<bool>, pick: bool| {
+            let mut settings = settings;
+            if pick {
+                settings["values"]["codeArena.scenes.pick"] = json!("kite");
+            }
+            let (ui, send, _) = unheard(settings);
+            let s = ui.state::<Scenes>();
+            take(ui, &json!({"type": "state", "scenes": {"not": ""}}), &send);
+            s.now.set(day("2027-01-15"));
+            s.system.set(oslo(less));
+            s.answered.set(true);
+            ui
+        };
+        assert_eq!(shown(by_day(json!({}), Some(false), false)), Some("winter"));
+        assert_eq!(shown(by_day(json!({}), None, false)), Some("winter"), "a system that cannot be asked");
+        let mine =
+            json!({"user": "/home/me/.config/code-arena/settings.json", "project": "/work/.code-arena/settings.json"});
+        let from =
+            |key: &str, value: &str, file: &str| json!({"values": {key: value}, "sources": {key: file}, "files": mine});
+        for (why, settings, less) in [
+            ("the system's switch", json!({}), Some(true)),
+            ("the setting", json!({"values": {MOTION: "on"}}), Some(false)),
+            ("more contrast", json!({"values": {CONTRAST: "more"}}), Some(false)),
+            // A folder's own file says that all may move, or that no more contrast is needed: whatever the person set
+            // for themselves is not known here, so it is taken that they asked.
+            ("a project's motion", from(MOTION, "auto", "/work/.vscode/settings.json"), Some(false)),
+            ("a project's contrast", from(CONTRAST, "standard", "/work/.code-arena/settings.json"), Some(false)),
+        ] {
+            assert_eq!(shown(by_day(settings.clone(), less, false)), None, "{why}");
+            assert_eq!(shown(by_day(settings, less, true)), Some("kite"), "{why}: one chosen");
+        }
+        // The person's own file saying the same is their word.
+        let own = from(MOTION, "auto", "/home/me/.config/code-arena/settings.json");
+        assert_eq!(shown(by_day(own, Some(false), false)), Some("winter"));
+        // Under a project's word on motion a chosen scene stands still: the pointer moves nothing, a press shows its step.
+        let ui = by_day(from(MOTION, "auto", "/work/.vscode/settings.json"), Some(false), true);
+        let start = timers_armed();
+        over(ui);
+        play(ui);
+        assert_eq!((timers_armed(), ui.state::<Scenes>().run.get_untracked()), (start, REST));
     }
 
     #[test]

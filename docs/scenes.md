@@ -70,7 +70,8 @@ countries two days more are kept quiet, but in Iran for the years 1405 and 1406,
 **Less motion.** With `workbench.reduceMotion` "on", or the system's own switch for it (GNOME's Animations, macOS's Reduce
 Motion, Windows' Animation effects), no scene comes by itself; one you chose stands still, and a press shows the next step at
 once. On a system that cannot be asked, only a press moves anything. With a high contrast theme, or
-`codeArena.accessibility.contrast` "more", no scene comes by itself either.
+`codeArena.accessibility.contrast` "more", no scene comes by itself either. A project's own settings file cannot undo this:
+where a folder you opened sets one of these two itself, the scenes take it that you asked for less motion or more contrast.
 
 **What it knows of you.** The time zone, the region and the languages your computer is set to. They are read here, used here and
 sent nowhere. No network is asked.
