@@ -151,6 +151,15 @@ impl Model {
         }
         *self.asked.lock().expect("asked") += 1;
         if !body.contains("the small assistant beside") {
+            // The turn's: "echo-for-the-pet" is answered once with a command to allow, all else never.
+            if body.contains("echo-for-the-pet") && !body.contains("\"role\":\"tool\"") {
+                let f = json!({"name": "run_shell", "arguments": json!({"command": "echo asked"}).to_string()});
+                let call = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": f}]},
+                                               "finish_reason": "tool_calls"}]});
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                let _ = s.write_all(format!("{head}data: {call}\n\ndata: [DONE]\n\n").as_bytes()).await;
+                return;
+            }
             return std::future::pending().await;
         }
         self.quick.lock().expect("quick").push(serde_json::from_str(&body).expect("json"));
@@ -218,6 +227,38 @@ async fn a_question_is_answered_beside_a_turn_and_what_runs_is_said_with_no_serv
     let rows = until(&mut page, of("pet_rows", "q4")).await.pop().expect("rows");
     assert_eq!(rows["rows"][0]["turn"], true, "{rows}");
     assert_eq!(model.asked(), before, "no model was asked");
+}
+
+/// The messages a turn's question is made of pass the driver as they do in a window: what waits is read from them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_waits_for_a_yes_is_what_waits_until_it_is_answered() {
+    let (model, home) = (Model::start().await, home(json!({"agent.mode": "ask"})));
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let data = home.path().join("data");
+    std::fs::create_dir_all(&data).expect("data");
+    let trust = json!({"folders": {root.display().to_string(): true}}).to_string();
+    std::fs::write(data.join("trust.json"), trust).expect("trust");
+    let (_ide, mut page) = ide(home.path(), &root, &model.url).await;
+    say(&mut page, json!({"type": "send", "text": "echo-for-the-pet"})).await;
+    let asked = until(&mut page, |m| m["type"] == "ask").await.pop().expect("asked");
+    assert_eq!(asked["tool"], "run_shell", "{asked}");
+    let before = model.asked();
+    ask(&mut page, "q1", "what waits").await;
+    let rows = until(&mut page, of("pet_rows", "q1")).await.pop().expect("rows");
+    assert_eq!(rows["title"], "One thing waits for you:", "{rows}");
+    let text = rows["rows"][0]["text"].as_str().expect("a line");
+    assert!(text.starts_with("Allow run_shell?") && text.contains("echo asked"), "{rows}");
+    ask(&mut page, "q2", "what is running").await;
+    let rows = until(&mut page, of("pet_rows", "q2")).await.pop().expect("rows");
+    assert_eq!(rows["title"], "2 at work, 1 of them waiting for you:", "{rows}");
+    assert_eq!(model.asked(), before, "no model was asked");
+    // Answered, here or on any face: it waits no more.
+    say(&mut page, json!({"type": "answer", "id": asked["id"], "answer": "no"})).await;
+    until(&mut page, |m| m["type"] == "answered").await;
+    ask(&mut page, "q3", "what waits").await;
+    let rows = until(&mut page, of("pet_rows", "q3")).await.pop().expect("rows");
+    assert_eq!(rows["title"], "Nothing waits for you.", "{rows}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -299,7 +340,8 @@ async fn a_reminder_is_kept_once_its_time_was_shown_and_told_when_it_comes() {
     let kept = until(&mut page, of("pet_rows", "q1")).await.pop().expect("kept");
     assert!(kept["title"].as_str().is_some_and(|t| t.starts_with("Kept. look at the build")), "{kept}");
     // Another, due at once: it is told while the first goes on waiting.
-    let at = chrono::Utc::now().timestamp_millis() + 1_000;
+    // Some seconds away: a machine that stands still for a moment must not find its time passed when it is kept.
+    let at = chrono::Utc::now().timestamp_millis() + 3_000;
     say(&mut page, json!({"type": "pet_remind", "key": "q2", "text": "tea", "at": at})).await;
     let told = until(&mut page, |m| m["type"] == "pet_reminder").await.pop().expect("told");
     assert_eq!((&told["text"], &told["late_min"]), (&json!("tea"), &Value::Null), "{told}");
