@@ -11,8 +11,8 @@ import { editorStatus } from "./editor-status";
 import { EmptyChat, FirstCards } from "./empty-view";
 import { Glyph } from "./glyph";
 import { InFront } from "./in-front";
-import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
-import { BUILT_IN } from "./themes";
+import { pickerOpen, setPickerOpen } from "./theme-store";
+import { ThemePicker } from "./theme-picker";
 import {
   type Item,
   type Tool,
@@ -1199,84 +1199,6 @@ function Agent() {
         </div>
       </div>
     </>
-  );
-}
-
-/** The colour theme picker: ↑ and ↓ show each theme as it would be, Enter keeps it, Esc goes back. */
-function ThemePicker() {
-  let input!: HTMLInputElement;
-  const [text, setText] = createSignal("");
-  const entries = () => {
-    const q = text().trim().toLowerCase();
-    const list: { id: string; name: string; group: string }[] = [
-      { id: "", name: "Follow the system (Dark Modern or Light Modern)", group: "" },
-      ...BUILT_IN.map((t) => ({ id: t.id, name: t.name, group: "Built in" })),
-      ...custom().map((t) => ({ id: t.id, name: t.name, group: "Yours" })),
-    ];
-    return q ? list.filter((e) => e.name.toLowerCase().includes(q)) : list;
-  };
-  const startAt = () => Math.max(0, entries().findIndex((e) => e.id === (choice() ?? "")));
-  const [at, setAt] = createSignal(startAt());
-  const show = (i: number) => {
-    setAt(i);
-    const e = entries()[i];
-    if (e) setPreview(e.id);
-  };
-  const close = () => {
-    setPreview(undefined);
-    setPickerOpen(false);
-  };
-  const keep = (i: number) => {
-    const e = entries()[i];
-    if (!e) return;
-    setChoice(e.id);
-    send({ type: "set_setting", key: "workbench.colorTheme", value: e.id });
-    close();
-  };
-  onMount(() => {
-    input.focus();
-    send({ type: "themes" });
-  });
-  return (
-    <div class="quick-back" onClick={close}>
-      <div class="quick" role="dialog" aria-label="Color theme" onClick={(e) => e.stopPropagation()}>
-        <input
-          ref={input}
-          placeholder={`Select a color theme (${allThemes().length}; ↑↓ to preview)`}
-          aria-label="Color theme"
-          value={text()}
-          onInput={(e) => {
-            setText(e.currentTarget.value);
-            show(0);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") close();
-            else if (e.key === "ArrowDown") show(Math.min(at() + 1, entries().length - 1));
-            else if (e.key === "ArrowUp") show(Math.max(at() - 1, 0));
-            else if (e.key === "Enter") keep(at());
-            else return;
-            e.preventDefault();
-          }}
-        />
-        <ul class="quick-list">
-          <For each={entries()}>
-            {(e, i) => (
-              <li>
-                <Show when={e.group && (i() === 0 || entries()[i() - 1].group !== e.group)}>
-                  <div class="quick-group">{e.group}</div>
-                </Show>
-                <button classList={{ at: i() === at() }} onMouseEnter={() => show(i())} onClick={() => keep(i())}>
-                  <span class="name">{e.name}</span>
-                  <Show when={e.id === (choice() ?? "")}>
-                    <span class="keys">current</span>
-                  </Show>
-                </button>
-              </li>
-            )}
-          </For>
-        </ul>
-      </div>
-    </div>
   );
 }
 

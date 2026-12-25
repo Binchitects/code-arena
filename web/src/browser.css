@@ -1,5 +1,458 @@
-/* The page in a browser, drawn as the window draws the same parts. Every rule stands under :root[data-host="browser"],
-   and the editor extension's build leaves this sheet out (vite.config.ts), so its chat stays as it is. */
+/* The page in a browser, drawn as the window draws the same parts: its colours (--c-NAME, `colors.rs`), its sizes and
+   fonts (--w-NAME, `generated/look.css`) and its icons. Every rule stands under :root[data-host="browser"], and the
+   editor extension's build leaves this sheet out (vite.config.ts), so its chat stays as it is. */
+@import "./generated/look.css";
+
+/* The window's icons, from the window's own file. */
+@font-face {
+  font-family: "arena-icons";
+  font-display: block;
+  src: url("../../crates/ca-native/assets/codicon.ttf") format("truetype");
+}
+
+:root[data-host="browser"] {
+  --font: var(--w-ui-font);
+  --mono: var(--w-mono-font);
+  --r-sm: var(--w-r-sm);
+  --r-md: var(--w-r-md);
+  --r-lg: var(--w-r-lg);
+  --r-xl: var(--w-r-xl);
+  --hover: var(--c-list-hover);
+  --pressed: var(--c-list-selected);
+  --hairline: var(--line);
+  --ring-width: var(--w-ring);
+  --shadow-sm: 0 2px 8px var(--c-shadow);
+  --shadow-lift: 0 4px 16px var(--c-shadow);
+  --shadow-pop: 0 8px 28px 1px var(--c-shadow);
+}
+
+/* The setting for a stronger ring (codeArena.accessibility.focusRings). */
+:root[data-host="browser"][data-strong-focus] {
+  --ring-width: var(--w-ring-strong);
+}
+
+:root[data-host="browser"] body {
+  font-size: var(--w-text);
+  line-height: 1.5;
+}
+
+:root[data-host="browser"] .icon {
+  font: normal 16px/1 "arena-icons";
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  text-align: center;
+  vertical-align: text-bottom;
+  text-transform: none;
+  letter-spacing: normal;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* Bars as the window's: 8px with round ends, 2px from the edge. A browser that has none of these parts keeps thin
+   ones in the same colours. */
+@supports selector(::-webkit-scrollbar) {
+  :root[data-host="browser"] * {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+
+  :root[data-host="browser"] *::-webkit-scrollbar {
+    width: calc(var(--w-scrollbar) + 2 * var(--w-scrollbar-inset));
+    height: calc(var(--w-scrollbar) + 2 * var(--w-scrollbar-inset));
+  }
+
+  :root[data-host="browser"] *::-webkit-scrollbar-thumb {
+    border: var(--w-scrollbar-inset) solid transparent;
+    border-radius: 999px;
+    background: var(--c-scrollbar) content-box;
+  }
+
+  :root[data-host="browser"] *::-webkit-scrollbar-thumb:hover {
+    background: var(--c-scrollbar-hover) content-box;
+  }
+
+  :root[data-host="browser"] *::-webkit-scrollbar-thumb:active {
+    background: var(--c-scrollbar-active) content-box;
+  }
+
+  :root[data-host="browser"] *::-webkit-scrollbar-track,
+  :root[data-host="browser"] *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  :root[data-host="browser"] * {
+    scrollbar-color: var(--c-scrollbar) transparent;
+  }
+}
+
+/* The focus ring: one line in the theme's colour, no glow; over a filled button in the text's colour, where the
+   theme's would not show. The chat's box has it as its border. */
+:root[data-host="browser"] :is(button, a, select, input, textarea, summary, [tabindex]):not(.box textarea):focus-visible {
+  outline: var(--ring-width) solid var(--c-focus);
+  outline-offset: 0;
+  box-shadow: none;
+}
+
+:root[data-host="browser"] button.primary:focus-visible {
+  outline: var(--w-ring-strong) solid var(--c-fg);
+}
+
+:root[data-host="browser"] :is(.tree-row, .tab-name, .activity-item, .bar-line, .hit, .container-tab, .term-name):focus-visible,
+:root[data-host="browser"] :is(.quick-list, .menu, .commands) button:focus-visible {
+  outline-offset: calc(-1 * var(--ring-width));
+}
+
+/* Buttons and boxes to type in. */
+:root[data-host="browser"] button {
+  border-radius: var(--w-r-md);
+}
+
+:root[data-host="browser"] button.primary {
+  border-color: transparent;
+}
+
+/* There the button's colour is the page's. */
+:root[data-host="browser"][data-theme-kind^="hc"] button.primary {
+  border-color: var(--c-widget-border);
+}
+
+:root[data-host="browser"] button.primary:is(:hover, :active):not(:disabled) {
+  background: var(--c-button-hover);
+}
+
+:root[data-host="browser"] button.quiet {
+  border-color: transparent;
+}
+
+:root[data-host="browser"] button:is(.quiet, .icon-button, .activity-item):hover:not(:disabled) {
+  background: var(--c-toolbar-hover);
+}
+
+:root[data-host="browser"] :is(input, select):not([type="checkbox"], [type="radio"]) {
+  color: var(--c-input-fg);
+  background: var(--c-input-bg);
+  border: 1px solid var(--c-input-border);
+  border-radius: var(--w-r-md);
+}
+
+:root[data-host="browser"] .status select {
+  color: inherit;
+  background: transparent;
+  border-color: transparent;
+}
+
+:root[data-host="browser"] ::placeholder {
+  color: var(--c-placeholder);
+  opacity: 1;
+}
+
+/* The frame: the title's row, the activity bar, the panes, the tabs, the status bar. */
+:root[data-host="browser"] .top {
+  min-height: 35px;
+  padding: 3px 8px;
+  background: var(--c-title-bg);
+  color: var(--c-title-fg);
+  border-bottom: 1px solid var(--c-title-border);
+}
+
+:root[data-host="browser"] .faces {
+  background: var(--c-command-bg);
+  border-color: var(--c-command-border);
+  border-radius: var(--w-r-md);
+}
+
+:root[data-host="browser"] .faces button {
+  border-radius: var(--w-r-sm);
+  font-size: var(--w-text-sm);
+}
+
+:root[data-host="browser"] .faces button.on {
+  background: var(--c-toolbar-hover);
+  box-shadow: none;
+  font-weight: inherit;
+}
+
+:root[data-host="browser"] .activity {
+  justify-content: space-between;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  background: var(--c-activity-bg);
+  border-color: var(--c-activity-border);
+}
+
+:root[data-host="browser"] .activity-views,
+:root[data-host="browser"] .activity-foot {
+  display: grid;
+}
+
+:root[data-host="browser"] .activity-item {
+  display: grid;
+  place-items: center;
+  border-radius: 0;
+  opacity: 1;
+  color: var(--c-activity-inactive);
+}
+
+:root[data-host="browser"] .activity-item:is(:hover, .on) {
+  color: var(--c-activity-fg);
+}
+
+:root[data-host="browser"] .activity-item:hover:not(:disabled) {
+  background: transparent;
+}
+
+:root[data-host="browser"] .activity-item .icon {
+  width: 24px;
+  font-size: 24px;
+}
+
+:root[data-host="browser"] .activity-item.on::before {
+  background: var(--c-activity-active-border);
+}
+
+/* In a low window the views scroll under it. */
+:root[data-host="browser"] .activity-foot {
+  position: sticky;
+  bottom: 0;
+  background: inherit;
+}
+
+/* The terminal and the theme's picker are shown elsewhere: no line at the foot. */
+:root[data-host="browser"] .activity-foot .activity-item::before {
+  content: none;
+}
+
+:root[data-host="browser"] .activity-badge {
+  position: absolute;
+  top: 24px;
+  right: 6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  font-size: 9px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--c-badge-fg);
+  background: var(--c-badge-bg);
+}
+
+:root[data-host="browser"] .container.primary,
+:root[data-host="browser"] .container.secondary {
+  background: var(--c-side-bg);
+  color: var(--c-side-fg);
+  border-color: var(--c-side-border);
+}
+
+:root[data-host="browser"] .container.panel {
+  background: var(--c-panel-bg);
+  border-color: var(--c-panel-border);
+}
+
+:root[data-host="browser"] .tabs {
+  background: var(--c-tabs-bg);
+  border-bottom-color: var(--c-tabs-border);
+}
+
+:root[data-host="browser"] .tab {
+  color: var(--c-tab-inactive-fg);
+  background: var(--c-tab-inactive-bg);
+  border-right-color: var(--c-tab-border);
+}
+
+:root[data-host="browser"] .tab:hover {
+  background: var(--c-tab-hover);
+}
+
+:root[data-host="browser"] .tab.active {
+  color: var(--c-tab-active-fg);
+  background: var(--c-tab-active-bg);
+}
+
+:root[data-host="browser"] .tab-close {
+  width: 20px;
+  height: 20px;
+  padding: 2px;
+  margin-right: 6px;
+  border-radius: var(--w-r-sm);
+  display: inline-flex;
+}
+
+:root[data-host="browser"] .tab-close:hover {
+  background: var(--c-toolbar-hover);
+}
+
+:root[data-host="browser"] .dirty {
+  color: inherit;
+  margin-left: 4px;
+}
+
+:root[data-host="browser"] .dirty .icon {
+  font-size: 10px;
+  width: 10px;
+  vertical-align: baseline;
+}
+
+:root[data-host="browser"] .splitter:is(:hover, :active) {
+  background: var(--c-sash);
+}
+
+:root[data-host="browser"] .status-row {
+  background: var(--c-status-bg);
+  color: var(--c-status-fg);
+  border-top-color: var(--c-status-border);
+  font-size: var(--w-text-sm);
+}
+
+:root[data-host="browser"] .status-row .column.wide {
+  padding: 0 8px;
+}
+
+:root[data-host="browser"] .status-row .status {
+  padding: 0;
+  min-height: 22px;
+}
+
+:root[data-host="browser"] .status-row :is(button, select) {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--w-r-sm);
+  font-size: var(--w-text-sm);
+}
+
+:root[data-host="browser"] .status-row > .column > .status > button:hover {
+  background: var(--c-status-hover);
+}
+
+/* Rows of a tree and of a list: 22px, the shown one filled and not lined. */
+:root[data-host="browser"] .tree-row {
+  height: var(--w-row);
+  border-radius: 0;
+}
+
+:root[data-host="browser"] .tree-row:hover {
+  background: var(--c-list-hover);
+}
+
+:root[data-host="browser"] .tree-row.active {
+  color: var(--c-list-selected-fg);
+  background: var(--c-list-selected);
+  box-shadow: none;
+}
+
+:root[data-host="browser"] .twisty {
+  width: 16px;
+  display: inline-flex;
+  color: var(--c-icon);
+}
+
+/* What floats: the picker, the palette, the menus. */
+:root[data-host="browser"] .quick-back {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+:root[data-host="browser"] .quick {
+  background: var(--c-quick-bg);
+  color: var(--c-quick-fg);
+  border-color: var(--c-quick-border);
+  border-radius: var(--w-r-xl);
+}
+
+:root[data-host="browser"] .quick input {
+  height: var(--w-h-lg);
+  margin: 8px 8px 4px;
+  width: calc(100% - 16px);
+  padding: 0 8px;
+  font-size: var(--w-text);
+}
+
+:root[data-host="browser"] .quick-list button {
+  min-height: var(--w-row-menu);
+  padding: 2px 8px;
+  border-radius: var(--w-r-sm);
+}
+
+:root[data-host="browser"] .quick-list button.at {
+  color: var(--c-quick-focus-fg);
+  background: var(--c-quick-focus-bg);
+}
+
+:root[data-host="browser"] .quick-group {
+  color: var(--c-picker-group-fg);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+:root[data-host="browser"] .menu {
+  color: var(--c-menu-fg);
+  background: var(--c-menu-bg);
+  border-color: var(--c-menu-border);
+  border-radius: var(--w-r-lg);
+  box-shadow: var(--shadow-lift);
+}
+
+:root[data-host="browser"] .menu button {
+  min-height: var(--w-row-menu);
+}
+
+:root[data-host="browser"] .menu button:is(:hover, :focus-visible) {
+  color: var(--c-menu-selected-fg);
+  background: var(--c-menu-selected);
+}
+
+/* The chat: the window's text size and column. */
+:root[data-host="browser"] .agent-face {
+  font-size: var(--w-text);
+  line-height: 1.5;
+}
+
+:root[data-host="browser"] .agent-view {
+  background: var(--c-side-bg);
+}
+
+:root[data-host="browser"] .agent-view .bottom {
+  background: var(--c-side-bg);
+}
+
+:root[data-host="browser"] .user {
+  color: var(--c-fg);
+  background: var(--c-chat-request);
+  border-radius: var(--w-r-lg);
+}
+
+:root[data-host="browser"] .box {
+  background: var(--c-input-bg);
+  border-color: var(--c-widget-border);
+  border-radius: var(--w-r-xl);
+}
+
+:root[data-host="browser"] .box:focus-within {
+  border-color: var(--c-focus);
+  box-shadow: var(--shadow-sm);
+}
+
+:root[data-host="browser"] .box button {
+  border-radius: var(--w-r-md);
+}
+
+:root[data-host="browser"] .card.ask {
+  background: var(--c-widget);
+  border: 1px solid var(--c-widget-border);
+}
+
+/* Less motion asked for by the setting, where the system does not ask. */
+:root[data-host="browser"][data-less-motion] *,
+:root[data-host="browser"][data-less-motion] *::before,
+:root[data-host="browser"][data-less-motion] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
 
 /* The two empty pages (empty-view.tsx). The scene's box fills the place; the words are over it. */
 :root[data-host="browser"] .scene-place {
@@ -35,7 +488,8 @@
   min-height: 0;
   overflow: hidden;
   display: flex;
-  align-items: center;
+  /* In a low window the keys are cut, not the name. */
+  align-items: safe center;
   justify-content: center;
 }
 
@@ -79,9 +533,9 @@
   font-size: 11px;
   line-height: 1.3;
   padding: 2px 5px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--code);
+  border: 1px solid var(--c-widget-border);
+  border-radius: var(--w-r-sm);
+  background: var(--c-code);
 }
 
 /* Nothing said yet: the words end right over the box, the cards are right under it, and the box is in the middle. */
@@ -117,9 +571,25 @@
 }
 
 :root[data-host="browser"] .first-cards button {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--w-r-lg);
   padding: 10px;
   text-align: left;
   line-height: 1.4;
+  background: var(--c-widget);
+}
+
+:root[data-host="browser"] .first-cards button:hover:not(:disabled) {
+  background: var(--c-list-hover);
+}
+
+:root[data-host="browser"] .first-cards .icon {
+  color: var(--c-link);
+}
+
+:root[data-host="browser"] .tabs:not(:has(.tab)) {
+  display: none;
 }

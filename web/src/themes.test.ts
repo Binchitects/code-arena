@@ -1,29 +1,31 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BUILT_IN, type Theme, chosen, cssVars, monacoRules, monacoTokens, terminalColors } from "./themes.ts";
+import { type Theme, UNTOLD, cssVars, monacoRules, monacoTokens, terminalColors } from "./themes.ts";
 
-test("every built-in theme gives every colour the page uses", () => {
-  const names = Object.keys(cssVars(BUILT_IN[0]));
-  for (const th of BUILT_IN) {
-    const v = cssVars(th);
-    for (const n of names) assert.match(v[n], /^#[0-9a-f]{3,8}$/i, `${th.name} ${n}`);
+test("the two themes in the page give every colour it uses", () => {
+  for (const th of Object.values(UNTOLD)) {
+    for (const [n, v] of Object.entries(cssVars(th))) assert.match(v, /^#[0-9a-f]{8}$/, `${th.name} ${n}`);
+    assert.ok(monacoRules(th).length > 5);
   }
-  assert.equal(new Set(BUILT_IN.map((t) => t.id)).size, BUILT_IN.length, "ids are unique");
+  assert.deepEqual([UNTOLD.dark.name, UNTOLD.dark.type, UNTOLD.light.name, UNTOLD.light.type], ["Code Arena Dark", "dark", "Code Arena Light", "light"]);
+  assert.equal(cssVars(UNTOLD.dark)["--c-side-bg"], "#12151bff");
+  assert.equal(terminalColors(UNTOLD.dark).brightGreen, "#23D18B");
+  assert.equal(terminalColors(UNTOLD.dark).background, "#12151bff");
 });
 
 test("a theme of one's own with few colours takes the rest from its type", () => {
   const mine: Theme = { id: "mine", name: "Mine", type: "light", colors: { "editor.background": "#fafafa", bogus: "red" }, tokenColors: [] };
   const v = cssVars(mine);
-  assert.equal(v["--bg"], "#fafafa");
-  assert.equal(v["--panel"], "#F8F8F8", "light's own default");
+  assert.equal(v["--bg"], "#fafafaff");
+  assert.equal(v["--panel"], "#f3f3f3ff", "the window's own default for a light theme");
 });
 
 test("a high contrast theme's pane tabs are in its text colour, the shown one lined in its border", () => {
   const hc: Theme = { id: "hc", name: "HC", type: "hcLight", colors: { foreground: "#292929", contrastBorder: "#0F4A85" }, tokenColors: [] };
   const v = cssVars(hc);
-  assert.deepEqual([v["--pane-tab"], v["--pane-tab-muted"], v["--pane-tab-line"]], ["#292929", "#292929", "#0F4A85"]);
+  assert.deepEqual([v["--pane-tab"], v["--pane-tab-muted"], v["--pane-tab-line"]], ["#292929ff", "#292929ff", "#0f4a85ff"]);
   const dark: Theme = { id: "d", name: "D", type: "dark", colors: {}, tokenColors: [] };
-  assert.equal(cssVars(dark)["--pane-tab-muted"], "#E7E7E799");
+  assert.equal(cssVars(dark)["--pane-tab-muted"], "#e7e7e799");
 });
 
 test("TextMate scopes become Monaco's tokens", () => {
@@ -42,13 +44,4 @@ test("TextMate scopes become Monaco's tokens", () => {
     { token: "string", foreground: "ff0000", fontStyle: "italic" },
     { token: "number", foreground: "ff0000", fontStyle: "italic" },
   ]);
-});
-
-test("the choice by id or name, else the system's", () => {
-  assert.equal(chosen(BUILT_IN, "monokai", true).name, "Monokai");
-  assert.equal(chosen(BUILT_IN, "Solarized Light", true).id, "solarized-light");
-  assert.equal(chosen(BUILT_IN, "", true).id, "dark-modern");
-  assert.equal(chosen(BUILT_IN, "", false).id, "light-modern");
-  assert.equal(chosen(BUILT_IN, "gone", false).id, "light-modern");
-  assert.equal(terminalColors(BUILT_IN[0]).brightGreen, "#23D18B");
 });

@@ -1,8 +1,9 @@
 // The two empty pages, as the window has them: the editor with no file open, and the chat with nothing said yet. The
-// words and the keys are in `empty-words.ts`. Behind the words of both is a place for a scene (`scene-view.tsx`).
+// words, the icons and the keys are in `empty-words.ts`. Behind the words of both is a place for a scene (`scene-view.tsx`).
 // The editor extension's chat keeps words of its own.
 import { For, Show } from "solid-js";
 import { ASKS, FIRST_MESSAGES, KEY_ROWS, welcomeLine } from "./empty-words";
+import { Codicon } from "./icon";
 import { Scene, type ScenePlace } from "./scene-view";
 import { items, projectGate, send, session } from "./stream";
 
@@ -65,6 +66,7 @@ export function FirstCards() {
         <For each={FIRST_MESSAGES}>
           {(m) => (
             <button type="button" disabled={!session.connected || session.running || projectGate().held} onClick={() => send({ type: "send", text: m.text })}>
+              <Codicon name={m.icon} />
               {m.text}
             </button>
           )}
