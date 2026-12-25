@@ -669,6 +669,14 @@ impl Agent {
         if !listed.is_empty() {
             d.push(load_tools_def(&listed));
         }
+        // The tool that runs commands says what they cannot reach; as code, the program's own does.
+        if let Some(told) = self.ctx.sandbox.as_deref().and_then(|s| s.told())
+            && let Some(t) =
+                ["run_shell", crate::code_mode::RUN_CODE].iter().find_map(|n| d.iter().position(|t| t.name == *n))
+        {
+            d[t].description.push(' ');
+            d[t].description.push_str(told);
+        }
         d
     }
 
@@ -5903,6 +5911,23 @@ pub(crate) mod tests {
             let (nothing_want, over_want) = if alone { (0, 1) } else { (1, 0) };
             assert_eq!((nothing, over), (nothing_want, over_want), "said once in the turn: {:?}", said.0);
         }
+    }
+
+    /// A program that misses a service says only "no such file", often in a result that is no error: the model knows
+    /// beforehand what its commands do not reach.
+    #[tokio::test]
+    async fn the_tool_that_runs_commands_says_when_they_have_no_network() {
+        use ca_tools::sandbox::{Kind, Sandbox};
+        let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
+        let of = |a: &Agent, name: &str| a.defs().into_iter().find(|t| t.name == name).map(|t| t.description);
+        let bare = of(&a, "run_shell").expect("there");
+        for (network, told) in [(true, false), (false, true)] {
+            let s = Sandbox::new(Kind::SandboxExec, network, &[d.path().to_path_buf()], &[], None, &[], None);
+            a.ctx.sandbox = Some(Arc::new(s));
+            let now = of(&a, "run_shell").expect("there");
+            assert_eq!((now != bare, now.contains("have no network")), (told, told), "{now}");
+        }
+        assert!(a.defs().iter().filter(|t| t.description.contains("have no network")).count() == 1);
     }
 
     #[tokio::test]

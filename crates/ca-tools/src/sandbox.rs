@@ -266,6 +266,21 @@ impl Sandbox {
         !self.network && self.filtered()
     }
 
+    /// What the model is told of a shut network before it runs a command: a program that misses a service says only "no
+    /// such file", often in the middle of a result that is no error, and the service is then looked for and started
+    /// again and again.
+    pub fn told(&self) -> Option<&'static str> {
+        match (self.network, self.closed()) {
+            (true, _) => None,
+            (_, true) => Some(
+                "Commands here have no network (the person turned it off) and do not reach this computer's own services either: their sockets, in /run and elsewhere, are hidden. A server that a command starts works within that same command only. What needs more cannot work here: say so in your answer, and do not try to start or replace the service.",
+            ),
+            _ => Some(
+                "Commands here have no network (the person turned it off). What needs one cannot work here: say so in your answer, and do not look for a way round.",
+            ),
+        }
+    }
+
     /// Whether its commands can run under the filter of sockets: a setuid bubblewrap cannot be started by the shell that
     /// hands it one, since a command gains no rights by any program.
     fn filtered(&self) -> bool {

@@ -92,7 +92,8 @@ Sections used:
   the sandbox started any more (`bwrap: Can't create file at /var/run/docker.sock`). The socket is now covered where
   it really is.
 - On Wayland, the main window's close button did nothing you could see while the PET was shown. It minimizes the
-  window there now, since Wayland lets no program hide one.
+  window there now, since Wayland lets no program hide one. Bring it back from the dock, the overview or Alt+Tab: Wayland
+  does not let the PET do that either.
 
 ### :boom: Breaking changes & Deprecations
 
@@ -110,8 +111,9 @@ Sections used:
   `tools.sandboxNetwork: false` kept commands from the network but not from Unix sockets: a local database, the system
   bus, a daemon. These are out of reach now, and so are a virtual machine's socket to its host, raw and Bluetooth
   sockets, io_uring and the kernel's key service. If a command of yours uses a local database through its Unix socket
-  with the network off, it loses that: leave the network on without a list of hosts, or run it yourself. `/sandbox`
-  says where part of this cannot be closed (some processors, a setuid bubblewrap).
+  with the network off, it loses that: leave the network on without a list of hosts, or run it yourself. The model is
+  told, so that it says what it could not run instead of trying to start the service. `/sandbox` says where part of
+  this cannot be closed (some processors, a setuid bubblewrap).
 - Language servers and formatters in the sandbox, which never had a network, are held the same way.
 - **Commands in the sandbox cannot reach a container engine's socket, wherever it lies** (Linux). Docker's, Podman's,
   containerd's, BuildKit's, CRI-O's, LXD's and Incus's sockets are covered by their names, and so is the one
