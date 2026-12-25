@@ -110,6 +110,16 @@ impl Queue {
         id
     }
 
+    /// A message of the queue goes into the running turn after all, under its number: in the inbox and among those
+    /// that wait at once, as [`Queue::wait`] puts one, so that a step that reads it finds it waiting.
+    fn into_run(&self, inbox: &Mutex<Vec<String>>, w: Waiting) {
+        let mut l = self.list();
+        if let Ok(mut i) = inbox.lock() {
+            i.push(w.model.clone());
+        }
+        l.waiting.push(w);
+    }
+
     /// The message of this number as it was sent, when it waits for the running turn.
     fn sent(&self, id: u64) -> Option<Value> {
         self.list().waiting.iter().find(|w| !w.later && w.id == id).map(|w| w.msg.clone())
@@ -572,11 +582,8 @@ fn now(sh: &Shared, id: u64) -> Result<(), String> {
     }
     let mut sent = Sent::new(&msg, item.text, true);
     crate::ide_ext::shape(sh, &mut sent);
-    if let Ok(mut i) = sh.inbox.lock() {
-        i.push(sent.model.clone());
-    }
     let (shown, model) = (sent.shown, sent.model);
-    queue.list().waiting.push(Waiting { id, msg, shown, model, later: false, fields: item.fields });
+    queue.into_run(&sh.inbox, Waiting { id, msg, shown, model, later: false, fields: item.fields });
     Ok(())
 }
 
@@ -693,6 +700,26 @@ mod tests {
             "the inbox is the driver's to empty at the turn's end"
         );
         assert_eq!(q.due(later), None, "taken back");
+    }
+
+    #[test]
+    fn one_of_the_queue_sent_into_the_run_is_read_under_its_number_once() {
+        let (q, inbox) = (Queue::default(), Mutex::new(Vec::new()));
+        let w = Waiting {
+            id: 7,
+            msg: Value::Null,
+            shown: "mind the tests".into(),
+            model: "mind the tests".into(),
+            later: false,
+            fields: Map::new(),
+        };
+        q.into_run(&inbox, w);
+        assert_eq!(*inbox.lock().expect("inbox"), ["mind the tests"]);
+        assert_eq!(q.words(), ["mind the tests"]);
+        // The step reads the inbox, and says so: it waits no more, and is not kept to be offered again.
+        std::mem::take(&mut *inbox.lock().expect("inbox"));
+        assert_eq!(q.read("mind the tests").map(|(w, _)| w.id), Some(7));
+        assert!(q.words().is_empty() && q.unread().is_empty());
     }
 
     #[test]
