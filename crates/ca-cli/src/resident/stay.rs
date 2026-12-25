@@ -130,7 +130,7 @@ struct Program {
 
 impl Program {
     fn new() -> Program {
-        let path = std::env::current_exe().unwrap_or_else(|_| ide_pets::program());
+        let path = crate::own::path().unwrap_or_else(ide_pets::program);
         Program { was: stamp(&path), path }
     }
 

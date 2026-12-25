@@ -104,6 +104,7 @@ mod index_cli;
 mod installed;
 mod memory_cmds;
 mod overview;
+mod own;
 mod pet_cli;
 mod pet_login;
 mod plan_file;
@@ -642,6 +643,7 @@ enum Command {
 }
 
 fn main() {
+    own::remember();
     // This program run again to draw one diagram (ide_media's own drawer): no command line, no runtime.
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == ide_media::native::CHILD) {

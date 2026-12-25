@@ -280,7 +280,7 @@ async fn supervise(
 ) -> anyhow::Result<i32> {
     terminal::outlive(&log_of(dir));
     let mut asks = Asks::listen(dir);
-    let exe = std::env::current_exe().context("this program's own path")?;
+    let exe = crate::own::path().context("this program's own path")?;
     let took = Instant::now();
     // How the last start died, in words.
     let mut how = String::from("its program is gone");

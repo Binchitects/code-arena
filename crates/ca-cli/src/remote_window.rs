@@ -129,7 +129,7 @@ struct Stale {
 
 impl Ctx {
     pub fn of(app: &crate::app::App) -> Arc<Ctx> {
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("code-arena"));
+        let exe = crate::own::path().unwrap_or_else(|| PathBuf::from("code-arena"));
         stops::bring_left(&exe, &app.paths.data);
         let arena = match (&app.connection.url, &app.connection.api_key) {
             (Some(u), Some(k)) => Some((u.clone(), k.expose().to_string(), app.connection.gateway.clone())),
