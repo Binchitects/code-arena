@@ -297,6 +297,10 @@ pub fn begin(settings: &Settings, data: &Path) -> Option<Child> {
     }
 }
 
+/// Whether this process is a face (it looked): a window, a chat, the PET's process; or the day's run itself, whose
+/// face may be gone by its end. Not a command that runs and ends, a schedule's or a job's among them.
+static FACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// One look by a face: the work begun when it is due and waited for, and what there is to tell then. A program that
 /// is not looked after here (one that serves a window on another computer, the VS Code extension's, a build folder's)
 /// begins nothing and takes nothing: what this computer's own Code Arena has to tell is not for another's window.
@@ -308,6 +312,7 @@ fn look_as(way: Option<Way>, settings: &Settings, data: &Path) -> Vec<News> {
     if !way.is_some_and(ours) {
         return Vec::new();
     }
+    FACE.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Some(mut child) = begin(settings, data) {
         let _ = child.wait();
     }
@@ -579,6 +584,7 @@ pub async fn background(app: &crate::app::App) -> i32 {
     if !on(&app.settings) || !ours(crate::installed::of(&exe)) {
         return 0;
     }
+    FACE.store(true, std::sync::atomic::Ordering::Relaxed);
     let Some(_one) = lock(data) else { return 0 };
     // Another update took this program's place since it was started: the newer one looks for itself.
     if super::said_version(&exe).is_ok_and(|v| v != ca_core::VERSION) {
@@ -1029,9 +1035,14 @@ pub fn waiting(data: &Path) -> Option<String> {
 }
 
 /// The end of a Code Arena on Windows, whichever is the last: Scoop or winget is asked, by a hidden PowerShell that
-/// goes away when another Code Arena is still there. Nothing on another system, or when none waits.
+/// goes away when another Code Arena is still there. Nothing on another system, or when none waits. Only at the end of
+/// a face or of the day's run: a command that runs and ends (a schedule's every minute) starts no PowerShell each
+/// time, and no update under the next one.
 pub fn at_end(paths: &ca_core::Paths) {
-    if waiting(&paths.data).is_none() || !on(&persons(paths)()) {
+    if !asks_at_end(FACE.load(std::sync::atomic::Ordering::Relaxed), || waiting(&paths.data).is_some()) {
+        return;
+    }
+    if !on(&persons(paths)()) {
         return;
     }
     let Some(exe) = super::own_exe() else { return };
@@ -1046,6 +1057,11 @@ pub fn at_end(paths: &ca_core::Paths) {
     if let Err(e) = c.spawn() {
         crate::log::line(&format!("the update after the end was not started: {e}"));
     }
+}
+
+/// Whether the end of this process is one at which the manager is asked: a face's, with a version that waits.
+fn asks_at_end(face: bool, waits: impl FnOnce() -> bool) -> bool {
+    face && waits()
 }
 
 /// How this program is kept up to date, line by line (`code-arena update --check`, `doctor`): on or off, which way,

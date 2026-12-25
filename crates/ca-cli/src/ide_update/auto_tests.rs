@@ -887,3 +887,19 @@ async fn a_release_that_is_not_fetched_in_time_is_let_go_and_nothing_is_left_bes
     let c = here(&h.data(), &sources, &on_disk(), (NEW, Source::GitHub), &to, Duration::ZERO).await;
     assert_eq!(c.stands, Stands::Failed, "{}", c.said);
 }
+
+/// Scoop and winget are asked at the end of a window, a chat or the PET: not at the end of every command, of which a
+/// schedule runs one each minute.
+#[test]
+fn only_the_end_of_a_face_asks_the_manager() {
+    assert!(!asks_at_end(false, || panic!("a command that runs and ends does not even read how things stand")));
+    assert!(!asks_at_end(true, || false));
+    assert!(asks_at_end(true, || true));
+    // A program that looks is a face.
+    let dir = tempfile::tempdir().expect("dir");
+    let off = dir.path().join("settings.json");
+    std::fs::write(&off, r#"{"update.auto": false}"#).expect("settings");
+    let settings = Settings::load(&off, None, ca_settings::Env::from_pairs([]));
+    assert!(look_as(Some(Way::Script), &settings, dir.path()).is_empty());
+    assert!(FACE.load(std::sync::atomic::Ordering::Relaxed));
+}
