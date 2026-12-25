@@ -451,11 +451,7 @@ impl Hosts {
             Way::Port(p) => p,
             Way::Socket { .. } => PORT,
         };
-        let services: String = SERVICES.iter().map(|s| format!(" (global-name \"{s}\")")).collect();
-        format!(
-            "(deny network*)\n(allow network-outbound (remote ip \"localhost:{port}\"))\n(deny mach-lookup)\n\
-             (allow mach-lookup{services})\n(deny job-creation)\n(deny appleevent-send)\n(deny lsopen)\n"
-        )
+        mac_rules(Some(port))
     }
 
     /// The command as macOS's sandbox runs it: with the variables, and no way named to the ssh agent.
@@ -477,6 +473,20 @@ const SERVICES: &[&str] = &[
     "com.apple.logd",
     "com.apple.bsd.dirhelper",
 ];
+
+/// macOS's rules for a network that is shut but for one port of this computer (the proxy's), or wholly. With it wholly
+/// shut the services are left out all the same: a command that may ask for an address to be opened in the browser, a
+/// name to be looked up or a program to be started has a network by that. The one that tells of changed files is left,
+/// since the language servers run with a shut network too and watch the folder by it.
+pub(crate) fn mac_rules(port: Option<u16>) -> String {
+    let open = port.map(|p| format!("(allow network-outbound (remote ip \"localhost:{p}\"))\n")).unwrap_or_default();
+    let files = port.is_none().then_some("com.apple.FSEvents");
+    let services: String = SERVICES.iter().copied().chain(files).map(|s| format!(" (global-name \"{s}\")")).collect();
+    format!(
+        "(deny network*)\n{open}(deny mach-lookup)\n(allow mach-lookup{services})\n(deny job-creation)\n\
+         (deny appleevent-send)\n(deny lsopen)\n"
+    )
+}
 
 /// This program where it can still be run: updated while it runs, the kernel says its path with a word after it, and
 /// the new one stands at the path.

@@ -255,8 +255,10 @@ What it does not cover:
 - On processors other than x86-64 and ARM64, and with a bubblewrap that is a setuid program, the virtual machine's
   socket, io_uring and the kernel's keys stay open. `/sandbox` says so.
 
-**On macOS** the profile denies the network and leaves Unix sockets open, so a service that listens on one can be
-reached. It has not been tried against attacks. **On Windows** there is no sandbox.
+**On macOS** the profile denies the network, Unix sockets included, and of the system's services leaves only those a
+program needs to start, to know its user and to be told of changed files: no name is looked up, no address opened in the
+browser, no other program started by the system. Up to 2.12.0 Unix sockets, name lookups and `open` were not held, so a
+command could get words out by them with the network shut. A weekly test tries each of these ways on a Mac. **On Windows** there is no sandbox.
 
 ## Container engines
 

@@ -432,7 +432,7 @@ impl Sandbox {
             s.push_str(&format!("(deny file-read* file-write* (subpath {}))\n", q(h)));
         }
         if !self.network {
-            s.push_str("(deny network*)\n(allow network* (local unix))\n");
+            s.push_str(&crate::hosts::mac_rules(None));
         } else if let Some(h) = &self.hosts {
             s.push_str(&h.rules());
         }
@@ -474,6 +474,9 @@ impl Sandbox {
         }];
         match &self.hosts {
             _ if self.closed() => {
+                out.push("They cannot reach the network, nor the services of this computer (their sockets).".into());
+            }
+            _ if !self.network && matches!(self.kind, Kind::SandboxExec) => {
                 out.push("They cannot reach the network, nor the services of this computer (their sockets).".into());
             }
             _ if !self.network => {
@@ -1205,7 +1208,13 @@ mod tests {
         );
         assert_eq!(s.profile(), mac);
         s.network = false;
-        assert!(!s.closed() && s.describe()[1] == "They cannot reach the network.");
+        // Shut, no way goes round it: no socket of this computer, no name looked up, no address opened elsewhere.
+        let shut = s.profile();
+        let after = shut.strip_prefix(&mac).expect("the rest is as before");
+        assert!(after.starts_with("(deny network*)\n(deny mach-lookup)\n(allow mach-lookup "), "{after}");
+        assert!(after.ends_with("(deny job-creation)\n(deny appleevent-send)\n(deny lsopen)\n"), "{after}");
+        assert!(!after.contains("(allow network") && !after.contains("dnssd") && !after.contains("launchservices"));
+        assert!(!s.closed() && s.describe()[1].contains("nor the services of this computer"));
     }
 
     /// With the network shut: a `/run` of its own under what may be written, every socket it would still see covered
