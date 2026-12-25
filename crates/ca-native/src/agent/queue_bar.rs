@@ -266,6 +266,7 @@ fn view(ui: Ui, send: Send) -> impl IntoView {
             .color(t.get().desc)
             .width_full()
             .min_width(0.0)
+            .margin_top(2.0)
             .line_height(1.3)
             .text_overflow(TextOverflow::Wrap)
     });
@@ -319,7 +320,8 @@ fn row(ui: Ui, bar: Bar, send: Send, r: Row) -> impl IntoView {
                 if lit() {
                     s.hover(|s| s.background(c.toolbar_hover))
                 } else {
-                    s.color(c.icon.multiply_alpha(0.35)).cursor(CursorStyle::Default)
+                    // Mixed with what is behind it, as one of the renderers draws no clear glyph.
+                    s.color(crate::widgets::mix(c.icon, c.widget, 0.7)).cursor(CursorStyle::Default)
                 }
             });
             tooltip(button, move || {
@@ -490,9 +492,14 @@ mod tests {
         assert!(words(ui).is_empty());
         // A window that comes late has it from the state, with why it is held; what the terminal is told in words is
         // not said twice.
-        take(json!({"type": "state", "messages": [], "queued": [item(4, "left over")], "while_working": "queue",
-                    "queue": {"held": "left", "says": "Held: Code Arena ended before these were sent. Continue, or clear."}}));
+        super::super::queue::register(ui, &send);
+        let steered = json!({"id": 9, "text": "for this answer", "later": false});
+        take(
+            json!({"type": "state", "messages": [], "queued": [steered, item(4, "left over")], "while_working": "queue",
+                    "queue": {"held": "left", "says": "Held: Code Arena ended before these were sent. Continue, or clear."}}),
+        );
         assert_eq!(words(ui), ["left over"]);
+        assert_eq!(in_thread(ui).last().map(String::as_str), Some("waits for this answer"));
         assert!(bar.held.get_untracked() && bar.enter_queues.get_untracked());
         let before = ui.items.with_untracked(|l| l.len());
         take(json!({"type": "notice", "of": "queued", "text": "1 message was queued"}));

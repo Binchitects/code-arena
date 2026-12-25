@@ -64,6 +64,19 @@ impl State for Queue {
 /// What it adds to the window's registries, once at start.
 pub fn register(_ui: Ui, _send: &Send) {
     queue_bar::register();
+    // The thread is made anew of a `state`, without what waits for the running answer: a window that comes late, or
+    // asks for it again, is shown that too.
+    crate::ext::after("agent.queue", |ui, m, _| {
+        if m["type"] != "state" {
+            return;
+        }
+        for i in m["queued"].as_array().into_iter().flatten().filter(|i| i["after"] != true) {
+            if i["id"].as_u64().is_some_and(|id| at(ui, id).is_none()) {
+                let later = i["later"] == true;
+                ui.push(Kind::Queued { id: i["id"].clone(), question: Question::from_json(i), later });
+            }
+        }
+    });
 }
 
 /// The session's messages that are a message queued, taken in: one queued, one read by the answer, what waits now,
@@ -257,10 +270,12 @@ pub fn bubble(ui: Ui, send: Send, item: &Item) -> AnyView {
         label(|| NOTE).style(move |s| {
             s.font_size(11.0).color(t.get().desc).flex_grow(1.0_f32).min_width(0.0).text_overflow(TextOverflow::Wrap)
         }),
-        control(t, label(|| "Clear all"), move || send_clear(json!({"type": "queue_clear"}))).style(move |s| {
-            let c = t.get();
-            s.font_size(11.0).color(c.link)
-        }),
+        control(t, label(|| "Clear all"), move || send_clear(json!({"type": "queue_clear", "only": "now"}))).style(
+            move |s| {
+                let c = t.get();
+                s.font_size(11.0).color(c.link)
+            },
+        ),
     ))
     .style(move |s| s.gap(8.0).items_center().width_full().apply_if(!first.get() || number.is_none(), |s| s.hide()));
     // Drawn only while the pointer is over the bubble or the keys are on one of them, but their room is kept, so the
