@@ -196,11 +196,21 @@ pub fn keeps_alive() -> bool {
     matches!(WINDOW.with(Cell::get), Shown::Open(_))
 }
 
+/// Whether the windows are Wayland's, as the window library chooses: where its variable says something.
+fn on_wayland(linux: bool, display: Option<std::ffi::OsString>) -> bool {
+    linux && display.is_some_and(|d| !d.is_empty())
+}
+
 /// The main window's close (its title bar's, or the system's), taken here while the PET is shown: the window is
-/// hidden and the IDE goes on. False when the close is File > Exit's to do.
+/// hidden and the IDE goes on. False when the close is File > Exit's to do. Wayland lets no app hide its window, so
+/// that there the close button did nothing: it is minimized there.
 pub fn hides_main(ui: Ui) -> bool {
     let Some(m) = MAIN.with(Cell::get).filter(|_| keeps_alive()) else { return false };
-    m.set_visible(false);
+    if on_wayland(cfg!(target_os = "linux"), std::env::var_os("WAYLAND_DISPLAY")) {
+        m.minimized(true);
+    } else {
+        m.set_visible(false);
+    }
     ui.state::<Pet>().hidden.set(true);
     true
 }
@@ -507,6 +517,13 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_waylands_where_the_window_library_takes_it_so() {
+        assert!(on_wayland(true, Some("wayland-0".into())));
+        assert!(!on_wayland(true, Some("".into())) && !on_wayland(true, None));
+        assert!(!on_wayland(false, Some("wayland-0".into())), "only Linux has it");
+    }
 
     #[test]
     fn its_quick_task_is_the_tasks_views_message_with_its_own_key_and_its_word_is_its_own() {
