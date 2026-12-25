@@ -43,6 +43,17 @@ impl Motion {
     }
 }
 
+/// What is known of the person's wish for less motion. `system`: what the system says, where it says anything.
+/// `folder`: the workbench's own switch is set by the folder's settings file, which stands over the person's: what
+/// they asked for is not known then, and that is as if nobody could be asked.
+pub fn known(system: Option<bool>, folder: bool) -> Option<bool> {
+    match system {
+        Some(true) => Some(true),
+        _ if folder => None,
+        said => said,
+    }
+}
+
 /// How many bouts there are in a state in which nothing happens: after them it stands until something does, and wakes
 /// nobody through the night.
 fn bouts(state: State) -> Option<u32> {
@@ -126,6 +137,11 @@ mod tests {
         assert_eq!(Motion::of("lively", false, None), Motion::Once);
         assert_eq!(Motion::of("lively", false, Some(false)), Motion::Lively);
         assert_eq!(Motion::of("calm", false, Some(false)), Motion::Calm);
+        // A folder's file that turns the workbench's switch back says nothing of what the person asked for.
+        assert_eq!(Motion::of("lively", false, known(Some(false), true)), Motion::Once);
+        assert_eq!(Motion::of("lively", false, known(Some(true), true)), Motion::Still);
+        assert_eq!(Motion::of("lively", false, known(Some(false), false)), Motion::Lively);
+        assert_eq!(known(None, false), None);
     }
 
     #[test]

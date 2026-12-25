@@ -445,6 +445,10 @@ fn system_still() -> Option<bool> {
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
     if cfg!(target_os = "linux") {
+        // Only a desktop that follows this key is asked: elsewhere it is answered too, and means nothing.
+        if !follows_gnome(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()) {
+            return None;
+        }
         match said("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"])?.as_str() {
             "true" => Some(false),
             "false" => Some(true),
@@ -456,6 +460,21 @@ fn system_still() -> Option<bool> {
     } else {
         None
     }
+}
+
+/// Whether a desktop of this name (`XDG_CURRENT_DESKTOP`, its names parted by colons) keeps GNOME's switch for
+/// animations.
+fn follows_gnome(desktop: &str) -> bool {
+    desktop.split(':').any(|d| d.to_ascii_lowercase().starts_with("gnome"))
+}
+
+/// Whether the folder's own settings file, not the person's, says how much the workbench moves: then what the person
+/// asked for is not known here.
+fn folder_says_motion(ui: Ui) -> bool {
+    ui.state::<settings::Settings>().said.with(|s| {
+        let from = s.sources.get("workbench.reduceMotion").and_then(Value::as_str).unwrap_or_default();
+        !from.is_empty() && (from == s.project_file || from == s.workspace_file)
+    })
 }
 
 /// The character's timer: one at a time, and none once it is dropped.
@@ -536,7 +555,8 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
         }
     });
     let motion = create_memo(move |_| {
-        Motion::of(motion.get().as_str().unwrap_or(""), crate::accessibility::still(ui), s.system_still.get())
+        let system = player::known(s.system_still.get(), folder_says_motion(ui));
+        Motion::of(motion.get().as_str().unwrap_or(""), crate::accessibility::still(ui), system)
     });
     let state = create_memo(move |_| match s.now.get().0 {
         State::Idle | State::Sleeping if greets.get() && motion.get() != Motion::Still => State::Greets,
@@ -773,6 +793,32 @@ mod tests {
         let mut all = vec![("a".into(), of(40)), ("b".into(), of(1))];
         thin(&mut all, "a");
         assert_eq!(all.len(), 1);
+    }
+
+    #[test]
+    fn only_a_desktop_that_keeps_gnome_s_switch_is_asked_for_it() {
+        for yes in ["GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME", "Budgie:GNOME", "gnome"] {
+            assert!(follows_gnome(yes), "{yes}");
+        }
+        for no in ["", "KDE", "XFCE", "X-Cinnamon", "sway", "Hyprland"] {
+            assert!(!follows_gnome(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_folder_s_own_settings_do_not_say_what_the_person_asked_for() {
+        let ui = Ui::new();
+        assert!(!folder_says_motion(ui));
+        let said = |from: &str| {
+            let m = json!({"type": "settings", "values": {"workbench.reduceMotion": "auto"},
+                "sources": {"workbench.reduceMotion": from},
+                "files": {"user": "/home/u/settings.json", "project": "/w/.code-arena/settings.json",
+                    "workspace": "/w/.vscode/settings.json"}});
+            ui.state::<settings::Settings>().said.set(Rc::new(settings::Said::from_json(&m)));
+            folder_says_motion(ui)
+        };
+        assert!(said("/w/.code-arena/settings.json") && said("/w/.vscode/settings.json"));
+        assert!(!said("/home/u/settings.json") && !said("env:X") && !said(""));
     }
 
     #[test]
