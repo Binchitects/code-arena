@@ -602,6 +602,13 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let mut keys = spawn_input(seat);
     let mut p = session::prepare(app, &args.opts, approver.clone(), resume).await?;
     crate::backup::timed::watch(&app.paths, &p.notices);
+    {
+        use crate::ide_update::auto;
+        let notices = p.notices.clone();
+        auto::watch(app.paths.data.clone(), auto::persons(&app.paths), move |n| {
+            notices.lock().map(|mut q| q.push((false, n.said))).is_ok()
+        });
+    }
     let inbox = Arc::new(Mutex::new(Vec::<String>::new()));
     p.agent.inbox = Some(inbox.clone());
     let hist = InputHistory::new(&app.paths.data, p.agent.ctx.workspace.cwd());

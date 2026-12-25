@@ -1741,6 +1741,19 @@ pub async fn window(
         }
         Guarded::Run { guards, pet } => (guards, pet),
     };
+    {
+        // This computer's own Code Arena: the host is given the version that runs here.
+        use crate::ide_update::{auto, installed_said};
+        let to_ui = to_ui.clone();
+        auto::watch(app.paths.data.clone(), auto::persons(&app.paths), move |n| {
+            let m = match n.installed {
+                Some(v) => installed_said(&v, &n.said),
+                None => json!({"type": "notice", "text": n.said, "toast": true}),
+            };
+            say(&to_ui, m);
+            true
+        });
+    }
     let (send, link, task) = remote(Ctx::of(app), t, folder, session, start, to_ui, guards);
     tokio::task::block_in_place(|| ca_native::launch(ca_native::Hub { send: send.clone(), recv, pet }));
     gone(&link, &send, task).await;

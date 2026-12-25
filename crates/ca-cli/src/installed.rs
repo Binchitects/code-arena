@@ -78,6 +78,9 @@ pub enum Way {
     Cargo,
     /// Run from a cargo build folder.
     Build,
+    /// Put on this host by a window on another computer (`~/.code-arena/bin/code-arena-2.13.0`), which brings its own
+    /// version.
+    Window,
     /// Unpacked from a release archive by hand, or put anywhere else.
     Archive,
 }
@@ -95,6 +98,7 @@ impl Way {
                  https://github.com/Binchitects/code-arena --locked --force ca-cli"
                 .into(),
             Way::Build => "run from a build folder; build it again to update it".into(),
+            Way::Window => "put here by a window on another computer, which brings its own version".into(),
             Way::Archive => "installed from an archive; update it with: code-arena update".into(),
         }
     }
@@ -109,6 +113,13 @@ impl Way {
 
     /// What the updater says instead of replacing a package manager's file.
     pub fn refusal(self) -> Option<String> {
+        if self == Way::Window {
+            return Some(
+                "A window on another computer put this Code Arena here and brings its own version: update Code Arena \
+                 there. Nothing changed."
+                    .into(),
+            );
+        }
         self.manager().map(|m| match m {
             Manager::VsCode => "This Code Arena is the VS Code extension's own: nothing changed. VS Code updates it \
                                 with the extension (Extensions view, Code Arena)."
@@ -133,6 +144,10 @@ pub fn detect(exe: &Path, install_dir: Option<&str>, marker: &dyn Fn(&str) -> Op
     }
     if crate::log::built_here(exe) {
         return Way::Build;
+    }
+    let versioned = lower.rsplit('/').next().and_then(|n| n.strip_prefix("code-arena-"));
+    if versioned.is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())) {
+        return Way::Window;
     }
     if has("/nix/store/") {
         return Way::Package(Manager::Nix);
@@ -168,9 +183,13 @@ pub fn detect(exe: &Path, install_dir: Option<&str>, marker: &dyn Fn(&str) -> Op
 
 /// How the running program was installed.
 pub fn current() -> Way {
-    let Some(exe) = crate::ide_update::own_exe() else { return Way::Archive };
+    crate::ide_update::own_exe().map_or(Way::Archive, |exe| of(&exe))
+}
+
+/// How the program at `exe` was installed, as this computer has it.
+pub fn of(exe: &Path) -> Way {
     let dir = std::env::var("CODE_ARENA_INSTALL_DIR").ok();
-    detect(&exe, dir.as_deref(), &|p| std::fs::read_to_string(p).ok())
+    detect(exe, dir.as_deref(), &|p| std::fs::read_to_string(p).ok())
 }
 
 /// Why the program inside the VS Code extension does not do `what`, which would point into a folder that VS Code
@@ -268,6 +287,14 @@ mod tests {
     #[test]
     fn the_version_is_one_line_with_the_crates_number() {
         assert_eq!(version_text(), format!("code-arena {}\n", ca_core::VERSION));
+    }
+
+    #[test]
+    fn a_hosts_copy_is_the_windows_to_update() {
+        assert_eq!(way("/home/a/.code-arena/bin/code-arena-2.13.0", None, None), Way::Window);
+        assert!(Way::Window.refusal().expect("refused").contains("brings its own version"));
+        assert_eq!(way("/home/a/.code-arena/bin/code-arena-ide", None, None), Way::Script);
+        assert_eq!(way("/home/a/code-arena-2.13.0-linux-x64/code-arena", None, None), Way::Archive);
     }
 
     #[test]

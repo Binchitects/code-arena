@@ -424,6 +424,9 @@ pub async fn doctor_to(
     for line in crate::desktop::stale_said() {
         say(format!("  {}", ui.yellow(&line)));
     }
+    for (n, line) in crate::ide_update::auto::status(&app.settings, &app.paths.data).into_iter().enumerate() {
+        say(format!("  {}{line}", if n == 0 { "by itself " } else { "          " }));
+    }
     say(format!("\n{}", ui.bold("This folder's set-up (skills, sub-agents, commands, instructions)")));
     say(format!("  {}", folder.display()));
     match set_up(app, folder, live) {

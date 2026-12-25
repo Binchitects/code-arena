@@ -75,7 +75,6 @@ const ALLOWED: &[(&str, &str)] = &[
     // How this program was installed: the folder the install script put it in (set by the script's own run, not a
     // setting), which tells a script install from a package manager's.
     ("ca-cli/src/installed.rs", "std::env::var(\"CODE_ARENA_INSTALL_DIR\")"),
-    ("ca-cli/src/ide_update.rs", "std::env::var(\"CODE_ARENA_INSTALL_DIR\")"),
     // A schedule's draft pull request looks for the person's own git hosting program on the search path they have.
     ("ca-cli/src/schedules/actions.rs", "std::env::var_os(\"PATH\")"),
     // A pull request opened from the chat looks for it there too, and goes through the ssh the person set up for git.

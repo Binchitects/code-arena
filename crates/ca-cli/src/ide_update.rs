@@ -33,7 +33,7 @@
 //! The signing CA is the one the installer kept beside the program, `code-arena-signing-ca.pem` (PEM); without
 //! it, the CA this machine trusts for Arena (`ARENA_CA_CERT`, the connection's); without that, the system's.
 
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,8 +46,11 @@ use sha2::{Digest, Sha256};
 
 use crate::ide_ext::{Area, Rule, Shared, send};
 
+pub mod auto;
 pub mod github;
+pub mod managers;
 pub mod signed;
+pub mod system;
 
 use github::Releases;
 
@@ -71,6 +74,7 @@ impl Area for Here {
                     && sh.settings.bool(&ca_settings::schema::UPDATE_CHECK)
                 {
                     check(&me, &sh, false).await;
+                    by_itself(&me, &sh).await;
                 }
                 tokio::time::sleep(EVERY).await;
             }
@@ -111,7 +115,9 @@ impl Area for Here {
             "current": ca_core::VERSION,
             "said": found.0.as_ref().map(|(f, source)| said(f, ca_core::VERSION, *source)),
             "source": found.0.as_ref().map(|f| f.1.name()),
-            "installed": found.1,
+            "installed": found.1.or_else(|| auto::installed(&sh.paths.data, me.exe().as_deref())),
+            "alone": auto::alone(&sh.settings, me.exe().as_deref(), found.0.as_ref().map(|f| f.1)),
+            "how": found.0.as_ref().and_then(|_| me.exe()).map(|exe| auto::how(&exe)),
         });
     }
 }
@@ -488,6 +494,10 @@ pub fn offered(b: &ca_arena::downloads::Builds, arena: &str, current: &str, rid:
 /// What a newer build means for the person, in one line: from where, and (from GitHub, with no release key) that
 /// it is not signed.
 pub fn said(version: &str, current: &str, source: Source) -> String {
+    static HOW: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    if let Some(how) = HOW.get_or_init(|| own_exe().and_then(|exe| auto::offered_by(&exe))) {
+        return format!("Code Arena {version} is out (this is {current}). {how}");
+    }
     said_as(version, current, source, signed::Signing::compiled().has_keys())
 }
 
@@ -510,86 +520,80 @@ fn said_as(version: &str, current: &str, source: Source, signed: bool) -> String
     }
 }
 
+/// What a look came to: the newer version, where from, and why nothing is known when it failed.
+struct Asked {
+    version: Option<String>,
+    source: Source,
+    error: Option<String>,
+}
+
+/// Asks, or (unless the policy says a person asked) reads what was found within the day from `file`, and keeps what
+/// it found there. None: nobody was asked, or an Arena that serves no builds was told of among `notices`.
+async fn ask(
+    file: &Path,
+    now: chrono::DateTime<chrono::Utc>,
+    sources: &Sources<'_>,
+    policy: Policy,
+    wait: Duration,
+    notices: &crate::session::Notices,
+) -> Option<Asked> {
+    let current = ca_core::VERSION;
+    let base = sources.arena.map(|a| a.base().to_string());
+    let base = base.as_deref();
+    // What GitHub said is kept only while GitHub may still be asked.
+    if let Some((version, source)) = kept(file, now, base, &policy) {
+        return Some(Asked { version, source, error: None });
+    }
+    let found = |v: Option<String>, source: Source| {
+        let version = v.filter(|v| newer(v, current));
+        keep(file, now, version.as_deref(), None, source, base);
+        Some(Asked { version, source, error: None })
+    };
+    let failed = |source: Source, e: String| Some(Asked { version: None, source, error: Some(e) });
+    match look(sources, policy, wait).await {
+        Look::Off => None,
+        Look::Arena(b) if other_client(&b.version) => {
+            keep(file, now, None, None, Source::Arena, base);
+            let error = policy.asked.then(|| other_client_said(base.unwrap_or_default(), &b.version, current));
+            Some(Asked { version: None, source: Source::Arena, error })
+        }
+        Look::Arena(b) => found(b.of(sources.rid).is_some().then(|| b.version.clone()), Source::Arena),
+        Look::GitHub(Ok(v)) => found(Some(v), Source::GitHub),
+        Look::GitHub(Err(e)) => {
+            // A failure is kept for the day, and said only to whoever asked.
+            keep(file, now, None, None, Source::GitHub, base);
+            failed(Source::GitHub, e)
+        }
+        Look::Mirror { version: Ok(v), .. } => found(Some(v), Source::Mirror),
+        Look::Mirror { version: Err(e), github } => {
+            // Kept for the day only once the mirror was asked too.
+            keep(file, now, None, None, Source::Mirror, base);
+            failed(Source::Mirror, format!("{github} {e}"))
+        }
+        Look::Barred { none_served: true, why } => {
+            let text = none_served(file, base.unwrap_or_default(), current, now, policy.asked, notices)?;
+            failed(Source::Arena, format!("{text} {why}"))
+        }
+        Look::Barred { none_served: false, why } => failed(Source::Arena, barred_said(None, false, current, &why)),
+        Look::Failed(e) => failed(Source::Arena, e),
+    }
+}
+
 /// Asks (or, unless `asked`, reads what was found within the day) and says what it found.
 async fn check(me: &Updates, sh: &Shared, asked: bool) {
     let current = ca_core::VERSION;
     let file = sh.paths.data.join("update-check.json");
-    let now = chrono::Utc::now();
     let policy = me.policy(sh, asked);
     let arena = sh.arena.as_ref();
-    let base = arena.map(|a| a.base().to_string());
     let github = Releases::from_env(sh.settings.env());
     let mirror = arena.map(|a| Releases::mirror(a.base(), sh.ca.as_deref()));
     let rid = rid();
     let sources = Sources { arena, github: &github, mirror: mirror.as_ref(), rid: &rid };
-    let mut error = None;
-    let mut source = Source::Arena;
-    // What GitHub said is kept only while GitHub may still be asked.
-    let version = match kept(&file, now, base.as_deref(), &policy) {
-        Some((v, s)) => {
-            source = s;
-            v
-        }
-        None => {
-            let wait = if asked { Duration::from_secs(30) } else { WAIT };
-            match look(&sources, policy, wait).await {
-                Look::Off => return,
-                Look::Arena(b) if other_client(&b.version) => {
-                    keep(&file, now, None, None, Source::Arena, base.as_deref());
-                    if asked {
-                        error = Some(other_client_said(base.as_deref().unwrap_or_default(), &b.version, current));
-                    }
-                    None
-                }
-                Look::Arena(b) => {
-                    let v = (newer(&b.version, current) && b.of(&rid).is_some()).then_some(b.version);
-                    keep(&file, now, v.as_deref(), None, Source::Arena, base.as_deref());
-                    v
-                }
-                Look::GitHub(Ok(v)) => {
-                    source = Source::GitHub;
-                    let v = newer(&v, current).then_some(v);
-                    keep(&file, now, v.as_deref(), None, Source::GitHub, base.as_deref());
-                    v
-                }
-                Look::GitHub(Err(e)) => {
-                    // A failure is kept for the day, and said only to whoever asked.
-                    keep(&file, now, None, None, Source::GitHub, base.as_deref());
-                    error = Some(e);
-                    None
-                }
-                Look::Mirror { version: Ok(v), .. } => {
-                    source = Source::Mirror;
-                    let v = newer(&v, current).then_some(v);
-                    keep(&file, now, v.as_deref(), None, Source::Mirror, base.as_deref());
-                    v
-                }
-                Look::Mirror { version: Err(e), github } => {
-                    // Kept for the day only once the mirror was asked too.
-                    keep(&file, now, None, None, Source::Mirror, base.as_deref());
-                    error = Some(format!("{github} {e}"));
-                    None
-                }
-                Look::Barred { none_served: true, why } => {
-                    let base = base.as_deref().unwrap_or_default();
-                    match self::none_served(&file, base, current, now, asked, &sh.notices) {
-                        Some(text) => {
-                            error = Some(format!("{text} {why}"));
-                            None
-                        }
-                        None => return,
-                    }
-                }
-                Look::Barred { none_served: false, why } => {
-                    error = Some(barred_said(None, false, current, &why));
-                    None
-                }
-                Look::Failed(e) => {
-                    error = Some(e);
-                    None
-                }
-            }
-        }
+    let wait = if asked { Duration::from_secs(30) } else { WAIT };
+    let Some(Asked { version, source, error }) =
+        ask(&file, chrono::Utc::now(), &sources, policy, wait, &sh.notices).await
+    else {
+        return;
     };
     // A look that failed leaves what an earlier one found, and is said only to whoever asked.
     if error.is_some() && !asked {
@@ -612,6 +616,8 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
         "current": current,
         "said": found.as_ref().map(|(v, s)| said(v, current, *s)),
         "asked": asked,
+        "alone": auto::alone(&sh.settings, me.exe().as_deref(), found.as_ref().map(|f| f.1)),
+        "how": found.as_ref().and_then(|_| me.exe()).map(|exe| auto::how(&exe)),
     });
     if let Some((_, s)) = &found {
         reply["source"] = json!(s.name());
@@ -723,9 +729,49 @@ fn recent(file: &Path, now: chrono::DateTime<chrono::Utc>, arena: Option<&str>) 
         .then(|| (v["version"].as_str().map(str::to_string), source))
 }
 
+/// The daily update in the background (`auto`), when it is due and wanted, waited for beside the driver's work; then
+/// what came of it is said: a version in place as an update done, the rest among the background work's notices.
+async fn by_itself(me: &Updates, sh: &Shared) {
+    let (settings, data) = (sh.settings.clone(), sh.paths.data.clone());
+    let news = tokio::task::spawn_blocking(move || {
+        if let Some(mut child) = auto::begin(&settings, &data) {
+            let _ = child.wait();
+        }
+        auto::news(&data)
+    })
+    .await
+    .unwrap_or_default();
+    // The session may be another by now.
+    let sh = me.latest().unwrap_or_else(|| sh.clone());
+    for n in news {
+        if let Some(version) = n.installed {
+            if let Ok(mut i) = me.inner.lock() {
+                i.installed = Some(version.clone());
+            }
+            send(&sh.out, installed_said(&version, &n.said));
+        } else if !n.offer
+            && let Ok(mut q) = sh.notices.lock()
+        {
+            // An offer has its button, and was made already.
+            q.push((false, n.said));
+        }
+    }
+}
+
+/// A version put in place with nobody clicking (`alone`): said, and nothing is asked.
+pub fn installed_said(version: &str, said: &str) -> Value {
+    let program = crate::own::path().map(|p| p.display().to_string());
+    json!({"type": "update_done", "version": version, "program": program, "said": said, "alone": true})
+}
+
 /// The update put in place and said, or why not. Where it comes from is found again here, as a look finds it.
 async fn install_now(me: &Updates, sh: &Shared) {
     let out = sh.out.clone();
+    let shown = me.inner.lock().ok().and_then(|i| i.found.clone());
+    // Seen at once: the system's password dialog, or a manager, says nothing of its own meanwhile.
+    if let Some((version, _)) = &shown {
+        send(&out, json!({"type": "update_progress", "version": version, "pct": 0}));
+    }
     let Some(exe) = me.exe() else {
         send(&out, json!({"type": "update_done", "error": "This program's own path is not known: nothing changed."}));
         return;
@@ -749,9 +795,15 @@ async fn install_now(me: &Updates, sh: &Shared) {
     let sources = Sources { arena, github: &github, mirror: mirror.as_ref(), rid: &rid };
     let policy = me.policy(sh, true);
     let found = look(&sources, policy, Duration::from_secs(30)).await;
-    let shown = me.inner.lock().ok().and_then(|i| i.found.clone());
-    let to = Target { exe: &exe, ca: sh.ca.as_deref(), current, rid: &rid };
-    match put_in_place(&sources, &policy, found, shown.as_ref(), &to, progress).await {
+    let ready = auto::ready(&sh.paths.data);
+    let to = Target {
+        exe: &exe,
+        ca: sh.ca.as_deref(),
+        current,
+        rid: &rid,
+        how: How { ready: Some(&ready), ..How::default() },
+    };
+    match auto::by_a_click(&sh.paths.data, &sources, &policy, found, shown.as_ref(), &to, progress).await {
         Outcome::Done(done) => {
             crate::log::line(&done.said);
             if let Ok(mut i) = me.inner.lock() {
@@ -759,7 +811,8 @@ async fn install_now(me: &Updates, sh: &Shared) {
             }
             send(
                 &out,
-                json!({"type": "update_done", "version": done.version, "program": exe.display().to_string(),
+                json!({"type": "update_done", "version": done.version,
+                       "program": crate::own::path().unwrap_or(exe).display().to_string(),
                        "said": done.said}),
             );
         }
@@ -776,7 +829,7 @@ async fn install_now(me: &Updates, sh: &Shared) {
                        "said": offer, "source": source.name(), "asked": true}),
             );
         }
-        Outcome::Failed(error) => {
+        Outcome::Failed(error) | Outcome::Unfit { said: error, .. } => {
             crate::log::line(&error);
             send(&out, json!({"type": "update_done", "error": error}));
         }
@@ -800,6 +853,76 @@ pub struct Target<'a> {
     pub ca: Option<&'a Path>,
     pub current: &'a str,
     pub rid: &'a str,
+    pub how: How<'a>,
+}
+
+/// With what care an update is put in place.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct How<'a> {
+    /// Nobody clicked: only what is signed by a key or a CA this program was given is taken.
+    pub alone: bool,
+    /// The folder an archive fetched before may lie in; it is taken only when it matches the release's list as it is now.
+    pub ready: Option<&'a Path>,
+    /// The new program is not started before it counts: a test's is no program.
+    #[cfg(test)]
+    pub untried: bool,
+}
+
+impl How<'_> {
+    /// Whether the program at `path` starts and says it is `version`.
+    fn starts(&self, path: &Path, version: &str) -> Result<(), String> {
+        #[cfg(test)]
+        if self.untried {
+            return Ok(());
+        }
+        match said_version(path) {
+            Ok(v) if v == version => Ok(()),
+            Ok(v) => Err(format!("it says it is {v}")),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// The most a program may take to say its version: it is read from the disk for the first time.
+const SAYS: Duration = Duration::from_secs(30);
+
+/// The version the program at `path` says it is (`--version`), or why it says none.
+pub fn said_version(path: &Path) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(path);
+    c.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    crate::resident::quiet(&mut c);
+    let until = std::time::Instant::now() + SAYS;
+    let mut child = loop {
+        match c.spawn() {
+            Ok(child) => break child,
+            // Just written here: another program started meanwhile has the file open for a moment still.
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("it does not start: {e}")),
+        }
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("it did not say its version in time".into());
+            }
+        }
+    };
+    let mut said = String::new();
+    if let Some(out) = child.stdout.take() {
+        let _ = out.take(1024).read_to_string(&mut said);
+    }
+    let version = said.lines().next().and_then(|l| l.strip_prefix("code-arena ")).map(str::trim);
+    match version.filter(|v| status.success() && version_ok(v)) {
+        Some(v) => Ok(v.to_string()),
+        None => Err(format!("it does not say its version ({status})")),
+    }
 }
 
 /// What Update Now (or `code-arena update`) came to.
@@ -814,6 +937,11 @@ pub enum Outcome {
         before: Option<String>,
     },
     Failed(String),
+    /// Version `version` does not run on this computer, and the one before is in place.
+    Unfit {
+        version: String,
+        said: String,
+    },
 }
 
 /// What `look` found put in place of the program, when it is what was offered (`shown`): the Arena's build, or a
@@ -834,7 +962,8 @@ pub async fn put_in_place(
             Some(arena) => match trust(to.exe, to.ca) {
                 Ok(trust) => {
                     crate::log::line(&format!("Updating Code Arena {current} from {}", arena.base()));
-                    let done = install(arena, &builds, to.exe, current, rid, &trust, UnixTime::now(), progress).await;
+                    let done =
+                        install(arena, &builds, to.exe, current, rid, &trust, UnixTime::now(), to.how, progress).await;
                     done.map_or_else(failed, Outcome::Done)
                 }
                 Err(e) => failed(e),
@@ -846,11 +975,11 @@ pub async fn put_in_place(
             match (shown, mirror) {
                 (Some(s), _) if informed(Some(s), &version) => {
                     crate::log::line(&format!("Updating Code Arena {current} from {RELEASES}"));
-                    match github::install_or_say(sources.github, &version, to.exe, current, rid, &mut progress).await {
+                    match github::install_or_say(sources.github, &version, to, &mut progress).await {
                         Ok(done) => Outcome::Done(done),
                         Err(f) => match mirror {
                             Some(m) if f.elsewhere => from_mirror(m, &version, Some(f.said), to, progress).await,
-                            _ => failed(f.said),
+                            _ => refused(version, f),
                         },
                     }
                 }
@@ -892,6 +1021,11 @@ pub async fn put_in_place(
     }
 }
 
+/// A release that was not put in place, for `f`.
+fn refused(version: String, f: github::Failure) -> Outcome {
+    if f.unfit { Outcome::Unfit { version, said: f.said } } else { Outcome::Failed(f.said) }
+}
+
 /// Release `want` from the Arena's mirror `m` put in place, when the mirror holds it; a newer one there is offered
 /// instead. `before`: why it was not had from GitHub, said first.
 async fn from_mirror(
@@ -906,8 +1040,9 @@ async fn from_mirror(
     match m.listed_version(rid).await {
         Ok(v) if v == want => {
             crate::log::line(&format!("Updating Code Arena {current} from {}", m.who()));
-            match github::install_or_say(m, &v, to.exe, current, rid, progress).await {
+            match github::install_or_say(m, &v, to, progress).await {
                 Ok(done) => Outcome::Done(done),
+                Err(f) if f.unfit => refused(v, f),
                 Err(f) => said(f.said),
             }
         }
@@ -930,12 +1065,32 @@ fn informed(shown: Option<&(String, Source)>, version: &str) -> bool {
 /// 0 when the answer was had (and the update, when one was to be made, is in place); 1 when nothing could be asked or
 /// the update failed.
 pub async fn command(app: &crate::app::App, check_only: bool) -> anyhow::Result<i32> {
-    let current = ca_core::VERSION;
     let exe = own_exe();
-    if let Some(said) = exe.as_deref().and_then(package_owned) {
+    use crate::installed::{Manager, Way};
+    let way = exe.as_deref().map(crate::installed::of);
+    let others = matches!(way, Some(Way::Package(Manager::VsCode) | Way::Window));
+    if let Some(said) = way.and_then(Way::refusal).filter(|_| others || !check_only) {
         eprintln!("{said}");
+        if !others {
+            for line in auto::status(&app.settings, &app.paths.data) {
+                println!("{line}");
+            }
+        }
         return Ok(1);
     }
+    let code = asked(app, check_only, exe).await?;
+    if check_only {
+        println!();
+        for line in auto::status(&app.settings, &app.paths.data) {
+            println!("{line}");
+        }
+    }
+    Ok(code)
+}
+
+/// The look a person asked for, and (unless `check_only`) its update put in place.
+async fn asked(app: &crate::app::App, check_only: bool, exe: Option<PathBuf>) -> anyhow::Result<i32> {
+    let current = ca_core::VERSION;
     let policy = Policy::of(&app.settings, exe.as_deref(), true);
     let arena = app.arena().ok();
     let github = Releases::from_env(app.settings.env());
@@ -987,7 +1142,8 @@ pub async fn command(app: &crate::app::App, check_only: bool) -> anyhow::Result<
         eprintln!("This program's own path is not known: nothing changed.");
         return Ok(1);
     };
-    let to = Target { exe: &exe, ca: app.ca(), current, rid: &rid };
+    let ready = auto::ready(&app.paths.data);
+    let to = Target { exe: &exe, ca: app.ca(), current, rid: &rid, how: How { ready: Some(&ready), ..How::default() } };
     let mut last = None;
     let progress = |version: &str, pct: u8| {
         if pct.is_multiple_of(10) && last != Some(pct) {
@@ -995,7 +1151,7 @@ pub async fn command(app: &crate::app::App, check_only: bool) -> anyhow::Result<
             eprintln!("Downloading Code Arena {version}: {pct}%");
         }
     };
-    match put_in_place(&sources, &policy, found, Some(&offer), &to, progress).await {
+    match auto::by_a_click(&app.paths.data, &sources, &policy, found, Some(&offer), &to, progress).await {
         Outcome::Done(done) => {
             println!("{}", done.said);
             Ok(0)
@@ -1005,7 +1161,7 @@ pub async fn command(app: &crate::app::App, check_only: bool) -> anyhow::Result<
             eprintln!("Run code-arena update again to take it.");
             Ok(1)
         }
-        Outcome::Failed(e) => {
+        Outcome::Failed(e) | Outcome::Unfit { said: e, .. } => {
             eprintln!("{e}");
             Ok(1)
         }
@@ -1065,10 +1221,9 @@ fn trust(exe: &Path, ca: Option<&Path>) -> Result<Trust, String> {
     }
 }
 
-/// Why a package manager's program is not replaced here: it is the manager's, and says its update command.
+/// Why a program that another keeps up to date (a package manager, VS Code) is not replaced here.
 fn package_owned(exe: &Path) -> Option<String> {
-    let dir = std::env::var("CODE_ARENA_INSTALL_DIR").ok();
-    crate::installed::detect(exe, dir.as_deref(), &|p| std::fs::read_to_string(p).ok()).refusal()
+    crate::installed::of(exe).refusal()
 }
 
 /// Why the program at `exe` is not one an update replaces, or Ok.
@@ -1111,6 +1266,7 @@ pub async fn install(
     rid: &str,
     trust: &Trust,
     now: UnixTime,
+    how: How<'_>,
     mut progress: impl FnMut(&str, u8),
 ) -> Result<Installed, String> {
     replaceable(exe)?;
@@ -1121,6 +1277,12 @@ pub async fn install(
         return Err(format!("Code Arena {current} is the newest this Arena has for {rid}."));
     };
     let version = builds.version.clone();
+    // Any CA of the system's may stand behind a certificate for code signing: without a click, only the one CA that was
+    // put beside this program for it.
+    let pinned = exe.parent().is_some_and(|d| d.join(SIGNING_CA_FILE).is_file());
+    if how.alone && !(builds.signed() && pinned) {
+        return Err(format!("Code Arena {version} from Arena is not put in place without a click: nothing changed."));
+    }
     let temporary = with_suffix(exe, ".new");
     let fetched = fetch(arena, rid, build.size, &temporary, |pct| progress(&version, pct)).await;
     let checked = fetched.and_then(|(length, sum)| {
@@ -1151,9 +1313,18 @@ pub async fn install(
             return Err(format!("The download is not the one Arena's CA signed ({p}): nothing changed."));
         }
     }
-    if let Err(e) = swap(&temporary, exe) {
+    let tried = runnable(&temporary).map_err(|e| e.to_string()).and_then(|()| how.starts(&temporary, &version));
+    if let Err(e) = tried {
         let _ = std::fs::remove_file(&temporary);
-        return Err(format!("Code Arena could not be replaced ({e}): nothing changed."));
+        return Err(format!("Code Arena {version} does not run on this computer ({e}): nothing changed."));
+    }
+    let aside = with_suffix(exe, ".old");
+    if let Err((e, back)) = github::swap_one(&temporary, exe, &aside, true) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(github::failed_said(exe, &e, back));
+    }
+    if let Err(e) = how.starts(exe, &version) {
+        return Err(github::did_not_start(&version, &e, github::put_back(&[(exe.to_path_buf(), Some(aside))])));
     }
     let by = if builds.signed() { ", signed by Arena's CA" } else { "" };
     Ok(Installed { said: format!("Code Arena {current} → {version}{by}: restart to run it."), version })
@@ -1215,7 +1386,7 @@ async fn signed_files(arena: &ca_arena::ArenaClient) -> Result<(Vec<u8>, Vec<u8>
 /// This program's own path, its links resolved: started through a link (macOS may give the link's path), the
 /// signing CA beside the real program is found, and the program is replaced rather than the link.
 pub fn own_exe() -> Option<PathBuf> {
-    std::env::current_exe().ok().map(resolved)
+    crate::own::started().map(resolved)
 }
 
 /// `p` with its links resolved, or as it is when that fails. On Unix only: on Windows it would give a `\\?\` path,
@@ -1224,25 +1395,15 @@ fn resolved(p: PathBuf) -> PathBuf {
     if cfg!(unix) { std::fs::canonicalize(&p).unwrap_or(p) } else { p }
 }
 
-/// The checked download put in the program's place: made runnable and renamed over it, or (on Windows) the
-/// running one moved aside first.
-fn swap(temporary: &Path, exe: &Path) -> std::io::Result<()> {
+/// The checked download made a program (on Unix).
+fn runnable(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(temporary, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
     }
-    if cfg!(windows) {
-        let aside = with_suffix(exe, ".old");
-        let _ = std::fs::remove_file(&aside);
-        std::fs::rename(exe, &aside)?;
-        if let Err(e) = std::fs::rename(temporary, exe) {
-            let _ = std::fs::rename(&aside, exe);
-            return Err(e);
-        }
-        return Ok(());
-    }
-    std::fs::rename(temporary, exe)
+    let _ = path;
+    Ok(())
 }
 
 /// id-kp-codeSigning, 1.3.6.1.5.5.7.3.3, as DER writes it.
@@ -1294,12 +1455,12 @@ mod tests {
 
     use super::*;
 
-    const CA: &[u8] = include_bytes!("../tests/fixtures/update/ca.pem");
+    pub(super) const CA: &[u8] = include_bytes!("../tests/fixtures/update/ca.pem");
     const OTHER_CA: &[u8] = include_bytes!("../tests/fixtures/update/other-ca.pem");
     const CERT: &[u8] = include_bytes!("../tests/fixtures/update/code-signing.crt");
     const SUMS: &[u8] = include_bytes!("../tests/fixtures/update/SHA256SUMS");
-    const SIG: &[u8] = include_bytes!("../tests/fixtures/update/SHA256SUMS.sig");
-    const BUILD: &[u8] = include_bytes!("../tests/fixtures/update/build");
+    pub(super) const SIG: &[u8] = include_bytes!("../tests/fixtures/update/SHA256SUMS.sig");
+    pub(super) const BUILD: &[u8] = include_bytes!("../tests/fixtures/update/build");
 
     fn sum_of(b: &[u8]) -> String {
         Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect()
@@ -1409,7 +1570,7 @@ mod tests {
         progress: impl FnMut(&str, u8),
     ) -> Result<Installed, String> {
         let builds = client.builds().await.map_err(|e| e.to_string())?;
-        install(client, &builds, exe, current, rid, trust, now, progress).await
+        install(client, &builds, exe, current, rid, trust, now, How { untried: true, ..How::default() }, progress).await
     }
 
     #[test]
@@ -1760,7 +1921,7 @@ mod tests {
     }
 
     /// A fake Arena serving a newer build, signed or not.
-    async fn arena(sig: &[u8], signed: bool) -> MockServer {
+    pub(super) async fn arena(sig: &[u8], signed: bool) -> MockServer {
         let server = MockServer::start().await;
         let mut builds = json!({"version": "99.0.0", "builds": [{"rid": "linux-x64", "size": BUILD.len(), "sha256": sum_of(BUILD)}]});
         if signed {
@@ -2030,7 +2191,7 @@ mod tests {
         assert!(Policy::of(&settings, Some(&real), true).pinned, "the CA beside the real program is seen");
         let new = real.with_file_name("code-arena.new");
         std::fs::write(&new, "new code-arena").expect("write");
-        swap(&new, &real).expect("swap");
+        github::swap_one(&new, &real, &with_suffix(&real, ".old"), true).expect("swap");
         assert!(std::fs::symlink_metadata(&link).expect("link").file_type().is_symlink(), "the link is left");
         assert_eq!(std::fs::read_to_string(&link).expect("read"), "new code-arena", "the program it names is new");
         // Not a link, or not there: as it is.
@@ -2047,7 +2208,7 @@ mod tests {
         let gh = fake_github().await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(503)).mount(&gh).await;
         let github = Releases::local(&gh.uri()).expect("local").with_signing(signed::Signing::Absent);
-        let rid = "linux-x64";
+        let (rid, how) = ("linux-x64", How { untried: true, ..How::default() });
 
         // The mirror holds the same release: it is put in place, checked with the key.
         let arena = arena_with_mirror(dir.path(), &key, "99.0.0").await;
@@ -2055,7 +2216,7 @@ mod tests {
         let mirror = Releases::mirror(&arena.uri(), None).map(|m| m.with_signing(key.signing()));
         let sources = Sources { arena: Some(&client), github: &github, mirror: Some(&mirror), rid: "linux-x64" };
         let exe = program(dir.path(), "a");
-        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid };
+        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid, how };
         let shown = ("99.0.0".to_string(), Source::GitHub);
         let found = look(&sources, policy, Duration::from_secs(5)).await;
         let o = put_in_place(&sources, &policy, found, Some(&shown), &to, |_, _| {}).await;
@@ -2069,7 +2230,7 @@ mod tests {
         let mirror = Releases::mirror(&arena.uri(), None).map(|m| m.with_signing(key.signing()));
         let sources = Sources { arena: Some(&client), github: &github, mirror: Some(&mirror), rid: "linux-x64" };
         let exe = program(dir.path(), "b");
-        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid };
+        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid, how };
         let found = look(&sources, policy, Duration::from_secs(5)).await;
         let o = put_in_place(&sources, &policy, found, Some(&shown), &to, |_, _| {}).await;
         let Outcome::Offer { version, source: Source::Mirror, before: Some(before) } = o else { panic!("{o:?}") };
@@ -2090,7 +2251,7 @@ mod tests {
 
         // Without the mirror (update.arena off), GitHub's failure is said and nothing changes.
         let exe = program(dir.path(), "c");
-        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid };
+        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid, how };
         let off = Policy { mirror: false, ..policy };
         let found = look(&sources, off, Duration::from_secs(5)).await;
         let o = put_in_place(&sources, &off, found, Some(&shown), &to, |_, _| {}).await;
@@ -2102,7 +2263,7 @@ mod tests {
         let github = Releases::local(&down.uri()).expect("local");
         let sources = Sources { arena: Some(&client), github: &github, mirror: Some(&mirror), rid: "linux-x64" };
         let exe = program(dir.path(), "d");
-        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid };
+        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid, how };
         let found = look(&sources, policy, Duration::from_secs(5)).await;
         let o = put_in_place(&sources, &policy, found, None, &to, |_, _| {}).await;
         assert!(matches!(o, Outcome::Offer { source: Source::Mirror, before: None, .. }), "{o:?}");
@@ -2110,7 +2271,7 @@ mod tests {
         let o = put_in_place(&sources, &policy, found, Some(&offered), &to, |_, _| {}).await;
         assert!(matches!(o, Outcome::Done(ref d) if d.version == "98.0.0"), "{o:?}");
         // Not newer than this one: nothing changes.
-        let to = Target { exe: &exe, ca: None, current: "98.0.0", rid };
+        let to = Target { exe: &exe, ca: None, current: "98.0.0", rid, how };
         let found = look(&sources, policy, Duration::from_secs(5)).await;
         let o = put_in_place(&sources, &policy, found, Some(&offered), &to, |_, _| {}).await;
         assert!(matches!(o, Outcome::Failed(ref e) if e.contains("newest")), "{o:?}");

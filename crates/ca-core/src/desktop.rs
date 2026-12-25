@@ -5,7 +5,7 @@ pub const MOST: usize = 200;
 
 /// A PowerShell string of a text, as it is. PowerShell takes the typographic single quotes for the plain one, so a folder
 /// named with one would end the string and have the rest of its name run: each is doubled.
-fn powershell(text: &str) -> String {
+pub fn powershell(text: &str) -> String {
     let mut out = String::from("'");
     for c in text.chars() {
         if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {

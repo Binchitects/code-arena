@@ -114,6 +114,8 @@ impl Home {
         c.env("CODE_ARENA_HOME", self.dir.path()).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
         c.env("PET_TEST", self.dir.path()).env("CODE_ARENA_PET_CARD", self.at("card"));
         c.env("CODE_ARENA_PET_QUESTION", self.at("question"));
+        // A program outside the build folder looks for a newer one: nobody is there.
+        c.env("CODE_ARENA_UPDATE_RELEASES", "http://127.0.0.1:9");
         // No desktop: no tray, and nothing of the person's own is spoken to.
         for v in ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "ARENA_MCP_URL"] {
             c.env_remove(v);
@@ -328,6 +330,34 @@ fn a_new_program_in_its_place_is_started_once_it_is_asked_for_anything_and_with_
         gone(next).then_some(())
     });
     assert!(!home.data().join("pet.instance").exists());
+}
+
+#[test]
+fn the_one_that_stays_looks_for_a_newer_code_arena_once_a_day() {
+    let home = Home::new(json!({}));
+    let at = home.at("bin/code-arena");
+    std::fs::create_dir_all(at.parent().expect("bin")).expect("bin");
+    std::fs::copy(Path::new(env!("CARGO_BIN_EXE_code-arena")), &at).expect("copied");
+    let mut c = home.program_at(&at);
+    c.args(["pet", "stay"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let mut child = c.spawn().expect("starts");
+    home.pids.borrow_mut().push(child.id());
+    let log = || std::fs::read_to_string(home.data().join("updates.log")).ok();
+    let said = wait("it looked", || log().filter(|t| t.contains("Nothing was found out")));
+    assert_eq!(said.lines().count(), 1, "once: {said}");
+    // What there was to tell is taken, to be said on the desktop.
+    wait("it is told", || (!home.data().join("updates-news.jsonl").exists()).then_some(()));
+    // Another one of the same day does not look.
+    let _ = home.run(&["pet", "stop"]);
+    let _ = child.wait();
+    let mut c = home.program_at(&at);
+    c.args(["pet", "stay"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let mut child = c.spawn().expect("starts");
+    home.pids.borrow_mut().push(child.id());
+    wait("it answers", || home.status());
+    let _ = home.run(&["pet", "stop"]);
+    let _ = child.wait();
+    assert_eq!(log().expect("log"), said);
 }
 
 /// A model that writes `made.txt` and says "Done." once it has that call's answer.

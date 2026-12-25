@@ -1,0 +1,6 @@
+// Lets unattended-upgrades update Code Arena from its own repository, signed with that repository's key, where this
+// system updates its packages by itself. It turns nothing on: APT::Periodic::Unattended-Upgrade does that, and is yours.
+// To keep Code Arena out, put // before the line below or remove this file: an update leaves it as you have it.
+Unattended-Upgrade::Origins-Pattern {
+	"origin=Code Arena,label=Code Arena,suite=apt,site=github.com";
+};
