@@ -188,6 +188,23 @@ mod tests {
         }
     }
 
+    /// The snowman is our own by what it wears: a clay pot with a green sprout for a hat. So the figure that is built
+    /// to its end has it, and so has the one that stands still; and the pot's picture has the sprout's green and
+    /// nothing black, which a hat of felt would be.
+    #[test]
+    fn the_finished_snowman_wears_its_pot_with_the_sprout() {
+        let art = of("winter").expect("winter");
+        let pot = art.pieces.iter().position(|p| p.svg.contains("#C4714A")).expect("a clay pot");
+        assert_eq!(pot, art.pieces.len() - 1, "the pot is drawn last, over the head");
+        assert!(art.steps.last().expect("steps").contains(&pot), "the finished figure");
+        assert!(art.steps[art.still].contains(&pot), "the one that stands still");
+        let svg = art.pieces[pot].svg.to_ascii_lowercase();
+        assert!(svg.matches("#5da05f").count() >= 3, "a stem and two leaves");
+        for black in ["#000", "#111", "#222", "#333", "black"] {
+            assert!(!svg.contains(black), "{black}");
+        }
+    }
+
     #[test]
     fn a_picture_holds_shapes_only_and_is_small() {
         for (id, scene, pieces) in FILES {
