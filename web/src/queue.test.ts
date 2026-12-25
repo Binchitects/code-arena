@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { INTO, QUEUE, RUNS_WITH, askMeanwhile, givenBack, moveOf, notesOf, otherKey, rowsOf, waitingOf, whenOf } from "./queue.ts";
+import { INTO, QUEUE, RUNS_WITH, askMeanwhile, givenBack, knowsOf, moveOf, notesOf, otherKey, rowsOf, waitingOf, whenOf } from "./queue.ts";
 import { type Item, lateCame, nowWaiting, tookIn } from "./thread.ts";
 
 const items = [
@@ -29,7 +29,7 @@ test("a message is moved by naming the one it goes before", () => {
 });
 
 test("Enter goes the way the setting says and the other key the other; at rest a message is sent as ever", () => {
-  const at = (running: boolean, queues: boolean, any = false) => [false, true].map((o) => whenOf({ running, queues, any }, o));
+  const at = (running: boolean, queues: boolean, any = false) => [false, true].map((o) => whenOf({ knows: true, running, queues, any }, o));
   assert.deepEqual(at(false, false), [undefined, undefined]);
   assert.deepEqual(at(false, true), [undefined, undefined]);
   assert.deepEqual(at(true, false), ["now", "after"]);
@@ -39,6 +39,16 @@ test("Enter goes the way the setting says and the other key the other; at rest a
   assert.equal(otherKey("MacIntel"), "Cmd+Enter");
   assert.equal(askMeanwhile(false, "Ctrl+Enter"), "Enter: into this run · Ctrl+Enter: queue");
   assert.equal(askMeanwhile(true, "Cmd+Enter"), "Enter: queue · Cmd+Enter: into this run");
+});
+
+test("a program from before the queue is offered the one way it has", () => {
+  let knows = knowsOf(false, { type: "state" });
+  assert.equal(knows, false);
+  assert.deepEqual([false, true].map((o) => whenOf({ knows, running: true, queues: false, any: false }, o)), [undefined, undefined]);
+  assert.equal(askMeanwhile(false, "Ctrl+Enter", knows), "Enter: into this run");
+  knows = knowsOf(knows, { type: "state", while_working: "steer" });
+  assert.equal(knowsOf(knows, { type: "status" }), true, "said once, it holds");
+  assert.equal(knowsOf(knows, { type: "state" }), false, "until another program's state");
 });
 
 test("words refused come back after what is typed since, and not twice", () => {

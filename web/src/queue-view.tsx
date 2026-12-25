@@ -3,7 +3,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js";
 import { Glyph } from "./glyph";
 import { SentFiles } from "./attach-view";
-import { INTO, QUEUE, RUNS_WITH, type Row, askMeanwhile, givenBack, moveOf, notesOf, otherKey, rowsOf, waitingOf, whenOf } from "./queue.ts";
+import { INTO, QUEUE, RUNS_WITH, type Row, askMeanwhile, givenBack, knowsOf, moveOf, notesOf, otherKey, rowsOf, waitingOf, whenOf } from "./queue.ts";
 import { listen, send, session } from "./stream";
 import type { Item } from "./thread.ts";
 import "./queue.css";
@@ -11,6 +11,8 @@ import "./queue.css";
 const [rows, setRows] = createSignal<Row[]>([]);
 const [stands, setStands] = createSignal({ says: "", held: false });
 const [queues, setQueues] = createSignal(false);
+/** Whether the program has a queue (the installed one may be older than this page's extension). */
+const [knows, setKnows] = createSignal(false);
 const [folded, setFolded] = createSignal(false);
 const [failed, setFailed] = createSignal<{ id: number; why: string } | undefined>();
 /** The message whose words are being changed. */
@@ -26,6 +28,7 @@ let giveBack: (change: (box: string) => string) => void = () => {};
 
 // Heard from the start: the first `state` may come before the box is drawn.
 listen((m) => {
+  setKnows((was) => knowsOf(was, m));
   if (typeof m.while_working === "string") setQueues(m.while_working === "queue");
   switch (m.type) {
     case "state":
@@ -57,7 +60,7 @@ listen((m) => {
 /** Which way the box's message goes now (`when`), and its key when the session is to say what became of it. `page`: the
  * mark of this page, for a command that is run now: the view it opens is opened here, and not by another face. */
 export function way(other: boolean, words: string, page?: string): { when?: "now" | "after"; key?: string } {
-  const when = whenOf({ running: session.running, queues: queues(), any: rows().length > 0 }, other);
+  const when = whenOf({ knows: knows(), running: session.running, queues: queues(), any: rows().length > 0 }, other);
   if (page && when !== "after") return when ? { when, key: page } : { key: page };
   if (!when) return {};
   const key = `${stamp}-q${++next}`;
@@ -69,7 +72,7 @@ export function way(other: boolean, words: string, page?: string): { when?: "now
 export const onGivenBack = (f: typeof giveBack) => void (giveBack = f);
 
 /** What the empty box says while the agent works. */
-export const meanwhile = () => askMeanwhile(queues(), KEY);
+export const meanwhile = () => askMeanwhile(queues(), KEY, knows());
 
 /** Whether a key pressed in the box sends the way Enter does not. */
 export const sendsOther = (e: KeyboardEvent) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
@@ -93,7 +96,7 @@ export function Ways(props: { ready: boolean; submit: (other: boolean) => void }
   };
   return (
     <span class="ways">
-      {one(true)}
+      <Show when={knows()}>{one(true)}</Show>
       {one(false)}
     </span>
   );

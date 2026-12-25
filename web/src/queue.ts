@@ -64,17 +64,21 @@ export function moveOf(rows: Row[], id: number, up: boolean): { id: number; befo
 
 /** Which way a message sent now goes, for its `when`; none: nothing runs, it is sent as ever. `other`: not the way the
  * setting says. With nothing running the other way is behind what the queue holds, if it holds anything. */
-export function whenOf(at: { running: boolean; queues: boolean; any: boolean }, other: boolean): "now" | "after" | undefined {
+export function whenOf(at: { knows: boolean; running: boolean; queues: boolean; any: boolean }, other: boolean): "now" | "after" | undefined {
+  if (!at.knows) return undefined; // a program from before the queue, which has one way
   if (at.running) return at.queues !== other ? "after" : "now";
   return other && at.any ? "after" : undefined;
 }
 
+/** Whether the program has a queue: its `state` says which way Enter takes. One from before 2.13 says nothing of it. */
+export const knowsOf = (was: boolean, m: { type?: unknown; while_working?: unknown }) => typeof m.while_working === "string" || (m.type !== "state" && was);
+
 /** The key that sends the way Enter does not. */
 export const otherKey = (platform: string) => (/mac|iphone|ipad/i.test(platform) ? "Cmd+Enter" : "Ctrl+Enter");
 
-/** What the empty box says while the agent works: the two ways, each with its key. */
-export const askMeanwhile = (queues: boolean, key: string) =>
-  queues ? `Enter: queue · ${key}: into this run` : `Enter: into this run · ${key}: queue`;
+/** What the empty box says while the agent works: the two ways, each with its key; one, where the program has no queue. */
+export const askMeanwhile = (queues: boolean, key: string, knows = true) =>
+  !knows ? "Enter: into this run" : queues ? `Enter: queue · ${key}: into this run` : `Enter: into this run · ${key}: queue`;
 
 /** Words given back to a box that may hold others since: after them, and not twice. */
 export function givenBack(box: string, words: string): string {
