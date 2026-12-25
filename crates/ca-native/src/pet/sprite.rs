@@ -33,7 +33,6 @@ use serde_json::{Value, json};
 use super::show_main;
 use crate::colors::Colors;
 use crate::icons::icon;
-use crate::jobs::Job;
 use crate::settings;
 use crate::state::{Send, Ui};
 use crate::widgets::{action, bold, look, pressable};
@@ -488,16 +487,16 @@ fn called(tried: Option<String>, own: String, of_pack: Option<String>, asked: bo
     }
 }
 
-/// The character, over the quick task. `busy`: the jobs the card lists (while one waits on a question the character
-/// is small, so that it never lies over the question).
-pub(super) fn view(ui: Ui, busy: Memo<Vec<Job>>) -> AnyView {
+/// The character, over the quick chat. It is small while `small` says so: while the room is another's (a question, a
+/// talk), so that it never lies over the words.
+pub(super) fn view(ui: Ui, small: Memo<bool>) -> AnyView {
     match ui.out.get_untracked() {
-        Some(send) => shown(ui, busy, send),
+        Some(send) => shown(ui, small, send),
         None => floem::views::empty().style(|s| s.hide()).into_any(),
     }
 }
 
-fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
+fn shown(ui: Ui, asked_here: Memo<bool>, send: Send) -> AnyView {
     let (s, t) = (ui.state::<Pets>(), ui.colors);
     let scope = Scope::current();
     let strip = scope.create_rw_signal(None::<Rc<Strip>>);
@@ -516,7 +515,6 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
     let colors = settings::memo(ui, "pet.colors", || None);
     let named = settings::memo(ui, "pet.name", || None);
     let speaks = settings::memo(ui, "pet.speaks", || None);
-    let asked_here = create_memo(move |_| busy.with(|all| all.iter().any(|j| j.state == "waiting")));
     let tall = create_memo(move |_| match size.get().as_str() {
         _ if asked_here.get() => SMALL,
         Some("small") => 96.0,
