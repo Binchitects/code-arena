@@ -57,18 +57,19 @@ does not make the release the latest, and publishes the package repositories aga
 
 The release stops before signing when `Cargo.toml`'s version is not the tag's, and when
 `editors/vscode/package.json`'s is not (the `vsix` job checks the extension's too, before it builds). The extension is released
-with the program under the same number, but it carries no program: it runs the `code-arena` installed on the machine
-where the folder is, and works with any program from `MIN_DRIVER_VERSION` (`editors/vscode/src/program.ts`) on. Raise
-that constant only when the extension needs a newer driver.
+with the program under the same number, and the packages for a platform have that program inside. The universal package has
+none: it works with any installed program from `MIN_DRIVER_VERSION` (`editors/vscode/src/program.ts`) on. Raise that
+constant only when the extension needs a newer driver.
 
 ## What the release holds
 
 - `code-arena-VERSION-RID.tar.gz` (`.zip` on Windows) for each system: what `install.sh`, `install.ps1`, `code-arena
   update` and `scripts/mirror-release.sh` take, by that name only.
-- `code-arena-vscode-VERSION.vsix`: the VS Code extension, one package for every platform with no program inside (it
-  is a view over the Code Arena installed on the host). It is listed in `SHA256SUMS` and signed with it like the rest,
-  and no installer or updater takes it for a Code Arena package (`scripts/install-test.sh` has it in its made-up
-  release).
+- `code-arena-vscode-VERSION-TARGET.vsix`: the VS Code extension with the program inside, for each of `linux-x64`,
+  `linux-arm64`, `alpine-x64`, `alpine-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64` and `win32-arm64`; and
+  `code-arena-vscode-VERSION.vsix`, the same without a program, for any other system. They are listed in `SHA256SUMS` and
+  signed with it like the rest, and no installer or updater takes one for a Code Arena package (`scripts/install-test.sh`
+  has them in its made-up release).
 - `install.sh`, `install.ps1`, `SHA256SUMS`, `SHA256SUMS.sig`.
 - The package-manager assets, made by the `packages` job from the archives (no compiling), each listed in `SHA256SUMS`
   and so signed with it:
@@ -78,13 +79,14 @@ that constant only when the extension needs a newer driver.
   Chocolatey, the AUR, Nix, the rpm spec and the dnf repo file, with the archives' hashes filled in).
   None of these names is a program archive's (`code-arena-VERSION-RID.tar.gz`), so no installer or updater takes one for it.
 
-### The asset list, exactly (18 assets from 2.1.0; 13 before)
+### The asset list, exactly (26 assets from 2.13.0; 18 from 2.1.0; 13 before)
 
 | Asset | Count |
 | --- | --- |
 | `code-arena-VERSION-{linux-x64,linux-arm64,linux-x64-static,linux-arm64-static,osx-x64,osx-arm64}.tar.gz` | 6 |
 | `code-arena-VERSION-{win-x64,win-arm64}.zip` | 2 |
 | `code-arena-vscode-VERSION.vsix` | 1 |
+| `code-arena-vscode-VERSION-{linux-x64,linux-arm64,alpine-x64,alpine-arm64,darwin-x64,darwin-arm64,win32-x64,win32-arm64}.vsix` | 8 |
 | `install.sh`, `install.ps1` | 2 |
 | `SHA256SUMS`, `SHA256SUMS.sig` (the signature only once a key is set) | 2 |
 | `code-arena_VERSION_amd64.deb`, `code-arena_VERSION_arm64.deb` | 2 |
@@ -95,11 +97,14 @@ that constant only when the extension needs a newer driver.
 when a file is added. The `packages` job needs only the `build` jobs; when it fails, the release stays a draft as with
 any other. `SHA256SUMS` is made last, over every `code-arena-*` and `code-arena_*` file and the two install scripts.
 
-The `vsix` job needs no program and no other job: it builds the page and the package once. The static Linux builds
-(`linux-x64-static`, `linux-arm64-static`) stay: `install.sh` takes them on musl or an older glibc.
+The `vsix` job needs the `build` jobs, as `packages` does: it takes `code-arena` out of their archives and compiles no
+program (`scripts/vsix-all.sh`). `linux-*` and `alpine-*` get the program of the `linux-*-static` archives, which `install.sh`
+also takes on musl or an older glibc. When an archive is missing, the packages of the other systems are made all the same,
+and the job fails, so that "Re-run failed jobs" makes it again with the build that failed. The `release` job run again alone
+takes the packages the `vsix` job left.
 
-Releases up to 1.8.2 had six `code-arena-vscode-VERSION-TARGET.vsix` files; later ones have one, so the asset count
-goes down by five (the program archives, `install.sh`, `install.ps1`, `SHA256SUMS` and `SHA256SUMS.sig` are as they were).
+Releases up to 1.8.2 had six `code-arena-vscode-VERSION-TARGET.vsix` files, those from 2.0.0 to 2.12 the universal one alone.
+`scripts/release-complete.sh` wants the eight only from 2.13.0 on.
 
 ## The package managers
 
@@ -116,6 +121,7 @@ release `VERSION` whose archives and `SHA256SUMS` are in `dist/`:
 
 ## Packages by hand
 
+    sh scripts/vsix-all.sh dist dist               # all nine .vsix, from the archives in dist/
     make vsix                                      # editors/vscode/code-arena-vscode-VERSION.vsix, no program inside
     sh scripts/vsix-check.sh editors/vscode/code-arena-vscode-VERSION.vsix
     sh scripts/vsix-all-test.sh                    # the packaging checks: shape, refusals, same bytes
@@ -125,7 +131,9 @@ release `VERSION` whose archives and `SHA256SUMS` are in `dist/`:
 Nothing is published to a registry by the release. The steps are yours, with your publisher id and tokens:
 
 1. Visual Studio Marketplace: a publisher with the id in `editors/vscode/package.json` (`publisher`), a personal
-   access token, then `npx @vscode/vsce publish --packagePath code-arena-vscode-VERSION.vsix`.
-   Re-read the Marketplace's terms before the first publish (an extension that runs another program installed on the machine).
+   access token, then `npx @vscode/vsce publish --packagePath FILE` for each of the nine `.vsix` files.
+   Re-read the Marketplace's terms before the first publish (an extension with a native program inside).
 2. Open VSX: an Eclipse account and the signed Publisher Agreement, a namespace, a token, then
-   `npx ovsx publish code-arena-vscode-VERSION.vsix --pat TOKEN` (one universal package, no `--target`).
+   `npx ovsx publish --packagePath FILE --pat TOKEN` for each.
+
+The exact commands, the names and what to try first are in [vscode-publishing.md](vscode-publishing.md).
