@@ -122,11 +122,11 @@ export const attached = () => uploads().some((u) => u.id !== undefined);
 /** Whether a picture is still on its way: the message waits for it. */
 export const attaching = () => uploads().some(busy);
 
-/** Sends the box's words with the pictures (`key`: what a refusal of it says, one of its own unless given); false, with
- * nothing taken, when it was not sent. */
-export function sendWithPictures(text: string, key = newKey()): boolean {
+/** Sends the box's words with the pictures (`key`: what a refusal of it says, one of its own unless given; `more`: what
+ * else the message says); false, with nothing taken, when it was not sent. */
+export function sendWithPictures(text: string, key = newKey(), more: Record<string, unknown> = {}): boolean {
   const all = uploads();
-  if (!send(withPictures(text, all, key))) return false;
+  if (!send({ ...withPictures(text, all, key), ...more })) return false;
   taken = { key, uploads: all.filter((u) => u.id !== undefined) };
   setUploads([]);
   setNote("");

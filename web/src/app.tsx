@@ -55,6 +55,7 @@ import { PullRequest } from "./pr-view";
 import { PullRequestWatch } from "./pr-watch-view";
 import { QuestionItem } from "./question-view";
 import { PictureButton, PictureChips, SentFiles, attached, attaching, picturesInto, putBack, sendWithPictures } from "./attach-view";
+import { QueueBar, QueuedMessage, Ways, meanwhile, onGivenBack, sendsOther, way } from "./queue-view";
 import { ModelMenu } from "./model-menu-view";
 import { draftKeeper } from "./draft.ts";
 import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
@@ -779,13 +780,16 @@ function Box() {
     area.style.height = "auto";
     area.style.height = `${Math.min(area.scrollHeight, 240)}px`;
   };
-  const submit = () => {
+  const ready = () => (!!text().trim() || attached()) && !attaching() && session.connected && !projectGate().held;
+  onGivenBack((change) => setText(change(text())));
+  const submit = (other = false) => {
     const t = text().trim();
     if ((!t && !attached()) || attaching() || projectGate().held) return;
-    // A command typed here carries this page's mark: the view it opens is opened here, and not by another face.
+    // While the agent works: into this run, or queued.
+    const goes = way(other, t, t.startsWith("/") ? pageKey : undefined);
     if (attached()) {
-      if (!sendWithPictures(t, t.startsWith("/") ? pageKey : undefined)) return;
-    } else send(t.startsWith("/") ? { type: "send", text: t, key: pageKey } : { type: "send", text: t });
+      if (!sendWithPictures(t, goes.key, goes)) return;
+    } else if (!send({ type: "send", text: t, ...goes })) return;
     setText("");
     queueMicrotask(grow);
   };
@@ -835,7 +839,7 @@ function Box() {
         rows={1}
         value={text()}
         disabled={projectGate().held}
-        placeholder={projectGate().held ? "Choose an Arena project to start" : session.running ? "Sent while it works…" : "Ask Code Arena…  (/ for commands)"}
+        placeholder={projectGate().held ? "Choose an Arena project to start" : session.running ? meanwhile() : "Ask Code Arena…  (/ for commands)"}
         aria-label="Message"
         onInput={(e) => {
           setText(e.currentTarget.value);
@@ -849,7 +853,7 @@ function Box() {
           if (slash.key(e)) return;
           if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
-            submit();
+            submit(sendsOther(e));
           } else if (e.key === "Escape" && session.running) {
             send({ type: "stop" });
           }
@@ -867,6 +871,7 @@ function Box() {
         <button type="button" onClick={() => send({ type: "stop" })}>
           Stop
         </button>
+        <Ways ready={ready()} submit={submit} />
       </Show>
     </form>
     </>
@@ -998,13 +1003,7 @@ function Thread() {
               <Match when={item.kind === "ask" && item}>{(a) => <Ask item={a()} />}</Match>
               <Match when={item.kind === "question" && item}>{(q) => <QuestionItem item={q()} takesFocus={idle} />}</Match>
               <Match when={item.kind === "queued" && item}>
-                {(q) => (
-                  <div class="user queued">
-                    {q().text}
-                    <Show when={q().attachments}>{(f) => <SentFiles files={f()} />}</Show>
-                    <span class="tag">Sent while it worked</span>
-                  </div>
-                )}
+                {(q) => <QueuedMessage item={q()} />}
               </Match>
               <Match when={item.kind === "notice" && item}>{(n) => <div class="notice">{n().text}</div>}</Match>
               <Match when={item.kind === "error" && item}>{(e) => <div class="error">{e().text}</div>}</Match>
@@ -1153,6 +1152,7 @@ function Bars() {
         )}
       </For>
       <Commands />
+      <QueueBar />
     </div>
   );
 }

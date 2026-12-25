@@ -4,8 +4,9 @@ import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { pathsOf, severalOf, type Mode as CallsMode, type Tool, callOf, decidedBy, modeOf as callsModeOf } from "./calls.ts";
 import { canRate, endLine, ratingOf, startedHere } from "./answer.ts";
-import { type Item, answerCame, askCame, current, fromStored, lastAnswer, lateCame, questionCame, questionClosed, questionsEnded, rated, request } from "./thread.ts";
+import { type Item, answerCame, askCame, current, fromStored, lastAnswer, lateCame, nowWaiting, questionCame, questionClosed, questionsEnded, rated, request, tookIn } from "./thread.ts";
 import { attachmentsOf } from "./attach.ts";
+import { rowsOf, waitingOf } from "./queue.ts";
 import { Deltas } from "./deltas.ts";
 import { Asked, type Mode, modeOf } from "./mode.ts";
 import { listedModels } from "./models.ts";
@@ -100,6 +101,9 @@ let lookTold = false;
 
 /** How much of the thread is not shown (the driver's `earlier`), and whether the earlier turns were asked for. */
 export const [paging, setPaging] = createSignal<Paging>(NO_PAGING);
+
+/** The numbers of the messages in the queue: one that leaves it for the running answer is put in the thread. */
+let inQueue = new Set<number>();
 
 /** Counts the pages of earlier turns put before the thread: the thread keeps its place when it changes. */
 export const [earlierPages, setEarlierPages] = createSignal(0);
@@ -289,6 +293,8 @@ export function onMessage(m: any): void {
       {
         const known = new Set(items.flatMap((x) => (x.kind === "assistant" ? x.tools.filter((t) => pathsOf(t).length && t.id).map((t) => t.id) : [])));
         const next = fromStored(m.messages ?? [], !!m.running, vscode);
+        nowWaiting(next, waitingOf(m.queued), true);
+        inQueue = new Set(rowsOf(waitingOf(m.queued)).map((r) => r.id));
         setItems(next);
         if (vscode) {
           // A change seen again (the thread read anew) is told to the host once; a revert's words go with its call.
@@ -432,6 +438,8 @@ export function onMessage(m: any): void {
       setRewindPreview(previewOf(m));
       break;
     case "notice":
+      // How to go on with a queue an earlier run left, for a face that has no list of it.
+      if (m.of === "queued") break;
       if (saysCard(m) || saysWatchCard(m)) break;
       if (paging().loading && typeof m.text === "string" && isUnreadableNotice(m.text)) {
         unreadable = m.text;
@@ -454,8 +462,19 @@ export function onMessage(m: any): void {
       setItems(produce((l) => questionClosed(l, m)));
       break;
     case "queued":
-      setItems(produce((l) => void l.push({ kind: "queued", text: m.text, id: m.id, attachments: attachmentsOf(m.attachments) })));
+      // One for after the work is in the list over the box (`queue-view.tsx`), as `queue` says it next.
+      if (m.after === true) break;
+      setItems(produce((l) => void l.push({ kind: "queued", text: m.text, id: m.id, attachments: attachmentsOf(m.attachments), waits: m.id !== undefined, later: m.later === true })));
       break;
+    case "took_in":
+      setItems(produce((l) => tookIn(l, m)));
+      break;
+    case "queue": {
+      const [now, were] = [waitingOf(m.items), inQueue];
+      inQueue = new Set(rowsOf(now).map((r) => r.id));
+      setItems(produce((l) => nowWaiting(l, now, false, were)));
+      break;
+    }
     case "turn_end": {
       setSession({ running: false, startedAt: undefined });
       // A call not ended when its turn ended was interrupted.

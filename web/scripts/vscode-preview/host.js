@@ -3,7 +3,7 @@
 // dist-vscode with any static server, open /preview.html?theme=2026-dark&scene=chat. Options: theme (2026-dark,
 // 2026-light, dark_modern, light_modern, hc_black, hc_light), scene (see scenes.js: chat, markdown, rtl, question,
 // questions, answered, pictures, calls, running, empty, ask, edit,
-// risky, plan, notices, menu, moremodels, slash, more, context, metrics, goal, tasks, account, signin, schedules, trust,
+// risky, plan, notices, queue, queueheld, menu, moremodels, slash, more, context, metrics, goal, tasks, account, signin, schedules, trust,
 // starting, nofolder, nocli, gate, settings, skills, memory, hooks, plugins, providers, servers, permissions), tokens=1 (also define the --vscode-cornerRadius-*,
 // strokeThickness and shadow size tokens the editor has; off by default: a webview is not promised them).
 // shoot.sh (same folder) takes screenshots of scenes and themes with a headless Chrome.

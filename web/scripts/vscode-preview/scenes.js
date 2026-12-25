@@ -201,6 +201,18 @@
       document.querySelector(".box").dispatchEvent(new DragEvent("drop", { dataTransfer: d, bubbles: true, cancelable: true }));
       await h.wait(600);
     } };
+  // While it works: a message waiting for this answer in the thread, and the queue over the box; and a queue held.
+  const waits = [
+    { id: 1, text: "Also cover the empty cart", later: false },
+    { id: 2, text: "Then write the changelog entry for this and name the tests that were added", later: true, after: true, quote: "integer cents" },
+    { id: 3, text: "نام آزمون‌ها را هم بنویس", later: true, after: true },
+    { id: 4, text: "/review the change", later: true, after: true },
+    { id: 5, text: "Compare it with this drawing", later: true, after: true, attachments: [{ id: "f1", name: "cart.png", size: 18200 }] },
+    { id: 6, text: "Commit it", later: true, after: true },
+  ];
+  S.queue = { lines: [state({ messages: messages.slice(0, 4), running: true, turn_started_at: Date.now() - 14000, now: Date.now(), queued: waits, while_working: "steer", queue: { says: "They run one after the other when this answer is over." } })],
+    act: async (h) => { await h.type(".box textarea", "And another thing"); } };
+  S.queueheld = { lines: [state({ messages: messages.slice(0, 4), queued: waits.slice(1).map((w) => ({ ...w, files_gone: w.id === 5, again: w.id === 2 })), while_working: "queue", queue: { held: "left", says: "Held: Code Arena ended before these were sent. Continue, or clear." } })] };
   S.trust = { lines: [state({ messages: messages.slice(0, 3) })] };
   for (const id of ["settings", "skills", "memory", "hooks", "plugins", "providers", "servers", "permissions"]) {
     S[id] = { lines: [state({ messages: messages.slice(0, 3) }), open(id)] };
