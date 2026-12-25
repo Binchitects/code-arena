@@ -2,8 +2,8 @@
 //! no settings and no protocol of ours, and it has no unsafe code: Windows' and macOS' own calls are
 //! `ca_pty::tray`'s, and Linux' tray is spoken to over the session bus, by hand.
 //!
-//! Each system's part is taken out by its line in `ca_pty::tray::HERE`; [`Desk::tray`] then says [`Why::NotHere`]
-//! and everything else holds. The parts for Windows and macOS were written without a desktop of theirs to look at.
+//! Each system's part is taken out by its line in ca-pty's `Cargo.toml` (`ca_pty::tray`); [`Desk::tray`] then says
+//! [`Why::NotHere`] and everything else holds. The parts for Windows and macOS were written without a desktop of theirs to look at.
 
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -58,12 +58,12 @@ pub enum Why {
 #[cfg(target_os = "linux")]
 use linux::Icon;
 
-/// The icon as Windows and macOS take it: whole each time.
-#[cfg(any(windows, target_os = "macos"))]
+/// The icon as Windows and macOS take it: whole each time. Where there is no tray, none is ever made.
+#[cfg(not(target_os = "linux"))]
 #[derive(Debug)]
 struct Icon(ca_pty::tray::Icon);
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(not(target_os = "linux"))]
 impl Icon {
     fn new(look: Look, items: Vec<Item>, heard: ca_pty::tray::Ear) -> Result<Icon, String> {
         ca_pty::tray::Icon::new(shown(look, items), heard).map(Icon)
@@ -78,9 +78,12 @@ impl Icon {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(not(target_os = "linux"))]
 fn shown(look: Look, items: Vec<Item>) -> ca_pty::tray::Shown {
+    #[cfg(any(windows, target_os = "macos"))]
     use ca_pty::tray::Picture;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let pictures = Vec::new();
     #[cfg(windows)]
     let pictures = picture::points(look.sign, &[16, 20, 24, 32, 40, 48, 64])
         .into_iter()
@@ -90,24 +93,6 @@ fn shown(look: Look, items: Vec<Item>) -> ca_pty::tray::Shown {
     #[cfg(target_os = "macos")]
     let pictures = picture::plain(look.sign, 36).map(|bytes| Picture { px: 36, bytes }).into_iter().collect();
     ca_pty::tray::Shown { pictures, words: look.words, items }
-}
-
-/// Nothing is ever made of it: [`Desk::tray`] says that there is none.
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-#[derive(Debug)]
-struct Icon;
-
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-impl Icon {
-    fn new(_: Look, _: Vec<Item>, _: ca_pty::tray::Ear) -> Result<Icon, String> {
-        Err("no tray here".into())
-    }
-
-    fn set(&self, _: Look, _: Vec<Item>) {}
-
-    fn seen(&self) -> bool {
-        false
-    }
 }
 
 /// The icon in the tray; it goes when this is dropped.
