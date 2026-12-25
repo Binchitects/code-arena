@@ -1450,11 +1450,7 @@ fn open_window(ui: Ui, v: View) {
                 })
                 .style(move |s| {
                     let c = t.get();
-                    s.size_full()
-                        .font_family(crate::widgets::UI_FONT.clone())
-                        .font_size(13.0)
-                        .background(c.side_bg)
-                        .color(c.side_fg)
+                    crate::workbench::rooted(s, &c).background(c.side_bg).color(c.side_fg)
                 })
         },
         Some(config),

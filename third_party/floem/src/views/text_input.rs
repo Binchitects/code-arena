@@ -1110,7 +1110,11 @@ impl View for TextInput {
         self.selection_style.read_style(cx, &style);
 
         let placeholder_style = style.clone().apply_class(PlaceholderTextClass);
-        self.placeholder_style.read_style(cx, &placeholder_style);
+        // Code Arena: the placeholder is laid out once and holds its colour: again when its style is another (another
+        // theme chosen while the box is empty).
+        if self.placeholder_style.read_style(cx, &placeholder_style) && self.placeholder_buff.take().is_some() {
+            self.id.request_layout();
+        }
     }
 
     fn layout(&mut self, cx: &mut crate::context::LayoutCx) -> taffy::tree::NodeId {

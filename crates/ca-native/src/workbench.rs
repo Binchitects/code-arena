@@ -81,14 +81,17 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         })
         .style(move |s| {
             let c = t.get();
-            s.size_full()
-                .font_family(UI_FONT.clone())
-                .font_size(13.0)
+            rooted(s, &c)
                 .color(c.fg)
                 .background(c.editor_bg)
-                .apply(hovers(&c))
                 .apply(crate::accessibility::rings(ui, floem::style::Style::new()))
         })
+}
+
+/// What the root of every window of the app has but its own colours: the app's font and what lies below in every view
+/// ([`hovers`]). A window without it has Floem's own: a box's hint in a grey of one part in eight, which nobody reads.
+pub(crate) fn rooted(s: floem::style::Style, c: &crate::colors::Colors) -> floem::style::Style {
+    s.size_full().font_family(UI_FONT.clone()).font_size(13.0).apply(hovers(c))
 }
 
 /// VS Code's placeholders, in place of Floem's own light ones (for a window's root; the tooltips are
@@ -984,6 +987,33 @@ mod tests {
         assert!((4..9).contains(&ours.0));
         assert_eq!(ours.1, 0);
         assert!(ours.2);
+    }
+
+    #[test]
+    fn a_boxs_hint_has_the_themes_colour_in_every_window_and_each_windows_root_is_made_here() {
+        use floem::style::{Style, TextColor};
+        use floem::views::PlaceholderTextClass;
+        for id in ["dark-modern", "light-modern"] {
+            let c = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), id, true));
+            let hint = rooted(Style::new(), &c).apply_class(PlaceholderTextClass).get(TextColor);
+            assert_eq!(hint, Some(c.placeholder), "{id}");
+        }
+        // The PET's window had Floem's own hint: each file that makes a window styles its root by this.
+        let made = concat!("floem::new_", "window(");
+        let mut files = 0;
+        let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(folder) = folders.pop() {
+            for f in std::fs::read_dir(folder).expect("a folder of sources").flatten().map(|f| f.path()) {
+                if f.is_dir() {
+                    folders.push(f);
+                } else if std::fs::read_to_string(&f).is_ok_and(|t| t.contains(made)) {
+                    files += 1;
+                    let text = std::fs::read_to_string(&f).expect("a source");
+                    assert!(text.contains("workbench::rooted("), "{}", f.display());
+                }
+            }
+        }
+        assert_eq!(files, 3, "the PET, a view and an editor of its own");
     }
 
     #[test]

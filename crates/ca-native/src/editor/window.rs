@@ -158,12 +158,7 @@ fn open(ui: Ui, id: u64) {
                 })
                 .style(move |s| {
                     let c = t.get();
-                    s.size_full()
-                        .font_family(crate::widgets::UI_FONT.clone())
-                        .font_size(13.0)
-                        .color(c.fg)
-                        .background(c.editor_bg)
-                        .apply(crate::workbench::hovers(&c))
+                    crate::workbench::rooted(s, &c).color(c.fg).background(c.editor_bg)
                 })
         },
         Some(config),

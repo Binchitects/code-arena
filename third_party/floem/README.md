@@ -14,7 +14,8 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   set not to blink is stopped right then, and used to be armed again).
 - `src/views/text_input.rs`: a text box asks for its caret's next blink only while it has the focus, and only when
   none is pending (`ask_for_blink()`, called at the end of each paint). Every paint of every text box on screen
-  used to ask for one, focused or not, so the repaints echoed forever and grew with each box shown.
+  used to ask for one, focused or not, so the repaints echoed forever and grew with each box shown. And its
+  placeholder is laid out again when its style changes: it kept the colour of the theme it was first drawn in.
 - `src/window_handle.rs`: a press ends any hold on the pointer left from an earlier press. A view takes the pointer
   on a press (`request_active`) and that is applied after the event, so when a release came in the same batch the
   hold outlived it, and every later press went to that view alone: clicks on the activity bar were lost two out of

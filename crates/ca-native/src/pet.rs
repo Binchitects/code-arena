@@ -289,9 +289,7 @@ fn make(ui: Ui, send: &Send) {
                 })
                 .style(move |s| {
                     let c = ui.colors.get();
-                    s.size_full()
-                        .font_family(crate::widgets::UI_FONT.clone())
-                        .font_size(13.0)
+                    crate::workbench::rooted(s, &c)
                         .background(c.side_bg)
                         .color(c.side_fg)
                         .border(1.0)
