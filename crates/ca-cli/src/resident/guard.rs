@@ -274,7 +274,9 @@ mod tests {
         let first = lock(data.path(), NOW).expect("asked").expect("free");
         assert!(lock(data.path(), NOW).expect("asked").is_none());
         drop(first);
-        assert!(lock(data.path(), NOW).expect("asked").is_some());
+        // A program that another test starts at this moment has the lock's file too, until it is that program: so it is
+        // waited for, as a start does.
+        assert!(lock(data.path(), Duration::from_secs(60)).expect("asked").is_some());
     }
 
     #[test]
