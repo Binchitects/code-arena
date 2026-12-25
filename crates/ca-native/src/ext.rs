@@ -354,8 +354,9 @@ impl Ui {
         if let Some(found) = store.0.borrow().get(&TypeId::of::<T>()).and_then(|s| s.downcast_ref::<T>()) {
             return *found;
         }
-        // Made with the store free: making one state may ask for another.
-        let made = T::new(*self);
+        // Made with the store free: making one state may ask for another. And in the window's scope: made in that of the
+        // view that asks first, what it follows would go with that view.
+        let made = floem::reactive::with_scope(self.scope, || T::new(*self));
         store.0.borrow_mut().insert(TypeId::of::<T>(), Box::new(made));
         made
     }
@@ -394,6 +395,26 @@ mod tests {
         // One made while another is being made is the same one.
         assert_eq!(ui.state::<Outer>().0.0.get_untracked(), 4);
         assert_eq!(Ui::new().state::<Counter>().0.get_untracked(), 0);
+    }
+
+    #[derive(Clone, Copy)]
+    struct Doubled(floem::reactive::Memo<u32>);
+
+    impl State for Doubled {
+        fn new(ui: Ui) -> Doubled {
+            let n = ui.state::<Counter>().0;
+            Doubled(floem::reactive::create_memo(move |_| n.get() * 2))
+        }
+    }
+
+    #[test]
+    fn a_state_first_asked_for_by_a_view_that_goes_is_the_windows_and_stays() {
+        let ui = Ui::new();
+        let view = ui.scope.create_child();
+        floem::reactive::with_scope(view, || ui.state::<Doubled>());
+        view.dispose();
+        ui.state::<Counter>().0.set(4);
+        assert_eq!(ui.state::<Doubled>().0.try_get_untracked(), Some(8));
     }
 
     /// The titles of a menu's rows.
