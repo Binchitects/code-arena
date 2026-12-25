@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.11.0 (2026-12-25)
+
+- Edit in Place: select lines, say what to change, and accept, reject or say it another way. A change over several files
+  shows its lines file by file, before you allow it and after, and each file can be compared.
+
 ## 2.10.0 (2026-12-25)
 
 - Explain and Fix with Code Arena in the editor and on a problem, Review Changes in the Source Control view, a sign when

@@ -15,6 +15,110 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v2.11.0 (2026-12-25)
+
+### :rocket: Epics and highlights
+
+- **A task on an SSH host goes on when the connection drops.** The window connects again and shows the same turn, the
+  waiting question and the same terminals.
+- **Every tool call says who let it run**: the mode, a rule, a hook, or you.
+- **A change over several files shows its lines file by file**, before you allow it and after.
+
+### :sparkles: New features & Enhancements
+
+- SSH windows: when the connection to a host drops, the task goes on there. The window connects again and shows the
+  same turn, the waiting question and the same terminals. No command is run twice, and a message the host had read is
+  not sent again. (Tried with a real ssh and sshd on one Linux machine: a connection cut during a command, one silent
+  for 90 seconds, and sshd's process ended. Not tried on a macOS host. A Windows host still ends the session with its
+  connection.)
+- New setting `remote.keepAfterDrop`, on the host: for how many minutes a session goes on without its window (60; 0
+  ends it with its connection, as before; at most 1440). The model goes on working, and using tokens, during that
+  time. An administrator can lock it.
+- Stop works while the connection is down. It reaches the host as soon as the host answers, also after the window was
+  closed. Closing the window then asks whether to let the task go on or stop it. If the connection came back while
+  that was asked, Exit asks first whether to stop the task, since closing the window would now end it.
+- A window opened on a host offers a task that an earlier window left there, after a crash or when it was let go on,
+  with Open to take it up. Only one window takes it up.
+- If the session on the host was killed while the connection was down, messages not yet answered go back into the box
+  with the words that the session may have read them.
+- `code-arena sessions` on the host shows a session that goes on by itself, and `code-arena sessions --stop ID` ends
+  it.
+- A silent connection is noticed after 15 seconds during a turn too, where the session goes on without it.
+- An Arena key that a window lends a host is replaced or taken back with each new connection.
+- Every tool call says who decided it. Open a call in the window or on the web page and it says, for example, "Decided
+  by: your rule run_shell(npm test*)", the mode, your "always", a hook, how you set the tool, or you and what asked. A
+  refused call says it too. code-arena trace shows it as well. `--output stream-json` and the editor protocol carry it
+  as `by` in `tool_end`; stream-json has no line for a call that did not run, so it does not say who refused one. A
+  rule is called yours also when the project's file or a managed file holds it. Sessions of older versions have
+  nothing to show.
+- A change over several files, such as a rename, now shows its lines file by file. The question before it lists each
+  file under its name with the lines that change, in the terminal, the window, the web page, VS Code and editors that
+  speak ACP. Afterwards the window, the web page, VS Code and ACP editors show "Changes to N files" with a row for
+  each file and its lines. A file that moved is one row with both names, and a file that may hold secrets is only
+  named. One file of such a change can be compared but not taken back alone; rewind to before the request to take all
+  of it back.
+- Hooks for edits now see every file of such a change, after it as well as before it, so a formatter that runs after
+  an edit also formats the files a rename changed. If you have hooks for `edit_file` or `write_file`, they now run
+  once for each of those files too, and a hook for `edit_file` also runs after an edit of a notebook cell. All files
+  of one change share 120 seconds; you are told how many files were left out if that runs out.
+- VS Code: Edit in Place. Select lines, right-click, choose Edit in Place and say what to change. The file opens
+  beside what it would become, and you accept it, reject it or say it another way. Accepting is one edit that a single
+  Undo takes back, and the file is not saved for you. Needs Code Arena 2.10.0 or newer.
+- Backups by themselves: `code-arena backup --to FOLDER [--every DAYS]` makes a backup every 7 days (or every 1 to 90)
+  in a folder you choose, best on another drive. The newest five of this computer are kept and no other file is
+  touched. `--status` shows the last, the next and any error; `--off` ends it. It is made while a chat or a window is
+  open, or by the timer of `code-arena schedule install`. Your conversations are in these backups and may hold
+  secrets; keys are left out.
+- `code-arena doctor` says how the backup stands. When two were missed, the next chat or window says so once. A drive
+  that is not connected is said once by the timer, not at every look.
+- After a crash on macOS or Windows, Code Arena can now tell which of its commands still run, as it could on Linux: it
+  does not start one a second time, and `/jobs stop-left` stops them. Nothing is stopped before you ask. This was not
+  yet tried on a Mac or on Windows.
+
+### :bug: Bugs fixed
+
+- A window that connects again by itself no longer takes a session back from another window you opened it in
+  meanwhile.
+- A hook that names both `notebook_edit` and `edit_file` no longer runs twice for the same notebook edit.
+- `code-arena backup` no longer puts an unpacked copy of your conversations beside the backup while it is made, where
+  a synced folder could have uploaded it.
+- On Windows, opening a second window should no longer mark the first window's running jobs as interrupted (not yet
+  tried on Windows).
+- A command in the sandbox could fail to start when another program's socket disappeared at that very moment. It is
+  now started again, with the same protection: up to three more times for commands, background jobs and formatters,
+  once more for `run_code`, the profiler and the debugger, and a language server as after a crash. Nothing of a
+  command runs twice.
+- When Docker was started while a session ran, on systems where `/var/run` is a link (Debian, Ubuntu), no command in
+  the sandbox started any more (`bwrap: Can't create file at /var/run/docker.sock`). The socket is now covered where
+  it really is.
+- On Wayland, the main window's close button did nothing you could see while the PET was shown. It minimizes the
+  window there now, since Wayland lets no program hide one.
+
+### :boom: Breaking changes & Deprecations
+
+- The commands that /best, /upgrade and test-strength run are now decided as those of the chat are, so they may ask
+  more often than before: an "always" you said before text from outside came into the session asks once more. Changing
+  to a mode that refuses the command (plan) takes a waiting question back at once, and a question that would come back
+  anyway no longer offers "always".
+- A test that is marked as skipped is now called skipped, never passed: in `code-arena tests --run` (status `skipped`,
+  exit code 2), in `code-arena flaky` and in the window's Tests view, where it has a mark of its own.
+- A check in which every test was skipped no longer counts as proof at the end of a turn (what only compiled still
+  counts as built).
+- `code-arena backup` now puts the backup together in the data folder before it copies it, so that disk needs room for
+  it.
+- **With the network turned off, commands no longer reach this computer's own services either** (Linux).
+  `tools.sandboxNetwork: false` kept commands from the network but not from Unix sockets: a local database, the system
+  bus, a daemon. These are out of reach now, and so are a virtual machine's socket to its host, raw and Bluetooth
+  sockets, io_uring and the kernel's key service. If a command of yours uses a local database through its Unix socket
+  with the network off, it loses that: leave the network on without a list of hosts, or run it yourself. `/sandbox`
+  says where part of this cannot be closed (some processors, a setuid bubblewrap).
+- Language servers and formatters in the sandbox, which never had a network, are held the same way.
+- **Commands in the sandbox cannot reach a container engine's socket, wherever it lies** (Linux). Docker's, Podman's,
+  containerd's, BuildKit's, CRI-O's, LXD's and Incus's sockets are covered by their names, and so is the one
+  `DOCKER_HOST` or `CONTAINER_HOST` names. Commands that used containers through such a socket must now be run by you.
+  An engine at a network address stays within reach while the network is on; `/sandbox` names it when one of those
+  variables does.
+
 ## v2.10.0 (2026-12-25)
 
 ### :rocket: Epics and highlights
