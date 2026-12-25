@@ -3,28 +3,28 @@
 class CodeArena < Formula
   desc "Farzan Arena's coding agent, for the terminal and an IDE"
   homepage "https://github.com/Binchitects/code-arena"
-  version "2.10.0"
+  version "2.11.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/Binchitects/code-arena/releases/download/v2.10.0/code-arena-2.10.0-osx-arm64.tar.gz"
-      sha256 "adaee9429fdef1958903e92c332da279a6f33f3089b6280c6a2b4a798a3adaaf"
+      url "https://github.com/Binchitects/code-arena/releases/download/v2.11.0/code-arena-2.11.0-osx-arm64.tar.gz"
+      sha256 "4eec3e86654d230ca60c993a6e7cef06d4bffd1312d1fc7d3a70386cbbdd7989"
     end
     on_intel do
-      url "https://github.com/Binchitects/code-arena/releases/download/v2.10.0/code-arena-2.10.0-osx-x64.tar.gz"
-      sha256 "d7859297233ebc915758536f3309dfd8c99083b2ab57c1116b3358eb7041acd4"
+      url "https://github.com/Binchitects/code-arena/releases/download/v2.11.0/code-arena-2.11.0-osx-x64.tar.gz"
+      sha256 "e1a6234aea85b0f18298ccd4b503a642f30eb12ba4a3da9732bf8d387ff4fdff"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/Binchitects/code-arena/releases/download/v2.10.0/code-arena-2.10.0-linux-arm64.tar.gz"
-      sha256 "052b4b31ddf4fb90429e1aae6938b78d4193cbfa8bb2fd0753046e14288709e5"
+      url "https://github.com/Binchitects/code-arena/releases/download/v2.11.0/code-arena-2.11.0-linux-arm64.tar.gz"
+      sha256 "9859fae4e129a68cce5a17d478943035881c51dc8c48d587c2eb3518e22907f0"
     end
     on_intel do
-      url "https://github.com/Binchitects/code-arena/releases/download/v2.10.0/code-arena-2.10.0-linux-x64.tar.gz"
-      sha256 "a95c753fc6d9a1f06a9e02b4114f9ab1d3535c5af0bc8939830ba6d97cb0eaa8"
+      url "https://github.com/Binchitects/code-arena/releases/download/v2.11.0/code-arena-2.11.0-linux-x64.tar.gz"
+      sha256 "01d9c686585f75028391105e0d3dc0d6b2adcdb0ac91aeffeddd65ade053f5e6"
     end
   end
 
