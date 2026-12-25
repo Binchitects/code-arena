@@ -2,7 +2,8 @@
 //! pressed state that every shared part takes from here, so a change of look is a change of this file. The colours still come from the theme (`colors.rs`,
 //! VS Code's colour ids): nothing here names a colour of its own, it only derives from the theme's.
 //!
-//! The web page's design layer (`web/src/style.css`) uses the same scale, so the two windows look alike.
+//! The page in a browser takes the same scale from `web/src/generated/look.css`, which a test writes from here
+//! (`page_lists.rs`).
 
 // The scale is whole here; a view takes a token as it is moved onto it.
 #![allow(dead_code)]

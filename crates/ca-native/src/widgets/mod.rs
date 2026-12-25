@@ -33,9 +33,9 @@ pub mod toast;
 pub mod tree;
 
 /// VS Code's fonts on each system, the first of them this machine has (the text drawn takes one family only).
-const UI_FONTS: &[&str] =
+pub(crate) const UI_FONTS: &[&str] =
     &["Segoe UI", "SF Pro Text", "Ubuntu Sans", "Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans"];
-const MONO_FONTS: &[&str] =
+pub(crate) const MONO_FONTS: &[&str] =
     &["Consolas", "Menlo", "Droid Sans Mono", "DejaVu Sans Mono", "Ubuntu Mono", "Liberation Mono"];
 
 fn installed(names: &[&str], or: &str) -> String {
