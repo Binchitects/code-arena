@@ -177,6 +177,9 @@ All are in the Command Palette under "Code Arena".
   machine, then **Check Again**.
 - "The program that came with this extension is no longer there": a virus scanner may have taken it. Reinstall the
   extension, and tell the scanner's owner if it happens again.
+- "This package of the Code Arena extension is made for another system": VS Code installs a `.vsix` file whatever
+  system it is for. Take the file named for the system where your folder is, or let the Extensions view pick it. A Code
+  Arena installed on that machine is used meanwhile, if there is one.
 - "permission denied": the program may not be started from the extension's folder, for example in a home mounted `noexec`.
   Install Code Arena elsewhere and name it in `codeArena.cliPath`.
 

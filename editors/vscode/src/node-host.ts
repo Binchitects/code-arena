@@ -1,10 +1,10 @@
 // The Node pieces the host core takes by parameter: spawn, `--version`, where the program is on this machine.
 import { execFile, spawn } from "node:child_process";
-import { accessSync, chmodSync, constants, existsSync, statSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Child } from "./host";
-import { Found, findProgram, programName } from "./program";
+import { Found, InsideGone, findProgram, programFits, programName } from "./program";
 import { parseVersion } from "./protocol";
 
 // No shell is used, so a program path with spaces (C:/Users/Ann Lee/.../code-arena.exe) needs no quoting, and
@@ -52,8 +52,16 @@ export function isFile(p: string): boolean {
  * The program: the setting, else the one inside the extension (`inside` is its folder), else PATH, else the install
  * folders (see program.ts).
  */
-export function nodeFindProgram(setting: string, platform: string = process.platform, env: Record<string, string | undefined> = process.env, inside?: string): Found | null {
-  const found = findProgram(setting, { platform, env, home: homedir(), inside }, isFile);
+export function nodeFindProgram(
+  setting: string,
+  platform: string = process.platform,
+  env: Record<string, string | undefined> = process.env,
+  inside?: string,
+  arch: string = process.arch,
+): Found | null {
+  // One inside that is another system's is none: the search goes on as in the package without a program.
+  const own = inside ? join(inside, programName(platform)) : null;
+  const found = findProgram(setting, { platform, env, home: homedir(), inside }, (p) => isFile(p) && (p !== own || fits(p, platform, arch)));
   if (found?.how === "inside" && platform !== "win32") makeRunnable(found.path);
   return found;
 }
@@ -71,8 +79,31 @@ function makeRunnable(file: string): void {
   }
 }
 
-/** Whether the package had a program inside that is there no more (the file beside it still is). */
-export const nodeProgramLost = (inside: string, platform: string = process.platform): boolean =>
-  isFile(join(inside, "installed-by")) && !isFile(join(inside, programName(platform)));
+/**
+ * Why a package with a program inside (the file beside it says so) has none for this system: the program is there no
+ * more, or it is another system's (VS Code installs any package from a file). Null: it has one, or never had.
+ */
+export function nodeInsideGone(inside: string, platform: string = process.platform, arch: string = process.arch): InsideGone | null {
+  if (!isFile(join(inside, "installed-by"))) return null;
+  const own = join(inside, programName(platform));
+  if (isFile(own)) return fits(own, platform, arch) ? null : "foreign";
+  return isFile(join(inside, programName(platform === "win32" ? "linux" : "win32"))) ? "foreign" : "lost";
+}
+
+/** Whether the file is a program of this system, by its first bytes; one that cannot be read is left to say so at its start. */
+function fits(file: string, platform: string, arch: string): boolean {
+  const head = new Uint8Array(20);
+  try {
+    const fd = openSync(file, "r");
+    try {
+      readSync(fd, head, 0, head.length, 0);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return true;
+  }
+  return programFits(head, platform, arch);
+}
 
 export const nodeExists = (path: string): boolean => existsSync(path);

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Extension, activateSafely } from "./controller";
 import { besideOld } from "./old-extension";
-import { nodeExists, nodeFindProgram, nodeProgramLost, nodeSpawn, nodeVersion } from "./node-host";
+import { nodeExists, nodeFindProgram, nodeInsideGone, nodeSpawn, nodeVersion } from "./node-host";
 
 let ext: Extension | null = null;
 
@@ -16,7 +16,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         spawn: nodeSpawn,
         getVersion: nodeVersion,
         findProgram: (s) => nodeFindProgram(s, process.platform, process.env, inside),
-        programLost: () => nodeProgramLost(inside),
+        insideGone: () => nodeInsideGone(inside),
         readFile: (p) => readFileSync(p, "utf8"),
         exists: nodeExists,
         platform: process.platform,

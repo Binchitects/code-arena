@@ -96,6 +96,31 @@ export function noProgramView(platform: string, remoteName: string | undefined):
 /** What is said when the program that came with the extension is gone, and there is no other. */
 export const LOST_TEXT = "The program that came with this extension is no longer there; a virus scanner may have taken it. Reinstall the Code Arena extension.";
 
+/** What is said when the package installed here is another system's (a Windows one on Linux, say), and there is no other program. */
+export const FOREIGN_TEXT =
+  "This package of the Code Arena extension is made for another system, so the program inside it cannot run here. Install the extension's package for this system (the Extensions view picks it; of a release's files it is the one named for this system), or install Code Arena on this machine.";
+
+/** What became of the program inside, where there is none to run: it is gone, or it is another system's. */
+export type InsideGone = "lost" | "foreign";
+
+/**
+ * Whether a program's file, by its first bytes, is one this system starts. A package is installed from a file whatever
+ * system it is for, and Linux hands a file it cannot start to the shell, which reads it as a script: so the program
+ * inside is looked at before it is used. Linux is held to its processor; macOS and Windows start the other processor's
+ * programs where they translate them, and say so themselves where they do not.
+ */
+export function programFits(head: Uint8Array, platform: string, arch: string): boolean {
+  const at = (i: number, n: number): number => {
+    let v = 0;
+    for (let k = n - 1; k >= 0; k--) v = v * 256 + (head[i + k] ?? 0);
+    return v;
+  };
+  if (platform === "win32") return at(0, 2) === 0x5a4d; // MZ
+  if (platform === "darwin") return at(0, 4) === 0xfeedfacf;
+  const machine = arch === "x64" ? 62 : arch === "arm64" ? 183 : -1;
+  return at(0, 4) === 0x464c457f && head[4] === 2 && at(18, 2) === machine;
+}
+
 /** How the program inside the extension is brought up to date. */
 export const INSIDE_HINT = "It comes with this extension, and VS Code updates the two together: update Code Arena in the Extensions view.";
 

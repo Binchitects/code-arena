@@ -28,6 +28,8 @@ export interface Status {
 
 export interface HostOptions {
   cli: string;
+  /** The program is the one inside the extension's package: what is said when it cannot start names another way out. */
+  inside?: boolean;
   cwd: string;
   spawn(cli: string, args: string[], cwd: string): Child;
   /** Asks the CLI its version (`<cli> --version`); rejects when it cannot run. */
@@ -230,7 +232,7 @@ export class HostCore {
       },
       (e: unknown) => {
         if (gen !== this.gen) return;
-        const f = describeFailure(e, this.o.cli);
+        const f = describeFailure(e, this.o.cli, this.o.inside === true);
         this.o.log(`cannot run ${this.o.cli}: ${redact(String((e as Error)?.message ?? e))}`);
         this.phase = "failed";
         this.setStatus("nocli", f.text);
@@ -368,7 +370,7 @@ export class HostCore {
 
   /** The process could not be started or failed to run: not found, not allowed, wrong platform end it for good. */
   private spawnFailed(e: unknown): void {
-    const f = describeFailure(e, this.o.cli);
+    const f = describeFailure(e, this.o.cli, this.o.inside === true);
     this.o.log(`the process failed: ${redact(String((e as Error)?.message ?? e))}`);
     if (f.kind === "missing") {
       this.teardown();

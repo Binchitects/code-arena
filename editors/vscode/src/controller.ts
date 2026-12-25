@@ -12,8 +12,10 @@ import { oneLine } from "./errors";
 import { InFront } from "./in-front";
 import { PROTOCOL, isErrorLine, isHelloLine, lineRead, redact } from "./protocol";
 import {
+  FOREIGN_TEXT,
   FoundHow,
   INSTALL_PAGE_URL,
+  InsideGone,
   LOST_TEXT,
   NoProgramView,
   hostKindOf,
@@ -39,8 +41,8 @@ export interface Deps {
   getVersion(cli: string): Promise<string>;
   /** The program: the setting as it is, else the one inside, else PATH, else the install folders; null when there is none. */
   findProgram(setting: string): { path: string; how?: FoundHow } | null;
-  /** Whether the package had a program inside that is gone. */
-  programLost?(): boolean;
+  /** Why a package with a program inside has none for this system (it is gone, or another system's); null otherwise. */
+  insideGone?(): InsideGone | null;
   readFile(path: string): string;
   /** Whether a path is there (none given: nothing is). */
   exists?(path: string): boolean;
@@ -364,18 +366,19 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       return;
     }
     const found = deps.findProgram(config().cliPath);
-    const lost = !found && deps.programLost?.() === true;
-    notInstalled = !found && !lost;
+    const gone = found ? null : (deps.insideGone?.() ?? null);
+    notInstalled = !found && !gone;
     how = found?.how;
     if (!found) {
       host = null;
-      onStatus({ state: "nocli", text: lost ? LOST_TEXT : noProgram.text });
+      onStatus({ state: "nocli", text: gone === "foreign" ? FOREIGN_TEXT : gone ? LOST_TEXT : noProgram.text });
       return;
     }
     const cli = found.path;
     hostKey = `${cli}\n${folder.uri.fsPath}`;
     host = new HostCore({
       cli,
+      inside: how === "inside",
       cwd: folder.uri.fsPath,
       spawn: deps.spawn,
       getVersion: deps.getVersion,

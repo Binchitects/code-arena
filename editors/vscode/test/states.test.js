@@ -64,10 +64,19 @@ test("nocli with a program that was found but cannot run is not \"not installed\
 
 test("a program that came with the extension and is gone: reinstall the extension, not the install command", async () => {
   const f = fakeVscode();
-  start(f, deps({ findProgram: () => null, programLost: () => true }));
+  start(f, deps({ findProgram: () => null, insideGone: () => "lost" }));
   assert.equal(f.contexts["codeArena.state"], "nocli");
   assert.equal(f.contexts["codeArena.notInstalled"], false);
   assert.match(f.tree.description, /came with this extension is no longer there.*Reinstall the Code Arena extension/);
+});
+
+test("a package made for another system says so, and neither to reinstall nor the install view", async () => {
+  const f = fakeVscode();
+  start(f, deps({ findProgram: () => null, insideGone: () => "foreign" }));
+  assert.equal(f.contexts["codeArena.state"], "nocli");
+  assert.equal(f.contexts["codeArena.notInstalled"], false);
+  assert.match(f.tree.description, /made for another system.*Install the extension's package for this system/);
+  assert.doesNotMatch(f.tree.description, /virus scanner|Reinstall/);
 });
 
 test("nocli names the kind of machine, and Windows gets the PowerShell command", async () => {
