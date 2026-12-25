@@ -35,7 +35,7 @@ test("less motion and more contrast leave a scene the person chose, and none by 
   assert.ok(shows(s, { less: false, plain: false }));
   assert.ok(!shows(s, { less: true, plain: false }) && !shows(s, { less: false, plain: true }) && !shows(undefined, { less: false, plain: false }));
   assert.ok(shows({ ...s, chosen: true }, { less: true, plain: true }));
-  assert.deepEqual(wantsOf({ "workbench.reduceMotion": "on", "workbench.colorTheme": "Dark High Contrast" }), { less: true, plain: true });
+  assert.deepEqual(wantsOf({ "workbench.reduceMotion": "on" }), { less: true, plain: false });
   assert.deepEqual(wantsOf({ "codeArena.accessibility.contrast": "more" }), { less: false, plain: true });
   assert.deepEqual(wantsOf(undefined), { less: false, plain: false });
 });

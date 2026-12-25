@@ -40,13 +40,9 @@ export function asking(now: Date, zone: string, languages: readonly string[]) {
 /** What the settings and the system say of motion and contrast. */
 export type Wants = { less: boolean; plain: boolean };
 
-/** What the settings (`settings{values}`) say of them. */
+/** What the settings (`settings{values}`) say of them; the theme in force is asked apart (scene-view.tsx). */
 export function wantsOf(values: any): Wants {
-  const theme = values?.["workbench.colorTheme"];
-  return {
-    less: values?.["workbench.reduceMotion"] === "on",
-    plain: values?.["codeArena.accessibility.contrast"] === "more" || (typeof theme === "string" && /high contrast/i.test(theme)),
-  };
+  return { less: values?.["workbench.reduceMotion"] === "on", plain: values?.["codeArena.accessibility.contrast"] === "more" };
 }
 
 /** Whether a scene is shown: with less motion or more contrast wanted, only one the person chose. */

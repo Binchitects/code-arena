@@ -6,6 +6,7 @@ import { Portal } from "solid-js/web";
 import "./scene.css";
 import { type Box, HOVER, PRESS, REST, type Run, type Scene as Said, type Strip, TICK, type Wants, address, asking, dots, left, moved, next, offset, sceneOf, shows, stripIn, ticked, wantsOf } from "./scene";
 import { listen, send, session, vscode } from "./stream";
+import { current } from "./theme-store";
 
 /** Where a scene stands: the editor's place with no file open, or the chat's with nothing said yet. */
 export type ScenePlace = "editor" | "chat";
@@ -66,7 +67,7 @@ function Stage(props: { place: ScenePlace }) {
   const still = media("(prefers-reduced-motion: reduce)");
   const contrast = media("(prefers-contrast: more)");
   const forced = media("(forced-colors: active)");
-  const wants = createMemo<Wants>(() => ({ less: asked().less || still(), plain: asked().plain || contrast() || forced() }));
+  const wants = createMemo<Wants>(() => ({ less: asked().less || still(), plain: asked().plain || contrast() || forced() || current().type.startsWith("hc") }));
   const [strip, setStrip] = createSignal<Strip>();
   const [run, setRun] = createSignal<Run>(REST);
   const [menu, setMenu] = createSignal<{ x: number; y: number }>();
