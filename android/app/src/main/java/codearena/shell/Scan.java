@@ -133,11 +133,11 @@ final class Scan extends ViewGroup implements SurfaceHolder.Callback {
     private void open() {
         thread = new HandlerThread("camera");
         thread.start();
-        reader = ImageReader.newInstance(size[0], size[1], ImageFormat.YUV_420_888, 2);
-        reader.setOnImageAvailableListener(this::look, new Handler(thread.getLooper()));
         Executor main = getContext().getMainExecutor();
-        ImageReader mine = reader;
         try {
+            reader = ImageReader.newInstance(size[0], size[1], ImageFormat.YUV_420_888, 2);
+            reader.setOnImageAvailableListener(this::look, new Handler(thread.getLooper()));
+            ImageReader mine = reader;
             cameras.openCamera(
                     id,
                     main,
@@ -215,7 +215,7 @@ final class Scan extends ViewGroup implements SurfaceHolder.Callback {
         if (camera != null) camera.close();
         ImageReader mine = reader;
         // After the picture that may be looked at now: it is read out of the reader's own memory.
-        new Handler(thread.getLooper()).post(mine::close);
+        if (mine != null) new Handler(thread.getLooper()).post(mine::close);
         thread.quitSafely();
         thread = null;
         reader = null;
