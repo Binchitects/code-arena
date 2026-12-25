@@ -301,6 +301,19 @@ pub fn back(data: &Path) {
     returns(data, CAME);
 }
 
+/// The desktop started the PET at a login and it is off (turned off in the settings, where `off` was not said): its
+/// start at login goes as with `off`, so that nothing is started at the next one.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub fn off_at_login(data: &Path) {
+    aside(data, OFF);
+}
+
+/// The PET stays again: so does its start at login, when it went because the PET was off.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub fn on_again(data: &Path) {
+    returns(data, OFF);
+}
+
 fn returns(data: &Path, mark: &str) {
     if std::fs::remove_file(data.join(mark)).is_ok() && crate::pet_login::set(true).is_ok() {
         println!("The PET comes when you log in, as before.");

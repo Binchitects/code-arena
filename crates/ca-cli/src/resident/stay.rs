@@ -70,11 +70,15 @@ pub fn wanted(settings: &ca_settings::Settings) -> bool {
 /// tray is.
 pub fn stay(login: bool) -> i32 {
     let person = Person::here();
+    let data = person.paths.data.clone();
     if !wanted(&person.settings()) {
         eprintln!("The PET is off, or closes with the IDE: code-arena pet on.");
+        // Started by the desktop for nothing: not again at the next login, until the PET stays again.
+        if login {
+            crate::pet_cli::off_at_login(&data);
+        }
         return 1;
     }
-    let data = person.paths.data.clone();
     // One that stayed on from a desktop that is no more is told so, and goes.
     let here = |t: guard::There| t.version == ca_core::VERSION && t.say(Verb::Ping).is_ok();
     if guard::here(&data).is_some_and(here) {
@@ -96,6 +100,7 @@ pub fn stay(login: bool) -> i32 {
     if crate::log::open(&data).is_some() {
         crate::log::on_panic();
     }
+    crate::pet_cli::on_again(&data);
     // The terminal it was started from, if any, does not end it when it closes.
     #[cfg(unix)]
     let _ = nix::unistd::setsid();

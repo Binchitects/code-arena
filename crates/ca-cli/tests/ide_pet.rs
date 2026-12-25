@@ -246,6 +246,24 @@ fn off_takes_the_start_at_login_away_and_on_brings_it_back_for_one_who_had_it() 
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("comes when you log in, as before"), "{said}");
     assert!(entry.exists());
+    // Turned off in the settings file, where `off` was never said: the desktop starts it once more at the next login,
+    // for nothing, and that takes the entry away. It is back when the PET stays again, however it was turned on.
+    let keep = |on: bool| {
+        let settings = json!({"pet.enabled": on, "pet.background": true});
+        std::fs::write(config.join("code-arena/settings.json"), settings.to_string()).expect("settings");
+    };
+    keep(false);
+    assert_eq!(run(&["pet", "stay", "--login"]).0, Some(1));
+    assert!(!entry.exists(), "nothing is started at the next login");
+    // A start by hand of one that is off takes nothing away and brings nothing back.
+    assert_eq!(run(&["pet", "stay"]).0, Some(1));
+    assert!(!entry.exists());
+    keep(true);
+    // No desktop here: it cannot show a card and ends, having put its start at login back first.
+    assert_eq!(run(&["pet", "stay"]).0, Some(1));
+    assert!(entry.exists(), "it stays again, and comes at login as before");
+    let settings = json!({"pet.enabled": true, "pet.background": false});
+    std::fs::write(config.join("code-arena/settings.json"), settings.to_string()).expect("settings");
     // The person's own word after an `off` is the last one: `on` brings nothing back against it.
     assert_eq!(run(&["pet", "off"]).0, Some(0));
     assert_eq!(run(&["pet", "login", "off"]).0, Some(0));

@@ -71,8 +71,8 @@ The PET can never say "always", change the mode, trust a folder or change a sett
 agent in `~/Library/LaunchAgents` on macOS, a value under your `Run` key on Windows. At login only the tray's icon comes; if
 no tray has answered after 15 seconds, the character does. `code-arena uninstall` takes the entry away. With a
 `CODE_ARENA_HOME` there is no start at login: the desktop does not know the variable. `code-arena pet off` takes the entry
-away and `pet on` puts it back. With the PET turned off in the settings file instead, the entry stays, and what it starts
-ends at once.
+away and `pet on` puts it back. With the PET turned off in the settings file instead, the entry starts it once more at the
+next login, for nothing, and goes then; it is back when the PET stays again.
 
 Logging out ends the PET on most desktops. Where it lives on (another login of yours is open, or you log in again within
 seconds), it belongs to a desktop that is no more. The first Code Arena you start on the new desktop, or the start at login,
