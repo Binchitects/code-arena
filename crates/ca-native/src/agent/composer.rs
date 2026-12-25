@@ -75,6 +75,8 @@ const HINTS_SHORT: f64 = 440.0;
 const HINTS_WHOLE: f64 = 600.0;
 
 const ASK: &str = "Ask Code Arena to read, change or run something";
+/// While a program from before the queue (on another machine) writes an answer.
+const ASK_OLDER: &str = "Enter: into this run";
 
 /// What a card of the empty view sends: its icon and its words.
 const FIRST_MESSAGES: [(&str, &str); 3] = [
@@ -972,27 +974,30 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     });
     // What the empty box says, under the text (the text's place is clear, so a press on it is the editor's).
     let composing = editor.doc().preedit().preedit;
-    let queues = ui.state::<queue_bar::Bar>().enter_queues;
-    let ask = label(move || if running.get() { queue_bar::ask_meanwhile(queues.get()) } else { ASK.into() }).style(
-        move |s| {
-            let c = t.get();
-            let s = s
-                .position(Position::Absolute)
-                .inset_left(0.0)
-                .inset_top(0.0)
-                .width_full()
-                .font_size(FONT as f32)
-                .line_height((ROW / FONT as f64) as f32)
-                .color(c.placeholder)
-                .selectable(false);
-            let s = if at_first() {
-                s.text_overflow(TextOverflow::Wrap)
-            } else {
-                s.height(ROW).text_overflow(TextOverflow::Ellipsis)
-            };
-            if ui.draft.with(|d| d.is_empty()) && composing.with(|p| p.is_none()) { s } else { s.hide() }
-        },
-    );
+    let (queues, knows) = (ui.state::<queue_bar::Bar>().enter_queues, ui.state::<queue_bar::Bar>().knows);
+    let ask = label(move || match (running.get(), knows.get()) {
+        (true, true) => queue_bar::ask_meanwhile(queues.get()),
+        (true, false) => ASK_OLDER.into(),
+        _ => ASK.into(),
+    })
+    .style(move |s| {
+        let c = t.get();
+        let s = s
+            .position(Position::Absolute)
+            .inset_left(0.0)
+            .inset_top(0.0)
+            .width_full()
+            .font_size(FONT as f32)
+            .line_height((ROW / FONT as f64) as f32)
+            .color(c.placeholder)
+            .selectable(false);
+        let s = if at_first() {
+            s.text_overflow(TextOverflow::Wrap)
+        } else {
+            s.height(ROW).text_overflow(TextOverflow::Ellipsis)
+        };
+        if ui.draft.with(|d| d.is_empty()) && composing.with(|p| p.is_none()) { s } else { s.hide() }
+    });
     // A press anywhere on the text's place gives the box the keys: a box drawn again (a new session's, in the middle)
     // can take presses on only part of it at first, and the rest of a press went nowhere.
     let typed = stack((ask, field))
@@ -1034,9 +1039,12 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     let ways = {
         let send = send.clone();
         dyn_container(
-            move || queues.get(),
-            move |queues| {
+            move || (queues.get(), knows.get()),
+            move |(queues, knows)| {
                 let one = |other: bool| way(ui, send.clone(), queues != other, other);
+                if !knows {
+                    return one(false).into_any();
+                }
                 h_stack((one(true), one(false))).style(|s| s.gap(4.0).items_center()).into_any()
             },
         )
@@ -1171,6 +1179,9 @@ pub fn register(ui: Ui, send: &Send) {
         add_piece: Rc::new(|ui, piece| replace(ui, 0, 0, &mention_of(&piece))),
         ask_now: Rc::new(|ui, send, text| {
             say(ui, send, text, "", false);
+        }),
+        tell_run: Rc::new(|ui, send, text| {
+            say(ui, send, text, "", queue_bar::enter_queues(ui));
         }),
         focus: Rc::new(open_chat),
         caret: Rc::new(caret),
@@ -1317,6 +1328,10 @@ mod tests {
         };
         assert!(go("at rest", false).get("when").is_none(), "at rest it is sent as ever");
         ui.running.set(true);
+        // A program from before the queue has one way, and is asked for no other.
+        assert!(go("to an older one", false).get("when").is_none());
+        assert!(queue_bar::when(ui, true).is_none(), "the other key is no key of the box's");
+        ui.take(&json!({"type": "status", "running": true, "while_working": "steer"}), &send);
         assert_eq!(go("into it", false)["when"], "now");
         assert_eq!(go("after it", true)["when"], "after");
         ui.take(&json!({"type": "status", "running": true, "while_working": "queue"}), &send);
@@ -1330,6 +1345,12 @@ mod tests {
         register(ui, &send);
         chat_bridge::ask_now(ui, &send, "Explain this");
         assert_eq!(said.borrow().last().expect("sent")["when"], "after");
+        // What is told to the run goes into it all the same.
+        chat_bridge::tell_run(ui, &send, "Mind the tests");
+        assert_eq!(said.borrow().last().expect("sent")["when"], "now");
+        // Another program's state, from before the queue.
+        ui.take(&json!({"type": "state", "messages": [], "running": true}), &send);
+        assert!(go("again", false).get("when").is_none());
     }
 
     #[test]

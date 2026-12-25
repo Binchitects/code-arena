@@ -91,6 +91,8 @@ pub(super) struct Bar {
     held: RwSignal<bool>,
     /// Plain Enter queues while an answer is written (`chat.whileWorking`).
     pub enter_queues: RwSignal<bool>,
+    /// The program has a queue: it said which way Enter takes. One from before 2.13, on another machine, says none.
+    pub knows: RwSignal<bool>,
     folded: RwSignal<bool>,
     editing: RwSignal<Option<u64>>,
     draft: RwSignal<String>,
@@ -106,6 +108,7 @@ impl State for Bar {
             says: s.create_rw_signal(String::new()),
             held: s.create_rw_signal(false),
             enter_queues: s.create_rw_signal(false),
+            knows: s.create_rw_signal(false),
             folded: s.create_rw_signal(false),
             editing: s.create_rw_signal(None),
             draft: s.create_rw_signal(String::new()),
@@ -118,10 +121,18 @@ impl State for Bar {
 /// the setting says. With nothing running the other way is behind what the queue holds, if it holds anything.
 pub(super) fn when(ui: Ui, other: bool) -> Option<&'static str> {
     let bar = ui.state::<Bar>();
+    if !bar.knows.get_untracked() {
+        return None;
+    }
     if ui.running.get_untracked() {
         return Some(if bar.enter_queues.get_untracked() != other { "after" } else { "now" });
     }
     (other && bar.rows.with_untracked(|r| !r.is_empty())).then_some("after")
+}
+
+/// Whether plain Enter queues while an answer is written.
+pub(super) fn enter_queues(ui: Ui) -> bool {
+    ui.state::<Bar>().enter_queues.get_untracked()
 }
 
 /// What the empty box says while an answer is written: the two ways, each with its key.
@@ -179,6 +190,11 @@ pub(super) fn waiting(ui: Ui, items: &[Value], stands: &Value) -> Vec<Value> {
 
 /// The session's word on which way Enter takes (`state` and `status` have it).
 pub(super) fn setting(ui: Ui, m: &Value) {
+    let knows = ui.state::<Bar>().knows;
+    let has = m["while_working"].is_string() || m["type"] != "state" && knows.get_untracked();
+    if knows.get_untracked() != has {
+        knows.set(has);
+    }
     if let Some(way) = m["while_working"].as_str() {
         let (bar, queues) = (ui.state::<Bar>(), way == "queue");
         if bar.enter_queues.get_untracked() != queues {
@@ -510,6 +526,7 @@ mod tests {
     fn a_message_goes_the_way_the_setting_says_and_with_the_other_key_the_other() {
         let (ui, send, _) = stage();
         assert_eq!((when(ui, false), when(ui, true)), (None, None), "nothing runs: as ever");
+        setting(ui, &json!({"type": "state", "while_working": "steer"}));
         ui.running.set(true);
         assert_eq!((when(ui, false), when(ui, true)), (Some("now"), Some("after")));
         ui.take(&json!({"type": "status", "while_working": "queue", "running": true}), &send);
