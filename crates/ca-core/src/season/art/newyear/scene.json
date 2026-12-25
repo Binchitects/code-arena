@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "id": "newyear",
+  "name": "New Year",
+  "toy": "release",
+  "canvas": {"width": 420, "height": 160},
+  "pieces": [
+    {"svg": "town", "x": 0, "y": 70, "w": 420, "h": 90, "tint": "text"},
+    {"svg": "windows", "x": 0, "y": 80, "w": 420, "h": 80, "tint": null},
+    {"svg": "stars", "x": 20, "y": 4, "w": 380, "h": 70, "tint": "text"},
+    {"svg": "gold", "x": 78, "y": 10, "w": 84, "h": 110, "tint": null},
+    {"svg": "teal", "x": 252, "y": 4, "w": 72, "h": 110, "tint": null},
+    {"svg": "rose", "x": 182, "y": 2, "w": 60, "h": 104, "tint": null},
+    {"svg": "violet", "x": 28, "y": 28, "w": 52, "h": 80, "tint": null},
+    {"svg": "green", "x": 340, "y": 24, "w": 56, "h": 84, "tint": null}
+  ],
+  "steps": [
+    [2, 0, 1],
+    [2, 0, 1, 3],
+    [2, 0, 1, 3, 4],
+    [2, 0, 1, 3, 4, 5],
+    [2, 0, 1, 3, 4, 5, 6],
+    [2, 0, 1, 3, 4, 5, 6, 7]
+  ],
+  "still": 3,
+  "move": {"kind": "scatter", "count": 16, "speed": 10, "area": [40, 14, 340, 96], "color": "#D9A33C"}
+}

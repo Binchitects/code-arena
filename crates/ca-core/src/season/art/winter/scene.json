@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "id": "winter",
+  "name": "Snowman",
+  "toy": "build",
+  "canvas": {"width": 420, "height": 160},
+  "pieces": [
+    {"svg": "ground", "x": 0, "y": 60, "w": 420, "h": 100, "tint": "text"},
+    {"svg": "heap", "x": 150, "y": 118, "w": 40, "h": 32, "tint": "text"},
+    {"svg": "ball", "x": 180, "y": 84, "w": 68, "h": 68, "tint": "text"},
+    {"svg": "base", "x": 180, "y": 84, "w": 68, "h": 68, "tint": "text"},
+    {"svg": "second", "x": 190, "y": 49, "w": 48, "h": 52, "tint": "text"},
+    {"svg": "body", "x": 190, "y": 49, "w": 48, "h": 48, "tint": "text"},
+    {"svg": "head", "x": 197, "y": 24, "w": 34, "h": 34, "tint": "text"},
+    {"svg": "face", "x": 202, "y": 34, "w": 24, "h": 68, "tint": "text"},
+    {"svg": "arms", "x": 164, "y": 44, "w": 100, "h": 40, "tint": null},
+    {"svg": "nose", "x": 212, "y": 38, "w": 18, "h": 10, "tint": null},
+    {"svg": "scarf", "x": 194, "y": 50, "w": 40, "h": 38, "tint": null},
+    {"svg": "pot", "x": 196, "y": 2, "w": 40, "h": 32, "tint": null}
+  ],
+  "steps": [
+    [0],
+    [0, 1],
+    [0, 2],
+    [0, 3, 4],
+    [0, 3, 5, 6],
+    [0, 3, 5, 6, 7],
+    [0, 3, 5, 6, 7, 8],
+    [0, 3, 5, 6, 7, 8, 9, 10],
+    [0, 3, 5, 6, 7, 8, 9, 10, 11]
+  ],
+  "still": 8,
+  "move": {"kind": "scatter", "count": 28, "speed": 14, "area": [10, 4, 400, 138]}
+}

@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "yalda",
+  "name": "Yalda",
+  "toy": "light",
+  "canvas": {"width": 420, "height": 160},
+  "pieces": [
+    {"svg": "table", "x": 30, "y": 8, "w": 360, "h": 150, "tint": "text"},
+    {"svg": "candles", "x": 84, "y": 70, "w": 252, "h": 62, "tint": "text"},
+    {"svg": "flame1", "x": 90, "y": 60, "w": 20, "h": 22, "tint": null},
+    {"svg": "flame2", "x": 310, "y": 60, "w": 20, "h": 22, "tint": null},
+    {"svg": "whole", "x": 130, "y": 80, "w": 54, "h": 52, "tint": null},
+    {"svg": "open", "x": 126, "y": 80, "w": 62, "h": 52, "tint": null},
+    {"svg": "melon", "x": 202, "y": 74, "w": 68, "h": 58, "tint": null},
+    {"svg": "slices", "x": 196, "y": 76, "w": 82, "h": 56, "tint": null},
+    {"svg": "cup", "x": 272, "y": 108, "w": 38, "h": 24, "tint": "text"},
+    {"svg": "nuts", "x": 272, "y": 98, "w": 38, "h": 18, "tint": null}
+  ],
+  "steps": [
+    [0, 1, 4, 6, 8],
+    [0, 1, 4, 6, 8, 2],
+    [0, 1, 4, 6, 8, 2, 3],
+    [0, 1, 6, 8, 2, 3, 5],
+    [0, 1, 8, 2, 3, 5, 7],
+    [0, 1, 8, 2, 3, 5, 7, 9]
+  ],
+  "still": 5,
+  "move": {"kind": "light", "speed": 3, "pieces": [2, 3], "reach": [1, 1]}
+}

@@ -1,7 +1,9 @@
 //! Which small scene belongs to a day where a person is (`docs/scenes.md`): the empty editor and the empty chat ask it,
 //! each face for the machine its person sits at (a driver may be on a host in another country). Worked out from
-//! tables, with no network and no clock: the caller says the day and the hour.
+//! tables, with no network and no clock: the caller says the day and the hour. The scenes' pictures are here too
+//! ([`art`]), so the window and the page draw the same.
 
+pub mod art;
 mod day;
 mod place;
 mod rules;
