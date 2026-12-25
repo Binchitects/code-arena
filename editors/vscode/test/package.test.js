@@ -203,3 +203,16 @@ test("the views share the side bar by initialSize, the editor's word for it, wit
   assert.ok(by["codeArena.chat"] > by["codeArena.projects"] + by["codeArena.sessions"] + by["codeArena.tools"]);
   assert.ok(views.every((v) => !("size" in v)));
 });
+
+test("a program that cannot run, one that is gone and one of another system each have their own words in the view, never two at once", () => {
+  const c = require("../package.json").contributes;
+  const of = (part) => c.viewsWelcome.filter((w) => w.view === "codeArena.problem" && w.when.startsWith("codeArena.state == nocli") && w.when.includes(part));
+  const [plain, foreign, lost] = [of("!codeArena.notInstalled"), of("codeArena.insideGone == foreign"), of("codeArena.insideGone == lost")];
+  assert.deepEqual([plain.length, foreign.length, lost.length], [1, 1, 1]);
+  assert.ok(plain[0].when.includes("!codeArena.insideGone"), "the plain words are not shown beside the others");
+  assert.match(foreign[0].contents, /^This package of the Code Arena extension is made for another system.*\n.*package for this system/);
+  assert.match(lost[0].contents, /no longer there.*\nReinstall the Code Arena extension\./);
+  for (const w of [foreign[0], lost[0]]) for (const b of ["Choose program…", "Check again", "Show Log"]) assert.ok(w.contents.includes(`[${b}]`), b);
+  // The install command's view is for the package without a program alone.
+  for (const w of c.viewsWelcome.filter((x) => x.when.includes("codeArena.notInstalled") && !x.when.includes("!codeArena.notInstalled"))) assert.ok(!w.when.includes("insideGone"));
+});

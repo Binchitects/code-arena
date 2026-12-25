@@ -67,6 +67,7 @@ test("a program that came with the extension and is gone: reinstall the extensio
   start(f, deps({ findProgram: () => null, insideGone: () => "lost" }));
   assert.equal(f.contexts["codeArena.state"], "nocli");
   assert.equal(f.contexts["codeArena.notInstalled"], false);
+  assert.equal(f.contexts["codeArena.insideGone"], "lost");
   assert.match(f.tree.description, /came with this extension is no longer there.*Reinstall the Code Arena extension/);
 });
 
@@ -75,6 +76,7 @@ test("a package made for another system says so, and neither to reinstall nor th
   start(f, deps({ findProgram: () => null, insideGone: () => "foreign" }));
   assert.equal(f.contexts["codeArena.state"], "nocli");
   assert.equal(f.contexts["codeArena.notInstalled"], false);
+  assert.equal(f.contexts["codeArena.insideGone"], "foreign", "the view's own words are chosen by it");
   assert.match(f.tree.description, /made for another system.*Install the extension's package for this system/);
   assert.doesNotMatch(f.tree.description, /virus scanner|Reinstall/);
 });

@@ -174,7 +174,7 @@ test("the welcome view of a missing program in the manifest says the same things
   assert.ok(w.find((x) => x.when.endsWith("installOs == unix")).contents.includes(P.INSTALL_COMMAND_UNIX));
   assert.ok(w.find((x) => x.when.endsWith("installOs == windows")).contents.includes(P.INSTALL_COMMAND_WINDOWS));
   for (const b of ["Copy install command", "Open terminal (command typed, not run)", "Open install page", "Choose program…", "Check again"]) assert.ok(text.includes(`[${b}]`), b);
-  assert.ok(w.filter((x) => x.when.includes("codeArena.notInstalled") && !x.when.includes("!codeArena.notInstalled")).length === w.length - 1, "the install guidance is only for no program at all");
+  assert.ok(w.filter((x) => x.when.includes("codeArena.notInstalled") && !x.when.includes("!codeArena.notInstalled")).length === w.length - 3, "the install guidance is only for no program at all: not for one that cannot run, is gone, or is another system's");
   const cannot = w.find((x) => x.when.includes("!codeArena.notInstalled"));
   assert.ok(cannot && /cannot be run/.test(cannot.contents) && cannot.contents.includes("[Choose program…]") && cannot.contents.includes("[Check again]") && cannot.contents.includes("[Show Log]"));
   assert.ok(!text.includes("`"), "no backticks: welcome content shows them as they are");

@@ -163,6 +163,8 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   let seenVersion: string | null = null;
   /** The last look found no program at all (nocli, then, means not installed rather than cannot run). */
   let notInstalled = false;
+  /** Why the package's own program is none to run, where the last look found no program at all. */
+  let insideGone: InsideGone | null = null;
   /** How the program was found (the one inside is updated with the extension). */
   let how: FoundHow | undefined;
 
@@ -300,6 +302,8 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       exec("setContext", "codeArena.needsUpdate", s.state === "refused" && s.update === true);
       // nocli is also "found, but cannot run" (a stale setting, no permission, another platform): only no program at all is "not installed".
       exec("setContext", "codeArena.notInstalled", s.state === "nocli" && notInstalled);
+      // The view says itself what became of the package's own program (package.json's viewsWelcome).
+      exec("setContext", "codeArena.insideGone", s.state === "nocli" && insideGone ? insideGone : false);
       paintBar();
       if (problemView) problemView.description = isProblem(s.state) ? oneLine(plainWords(s.state, s.text)) : undefined;
       if (s.state === "ready") notified = false;
@@ -367,6 +371,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     }
     const found = deps.findProgram(config().cliPath);
     const gone = found ? null : (deps.insideGone?.() ?? null);
+    insideGone = gone;
     notInstalled = !found && !gone;
     how = found?.how;
     if (!found) {

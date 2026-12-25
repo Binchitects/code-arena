@@ -875,7 +875,17 @@
       {
         "view": "codeArena.problem",
         "contents": "The Code Arena program cannot be run. The reason is in the status bar and the log.\n[Choose program…](command:codeArena.chooseProgram)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
-        "when": "codeArena.state == nocli && !codeArena.notInstalled"
+        "when": "codeArena.state == nocli && !codeArena.notInstalled && !codeArena.insideGone"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "This package of the Code Arena extension is made for another system, so the program inside it cannot run here.\nInstall the extension's package for this system: the Extensions view picks it, and of a release's files it is the one named for this system. Or install Code Arena on this machine, then check again.\n[Open install page](command:codeArena.openInstallPage)\n[Choose program…](command:codeArena.chooseProgram)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == nocli && codeArena.insideGone == foreign"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "The program that came with this extension is no longer there; a virus scanner may have taken it.\nReinstall the Code Arena extension.\n[Choose program…](command:codeArena.chooseProgram)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == nocli && codeArena.insideGone == lost"
       },
       {
         "view": "codeArena.problem",
