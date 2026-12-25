@@ -546,6 +546,16 @@ pub static EDITOR_SHARE_CONTEXT: Setting = Setting {
     section: "Agent",
 };
 
+pub static WHILE_WORKING: Setting = Setting {
+    key: "chat.whileWorking",
+    kind: Kind::Enum(&["steer", "queue"]),
+    default: r#""steer""#,
+    description: "What Enter does with a message while the agent works: steer sends it into this run, which reads it at its next step; queue keeps it until the work is over and then runs it as a turn of its own, after those queued before it. The other way is one key away (Ctrl+Enter; in the terminal Ctrl+O) and has a button of its own.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
 pub static BUILTIN_SKILLS: Setting = Setting {
     key: "skills.builtIn",
     kind: Kind::Bool,
@@ -1147,6 +1157,7 @@ pub static ALL: &[&Setting] = &[
     &MEMORY_RECALL_CHARS,
     &MEMORY_RECALL_COUNT,
     &EDITOR_SHARE_CONTEXT,
+    &WHILE_WORKING,
     &BUILTIN_SKILLS,
     &SKILLS_LIST_CHARS,
     &PLAN_SECOND_READING,

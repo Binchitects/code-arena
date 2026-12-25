@@ -472,6 +472,7 @@ mod tests {
                 chat_bridge::fill(ui, &mut msg);
                 assert!(msg["context"].is_null(), "{msg}");
             }),
+            tell_run: Rc::new(|_, _, _| {}),
             focus: Rc::new(|_| {}),
             caret: Rc::new(|_| None),
             place: Rc::new(|_| None),

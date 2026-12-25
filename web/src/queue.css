@@ -1,0 +1,151 @@
+/* The queue over the box (`queue-view.tsx`), the two ways to send while the agent works, and a message that waits in the
+   thread. In the page's variables, so it is the window's look in a browser and the editor's in VS Code. */
+
+/* On a row of its own where the box is narrow; there as long as the agent works, so typing moves nothing. */
+.ways {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+:root[data-host="vscode"] .box .ways button {
+  height: var(--vs-control);
+  box-sizing: border-box;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  border: var(--vs-stroke) solid var(--vs-input-edge);
+  border-radius: var(--vs-sm);
+}
+
+:root[data-host="vscode"] .box .ways button.primary {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  border-color: transparent;
+}
+
+.q .q-name {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 0;
+  text-align: start;
+}
+
+.q-says {
+  margin: 0;
+  padding: 0 10px 4px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+/* Four messages high at most, and a part of the next: it scrolls, the chat stays where it is. */
+.q-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px 6px 10px;
+  max-height: 118px;
+  overflow-y: auto;
+}
+
+.q-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  min-height: 26px;
+}
+
+.q-place {
+  flex: none;
+  min-width: 14px;
+  text-align: end;
+  font-size: 11px;
+}
+
+.q-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+}
+
+.q-notes {
+  flex: 0 1 auto;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.q-notes.gone {
+  color: var(--warning);
+}
+
+.q-tools {
+  flex: none;
+  display: inline-flex;
+}
+
+.q-tools .q-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+}
+
+.q-tools .q-tool:disabled {
+  opacity: 0.35;
+}
+
+.q-change {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  font: inherit;
+  color: inherit;
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+
+.q-error {
+  flex: 1 0 100%;
+  color: var(--danger);
+  font-size: 12px;
+  padding-inline-start: 20px;
+}
+
+.tag.q-error {
+  padding: 0;
+  color: var(--danger);
+}
+
+.user.queued .link {
+  border: 0;
+  background: none;
+  padding: 0;
+  min-height: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}

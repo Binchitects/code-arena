@@ -1,7 +1,8 @@
 //! What a session had besides its messages when Code Arena ended, kept with the session so that it is there when the
 //! session is taken up again: the messages that waited for a turn, the loops, the watch of a pull request and the
 //! background commands. Nothing of it is sent, started or stopped unasked: the person is told what there is and how
-//! to have it (`/queued`, `/loop again`, `/pr watch`, `/jobs stop-left`).
+//! to have it (`/queued`, `/loop again`, `/pr watch`, `/jobs stop-left`). The messages are taken into the queue of the
+//! run that takes the session up ([`queue_left`], `session::line`), which holds them until the person continues it.
 //!
 //! Each is kept twice over: what this run has now (`queued`), and what an earlier run left and nobody has answered for
 //! (`queued_left`), moved there as the session is taken up, so that what this run keeps does not write over it.
@@ -23,11 +24,50 @@ const DRAFT: &str = "draft";
 
 /// A message that waited for a turn. `after`: the session's last message when it was sent, so that one the turn read
 /// meanwhile (it is in the session then) is not offered again.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Queued {
     pub text: String,
     #[serde(default)]
     pub after: i64,
+    /// One of the queue (`session::line`), which runs as a turn of its own: the whole of it. A version that does not
+    /// know the queue reads the words, and offers them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<InLine>,
+}
+
+/// What a message of the queue is kept with.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InLine {
+    /// Its own name, the same in every run.
+    pub uid: String,
+    /// The process that has it in its queue ([`super::holder`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    /// The message as the face sent it (null: the words are all of it).
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub msg: serde_json::Value,
+    /// What the faces show with it (its quote, the names of its files).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub fields: serde_json::Map<String, serde_json::Value>,
+    /// What the editor showed as it was sent, as the model is to read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Its turn was begun, with this as the session's last message then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub began: Option<i64>,
+    /// An earlier run began its turn and ended before the session had anything of it: it may have been done already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
+}
+
+impl Queued {
+    /// The same message, kept twice over (Code Arena ended between two writes).
+    fn is(&self, other: &Queued) -> bool {
+        match (&self.line, &other.line) {
+            (Some(a), Some(b)) => a.uid == b.uid,
+            _ => self.text == other.text && self.after == other.after,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,27 +124,41 @@ pub fn forget(store: &Store, session: &str, kind: &str) {
 }
 
 /// The last message the session has; -1 before its first, which is number 0.
-fn last_seq(store: &Store, session: &str) -> i64 {
+pub fn last_seq(store: &Store, session: &str) -> i64 {
     store.page(session, 1, None).ok().and_then(|p| p.messages.last().map(|m| m.seq)).unwrap_or(-1)
 }
 
-/// The messages that wait now, as they are.
-pub fn keep_queued(store: &Store, session: &str, texts: &[String]) {
-    let mut had: Vec<Queued> = read(store, session, QUEUED);
-    if had.is_empty() && texts.is_empty() {
+/// The messages that wait now: `texts` for the running turn's next step or its end, and the queue's (`line`).
+pub fn keep_queued(store: &Store, session: &str, texts: &[String], line: &[Queued]) {
+    let had: Vec<Queued> = read(store, session, QUEUED);
+    if had.is_empty() && texts.is_empty() && line.is_empty() {
         return;
     }
+    let (lined, mut had): (Vec<Queued>, Vec<Queued>) = had.into_iter().partition(|q| q.line.is_some());
     let now = last_seq(store, session);
     let mut all: Vec<Queued> = texts
         .iter()
         .map(|t| match had.iter().position(|q| q.text == *t) {
             Some(i) => had.remove(i),
-            None => Queued { text: t.clone(), after: now },
+            None => Queued { text: t.clone(), after: now, line: None },
         })
         .collect();
+    let me = super::holder();
+    all.extend(line.iter().cloned().map(|mut q| {
+        if let Some(l) = &mut q.line {
+            l.by.clone_from(&me);
+        }
+        q
+    }));
+    // The queue of another Code Arena that has the session open is its own to change.
+    let (gone, others): (Vec<Queued>, Vec<Queued>) = lined
+        .into_iter()
+        .filter(|q| !line.iter().any(|l| l.is(q)))
+        .partition(|q| q.line.as_ref().is_some_and(|l| l.by == me));
+    all.extend(others);
     // One a turn took and could not save is not gone yet.
     let mut held = super::held_words(session);
-    for q in had {
+    for q in had.into_iter().chain(gone) {
         if let Some(i) = held.iter().position(|w| *w == q.text) {
             held.remove(i);
             all.push(q);
@@ -115,9 +169,21 @@ pub fn keep_queued(store: &Store, session: &str, texts: &[String]) {
 
 /// Whether the session has the message by now: the turn read it before the program ended.
 fn was_read(store: &Store, session: &str, q: &Queued) -> bool {
+    let line = q.line.as_ref();
+    // One of the queue runs only as a turn of its own: before that was begun, the same words are another message's.
+    let after = match line.map(|l| l.began) {
+        Some(None) => return false,
+        Some(Some(began)) => began,
+        None => q.after,
+    };
     // Far enough back for what one turn adds after it.
     store.page(session, 500, None).is_ok_and(|p| {
-        p.messages.iter().any(|m| m.seq > q.after && m.message.role == Role::User && m.message.content == q.text)
+        // The words the model read are not those that were kept (a command's text, a quote, files): what the person
+        // said first after its turn began is it.
+        let own = |m: &ca_llm::Message| m.role == Role::User && (line.is_some() || m.content == q.text);
+        p.messages.iter().any(|m| m.seq > after && own(&m.message))
+            // A turn so long that its question is further back.
+            || line.is_some() && p.messages.len() >= 500 && p.messages[0].seq > after + 1
     })
 }
 
@@ -125,7 +191,11 @@ fn was_read(store: &Store, session: &str, q: &Queued) -> bool {
 pub fn take_up(store: &Store, session: &str) {
     let mut queued: Vec<Queued> = left(store, session, QUEUED);
     let waited: Vec<Queued> = read(store, session, QUEUED);
-    queued.extend(waited.into_iter().filter(|q| !was_read(store, session, q)));
+    for q in waited {
+        if !queued.iter().any(|had| had.is(&q)) && !was_read(store, session, &q) {
+            queued.push(q);
+        }
+    }
     write(store, session, &left_of(QUEUED), &queued);
 
     let mut loops: Vec<Loop> = left(store, session, LOOPS);
@@ -149,6 +219,26 @@ pub fn take_up(store: &Store, session: &str) {
     for kind in [QUEUED, LOOPS, WATCH, JOBS] {
         write::<()>(store, session, kind, &[]);
     }
+}
+
+/// The messages an earlier run left, for the queue of this one: kept as its own from here on, and no longer as left.
+pub fn queue_left(store: &Store, session: &str) -> Vec<Queued> {
+    let mut queued: Vec<Queued> = left(store, session, QUEUED);
+    if queued.is_empty() || super::cut_off::held_elsewhere(store, session) {
+        return Vec::new();
+    }
+    for q in &mut queued {
+        let line = q.line.get_or_insert_with(|| InLine { uid: super::line::uid(), ..Default::default() });
+        line.by = super::holder();
+        line.again |= line.began.take().is_some();
+    }
+    // Kept as this run's before it is forgotten as left: ended in between, it is there twice, and taken up once.
+    let mut all: Vec<Queued> = read(store, session, QUEUED);
+    all.retain(|q| !queued.iter().any(|had| had.is(q)));
+    all.extend(queued.iter().cloned());
+    write(store, session, QUEUED, &all);
+    forget(store, session, QUEUED);
+    queued
 }
 
 /// The background commands an earlier run left that may run still.
@@ -183,22 +273,9 @@ pub fn jobs_note(jobs: &[Job]) -> Option<String> {
     })
 }
 
-/// The messages left, as `/queued` shows them.
-fn queued_words(queued: &[Queued]) -> String {
-    queued.iter().enumerate().map(|(i, q)| format!("{}. {}", i + 1, q.text)).collect::<Vec<_>>().join("\n")
-}
-
-/// What the person is told of all that was left, a paragraph each.
+/// What the person is told of all that was left but the messages (the queue has them), a paragraph each.
 pub fn notices(store: &Store, session: &str) -> Vec<String> {
     let mut all = Vec::new();
-    let queued: Vec<Queued> = left(store, session, QUEUED);
-    if !queued.is_empty() {
-        all.push(format!(
-            "These messages still waited when Code Arena ended, and were not sent:\n{}\n/queued send sends them, \
-             /queued discard drops them.",
-            queued_words(&queued)
-        ));
-    }
     let loops: Vec<Loop> = left(store, session, LOOPS);
     if !loops.is_empty() {
         let lines: Vec<String> = loops
@@ -221,39 +298,6 @@ pub fn notices(store: &Store, session: &str) -> Vec<String> {
         all.push(format!("{w}\n/jobs stop-left stops them."));
     }
     all
-}
-
-/// What `/queued` does: the answer, and the message to send as the person's next (`send`).
-pub fn queued(store: &Store, session: &str, rest: &str) -> (String, Option<String>) {
-    let queued: Vec<Queued> = left(store, session, QUEUED);
-    if queued.is_empty() {
-        return ("No message is left from before.".into(), None);
-    }
-    match rest.trim() {
-        "send" => {
-            // A command is the person's to type: it is not a message for the model.
-            let (commands, words): (Vec<&Queued>, Vec<&Queued>) =
-                queued.iter().partition(|q| q.text.trim_start().starts_with(['/', '!']));
-            forget(store, session, QUEUED);
-            let mut said = Vec::new();
-            if !commands.is_empty() {
-                said.push(format!(
-                    "Type these again yourself:\n{}",
-                    commands.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n")
-                ));
-            }
-            let send = words.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n\n");
-            if !send.is_empty() {
-                said.push("Sending what waited.".into());
-            }
-            (said.join("\n"), (!send.is_empty()).then_some(send))
-        }
-        "discard" => {
-            forget(store, session, QUEUED);
-            ("Dropped.".into(), None)
-        }
-        _ => (format!("{}\n/queued send sends them, /queued discard drops them.", queued_words(&queued)), None),
-    }
 }
 
 /// What is typed and not sent, kept for the session (empty: nothing).
@@ -321,22 +365,86 @@ mod tests {
     #[test]
     fn what_waited_is_offered_by_the_next_run_and_is_not_written_over_or_sent_unasked() {
         let (store, id) = store();
-        keep_queued(&store, &id, &["and the tests".into(), "/compact".into()]);
+        keep_queued(&store, &id, &["and the tests".into(), "/compact".into()], &[]);
         keep(&store, &id, LOOPS, &[Loop { every: 1800, prompt: "look at CI".into(), edits: false }]);
         keep(&store, &id, WATCH, &[3u32]);
         // The program ends; the next one takes the session up, and keeps its own.
         take_up(&store, &id);
-        keep_queued(&store, &id, &["new".into()]);
         let said = notices(&store, &id).join("\n\n");
-        assert!(said.contains("1. and the tests\n2. /compact") && said.contains("every 30m: look at CI"), "{said}");
+        assert!(said.contains("every 30m: look at CI"), "{said}");
         assert!(said.contains("/pr watch 3"), "{said}");
-        // It ends again with both unanswered: all three are there.
+        let texts = |all: &[Queued]| all.iter().map(|q| q.text.clone()).collect::<Vec<_>>();
+        let line = queue_left(&store, &id);
+        assert_eq!(texts(&line), ["and the tests", "/compact"]);
+        assert!(queue_left(&store, &id).is_empty(), "taken once");
+        keep_queued(&store, &id, &["new".into()], &line);
+        // It ends again with none of them sent: all three are there, each once.
         take_up(&store, &id);
-        assert_eq!(left::<Queued>(&store, &id, QUEUED).len(), 3);
-        let (answer, send) = queued(&store, &id, "send");
-        assert_eq!(send.as_deref(), Some("and the tests\n\nnew"), "{answer}");
-        assert!(answer.contains("/compact"), "{answer}");
-        assert_eq!(queued(&store, &id, "send").1, None, "once");
+        let line = queue_left(&store, &id);
+        assert_eq!(texts(&line), ["new", "and the tests", "/compact"]);
+        let uids: std::collections::HashSet<_> = line.iter().map(|q| q.line.clone().expect("line").uid).collect();
+        assert_eq!(uids.len(), 3);
+        // Two of them sent or taken back: one is left.
+        keep_queued(&store, &id, &[], &line[1..2]);
+        take_up(&store, &id);
+        assert_eq!(texts(&queue_left(&store, &id)), ["and the tests"]);
+    }
+
+    fn lined(text: &str, began: Option<i64>) -> Queued {
+        let line = InLine { uid: super::super::line::uid(), began, ..Default::default() };
+        Queued { text: text.into(), after: -1, line: Some(line) }
+    }
+
+    #[test]
+    fn one_of_the_queue_whose_turn_began_is_offered_again_only_when_the_session_has_nothing_of_it() {
+        let (store, id) = store();
+        store.append(&id, &ca_llm::Message::user("go"), true).expect("go");
+        let now = last_seq(&store, &id);
+        // Code Arena ended before the turn's request was kept: it is there still, and said to have been begun.
+        keep_queued(&store, &id, &[], &[lined("/explain it", Some(now)), lined("go", None)]);
+        take_up(&store, &id);
+        let left = queue_left(&store, &id);
+        assert_eq!(left.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["/explain it", "go"]);
+        assert_eq!(left.iter().map(|q| q.line.as_ref().expect("line").again).collect::<Vec<_>>(), [true, false]);
+        // Whatever is said meanwhile is not its turn.
+        store.append(&id, &ca_llm::Message::user("something else"), true).expect("another");
+        take_up(&store, &id);
+        let mut left = queue_left(&store, &id);
+        assert_eq!(left.len(), 2);
+        // Begun again, and kept by the session: in the command's own words, which are not those of the queue.
+        left[0].line.as_mut().expect("line").began = Some(last_seq(&store, &id));
+        keep_queued(&store, &id, &[], &left);
+        store.append(&id, &ca_llm::Message::user("Explain it at length."), true).expect("its turn");
+        take_up(&store, &id);
+        let left = queue_left(&store, &id);
+        assert_eq!(left.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["go"]);
+    }
+
+    #[test]
+    fn the_queue_of_another_process_with_the_session_open_is_left_alone() {
+        let (store, id) = store();
+        let mut theirs = lined("theirs", None);
+        theirs.line.as_mut().expect("line").by = "another".into();
+        write(&store, &id, QUEUED, &[theirs]);
+        keep_queued(&store, &id, &[], &[lined("mine", None)]);
+        keep_queued(&store, &id, &[], &[]);
+        let all: Vec<Queued> = read(&store, &id, QUEUED);
+        assert_eq!(all.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["theirs"]);
+    }
+
+    #[test]
+    fn a_version_that_knows_no_queue_reads_the_words() {
+        #[derive(Deserialize)]
+        struct Then {
+            text: String,
+            #[serde(default)]
+            after: i64,
+        }
+        let all: Vec<Then> =
+            serde_json::from_str(&serde_json::to_string(&[lined("go", None)]).expect("json")).expect("read");
+        assert_eq!((all[0].text.as_str(), all[0].after), ("go", -1));
+        let now: Vec<Queued> = serde_json::from_str(r#"[{"text":"go","after":3}]"#).expect("read");
+        assert_eq!(now, [Queued { text: "go".into(), after: 3, line: None }]);
     }
 
     #[test]
@@ -346,7 +454,7 @@ mod tests {
         let store = Arc::new(Mutex::new(Store::open(&dir.path().join("sessions.db")).expect("store")));
         let id = store.lock().expect("lock").create("/w", "m", "ask").expect("session");
         let long = "and the tests ".repeat(20_000);
-        keep_queued(&store.lock().expect("lock"), &id, std::slice::from_ref(&long));
+        keep_queued(&store.lock().expect("lock"), &id, std::slice::from_ref(&long), &[]);
         let mut r = crate::session::StoreRecorder {
             store: store.clone(),
             session: id.clone(),
@@ -356,7 +464,7 @@ mod tests {
         store.lock().expect("lock").set_full(true).expect("full");
         assert_eq!(r.record(&ca_llm::Message::user(long.clone()), false), None, "held");
         // The turn took it from the queue: nothing waits there, and it is not in the session.
-        keep_queued(&store.lock().expect("lock"), &id, &[]);
+        keep_queued(&store.lock().expect("lock"), &id, &[], &[]);
         assert_eq!(read::<Queued>(&store.lock().expect("lock"), &id, QUEUED).len(), 1);
         store.lock().expect("lock").set_full(false).expect("room");
         assert_eq!(r.unsaved(), None);
@@ -370,7 +478,7 @@ mod tests {
         let (store, id) = store();
         store.append(&id, &ca_llm::Message::user("go"), true).expect("go");
         // The same words said before do not count: only what came after it was queued.
-        keep_queued(&store, &id, &["go".into(), "also this".into()]);
+        keep_queued(&store, &id, &["go".into(), "also this".into()], &[]);
         store.append(&id, &ca_llm::Message::user("also this"), false).expect("read");
         take_up(&store, &id);
         let texts: Vec<String> = left::<Queued>(&store, &id, QUEUED).into_iter().map(|q| q.text).collect();

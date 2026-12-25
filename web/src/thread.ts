@@ -3,6 +3,7 @@
 import { type Rating, type Usage, ratingOf, storedEndLine } from "./answer.ts";
 import { type Tool, stateOf, storedCalls } from "./calls.ts";
 import { type Attachment, attachmentsOf } from "./attach.ts";
+import type { Waiting } from "./queue.ts";
 import { type Closed, type Question, TURN_ENDED, closedOf, questionsOf } from "./question.ts";
 import { type Asked, askOf, asks, leavesRow, plain } from "./ask.ts";
 
@@ -34,7 +35,9 @@ export type Item =
     }
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string }
-  | { kind: "queued"; text: string; id?: number; attachments?: Attachment[] }
+  /** Sent while an answer was written, for that answer. `waits`: not read yet (until then it can be changed); `later`: a
+   * command, which waits for the answer's end. */
+  | { kind: "queued"; text: string; id?: number; attachments?: Attachment[]; waits?: boolean; later?: boolean }
   /** Questions the agent put to the person (`question`), and how they ended. */
   | { kind: "question"; id: unknown; questions: Question[]; closed?: Closed }
   | ({
@@ -249,11 +252,40 @@ export function lateCame(list: Item[], m: Record<string, unknown>): void {
   for (let i = list.length - 1; i >= 0; i--) {
     const x = list[i]!;
     if (x.kind !== "queued" || !(numbers.length ? numbers.includes(x.id) : x.text === m.text)) continue;
-    list.splice(i, 1);
-    // A card holds the place of its call.
-    for (const a of list) if (a.kind === "ask" && a.call && a.call[0] > i) a.call = [a.call[0] - 1, a.call[1]];
+    drop(list, i);
     if (!numbers.length) return;
   }
+}
+
+/** An item taken out of the thread: a card holds the place of its call. */
+function drop(list: Item[], i: number): void {
+  list.splice(i, 1);
+  for (const a of list) if (a.kind === "ask" && a.call && a.call[0] > i) a.call = [a.call[0] - 1, a.call[1]];
+}
+
+/** The answer read a message at its step (`took_in`): it waits no more, and its words are those that were read. */
+export function tookIn(list: Item[], m: Record<string, unknown>): void {
+  for (const x of list) {
+    if (x.kind !== "queued" || x.id === undefined || x.id !== m.id) continue;
+    x.waits = false;
+    if (typeof m.text === "string") x.text = m.text;
+  }
+}
+
+/** What waits for the running answer now (`queue{items}`): a message it leaves out was removed, one changed has its new
+ * words. One not in the thread is put there when it was in the queue until now (`were`), or when the thread was read
+ * anew (`all`); any other is told by its own `queued`. */
+export function nowWaiting(list: Item[], items: Waiting[], all: boolean, were: ReadonlySet<number> = new Set()): void {
+  const now = new Map(items.filter((i) => i.after !== true && i.id !== undefined).map((i) => [i.id!, i]));
+  for (let i = list.length - 1; i >= 0; i--) {
+    const x = list[i]!;
+    if (x.kind !== "queued" || !x.waits || x.id === undefined) continue;
+    const at = now.get(x.id);
+    now.delete(x.id);
+    if (!at) drop(list, i);
+    else if (x.text !== at.text) x.text = at.text;
+  }
+  for (const [id, i] of now) if (all || were.has(id)) list.push({ kind: "queued", id, text: i.text, attachments: i.attachments, waits: true, later: i.later === true });
 }
 
 /** A `question` message taken into the thread. One that waits already (said again to a page that joined) is not put

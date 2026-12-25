@@ -2381,7 +2381,8 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
             {"id": 2, "text": "and then?", "later": false}
         ]})
     );
-    assert_eq!(meanwhile.last(), Some(&json!({"type": "queue_error", "id": 3})), "taken back already");
+    let refused = json!({"type": "queue_error", "id": 3, "reason": "It does not wait any more."});
+    assert_eq!(meanwhile.last(), Some(&refused), "taken back already");
     *hold.0.lock().expect("lock") = true;
     hold.1.notify_all();
     meanwhile.extend(until(&mut page, &|v| v["type"] == "turn_end").await);

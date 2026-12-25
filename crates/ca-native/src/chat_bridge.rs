@@ -64,8 +64,11 @@ pub struct Bridge {
     pub insert_at_start: Text,
     /// Lines of a file added to what the next message is sent with.
     pub add_piece: AddPiece,
-    /// This sent as a message now (queued when an answer is being written), what is in the box left alone.
+    /// This sent as a message now (while an answer is written the way Enter sends: into the run, or queued), what is
+    /// in the box left alone.
     pub ask_now: Ask,
+    /// The same, into the answer being written whatever way Enter sends.
+    pub tell_run: Ask,
     /// The keys given to the box, its view shown.
     pub focus: Rc<dyn Fn(Ui)>,
     /// Where the caret is; none while the box is not drawn.
@@ -208,6 +211,15 @@ pub fn ask_now(ui: Ui, send: &Send, text: &str) {
     }
 }
 
+/// Said to the answer that is being written: never queued for after it.
+pub fn tell_run(ui: Ui, send: &Send, text: &str) {
+    if let Some(b) = bridge() {
+        ASKING.with(|a| a.set(true));
+        (b.tell_run)(ui, send, text);
+        ASKING.with(|a| a.set(false));
+    }
+}
+
 /// Whether the message being filled is a question asked at once (`ask_now`), not the box's.
 pub fn asking_now() -> bool {
     ASKING.with(std::cell::Cell::get)
@@ -314,6 +326,7 @@ mod tests {
             insert_at_start: Rc::new(|ui, text| ui.draft.update(|d| d.insert_str(0, text))),
             add_piece: Rc::new(move |_, piece| got.borrow_mut().push(piece)),
             ask_now: Rc::new(|_, send, text| send(json!({"type": "send", "text": text}))),
+            tell_run: Rc::new(|_, _, _| {}),
             focus: Rc::new(|ui| ui.message.set("focused".into())),
             caret: Rc::new(|ui| Some(Caret { offset: ui.draft.with_untracked(String::len), rect: Rect::ZERO })),
             place: Rc::new(|_| Some(Rect::new(0.0, 0.0, 10.0, 10.0))),

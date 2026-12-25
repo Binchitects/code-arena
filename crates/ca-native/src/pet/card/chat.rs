@@ -664,7 +664,7 @@ pub fn foot(ui: Ui, send: Send, start: impl Fn() + 'static) -> AnyView {
             let words = p.prompt.get_untracked().trim().to_string();
             if !words.is_empty() && ui.running.get_untracked() {
                 p.prompt.set(String::new());
-                crate::chat_bridge::ask_now(ui, &s5, &words);
+                crate::chat_bridge::tell_run(ui, &s5, &words);
             }
         })
         .style(move |s| {

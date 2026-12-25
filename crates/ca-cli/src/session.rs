@@ -22,6 +22,7 @@ use crate::app::App;
 
 pub mod cut_off;
 pub mod left;
+pub mod line;
 pub mod reads;
 
 #[derive(Clone)]

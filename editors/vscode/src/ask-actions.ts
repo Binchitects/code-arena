@@ -17,8 +17,9 @@ export interface AskDeps {
   request(o: Record<string, unknown>): Asked;
   /** Shows the chat (or, when the program is not ready, the view that says why). */
   show(): void;
-  /** Whether an answer is being written now (the question then waits its turn). */
+  /** Whether an answer is being written now, and whether a question then waits for its end (`chat.whileWorking`). */
   running(): boolean;
+  queues?(): boolean;
 }
 
 /** What a quick fix carries to its command. */
@@ -173,12 +174,14 @@ export class AskActions {
   }
 
   private ask(text: string, piece: Record<string, unknown>): void {
-    const queued = this.d.running();
-    const how = this.d.request({ type: "send", text, context: [piece], key: `editor-ask-${++this.n}` });
+    const running = this.d.running();
+    const queues = this.d.queues?.() === true;
+    const when = running ? { when: queues ? "after" : "now" } : {};
+    const how = this.d.request({ type: "send", text, context: [piece], key: `editor-ask-${++this.n}`, ...when });
     if (how === "held") return;
     this.d.show();
     if (how === "off") void this.vs.window.showWarningMessage("Code Arena is not running, so nothing was asked. Its view says why.");
-    else if (queued) void this.vs.window.showInformationMessage("Queued: the answer being written now takes it up at its next step.");
+    else if (running) void this.vs.window.showInformationMessage(queues ? "Queued: it is asked once the work under way is over." : "Sent into the answer being written now, which reads it at its next step.");
   }
 
   /** The lines as the driver takes them; the text itself only when the file on disk is another. */

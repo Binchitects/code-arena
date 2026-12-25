@@ -9,13 +9,13 @@ const sel = (l1, c1, l2, c2) => new Range(new Position(l1, c1), new Position(l2,
 const body = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`).join("\n");
 const FILE = "/work/proj/src/a.ts";
 
-function setup({ how = "sent", running = false, dirty = false, text = body } = {}) {
+function setup({ how = "sent", running = false, queues = false, dirty = false, text = body } = {}) {
   const f = fakeVscode();
   const s = { sent: [], shown: 0 };
   const doc = f.doc(FILE, text, { isDirty: dirty });
   f.st.textDocuments = [doc];
   f.st.activeTextEditor = { document: doc, selection: sel(49, 0, 49, 0) };
-  const a = new AskActions(f.vs, { request: (o) => { s.sent.push(o); return how; }, show: () => { s.shown++; }, running: () => running });
+  const a = new AskActions(f.vs, { request: (o) => { s.sent.push(o); return how; }, show: () => { s.shown++; }, running: () => running, queues: () => queues });
   a.register();
   return { f, a, s, doc };
 }
@@ -103,7 +103,12 @@ test("held, not running, queued, no file: each is said or shown as it is", async
   assert.match(t.f.st.warnings[0].m, /not running/);
   t = setup({ running: true });
   await t.a.run("explain");
-  assert.match(t.f.st.infos[0], /^Queued/);
+  assert.match(t.f.st.infos[0], /^Sent into the answer/);
+  assert.equal(t.s.sent[0].when, "now");
+  t = setup({ running: true, queues: true });
+  await t.a.run("explain");
+  assert.match(t.f.st.infos[0], /^Queued: it is asked once/);
+  assert.equal(t.s.sent[0].when, "after");
   t = setup();
   t.f.st.activeTextEditor = undefined;
   await t.a.run("fix");

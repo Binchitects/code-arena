@@ -1757,7 +1757,10 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
 /// is another, the faces get it whole and the areas' background work begins for it.
 fn settled(sh: &mut Shared, p: &Prepared, app: &App, drv: &Driver, side: &Arc<Side>) {
     let another = sh.session != p.session || !Arc::ptr_eq(&sh.side, side);
-    *sh = Shared::of(p, app, drv, side);
+    let was = std::mem::replace(sh, Shared::of(p, app, drv, side));
+    if was.session != sh.session {
+        crate::ide_chat::queue::moved(&was, sh);
+    }
     if another {
         send(&drv.out, state(p, app, sh, false));
         send(&drv.out, tasks(sh));
@@ -1896,6 +1899,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         });
     }
     let mut sh = Shared::of(&p, app, &drv, &side);
+    crate::ide_chat::queue::take_up(&sh);
     ide_ext::start(&sh);
     crate::ide_banners::ask_account(app, &drv);
     loop {
@@ -1905,9 +1909,11 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         }
         w.jobs.follow(&p.agent.ctx.jobs);
         // What waited for a turn to end comes first, in the order it was asked; then what the session runs next
-        // by itself; then what the faces say.
+        // by itself; then what the faces say; and when they say nothing, the next of the queue. Last, so that one taken
+        // back, moved or held a moment ago is.
         // Which face said it (none: the driver's own), for a reply that is that face's alone.
         let mut face = None;
+        let mut of_queue = false;
         let msg = if let Some(m) = drv.later.next() {
             m
         } else if let Some((text, how)) = next_turn(&mut p.said_next, &drv.inbox) {
@@ -1918,7 +1924,10 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             turn(&mut w, &mut p, app, &mut drv, &mut side, &mut sh, sent, how).await;
             continue;
         } else {
-            crate::ide_notify::rests(&sh);
+            let next = crate::ide_chat::queue::ready(&sh, crate::ide_banners::hinders(app, &p, &sh));
+            if !next {
+                crate::ide_notify::rests(&sh);
+            }
             tokio::select! {
                 biased;
                 m = w.from_page.recv() => match m {
@@ -1939,9 +1948,18 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                     send(&out, tasks(&sh));
                     continue;
                 }
+                () = std::future::ready(()), if next => match crate::ide_chat::queue::begin(&sh) {
+                    Some(m) => {
+                        of_queue = true;
+                        m
+                    }
+                    None => continue,
+                },
             }
         };
         let mut msg = msg;
+        // Why a message of the queue was not sent after all.
+        let mut refused = None;
         crate::ide_root::seen(&sh, face, &mut msg);
         crate::ide_notify::seen(&sh, face, &msg);
         if side.handle(&msg) {
@@ -1957,6 +1975,13 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                     ide_ext::send_to(&out, face, state(&p, app, &sh, false));
                     ide_ext::send_to(&out, face, tasks(&sh));
                     crate::ide_left::greet(&out, face, &sh);
+                }
+                // For the queue, which waits: after what is in it. With nothing in it there is nothing to wait for.
+                "send" if msg["when"] == "after" && msg["late"] != true && crate::ide_chat::queue::takes(&sh, &msg) => {
+                    let text = msg["text"].as_str().unwrap_or("").trim().to_string();
+                    if !text.is_empty() {
+                        crate::ide_chat::queue::after(&sh, &msg, text);
+                    }
                 }
                 "send" => {
                     // One that waited for the turn's end goes with its words as they are now, or not at all.
@@ -1992,7 +2017,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                             ide_ext::took(&out, &msg);
                         }
                     } else {
-                        turn(&mut w, &mut p, app, &mut drv, &mut side, &mut sh, sent, How::Typed).await;
+                        refused = turn(&mut w, &mut p, app, &mut drv, &mut side, &mut sh, sent, How::Typed).await;
                     }
                 }
                 // Between turns the mode is the session's own to change (while one runs, `during` sets it live).
@@ -2002,7 +2027,9 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                 }
                 "quit" => w.quit = true,
                 // A running turn's alone: there is none.
-                "answer" | "stop" | "skip" => {}
+                "answer" | "skip" => {}
+                // Pressed as the turn ended: what was queued does not go on against it.
+                "stop" => crate::ide_chat::queue::stop(&sh),
                 _ => {
                     if !own_shared(&sh, &msg) {
                         ide_ext::shared(&sh, &msg);
@@ -2038,6 +2065,9 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                     }
                 }
             }
+        }
+        if of_queue {
+            crate::ide_chat::queue::ran(&sh, refused);
         }
     }
     // The window goes: a launch from now on opens its own rather than be sent to it (`instance`).
@@ -2142,7 +2172,14 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
                 ide_ext::took(out, m);
                 return false;
             }
-            if !text.is_empty() {
+            // So is `/queued`, which is about what waits now.
+            if crate::ide_chat::queue::command(sh, &text) {
+                ide_ext::took(out, m);
+                return false;
+            }
+            if !text.is_empty() && m["when"] == "after" {
+                crate::ide_chat::queue::after(sh, m, text);
+            } else if !text.is_empty() {
                 let mut sent = Sent::new(m, text, true);
                 sent.later = sent.model.starts_with('/');
                 ide_ext::shape(sh, &mut sent);
@@ -2173,7 +2210,8 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
     false
 }
 
-/// One turn, and what the faces say while it runs: answers to its questions, Stop, messages sent meanwhile.
+/// One turn, and what the faces say while it runs: answers to its questions, Stop, messages sent meanwhile. Why it did
+/// not begin, when it did not.
 #[allow(clippy::too_many_arguments)]
 async fn turn(
     w: &mut Wires,
@@ -2184,7 +2222,7 @@ async fn turn(
     sh: &mut Shared,
     mut sent: Sent,
     how: How,
-) {
+) -> Option<String> {
     let ui = p.ui;
     let out = drv.out.clone();
     // With Farzan: nothing goes to Arena's models or to Arena until the session is in a project. The words go back to
@@ -2195,7 +2233,7 @@ async fn turn(
         send(&out, json!({"type": "project_needed", "text": why}));
         ide_ext::say(&out, &why);
         crate::ide_pr_watch::not_begun(sh, &sent.model, "Pick the project first.");
-        return;
+        return Some(why);
     }
     // `/NAME words`: a command or a skill of the project's or yours (`/one /two words`: each of them).
     let command = how == How::Typed && sent.model.starts_with('/');
@@ -2216,10 +2254,11 @@ async fn turn(
             Some(expanded) => expanded,
             None => {
                 let name = sent.model.split_whitespace().next().unwrap_or(&sent.model);
-                ide_ext::say(&out, &format!("No command or skill {name}."));
+                let why = format!("No command or skill {name}.");
+                ide_ext::say(&out, &why);
                 // What was sent with it went nowhere: a face that holds it may give it back.
                 ide_ext::took(&out, &sent.msg);
-                return;
+                return Some(why);
             }
         }
     } else {
@@ -2333,6 +2372,7 @@ async fn turn(
                     v["task_modes"] = crate::ide_agents::modes(mode);
                 }
                 crate::ide_view_state::put(&sh.kept, &sh.paths.data, sh.workspace.root(), &mut v);
+                crate::ide_chat::queue::put(sh, &mut v);
                 cut_shown |= show_running(&out, face, sh, &mut replay, v);
                 continue;
             }
@@ -2440,7 +2480,8 @@ async fn turn(
     ide_ext::after_turn(&mut Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh }, &end)
         .await;
     chain_ends(&end, &mut p.said_next);
-    let goes_on = p.said_next.is_some() || drv.inbox.lock().is_ok_and(|q| !q.is_empty());
+    let queue = crate::ide_chat::queue::turn_ends(sh, end.stopped, end.error.is_some());
+    let goes_on = queue || p.said_next.is_some() || drv.inbox.lock().is_ok_and(|q| !q.is_empty());
     crate::ide_notify::ended(sh, &end, goes_on);
     // A review dropped with the chain takes its words with it.
     if p.said_next.is_none() {
@@ -2453,6 +2494,7 @@ async fn turn(
     if cut_shown {
         send(&out, state(p, app, sh, false));
     }
+    None
 }
 
 /// What a face that comes while the turn runs (`hello`, or `state` asked again) is sent, to it alone (every face, at

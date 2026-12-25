@@ -12,6 +12,8 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 export class TurnState {
   running = false;
+  /** Whether a message sent while the agent works is queued for after the work (`chat.whileWorking`), not read by it. */
+  queues = false;
   /** What waits, by the question it is: its words in short. */
   private readonly waits = new Map<string, string>();
   /** What was asked and told of already, so that one said again is not told again. */
@@ -46,6 +48,7 @@ export class TurnState {
     switch (type) {
       case "state":
       case "status":
+        if (typeof m.while_working === "string") this.queues = m.while_working === "queue";
         if (typeof m.running !== "boolean") break;
         this.running = m.running;
         if (!m.running) this.endTurn();
