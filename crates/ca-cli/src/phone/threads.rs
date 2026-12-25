@@ -6,10 +6,14 @@
 //! longer has its longest texts cut, those of its calls first, and when that is not enough the steps in its middle are
 //! left out: what was asked and how it ended are always there.
 
+use std::sync::{Arc, LazyLock};
+
+use ca_agent::code_mode::{RUN_CODE, RunCode, without_mark};
 use ca_phone::wire::limits::{PAGE, PAGE_TURNS};
 use ca_phone::wire::names::Way;
 use ca_phone::wire::shape;
 use ca_session::{SessionError, Store};
+use ca_tools::Tool;
 use serde_json::{Value, json};
 
 /// The most messages a page holds, one less than `names::PAGE_OF_THREAD` lets through: of more, the last ones would be
@@ -20,6 +24,8 @@ const MESSAGES: usize = 4999;
 const HEAD: usize = 32 * 1024;
 /// A text is cut down to this, and no further.
 const SHORTEST: usize = 256;
+/// The most of another program's arguments that stand for what its call is about.
+const OTHERS_SUBJECT: usize = 256;
 
 const NOT_READ: &str = "This session could not be read just now.";
 
@@ -129,12 +135,41 @@ fn shown(messages: Vec<Value>, live: bool) -> Vec<Value> {
             }
             continue;
         }
+        for c in m["tool_calls"].as_array_mut().into_iter().flatten() {
+            says_its_subject(c);
+        }
         if m["role"] == "mark" {
             m["text"] = m["summary"].take();
         }
         out.extend(told(&m));
     }
     out
+}
+
+/// What a call is about, where the session did not keep it: a driver asks its tools, which are not here, so a tool of
+/// Code Arena's own is asked by its name, and another's call is told by its arguments.
+fn says_its_subject(c: &mut Value) {
+    static OWN: LazyLock<Vec<(String, Arc<dyn Tool>)>> = LazyLock::new(|| {
+        let code: Arc<dyn Tool> = Arc::new(RunCode::default());
+        ca_tools::builtin().into_iter().chain([code]).map(|t| (t.def().name, t)).collect()
+    });
+    let kept = c["subject"].as_str().unwrap_or("");
+    let name = c["name"].as_str().unwrap_or("");
+    // Of a program its mark is always there: whether it ran safely.
+    let code = name == RUN_CODE;
+    if !kept.is_empty() && !(code && without_mark(kept).is_empty()) || !c["arguments"].is_object() {
+        return;
+    }
+    let subject = match OWN.iter().find(|(n, _)| n == name) {
+        Some((_, t)) if code => format!("{kept}{}", without_mark(&t.subject(&c["arguments"]))),
+        Some((_, t)) => t.subject(&c["arguments"]),
+        None => {
+            let call = ca_llm::ToolCall { id: String::new(), name: name.into(), arguments: c["arguments"].to_string() };
+            let whole = crate::export::readable::whole_subject(&call);
+            shape::cut(whole.trim(), OTHERS_SUBJECT)
+        }
+    };
+    c["subject"] = json!(subject);
 }
 
 /// One message made anew as the protocol has it: what is counted is what will be sent.
@@ -259,6 +294,26 @@ mod tests {
     }
 
     #[test]
+    fn a_call_says_what_it_is_about_though_nobody_kept_it() {
+        let about = |name: &str, kept: &str, arguments: Value| {
+            let mut c = json!({"name": name, "subject": kept, "arguments": arguments});
+            says_its_subject(&mut c);
+            c["subject"].as_str().expect("a text").to_string()
+        };
+        assert_eq!(about("read_file", "", json!({"path": "a.rs"})), "a.rs");
+        assert_eq!(about("run_shell", "", json!({"command": "npm test"})), "npm test");
+        assert_eq!(about("read_file", "a.rs, as it was kept", json!({"path": "a.rs"})), "a.rs, as it was kept");
+        let code = json!({"code": "print(1)", "safe": true});
+        assert_eq!(about(RUN_CODE, "[safe] ", code.clone()), "[safe] print(1)");
+        assert_eq!(about(RUN_CODE, "[full] print(2)", code), "[full] print(2)");
+        // Another program's tool, and arguments that were none.
+        assert_eq!(about("shop__find", "", json!({"query": "shoes"})), "shoes");
+        assert_eq!(about("shop__buy", "", json!({"count": 2})), r#"{"count":2}"#);
+        assert!(about("shop__buy", "", json!({"note": "x".repeat(9_000)})).len() <= OTHERS_SUBJECT);
+        assert_eq!(about("read_file", "", Value::Null), "");
+    }
+
+    #[test]
     fn a_turn_too_long_loses_its_calls_texts_before_its_words() {
         let mut all = vec![json!({"role": "user", "text": "q".repeat(20_000), "turn": 1})];
         for _ in 0..100 {
@@ -283,7 +338,8 @@ mod tests {
         assert_eq!(told[1]["role"], "mark");
         assert!(told.last().expect("last")["text"].as_str().is_some_and(|t| t.starts_with("19999 ")));
         // What was asked stays where a compaction's mark stands before it.
-        let mut told = vec![json!({"role": "mark", "text": "before"}), json!({"role": "user", "text": "go", "turn": 1})];
+        let mut told =
+            vec![json!({"role": "mark", "text": "before"}), json!({"role": "user", "text": "go", "turn": 1})];
         told.extend((0..20_000).map(|n| says(1, &format!("{n} {}", "s".repeat(150)))));
         cut(&mut told);
         assert!(size(&told) <= PAGE - HEAD);
