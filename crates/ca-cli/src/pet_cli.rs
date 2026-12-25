@@ -256,8 +256,8 @@ pub fn toggle(app: &App) -> anyhow::Result<i32> {
     if guard::there(data).is_some_and(|t| t.say(guard::Verb::Pet).is_ok()) {
         return Ok(0);
     }
-    let is = |key: &str| app.settings.ide(key, None) == true;
-    let wanted = is(ENABLED) && app.settings.ide("pet.background", None) == true && cfg!(feature = "native");
+    let wanted = app.settings.ide("pet.enabled", None) == true
+        && app.settings.ide("pet.background", None) == true && cfg!(feature = "native");
     if wanted && crate::instance::signal(data, crate::instance::Verb::Ping).is_err() {
         return Ok(comes(data, true));
     }
@@ -304,16 +304,16 @@ pub fn stop(data: &Path) -> i32 {
 }
 
 fn status(app: &App, as_json: bool) -> i32 {
-    let is = |key: &str| app.settings.ide(key, None) == true;
+    let on = app.settings.ide("pet.enabled", None) == true;
     let said = guard::there(&app.paths.data).and_then(|t| t.say(guard::Verb::Ping).ok());
     let login = crate::pet_login::is_on();
     if as_json {
-        let all = json!({"on": is(ENABLED), "background": app.settings.ide("pet.background", None) == true,
+        let all = json!({"on": on, "background": app.settings.ide("pet.background", None) == true,
             "login": login.as_ref().ok(), "process": said});
         println!("{all}");
         return 0;
     }
-    println!("The PET is {}.", if is(ENABLED) { "on" } else { "off: code-arena pet on" });
+    println!("The PET is {}.", if on { "on" } else { "off: code-arena pet on" });
     match &said {
         None => println!("  process   none"),
         Some(s) => {

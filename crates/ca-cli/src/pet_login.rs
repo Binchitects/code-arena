@@ -75,7 +75,7 @@ fn file() -> Option<PathBuf> {
 }
 
 fn portable() -> Result<(), String> {
-    match std::env::var_os("CODE_ARENA_HOME") {
+    match ca_settings::Env::from_process().get("CODE_ARENA_HOME") {
         Some(_) => Err("The PET does not start at login with a CODE_ARENA_HOME: the desktop does not know it.".into()),
         None => Ok(()),
     }

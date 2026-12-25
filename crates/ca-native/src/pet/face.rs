@@ -309,7 +309,7 @@ pub(super) fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         "card_hidden" => {
             p.hidden.set(true);
             p.open.set(false);
-            if super::on_wayland(cfg!(target_os = "linux"), std::env::var_os("WAYLAND_DISPLAY")) {
+            if cfg!(target_os = "linux") && !super::on_x11() {
                 // No window can be hidden there: this one goes, and another comes when it is shown again.
                 floem::quit_app();
             } else {

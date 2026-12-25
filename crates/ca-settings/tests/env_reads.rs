@@ -25,6 +25,15 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/account.rs", "std::env::var_os(\"PATH\")"),
     // Which windows the system gives (Wayland's cannot be hidden), as the window library reads it itself.
     ("ca-native/src/pet.rs", "std::env::var_os(\"WAYLAND_DISPLAY\")"),
+    // Which windows the PET's have (X11's, and how large they are drawn there), as the window library reads it itself.
+    ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"WAYLAND_DISPLAY\")"),
+    ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"DISPLAY\")"),
+    ("ca-cli/src/resident/desk.rs", "std::env::var_os(SCALE)"),
+    // Tests only, in a debug build: the stand-ins for the PET's windows, and its waits made short.
+    ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"CODE_ARENA_PET_CARD\")"),
+    ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"CODE_ARENA_PET_QUESTION\")"),
+    ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"CODE_ARENA_PET_X11\")"),
+    ("ca-cli/src/resident/stay.rs", "std::env::var_os(\"CODE_ARENA_PET_SOON\")"),
     // An app's variables: every one goes through `scrubbed_env`, which keeps the system's and the locale's alone.
     ("ca-agent/src/apps/mod.rs", "scrubbed_env(std::env::vars_os()"),
     // A safe run's variables: every one goes through `safe_env`, which keeps the locale's and the system's alone.

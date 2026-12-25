@@ -32,8 +32,9 @@ it goes on when the last one closes, until its Quit. There is one of it, however
   window back.
 - With `pet.background` off the PET is a window of the IDE's and goes with it. While it is shown, closing the main window
   hides that window and the IDE goes on, until the PET's Quit.
-- What it costs: at rest it waits, without a timer. The character's window is a second process; it ends two minutes after
-  it was hidden.
+- What it costs: at rest it waits, without a timer. Measured on Linux: 25 MB for the process that stays and 52 MB for the
+  character's window, and neither did anything for a minute (`scripts/pet-budget.sh` measures it on your machine). The
+  window's process ends two minutes after it was hidden.
 
 ## Its own tasks
 
@@ -59,8 +60,8 @@ The PET can never say "always", change the mode, trust a folder or change a sett
 - **A minimized window on Wayland.** The desktop lets no program bring it back. The PET says so when you ask for one:
   press Code Arena's picture in the dock, or choose the window in the overview.
 - Full-screen programs: the character lies over them where it stays on top. Hide it for a film.
-- Without a graphics card, or when it has no memory left, the windows are drawn by the processor. When that cannot be done
-  either, the PET's window ends with a word in the log and `code-arena pet status` says why; the tray's icon stays.
+- The PET's window is drawn by the processor, never by the graphics card, whose driver would hold hundreds of MB and never
+  rest. When it cannot be drawn, it ends with a word in the log and `code-arena pet status` says why; the tray's icon stays.
 
 ## Start at login
 
