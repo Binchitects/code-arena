@@ -210,7 +210,9 @@ pub async fn at_arena(app: &App, found: &CoreIntel) -> Option<Result<String, Str
 
 /// As [`at_arena`], for an address and where it may be.
 pub(crate) async fn connected(e: &Elsewhere, c: &Connection, url: &str) -> Option<Result<String, String>> {
-    if !e.at.needed().await {
+    // One limit for the look-ups and the connection: a name's look-up that hangs holds `doctor` no longer.
+    let until = tokio::time::Instant::now() + TRY;
+    if !tokio::time::timeout_at(until, e.at.needed()).await.unwrap_or(false) {
         return None;
     }
     let listed = async {
@@ -220,7 +222,7 @@ pub(crate) async fn connected(e: &Elsewhere, c: &Connection, url: &str) -> Optio
         m.close().await;
         Ok(tools)
     };
-    let r = tokio::time::timeout(TRY, listed).await.unwrap_or(Err(McpError::Timeout(TRY.as_secs())));
+    let r = tokio::time::timeout_at(until, listed).await.unwrap_or(Err(McpError::Timeout(TRY.as_secs())));
     let shown = |text: &str| {
         let text = crate::servers::plain_error(Some(url), text);
         // What answers there may repeat what it was sent.
