@@ -363,6 +363,15 @@ async fn homebrew_that_fails_or_has_no_newer_one_yet_is_asked_again_the_next_day
         assert_eq!(std::fs::read_to_string(&asked).expect("asked").lines().count(), 4);
         assert!(h.told()[0].said.contains(why));
     }
+    // A run of Homebrew's that was cut off (the computer went off) left its words: they are not taken for the result
+    // of a manager that was asked after the end, as Scoop is.
+    let mut h = Here::new();
+    brewed(&mut h, "true");
+    std::fs::write(manager_says(&h.data()), "==> Downloading").expect("left");
+    let gh = github(NEW, b"", "", None).await;
+    h.run(&facts(Way::Package(Manager::Homebrew)), &releases(&gh, Signing::Absent), "2.0.0", NOW).await;
+    assert!(!h.log().contains("did not update Code Arena: ==> Downloading"), "{}", h.log());
+    assert_eq!(h.one().failed, 1, "the one run that did not bring it: {:?}", h.one());
     // Homebrew's own program gone: said, nothing else tried.
     let mut h = Here::new();
     h.exe = h.dir.path().join("x/Cellar/code-arena/2.0.0/bin/code-arena");
@@ -692,7 +701,7 @@ fn an_offer_says_when_a_click_could_put_nothing_in_place() {
     let root = std::fs::File::create(bin.join("x")).is_ok();
     let said = offered_by(&h.exe);
     mode(0o755);
-    assert!(root || said.as_ref().is_some_and(|s| s.contains("cannot be put in place from here")), "{said:?}");
+    assert!(root || said.as_ref().is_some_and(|s| s.contains("is not put in place by itself here")), "{said:?}");
 }
 
 /// Linux starts no file that is open for writing: that is waited out, and is no sign that the program does not run.

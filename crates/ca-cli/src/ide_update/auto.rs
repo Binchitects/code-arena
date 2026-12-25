@@ -145,6 +145,12 @@ fn manager_said(data: &Path) -> PathBuf {
     data.join("updates-manager.txt")
 }
 
+/// A manager's words while it runs under this program (Homebrew, the system's): not the file above, which says how a
+/// run after the end went. One cut off is not taken for that.
+fn manager_says(data: &Path) -> PathBuf {
+    data.join("updates-manager.part")
+}
+
 fn read(data: &Path) -> Kept {
     std::fs::read(file(data)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -576,7 +582,7 @@ pub fn offered_by(exe: &Path) -> Option<String> {
         Way::Script | Way::Archive => {
             let releases = Releases::from_env(&ca_settings::Env::from_process());
             match plan(&Facts::of(exe, releases.stands_in())) {
-                Plan::Person(why) => Some(format!("It cannot be put in place from here: {why}.")),
+                Plan::Person(why) => Some(format!("It is not put in place by itself here: {why}.")),
                 _ => None,
             }
         }
@@ -761,7 +767,7 @@ async fn act(
         Plan::Here => here(data, sources, policy, (version, source), to, MOST_ALONE).await,
         Plan::Now(_) => match managers::homebrew(to.exe) {
             Some(runs) => {
-                let (exe, into, current) = (to.exe.to_path_buf(), manager_said(data), to.current.to_string());
+                let (exe, into, current) = (to.exe.to_path_buf(), manager_says(data), to.current.to_string());
                 tokio::task::spawn_blocking(move || homebrew(&exe, &runs, &into, &current))
                     .await
                     .unwrap_or_else(|e| came(Stands::Failed, format!("Homebrew was not asked: {e}")))
@@ -948,7 +954,7 @@ pub async fn by_a_click(
         let said = format!("Code Arena {version} is in place already: restart to run it.");
         return Outcome::Done(Installed { version, said });
     }
-    let (exe, current, into) = (to.exe.to_path_buf(), to.current.to_string(), manager_said(data));
+    let (exe, current, into) = (to.exe.to_path_buf(), to.current.to_string(), manager_says(data));
     let job = move |f: Manage| tokio::task::spawn_blocking(move || f(&exe, &into, &current));
     // A window on another computer asks no manager of this one: it is told whose business the update is.
     let manager = crate::installed::of(to.exe).manager().filter(|_| !policy.serving);
