@@ -26,6 +26,7 @@ export function sceneOf(m: any): Scene | undefined {
   const n = Array.isArray(a?.pieces) ? a.pieces.length : 0;
   const steps = Array.isArray(a?.steps) && a.steps.length > 0 && a.steps.every((s: unknown) => Array.isArray(s) && s.every((p) => Number.isInteger(p) && p >= 0 && p < n));
   if (typeof m?.id !== "string" || a?.format !== 1 || !n || !steps || !a.steps[a.still] || !a.move) return undefined;
+  if (!(a.canvas?.width > 0 && a.canvas?.height > 0)) return undefined;
   if (!a.pieces.every((p: any) => typeof p?.svg === "string" && [p.x, p.y, p.w, p.h].every(Number.isFinite))) return undefined;
   return { day: String(m.day ?? ""), id: m.id, name: String(m.name ?? ""), art: a, toy: m.toy === true, chosen: m.chosen === true };
 }
@@ -39,17 +40,42 @@ export function asking(now: Date, zone: string, languages: readonly string[]) {
 
 /** What the settings and the system say of motion and contrast. */
 export type Wants = { less: boolean; plain: boolean };
+/** Before the settings are known: as if both were asked for, so that nothing comes by itself that they keep away. */
+export const UNKNOWN: Wants = { less: true, plain: true };
 
-/** What the settings (`settings{values}`) say of them; the theme in force is asked apart (scene-view.tsx). */
-export function wantsOf(values: any): Wants {
-  return { less: values?.["workbench.reduceMotion"] === "on", plain: values?.["codeArena.accessibility.contrast"] === "more" };
+/** What a `settings` message says of them; the theme in force is asked apart (scene-view.tsx). A value that a
+ * project's file set counts as asked for: what the person set for themselves is not known then, and a folder they
+ * opened does not get to say that more may move or that less contrast will do. */
+export function wantsOf(m: any): Wants {
+  const own = (key: string) => {
+    const from = m?.sources?.[key];
+    return typeof from !== "string" || from === m?.files?.user || from === "flag" || from === "managed" || from.startsWith("env:");
+  };
+  const asks = (key: string, value: string) => m?.values?.[key] === value || !own(key);
+  return { less: asks("workbench.reduceMotion", "on"), plain: asks("codeArena.accessibility.contrast", "more") };
 }
 
-/** Whether a scene is shown: with less motion or more contrast wanted, only one the person chose. */
-export const shows = (s: Scene | undefined, w: Wants): s is Scene => !!s && (s.chosen || !(w.less || w.plain));
+/** Whether a scene is shown: not while the person wants none (`quiet`), and with less motion or more contrast wanted
+ * only one they chose. */
+export const shows = (s: Scene | undefined, w: Wants, quiet = false): s is Scene => !!s && !quiet && (s.chosen || !(w.less || w.plain));
+
+/** Whether the person wants none on `day`: `not` is that day, or `told` (none until they say). */
+export const quietOn = (not: string, day: string) => not === "told" || (not !== "" && not === day);
+
+/** Whether a scene the driver says again is the one shown already: it then stays as it is, moving or at its step. */
+export const same = (a: Scene | undefined, b: Scene | undefined) => a === b || (!!a && !!b && a.id === b.id && a.toy === b.toy && a.chosen === b.chosen && a.day === b.day);
+
+/** What an answer of the driver depends on: asked again only when some of it is another. */
+export function askedFor(m: { day: string; hour: number }, not: string, values: any): string {
+  const set = ["show", "region", "days", "pick"].map((k) => values?.[`codeArena.scenes.${k}`] ?? null);
+  return JSON.stringify([m.day, m.hour, not, set]);
+}
 
 export type Box = { x: number; y: number; width: number; height: number };
 export type Strip = { x: number; y: number; share: number };
+
+/** The smallest share of its own size a scene is drawn at, where the room is low. */
+const SMALLEST = 0.6;
 
 /** Where the scene stands in a place of this size whose words are at `words`: at the foot of the larger room over or
  * under them, in the middle, smaller where the room is narrow or low. None where neither has room for the smallest. */
@@ -75,9 +101,6 @@ export function moved(r: Run, ticks: number, press: boolean): Run {
 
 export function ticked(r: Run): Run {
   if (r.left <= 1) return REST;
-/** The smallest share of its own size a scene is drawn at, where the room is low. */
-const SMALLEST = 0.6;
-
   return { gone: r.gone + 1, left: r.left - 1, came: Math.min(r.came + 1, ARRIVE), press: Math.max(0, r.press - 1) };
 }
 

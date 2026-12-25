@@ -4,7 +4,7 @@
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import "./scene.css";
-import { type Box, HOVER, PRESS, REST, type Run, type Scene as Said, type Strip, TICK, type Wants, address, asking, dots, left, moved, next, offset, sceneOf, shows, stripIn, ticked, wantsOf } from "./scene";
+import { type Box, HOVER, PRESS, REST, type Run, type Scene as Said, type Strip, TICK, UNKNOWN, type Wants, address, askedFor, asking, dots, left, moved, next, offset, quietOn, same, sceneOf, shows, stripIn, ticked, wantsOf } from "./scene";
 import { listen, send, session, vscode } from "./stream";
 import { current } from "./theme-store";
 
@@ -14,20 +14,23 @@ export type ScenePlace = "editor" | "chat";
 const [said, setSaid] = createSignal<Said>();
 /** The day the person wants none, `told`: none until they say, or empty. */
 const [not, setNot] = createSignal("");
-const [asked, setAsked] = createSignal<Wants>({ less: false, plain: false });
+const [asked, setAsked] = createSignal<Wants>(UNKNOWN);
 /** Whether the empty editor has room for a scene: the empty chat then has none. */
 const [editorHas, setEditorHas] = createSignal(false);
 const [step, setStep] = createSignal<{ id: string; at: number; fresh: number[] }>({ id: "", at: 0, fresh: [] });
 /** The empty places on the page. */
 let places = 0;
+/** What the driver was asked for last (`askedFor`), and the settings as they were said last; none: not yet. */
 let last = "";
+let values: any;
 
-/** The driver is asked for this day's scene; `again`: also when it was asked for this hour's already. */
-function ask(again: boolean) {
-  if (!places || !session.connected || document.hidden) return;
+/** The driver is asked for this hour's scene, unless it was asked for the same already. While the page is put away
+ * nothing is asked, and nothing is taken for asked: it is when the page is back. */
+function ask() {
+  if (!places || !values || !session.connected || document.hidden) return;
   const m = asking(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone ?? "", navigator.languages ?? []);
-  const key = `${m.day} ${m.hour}`;
-  if (!again && key === last) return;
+  const key = askedFor(m, not(), values);
+  if (key === last) return;
   last = key;
   send(m);
 }
@@ -35,16 +38,20 @@ function ask(again: boolean) {
 if (!vscode) {
   listen((m) => {
     if (m.type === "state") {
-      setNot(typeof m.scenes?.not === "string" ? m.scenes.not : "");
-      ask(true);
+      // (An older driver says nothing of it: what was said before stays.)
+      if (typeof m.scenes?.not === "string") setNot(m.scenes.not);
+      ask();
     } else if (m.type === "scene_quiet") {
       setNot(typeof m.not === "string" ? m.not : "");
-      ask(true);
+      ask();
     } else if (m.type === "settings") {
-      setAsked(wantsOf(m.values));
-      ask(true);
+      values = m.values ?? {};
+      setAsked(wantsOf(m));
+      ask();
     } else if (m.type === "scene") {
-      setSaid(sceneOf(m));
+      const now = sceneOf(m);
+      // The same one said again stays as it is, moving or at its step.
+      if (!same(said(), now)) setSaid(now);
     }
   });
 }
@@ -74,10 +81,13 @@ function Stage(props: { place: ScenePlace }) {
   let root!: HTMLDivElement;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  /** Whether the person wants none now: so at once in this page, before the driver has answered again. */
+  const quiet = () => quietOn(not(), asking(new Date(), "", []).day);
   const scene = createMemo(() => {
     const s = said();
-    return strip() && (props.place === "editor" || !editorHas()) && shows(s, wants()) ? s : undefined;
+    return strip() && (props.place === "editor" || !editorHas()) && shows(s, wants(), quiet()) ? s : undefined;
   });
+  const id = createMemo(() => scene()?.id);
   const at = () => (step().id === scene()?.id ? step().at : (scene()?.art.still ?? 0));
 
   /** What the words leave of the place, each time either is another size. */
@@ -120,19 +130,18 @@ function Stage(props: { place: ScenePlace }) {
     setMenu(undefined);
     send({ type: "scene_not_today", day: asking(new Date(), "", []).day, id: said()?.id, ...(until ? { until } : {}) });
   };
-  const quiet = () => not() === "told" || (not() !== "" && not() === asking(new Date(), "", []).day);
 
   onMount(() => {
     places++;
-    ask(false);
+    ask();
     const seen = new ResizeObserver(measure);
     const place = root.parentElement!;
     seen.observe(place);
     if (place.nextElementSibling) seen.observe(place.nextElementSibling);
     measure();
     // A key pressed anywhere, or the page put away: what moves stops.
-    const hidden = () => (document.hidden ? rest() : ask(false));
-    const front = () => ask(false);
+    const hidden = () => (document.hidden ? rest() : ask());
+    const front = () => ask();
     // The scene is put away: a right click on the empty place brings it back.
     const back = (e: MouseEvent) => {
       if (scene() || !quiet()) return;
@@ -157,7 +166,7 @@ function Stage(props: { place: ScenePlace }) {
     });
   });
   // Another scene begins still.
-  createEffect(on(() => scene()?.id, rest));
+  createEffect(on(id, rest));
 
   const px = (n: number) => `${n}px`;
   return (
@@ -172,7 +181,7 @@ function Stage(props: { place: ScenePlace }) {
               classList={{ toy: s().toy }}
               title={s().name}
               style={{ left: px(strip()?.x ?? 0), top: px(strip()?.y ?? 0), width: px(s().art.canvas.width * k()), height: px(s().art.canvas.height * k()) }}
-              onPointerEnter={() => s().toy && !wants().less && !document.hidden && go(HOVER, false)}
+              onPointerEnter={() => s().toy && !wants().less && !document.hidden && document.hasFocus() && go(HOVER, false)}
               onPointerLeave={() => {
                 setRun(left(run()));
                 if (run().left === 0) rest();

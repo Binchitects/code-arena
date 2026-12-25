@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
-import { type Art, HOVER, PRESS, REST, asking, dots, left, moved, next, offset, sceneOf, shows, stripIn, ticked, wantsOf } from "./scene.ts";
+import { type Art, HOVER, PRESS, REST, UNKNOWN, askedFor, asking, dots, left, moved, next, offset, quietOn, same, sceneOf, shows, stripIn, ticked, wantsOf } from "./scene.ts";
 
 const folder = new URL("../../crates/ca-core/src/season/art/", import.meta.url);
 /** The scenes of the program's own sources (none when the page is built apart from them). */
@@ -24,9 +24,9 @@ test("a scene is taken as the driver says it, and what cannot be drawn is none",
     assert.ok(s && s.toy && !s.chosen, id);
   }
   assert.equal(sceneOf({ type: "scene", day: "2027-05-10" }), undefined);
-  const one = { format: 1, pieces: [{ svg: "<svg/>", x: 0, y: 0, w: 1, h: 1 }], steps: [[0]], still: 0, move: { kind: "fly", speed: 1 } };
+  const one = { format: 1, canvas: { width: 420, height: 160 }, pieces: [{ svg: "<svg/>", x: 0, y: 0, w: 1, h: 1 }], steps: [[0]], still: 0, move: { kind: "fly", speed: 1 } };
   assert.ok(sceneOf({ id: "a", art: one }));
-  for (const bad of [{ format: 2 }, { steps: [[1]] }, { still: 4 }, { pieces: [] }, { pieces: [{ svg: 3 }] }]) assert.equal(sceneOf({ id: "a", art: { ...one, ...bad } }), undefined);
+  for (const bad of [{ format: 2 }, { steps: [[1]] }, { still: 4 }, { pieces: [] }, { pieces: [{ svg: 3 }] }, { canvas: undefined }, { canvas: { width: 0, height: 160 } }]) assert.equal(sceneOf({ id: "a", art: { ...one, ...bad } }), undefined);
 });
 
 test("less motion and more contrast leave a scene the person chose, and none by itself", () => {
@@ -35,9 +35,49 @@ test("less motion and more contrast leave a scene the person chose, and none by 
   assert.ok(shows(s, { less: false, plain: false }));
   assert.ok(!shows(s, { less: true, plain: false }) && !shows(s, { less: false, plain: true }) && !shows(undefined, { less: false, plain: false }));
   assert.ok(shows({ ...s, chosen: true }, { less: true, plain: true }));
-  assert.deepEqual(wantsOf({ "workbench.reduceMotion": "on" }), { less: true, plain: false });
-  assert.deepEqual(wantsOf({ "codeArena.accessibility.contrast": "more" }), { less: false, plain: true });
-  assert.deepEqual(wantsOf(undefined), { less: false, plain: false });
+  assert.deepEqual(wantsOf({ values: { "workbench.reduceMotion": "on" } }), { less: true, plain: false });
+  assert.deepEqual(wantsOf({ values: { "codeArena.accessibility.contrast": "more" } }), { less: false, plain: true });
+  assert.deepEqual(wantsOf({ values: {} }), { less: false, plain: false });
+  // Before the settings are known nothing comes by itself: they may keep it away.
+  assert.ok(!shows(s, UNKNOWN) && shows({ ...s, chosen: true }, UNKNOWN));
+});
+
+test("a project's file does not get to say that more may move or that less contrast will do", () => {
+  const files = { user: "/home/me/.config/code-arena/settings.json", project: "/work/.code-arena/settings.json" };
+  const from = (key: string, value: string, file: string) => wantsOf({ values: { [key]: value }, sources: { [key]: file }, files });
+  // What the person set for themselves is not known under a project's word: it is taken that they asked.
+  assert.deepEqual(from("workbench.reduceMotion", "auto", "/work/.vscode/settings.json"), { less: true, plain: false });
+  assert.deepEqual(from("codeArena.accessibility.contrast", "standard", files.project), { less: false, plain: true });
+  // Their own file, the command line, the environment and a managed file are their word, or go before it.
+  for (const own of [files.user, "flag", "managed", "env:CODE_ARENA_X"]) assert.deepEqual(from("workbench.reduceMotion", "auto", own), { less: false, plain: false }, own);
+  assert.deepEqual(from("workbench.reduceMotion", "on", files.user), { less: true, plain: false });
+});
+
+test("none is shown while the person wants none, whatever the driver said before", () => {
+  const s = { day: "2027-03-21", id: "nowruz", name: "", art: {} as Art, toy: true, chosen: true };
+  const free = { less: false, plain: false };
+  assert.ok(quietOn("told", "2027-03-21") && quietOn("2027-03-21", "2027-03-21"));
+  assert.ok(!quietOn("", "2027-03-21") && !quietOn("2027-03-20", "2027-03-21") && !quietOn("", ""));
+  assert.ok(shows(s, free, false) && !shows(s, free, true));
+});
+
+test("the driver is asked again only when its answer can be another, and the same scene stays as it is", () => {
+  const m = asking(new Date(2027, 2, 21, 9), "Asia/Tehran", []);
+  const key = askedFor(m, "", { "codeArena.scenes.show": "on", "editor.fontSize": 13 });
+  assert.equal(askedFor(m, "", { "codeArena.scenes.show": "on", "editor.fontSize": 14 }), key, "a setting that is not the scenes'");
+  const others = [
+    askedFor(asking(new Date(2027, 2, 21, 12), "", []), "", { "codeArena.scenes.show": "on" }),
+    askedFor(asking(new Date(2027, 2, 22, 9), "", []), "", { "codeArena.scenes.show": "on" }),
+    askedFor(m, "told", { "codeArena.scenes.show": "on" }),
+    askedFor(m, "", { "codeArena.scenes.show": "off" }),
+    askedFor(m, "", { "codeArena.scenes.show": "on", "codeArena.scenes.pick": "kite" }),
+    askedFor(m, "", { "codeArena.scenes.show": "on", "codeArena.scenes.days": ["-winter"] }),
+    askedFor(m, "", { "codeArena.scenes.show": "on", "codeArena.scenes.region": "DE" }),
+  ];
+  assert.equal(new Set([key, ...others]).size, others.length + 1);
+  const s = { day: "2027-03-21", id: "nowruz", name: "Nowruz", art: {} as Art, toy: true, chosen: false };
+  assert.ok(same(s, { ...s, art: {} as Art }) && same(undefined, undefined));
+  for (const other of [undefined, { ...s, id: "kite" }, { ...s, toy: false }, { ...s, chosen: true }, { ...s, day: "2027-03-22" }]) assert.ok(!same(s, other));
 });
 
 test("a scene keeps its distance to the words, and there is none where it has no room", () => {
