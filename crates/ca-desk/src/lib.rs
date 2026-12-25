@@ -1,6 +1,6 @@
 //! The desktop's tray behind one interface: an icon, its menu, and what the person presses there. It knows no agent,
 //! no settings and no protocol of ours, and it has no unsafe code: Windows' and macOS' own calls are
-//! `ca_pty::tray`'s, and Linux' tray is spoken to over the session bus, by hand ([`linux`]).
+//! `ca_pty::tray`'s, and Linux' tray is spoken to over the session bus, by hand.
 //!
 //! Each system's part is taken out by its line in `ca_pty::tray::HERE`; [`Desk::tray`] then says [`Why::NotHere`]
 //! and everything else holds. The parts for Windows and macOS were written without a desktop of theirs to look at.
@@ -82,9 +82,9 @@ impl Icon {
 fn shown(look: Look, items: Vec<Item>) -> ca_pty::tray::Shown {
     use ca_pty::tray::Picture;
     #[cfg(windows)]
-    let pictures = [16, 20, 24, 32, 40, 48, 64]
+    let pictures = picture::points(look.sign, &[16, 20, 24, 32, 40, 48, 64])
         .into_iter()
-        .filter_map(|px| Some(Picture { px, bytes: picture::points(look.sign, px)? }))
+        .map(|(px, bytes)| Picture { px, bytes })
         .collect();
     // Twice the 18 points it is shown at, as the finer screens have them.
     #[cfg(target_os = "macos")]

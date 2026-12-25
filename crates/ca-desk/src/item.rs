@@ -181,12 +181,12 @@ fn status(sign: Sign) -> &'static str {
 
 /// The picture in the sizes that desktops show, each point as alpha, red, green, blue.
 fn drawn(sign: Sign) -> Value {
-    let one = |px: u32| {
-        let mut points = picture::points(sign, px)?;
+    let one = |(px, mut points): (u32, Vec<u8>)| {
         points.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.rotate_right(1));
-        Some(Value::Struct(vec![Value::I32(px as i32), Value::I32(px as i32), Value::Bytes(points)]))
+        Value::Struct(vec![Value::I32(px as i32), Value::I32(px as i32), Value::Bytes(points)])
     };
-    Value::List("(iiay)".into(), [16, 22, 24, 32, 44, 48, 64].into_iter().filter_map(one).collect())
+    let sizes = picture::points(sign, &[16, 22, 24, 32, 44, 48, 64]);
+    Value::List("(iiay)".into(), sizes.into_iter().map(one).collect())
 }
 
 /// What an object can be asked, in the bus' own words. `Activate` is answered but not named: Ubuntu's desktop looks
