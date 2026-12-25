@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.12.0 (unreleased)
+
+- No change of the extension itself. It works with Code Arena 2.12.0.
+
 ## 2.11.0 (2026-12-25)
 
 - Edit in Place: select lines, say what to change, and accept, reject or say it another way. A change over several files
