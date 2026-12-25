@@ -126,7 +126,8 @@ impl Program {
 
     /// It was taken away, and nothing is in its place: a package that was removed runs nothing as it goes.
     fn gone(&self) -> bool {
-        self.was.is_some() && matches!(std::fs::metadata(&self.path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        self.was.is_some()
+            && matches!(std::fs::metadata(&self.path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     }
 }
 
@@ -208,6 +209,8 @@ struct Stay {
     alone: bool,
     /// The person quit it in its card, which asks first while a task of its own is at work: that stops with it.
     quit: bool,
+    /// Its program was not there when last looked for: one that is being put in place anew is away for a moment.
+    missing: bool,
     /// Whether it starts at login; none where it cannot.
     at_login: Option<bool>,
     /// What the card was told of the work last.
@@ -253,6 +256,7 @@ impl Stay {
             leaves: None,
             alone: false,
             quit: false,
+            missing: false,
             at_login: None,
             told: Value::Null,
             _open: open,
@@ -610,9 +614,13 @@ impl Stay {
         if self.leaves.is_none() && self.program.replaced() {
             self.leaves = Some(true);
         } else if self.leaves.is_none() && self.program.gone() {
-            // Neither a card nor a session can be started any more.
-            crate::log::line("Code Arena's program is gone: the PET ends");
-            self.leaves = Some(false);
+            // Neither a card nor a session can be started any more. Only on the second look: see `missing`.
+            if std::mem::replace(&mut self.missing, true) {
+                crate::log::line("Code Arena's program is gone: the PET ends");
+                self.leaves = Some(false);
+            }
+        } else {
+            self.missing = false;
         }
     }
 
