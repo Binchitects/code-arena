@@ -722,7 +722,15 @@ fn settle(data: &Path, one: &mut One, plan: &Plan, current: &str) {
         log(data, &text);
         one.failed += 1;
         if one.failed == 1 {
-            tell(data, &News { said: format!("{text}. It is asked again tomorrow."), installed: None, offer: false, left: false });
+            tell(
+                data,
+                &News {
+                    said: format!("{text}. It is asked again tomorrow."),
+                    installed: None,
+                    offer: false,
+                    left: false,
+                },
+            );
         }
         one.said = text;
     }

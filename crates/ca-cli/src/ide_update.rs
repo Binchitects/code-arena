@@ -551,15 +551,18 @@ async fn ask(
     let current = ca_core::VERSION;
     let base = sources.arena.map(|a| a.base().to_string());
     let base = base.as_deref();
-    let failed = |source: Source, e: String, unreached: bool| {
-        Some(Asked { version: None, source, error: Some(e), unreached })
-    };
+    let failed =
+        |source: Source, e: String, unreached: bool| Some(Asked { version: None, source, error: Some(e), unreached });
     // A look that reached nobody stands for an hour, not for the day: who starts Code Arena before the network is
     // there would else never be told of a newer one.
     let fresh = !policy.asked && !policy.serving;
     match unreached_at(file).filter(|_| fresh).map(|at| now.signed_duration_since(at)) {
         Some(age) if age >= chrono::TimeDelta::zero() && age < UNREACHED => {
-            return failed(Source::GitHub, "Nobody was reached at the last look: it is made again within the hour.".into(), true);
+            return failed(
+                Source::GitHub,
+                "Nobody was reached at the last look: it is made again within the hour.".into(),
+                true,
+            );
         }
         Some(_) => {}
         // What GitHub said is kept only while GitHub may still be asked.

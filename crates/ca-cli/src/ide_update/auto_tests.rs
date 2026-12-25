@@ -723,7 +723,12 @@ fn a_program_that_is_still_open_for_writing_is_waited_for() {
 fn a_program_that_is_not_looked_after_here_takes_no_news() {
     let dir = tempfile::tempdir().expect("dir");
     let settings = Settings::defaults(ca_settings::Env::from_pairs([]));
-    let n = News { said: "Code Arena 99.0.0 is installed: restart to use it.".into(), installed: None, offer: false, left: false };
+    let n = News {
+        said: "Code Arena 99.0.0 is installed: restart to use it.".into(),
+        installed: None,
+        offer: false,
+        left: false,
+    };
     tell(dir.path(), &n);
     for way in [None, Some(Way::Build), Some(Way::Package(Manager::VsCode)), Some(Way::Window)] {
         assert!(look_as(way, &settings, dir.path()).is_empty(), "{way:?}");
@@ -782,7 +787,8 @@ async fn an_arenas_build_that_does_not_run_is_not_tried_again_and_another_than_t
     // The day's look found 98.0.0; the Arena lists 99.0.0 by now.
     let h = Here::new();
     std::fs::write(h.exe.with_file_name(super::super::SIGNING_CA_FILE), CA).expect("the CA");
-    let kept = serde_json::json!({"checked": chrono::Utc::now().to_rfc3339(), "version": "98.0.0", "arena": client.base()});
+    let kept =
+        serde_json::json!({"checked": chrono::Utc::now().to_rfc3339(), "version": "98.0.0", "arena": client.base()});
     std::fs::write(h.data().join("update-check.json"), kept.to_string()).expect("kept");
     let to = Target { exe: &h.exe, ca: None, current: "2.0.0", rid: RID, how: How { alone: true, ..How::default() } };
     work(&h.data(), &facts(Way::Script), &sources, &policy, &to, NOW).await;
