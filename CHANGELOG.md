@@ -15,7 +15,7 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## v2.12.0 (unreleased)
+## v2.12.0 (2026-12-26)
 
 ### :rocket: Epics and highlights
 
