@@ -32,10 +32,6 @@ const READERS: &[&str] = &[
 /// The IDE's settings whose reader is a part of the window still to be written (the editor's options, the
 /// terminal's, source control, the debugger, the language servers…).
 const NOT_READ_YET: &[&str] = &[
-    // The Android app's: read by crates/ca-cli/src/phone.rs once there is a process that answers phones.
-    "phone.enabled",
-    "phone.listen",
-    "phone.atLogin",
     "editor.fontSize",
     "editor.fontFamily",
     "editor.fontWeight",

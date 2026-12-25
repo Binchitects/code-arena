@@ -1,9 +1,12 @@
-//! The process phones are answered by (`code-arena phone serve`): its lock (`guard::PHONE`), the phones connected, the
-//! sessions lent, the drivers of its own. It gives each message to the part that answers it and ends when `phone.enabled`
-//! goes off. Not there yet: it says so and ends.
+//! The process phones are answered by (`code-arena phone serve`). Its frame is the door's ([`super::door::run`]): the
+//! lock, the lines, the person's own programs, the end. What a phone asks for is the [`super::door::Desk`]'s behind it,
+//! and there is none yet: every message is answered `not_there_yet`.
+
+use std::sync::Arc;
+
+use super::door::{self, Empty};
 
 /// Its exit code.
 pub fn run() -> i32 {
-    eprintln!("{}", super::NOT_YET);
-    1
+    door::run(Arc::new(Empty::default()))
 }

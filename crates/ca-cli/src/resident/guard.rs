@@ -46,7 +46,6 @@ pub struct One {
 /// The PET's.
 pub const PET: One = One { file: "pet.instance", lock: "pet.lock", thread: "pet-words", talks: false };
 /// The one phones are answered by.
-#[allow(dead_code)]
 pub const PHONE: One = One { file: "phone.instance", lock: "phone.lock", thread: "phone-words", talks: true };
 
 /// The words between an IDE and the process that stays.
@@ -99,7 +98,7 @@ pub enum Heard {
     /// The first line of a connection that stays, without its key: `verb` is `words` (`code-arena phone`, the window's
     /// dialog), or `type` is `lend_hello` (a program that lends its session). [`One::talks`] alone hears it. It still has
     /// [`WAIT`] as its time limit for reading and writing: who keeps it takes that off.
-    Talk(#[allow(dead_code)] Value),
+    Talk(Value),
 }
 
 /// The lock, held until this is dropped or the process ends.
@@ -149,6 +148,16 @@ impl There {
     /// A word said to it, and its answer.
     pub fn say(&self, verb: Verb) -> std::io::Result<Value> {
         answered(self.connect()?, &json!({"key": self.key, "verb": verb.word()})).map(|(_, v)| v)
+    }
+
+    /// A connection that stays, to the one phones are answered by: what it says is read from it, without a time limit.
+    pub fn talk(&self) -> std::io::Result<BufReader<TcpStream>> {
+        let (reader, answer) = answered(self.connect()?, &json!({"key": self.key, "verb": "words"}))?;
+        if answer["ok"] != true {
+            return Err(std::io::Error::other("it does not talk"));
+        }
+        reader.get_ref().set_read_timeout(None)?;
+        Ok(reader)
     }
 
     /// Joins it: the connection, with what it reads through, or its answer when it does not take this one.
@@ -416,8 +425,13 @@ mod tests {
         let at = PHONE.there(data.path()).expect("there");
         for first in [json!({"key": at.key, "verb": "words"}), json!({"key": at.key, "type": "lend_hello", "lend": 1})]
         {
-            let (mut s, said) = answered(at.connect().expect("connect"), &first).expect("heard");
-            assert_eq!(said["ok"], true);
+            let mut s = if first["verb"] == "words" {
+                at.talk().expect("heard")
+            } else {
+                let (s, said) = answered(at.connect().expect("connect"), &first).expect("heard");
+                assert_eq!(said["ok"], true);
+                s
+            };
             for _ in 0..2 {
                 s.get_ref().write_all(b"{\"type\":\"phones\"}\n").expect("said");
                 assert_eq!(line(&mut s, MOST).expect("answered"), "{\"type\":\"phones\"}\n");
