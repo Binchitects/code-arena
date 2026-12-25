@@ -263,14 +263,45 @@ pub(super) fn hide(ui: Ui, send: &Send) {
         return;
     }
     let send = send.clone();
-    dialog::ask("Hide the PET? With no icon in a tray here, that ends it.")
-        .detail("code-arena pet brings it back: a key of your desktop's can run that.")
-        .button("Hide")
-        .open(ui, move |a| {
-            if a.button == Some(0) {
-                send(json!({"type": "card_hide"}));
-            }
-        });
+    // The window's own close reaches this with the character alone there.
+    when_open(ui, move || {
+        dialog::ask("Hide the PET? With no icon in a tray here, that ends it.")
+            .detail("code-arena pet brings it back: a key of your desktop's can run that.")
+            .button("Hide")
+            .open(ui, move |a| {
+                if a.button == Some(0) {
+                    send(json!({"type": "card_hide"}));
+                }
+            });
+    });
+}
+
+/// How long the window may take to be given the size of all of it before a question is asked in it all the same.
+const OPENS: Duration = Duration::from_millis(600);
+
+/// All of the PET shown, and `ask` called once its window is that large: a question's box takes its width from the
+/// window as it is when it is asked, and in the window of the character alone it was a strip with its buttons out of
+/// sight.
+fn when_open(ui: Ui, ask: impl FnOnce() + 'static) {
+    let large = move || ui.window.get().0 >= SIZE.width - 1.0;
+    ui.state::<Pet>().open.set(true);
+    if floem::reactive::untrack(large) {
+        return ask();
+    }
+    let ask = Rc::new(Cell::new(Some(Box::new(ask) as Box<dyn FnOnce()>)));
+    let late = ask.clone();
+    ui.scope.create_effect(move |_| {
+        if large()
+            && let Some(ask) = ask.take()
+        {
+            floem::reactive::untrack(ask);
+        }
+    });
+    floem::action::exec_after(OPENS, move |_| {
+        if let Some(ask) = late.take() {
+            ask();
+        }
+    });
 }
 
 /// The PET's Quit: at once, but for a task of its own that is at work.
@@ -321,8 +352,8 @@ pub(super) fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             p.open.set(false);
         }
         "card_asks_quit" => {
-            p.open.set(true);
-            commands::run(ui, send, crate::workbench::QUIT);
+            let send = send.clone();
+            when_open(ui, move || drop(commands::run(ui, &send, crate::workbench::QUIT)));
         }
         // No list of ended tasks is here, as the IDE has one: how the last ended stands at the foot.
         "jobs" => {
@@ -563,6 +594,34 @@ mod tests {
         assert!(take(ui, &json!({"type": "card_others", "tray": true, "items": []}), &send));
         hide(ui, &send);
         assert_eq!(*said.borrow(), [json!({"type": "card_hide"})]);
+    }
+
+    #[test]
+    fn a_question_asked_of_the_character_alone_waits_until_its_window_is_as_large_as_all_of_it() {
+        let (ui, send, said) = card();
+        let rest = (168.0, 184.0);
+        commands::add(command(crate::workbench::QUIT, "File", "Quit PET", quit));
+        // The tray's Quit, with a task of its own at work and the card as it rests.
+        ui.window.set(rest);
+        ui.take(&json!({"type": "jobs", "items": [{"id": "a", "kind": "sub-agent", "state": "running"}]}), &send);
+        assert!(take(ui, &json!({"type": "card_asks_quit"}), &send));
+        assert!(ui.state::<Pet>().open.get_untracked(), "it opens");
+        assert!(!dialog::is_open(ui), "not in a window 168 wide: its buttons would be out of sight");
+        ui.window.set((SIZE.width, SIZE.height));
+        assert!(dialog::is_open(ui), "asked in the window as it is now");
+        dialog::cancel(ui);
+        // The window's own close, where no icon brings the card back.
+        ui.state::<Pet>().open.set(false);
+        ui.window.set(rest);
+        hide(ui, &send);
+        assert!(!dialog::is_open(ui) && ui.state::<Pet>().open.get_untracked());
+        ui.window.set((SIZE.width, SIZE.height));
+        assert!(dialog::is_open(ui) && said.borrow().is_empty());
+        dialog::cancel(ui);
+        // Open already: asked at once.
+        take(ui, &json!({"type": "card_asks_quit"}), &send);
+        assert!(dialog::is_open(ui));
+        dialog::cancel(ui);
     }
 
     #[test]
