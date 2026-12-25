@@ -165,8 +165,15 @@ It proves these:
 10. With no folder, and with a program that is not there, the view says so.
 11. The program that runs is the one in the extension's folder; it is made executable where the bit was lost; it writes
     nothing into that folder and leaves nothing that points there; and it ends with the editor.
-12. With the old `binchitects.code-arena` beside it, one program runs and the old chat goes on; the button removes the old
-    one, and after Reload Window the new one works with the sessions of before.
+12. With the old `binchitects.code-arena` beside it (installed first, as it comes about), one program runs and the old
+    chat goes on; the button removes the old one; asked again before the reload it offers the reload and no error; and
+    after Reload Window the new one works with the sessions of before. VS Code notes in its own log that both packages
+    name the same views, commands and settings: the new one's stand (it comes first by its name), so nothing is shown
+    twice.
+13. A package made for Windows, which VS Code installs on Linux from its file all the same, starts nothing of its own.
+    A machine with a Code Arena in `/usr/bin` gets that one; any other reads in the view that the package is another
+    system's and which to install. (That view was seen here only with a package changed not to look in `/usr/bin`.)
+14. The extensions' folder of the run has a space and a Persian letter in its name.
 
 ## To do by hand before publishing
 

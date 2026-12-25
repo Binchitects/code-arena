@@ -41,7 +41,7 @@ const pictures = flag("--pictures") ? path.resolve(flag("--pictures")) : null;
 // A short path: a socket in it may not be longer than some 100 characters.
 const T = fs.realpathSync(fs.mkdtempSync("/tmp/cavs-"));
 const at = (...p) => path.join(T, ...p);
-const dirs = { home: at("home"), config: at("cfg"), data: at("dat"), state: at("st"), cache: at("ca"), run: at("run"), tmp: at("tmp"), user: at("u"), exts: at("x"), shared: at("sh"), suite: at("suite"), arena: at("arena"), pics: at("pics") };
+const dirs = { home: at("home"), config: at("cfg"), data: at("dat"), state: at("st"), cache: at("ca"), run: at("run"), tmp: at("tmp"), user: at("u"), exts: at("x پ"), shared: at("sh"), suite: at("suite"), arena: at("arena"), pics: at("pics") };
 for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
 
 /** The system's commands but for any code-arena: a folder of links, first come first served as on a PATH. */
@@ -116,6 +116,9 @@ const repo = at("work", "repo");
 const pkg = path.join(repo, "pkg");
 fs.mkdirSync(path.join(pkg, "src"), { recursive: true });
 fs.writeFileSync(path.join(pkg, "note.txt"), "one\ntwo\n");
+// The project's own settings name a program: a project must not choose the one that runs.
+fs.mkdirSync(path.join(pkg, ".vscode"));
+fs.writeFileSync(path.join(pkg, ".vscode/settings.json"), JSON.stringify({ "codeArena.cliPath": at("the-projects-own-program") }));
 fs.writeFileSync(path.join(pkg, "src/sum.js"), "export function sum(a, b) {\n  return a + b;\n}\n");
 const git = (...a) => { const r = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...a], { cwd: repo, env, encoding: "utf8" }); if (r.status !== 0) fail(`git ${a[0]}: ${r.stderr}`); };
 if (spawnSync("git", ["--version"], { env }).status !== 0) skip("git is not installed");
@@ -216,22 +219,40 @@ async function launch(name, open, more, limit = 180_000) {
   await launch("nofolder", ["--new-window"]);
   await launch("noprogram", [pkg], { "codeArena.cliPath": at("nothing-here") });
 
-  // The extension under its first name, installed beside this one.
+  // The extension under its first name beside this one. As it comes about: the old one was there first.
+  const sh = (script) => { const r = spawnSync("sh", ["-ec", script], { cwd: T, env, encoding: "utf8" }); if (r.status !== 0) fail(`a stand-in package: ${r.stderr}`); };
   let old = flag("--old") ? need("--old") : null;
   if (!old) {
     old = at("old.vsix");
     const d = at("old");
-    const sh = (script) => { const r = spawnSync("sh", ["-ec", script], { cwd: T, env, encoding: "utf8" }); if (r.status !== 0) fail(`the old extension's stand-in: ${r.stderr}`); };
     sh(`unzip -q '${vsix}' -d old`);
     for (const f of ["extension.vsixmanifest", "extension/package.json"]) fs.writeFileSync(path.join(d, f), fs.readFileSync(path.join(d, f), "utf8").replace("binchitects-code-arena", "code-arena"));
     sh(`cd old && zip -q -r '${old}' .`);
   }
+  node("--uninstall-extension", ID);
   node("--install-extension", old);
+  node("--install-extension", vsix);
   const both = listed();
   check("two", "the old extension is installed beside the new", both.some((l) => l.startsWith("binchitects.code-arena@")) && both.includes(`${ID}@${version}`), String(both));
   await launch("two", [pkg], cli || flag("--old") ? { "codeArena.cliPath": cli ?? program } : {});
   const left = listed();
   check("two", "in the end the new one alone is installed", !left.some((l) => l.startsWith("binchitects.code-arena@")) && left.includes(`${ID}@${version}`), String(left));
+
+  // A package of another system, which VS Code installs from its file all the same: Windows' here, with no Code Arena
+  // on the machine. The view says what it is, and nothing of it is started.
+  if (!cli) {
+    const d = at("foreign");
+    sh(`unzip -q '${vsix}' -d foreign`);
+    fs.rmSync(path.join(d, "extension/bin/code-arena"));
+    fs.writeFileSync(path.join(d, "extension/bin/code-arena.exe"), "MZ");
+    const manifest = path.join(d, "extension.vsixmanifest");
+    fs.writeFileSync(manifest, fs.readFileSync(manifest, "utf8").replace(/TargetPlatform="[^"]*"/, 'TargetPlatform="win32-x64"'));
+    sh(`cd foreign && zip -q -r '${at("foreign.vsix")}' .`);
+    node("--uninstall-extension", ID);
+    const put = node("--install-extension", at("foreign.vsix"));
+    check("foreign", "VS Code installs a package made for Windows on this system", listed().includes(`${ID}@${version}`), `${put.stdout}${put.stderr}`);
+    await launch("foreign", [pkg]);
+  }
 
   const after = times();
   // The person's own editor, when it is open, writes there by itself: a change is told, and is no failure by itself.

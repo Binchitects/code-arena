@@ -126,7 +126,9 @@ const cases = {
       });
       assert.ok(mine > all / 2, `the chat has most of the side bar: ${mine} of ${all}`);
     });
-    if (REAL_INSIDE) await check("the program that runs is the one in the package, though its mode had been lost", async () => {
+    if (REAL_INSIDE) await check("the program that runs is the one in the package, though its mode had been lost and the project's settings name another", async () => {
+      assert.match(fs.readFileSync(file(".vscode/settings.json").fsPath, "utf8"), /codeArena\.cliPath/);
+      assert.equal(vscode.workspace.getConfiguration("codeArena").get("cliPath"), "");
       assert.deepEqual(drivers(), [path.join(ext.extensionPath, "bin", "code-arena")]);
       assert.ok(ext.extensionPath.startsWith(REAL_INSIDE + path.sep), ext.extensionPath);
     });
@@ -311,11 +313,28 @@ const cases = {
       await picture("no-program");
     });
   },
+  async foreign() {
+    // The search goes on past a program that is another system's. A machine that has a Code Arena in a folder the
+    // package managers use (/usr/bin, which no PATH of the run hides) gets that one; any other gets the words.
+    await check("a package made for another system starts nothing of its own: the view says so, or the Code Arena installed here is used", async () => {
+      await vscode.commands.executeCommand("workbench.view.extension.codeArena");
+      await until("the words, or a program", async () => drivers().length > 0 || /made for another system, so the program inside it cannot run here/.test(await screen()));
+      const said = await screen();
+      for (const d of drivers()) assert.ok(!d.startsWith(REAL_INSIDE + path.sep), d);
+      if (drivers().length === 0) {
+        assert.match(said, /Install the extension's package for this system/);
+        assert.doesNotMatch(said, /virus scanner|not installed on this computer/);
+      }
+      await picture("foreign");
+    });
+  },
   async two() {
     const folderOf = (id) => vscode.extensions.getExtension(id)?.extensionPath;
     const button = (label) => until(`the button ${label}`, async () => (await workbench()).eval(`(() => { const b = [...document.querySelectorAll(".notification-toast .monaco-button")].find((x) => x.offsetParent && x.textContent.trim() === ${JSON.stringify(label)}); b?.click(); return !!b; })()`));
     if (!again) {
-      await check("beside the old extension the new one waits: one program runs, nothing is registered twice, and it is said", async () => {
+      // The editor itself notes in its log that both packages name the same views, commands and settings; the first
+      // one's stand. What must not be is a command that the extension host refuses, or a second program.
+      await check("beside the old extension the new one waits: one program runs, no command is refused, and it is said", async () => {
         await run("openChat");
         await until("both awake", () => vscode.extensions.getExtension(ID).isActive && vscode.extensions.getExtension(OLD).isActive);
         await until("the old one's chat", async () => (await chat()).eval(`!!${FRAME}.querySelector("textarea:not([disabled])")`));
@@ -333,6 +352,17 @@ const cases = {
         await button("Remove the Old Extension");
         await until("the words", async () => /The old Code Arena extension is removed\. Reload the window/.test(await screen()));
         await picture("two-removed");
+      });
+      await check("asked again before the window is loaded anew, it offers that once more and says nothing of a failure", async () => {
+        // The messages in sight, by their own elements: the screen's text keeps a closed one's words for screen readers.
+        const toasts = async () => (await workbench()).eval(`[...document.querySelectorAll(".notification-toast")].filter((x) => x.offsetParent).map((x) => x.innerText).join("\\n")`);
+        await vscode.commands.executeCommand("notifications.clearAll");
+        await until("the first offer gone", async () => (await toasts()) === "");
+        await until("the button's new words", async () => /Code Arena: reload the window/.test(await screen()));
+        await vscode.commands.executeCommand("codeArena.removeOldExtension");
+        await until("the offer again", async () => /The old Code Arena extension is removed\. Reload the window/.test(await toasts()));
+        assert.doesNotMatch(await toasts(), /did not remove/);
+        await picture("two-asked-again");
       });
       results.push({ name: "the window comes back after Reload Window", ok: false, detail: "it did not" });
       fs.writeFileSync(BEFORE, JSON.stringify(results));
