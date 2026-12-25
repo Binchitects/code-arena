@@ -151,8 +151,11 @@ fn clean(mut look: Look, mut items: Vec<Item>) -> (Look, Vec<Item>) {
 /// One line without the characters that are not shown: a folder's name may hold a line's end, or one that turns the
 /// direction of all that follows, and make a row read as another.
 fn one_line(text: &str) -> String {
-    let turns = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    let shown: String = text.chars().filter(|c| !turns(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let turns =
+        |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    // Unicode's own two ends of a line are no control characters by its tables, and break a row all the same.
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let shown: String = text.chars().filter(|c| !turns(*c)).map(|c| if breaks(c) { ' ' } else { c }).collect();
     match shown.char_indices().nth(LONGEST) {
         Some((end, _)) => {
             let cut: String = shown[..end].chars().take(LONGEST - 1).collect();
@@ -245,6 +248,7 @@ mod tests {
     #[test]
     fn a_text_is_one_line_that_reads_as_it_is() {
         assert_eq!(one_line("a\nb\u{202e}c\u{0}"), "a bc ");
+        assert_eq!(one_line("yes\u{2028}Quit\u{2029}no\u{61c}"), "yes Quit no");
         assert_eq!(one_line("پروژه · arena"), "پروژه · arena");
         assert_eq!(one_line(&"x".repeat(100)).chars().count(), 100);
         let cut = one_line(&"ن".repeat(101));
