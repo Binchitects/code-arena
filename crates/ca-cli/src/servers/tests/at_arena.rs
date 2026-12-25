@@ -170,19 +170,21 @@ async fn a_failure_at_arenas_address_names_the_unknown_name_too_and_is_tried_aga
         let url = format!("https://{NAME}:{port}/mcp");
         let app = app(d.path(), "https://arena.invalid", Some(&url), None);
         let s = core_intel(&app, &["arena.invalid"]);
+        // One of its own: the session's goes on being tried.
+        let other = core_intel(&app, &["arena.invalid"]);
+        let doctors = other.elsewhere.clone().expect("elsewhere");
         let _joined = joined(vec![s.clone()]).await;
         let both = format!("{UNKNOWN}, and the try at Arena's own address failed: ");
         let State::Failed(failed) = s.state() else { panic!("{cert}: {:?}", s.state()) };
         assert!(failed.starts_with(&both) && failed.contains(why), "{failed}");
         assert!(s.next_try().is_some(), "{cert}: tried again by itself");
-        let line = line(&s);
-        assert!(line.contains(&failed) && line.contains("(trying again in "), "{line}");
         assert!(logged().contains(&format!("Core Intel: {failed}")) && !logged().contains(KEY), "{}", logged());
+        other.set(State::Failed(failed.clone()));
+        assert_eq!(line(&other), format!("{:<14} not connected: {failed}", "Core Intel's tools"));
         if cert != "arena" {
             assert_eq!(heard.load(Ordering::SeqCst), 0, "{cert}: not a byte was sent");
         }
-        let e = s.elsewhere.clone().expect("elsewhere");
-        let doctor = crate::core_intel::connected(&e, &app.connection, &url).await;
+        let doctor = crate::core_intel::connected(&doctors, &app.connection, &url).await;
         assert_eq!(doctor, Some(Err(failed)));
     }
 }
