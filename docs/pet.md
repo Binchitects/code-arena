@@ -33,7 +33,7 @@ it goes on when the last one closes, until its Quit. There is one of it, however
   window back.
 - With `pet.background` off the PET is a window of the IDE's and goes with it. While it is shown, closing the main window
   hides that window and the IDE goes on, until the PET's Quit.
-- What it costs: at rest it waits, without a timer; while a reminder waits it looks at the clock once a minute. Measured on Linux: 25 MB for the process that stays and 52 MB for the
+- What it costs: at rest it waits, without a timer; while a reminder waits it looks at the clock once a minute. Measured on Linux: 25 MB for the process that stays and 53 MB for the
   character's window, and neither did anything for a minute (`scripts/pet-budget.sh` measures it on your machine). The
   window's process ends two minutes after it was hidden.
 

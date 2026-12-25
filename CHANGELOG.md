@@ -61,7 +61,7 @@ The PET that stays
   login, quit. The icon shows by its shape, not by colour alone, how the work stands. It never answers a question for you.
 - `code-arena pet login on` has it come when you log in, `code-arena pet status` says how it stands, `code-arena pet stop`
   ends it, `code-arena pet off` turns it off.
-- Measured on Linux: 25 MB of memory for the process that stays and 52 MB for the character's window, and at rest no
+- Measured on Linux: 25 MB of memory for the process that stays and 53 MB for the character's window, and at rest no
   processor time. See docs/pet.md.
 
 The quick chat
