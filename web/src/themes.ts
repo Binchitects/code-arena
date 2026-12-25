@@ -28,6 +28,29 @@ export const UNTOLD: { dark: Theme; light: Theme } = {
   light: { id: "code-arena-light", ...(arenaLight as Omit<Theme, "id">) },
 };
 
+const KINDS = ["dark", "light", "hc", "hcLight"];
+const plain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** A theme from what was said or kept (the driver's `look`, or this browser's own store), with only what a theme may
+ * hold: a theme file is the person's, or a project's, and may say anything. None: no theme at all. */
+export function themeOf(said: unknown): Theme | undefined {
+  if (!plain(said)) return undefined;
+  const name = said.theme ?? said.name;
+  const kind = said.kind ?? said.type;
+  if (typeof name !== "string" || typeof kind !== "string" || !KINDS.includes(kind)) return undefined;
+  const text = (v: unknown) => (typeof v === "string" ? v : undefined);
+  const colors = Object.entries(plain(said.colors) ? said.colors : {}).filter((e): e is [string, string] => typeof e[1] === "string");
+  const tokenColors: TokenColor[] = [];
+  for (const t of Array.isArray(said.tokenColors) ? said.tokenColors : []) {
+    if (!plain(t) || !plain(t.settings)) continue;
+    const scope = Array.isArray(t.scope) ? t.scope.filter((s) => typeof s === "string") : text(t.scope);
+    const settings: TokenColor["settings"] = {};
+    for (const k of ["foreground", "background", "fontStyle"] as const) if (typeof t.settings[k] === "string") settings[k] = t.settings[k];
+    tokenColors.push(scope === undefined ? { settings } : { scope, settings });
+  }
+  return { id: text(said.id) ?? name, name, type: kind as Theme["type"], colors: Object.fromEntries(colors), tokenColors };
+}
+
 const isDark = (th: Theme) => darkKind(th.type);
 
 /** The page's own names for some of the window's colours. */

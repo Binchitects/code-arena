@@ -5,12 +5,16 @@
 import { createMemo, createRoot, createSignal } from "solid-js";
 import { listen, send } from "./stream";
 import { type Accessible, NOTHING_ASKED } from "./window-colors";
-import { type Theme, UNTOLD, cssVars } from "./themes";
+import { type Theme, UNTOLD, cssVars, themeOf } from "./themes";
 
 const CACHE = "code-arena.look";
 
 /** A theme there is to choose. */
 export type Named = { name: string; kind: Theme["type"]; from?: string };
+
+/** The themes there are to choose, as said: those with a name and a kind. */
+const namesOf = (said: unknown): Named[] =>
+  (Array.isArray(said) ? said : []).filter((n) => typeof n?.name === "string" && typeof n?.kind === "string").map((n) => ({ name: n.name, kind: n.kind, ...(typeof n.from === "string" ? { from: n.from } : {}) }));
 
 type Look = { theme: Theme; names: Named[]; follows: boolean; accessible: Accessible };
 
@@ -41,10 +45,17 @@ export const kept = () => look()?.theme.name;
 /** Less motion: the setting asks for it (`workbench.reduceMotion`), or the system does. */
 export const lessMotion = () => stillSystem() || (look()?.accessible.motion ?? false);
 
+/** What is asked of a page, each of them true or false whatever was said. */
+const askedOf = (said: unknown): Accessible => {
+  const a = (typeof said === "object" && said !== null ? said : {}) as Record<string, unknown>;
+  return { contrast: a.contrast === true, focus: a.focus === true, colors: a.colors === true, motion: a.motion === true };
+};
+
 function cached(): Look | undefined {
   try {
-    const t = localStorage.getItem(CACHE);
-    return t ? ({ names: [], follows: false, ...JSON.parse(t) } as Look) : undefined;
+    const kept = JSON.parse(localStorage.getItem(CACHE) ?? "null");
+    const theme = themeOf(kept?.theme);
+    return theme && { theme, names: [], follows: false, accessible: askedOf(kept.accessible) };
   } catch {
     return undefined;
   }
@@ -87,23 +98,18 @@ export function follow(): void {
   send({ type: "set_setting", key: "window.autoDetectColorScheme", value: true });
 }
 
-const themeOf = (m: { id: string; theme: string; kind: Theme["type"]; colors: Theme["colors"]; tokenColors: Theme["tokenColors"] }): Theme => ({
-  id: m.id,
-  name: m.theme,
-  type: m.kind,
-  colors: m.colors ?? {},
-  tokenColors: m.tokenColors ?? [],
-});
-
 /** What the driver says of the look. Once, for the page's life. */
 export function hearLook(): void {
   heard = true;
   listen((m) => {
     if (m.type === "state") askLook();
-    else if (m.type !== "look") return;
-    else if (typeof m.preview === "string") {
-      if (looked()?.name === m.preview) setLooked({ name: m.preview, theme: themeOf(m) });
-    } else setLook({ theme: themeOf(m), names: m.names ?? [], follows: m.follows === true, accessible: { ...NOTHING_ASKED, ...m.accessible } });
+    if (m.type !== "look") return;
+    const theme = themeOf(m);
+    // No theme in it: the page stays as it is.
+    if (!theme) return;
+    if (typeof m.preview === "string") {
+      if (looked()?.name === m.preview) setLooked({ name: m.preview, theme });
+    } else setLook({ theme, names: namesOf(m.names), follows: m.follows === true, accessible: askedOf(m.accessible) });
   });
 }
 

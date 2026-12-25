@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Theme, UNTOLD, cssVars, monacoRules, monacoTokens, terminalColors } from "./themes.ts";
+import { type Theme, UNTOLD, cssVars, monacoColors, monacoRules, monacoTokens, terminalColors, themeOf } from "./themes.ts";
 
 test("the two themes in the page give every colour it uses", () => {
   for (const th of Object.values(UNTOLD)) {
@@ -44,4 +44,30 @@ test("TextMate scopes become Monaco's tokens", () => {
     { token: "string", foreground: "ff0000", fontStyle: "italic" },
     { token: "number", foreground: "ff0000", fontStyle: "italic" },
   ]);
+});
+
+test("a theme that says anything at all is read as far as it is a theme, and the page draws it", () => {
+  // As the driver says one (`look`), from a file that may be anybody's.
+  const said = {
+    type: "look",
+    id: 7,
+    theme: "Odd",
+    kind: "dark",
+    colors: { "editor.background": "#101010", "sideBar.background": { red: 1 }, "terminal.ansiRed": ["#f00"], "focusBorder": null, "editor.foreground": 12 },
+    tokenColors: [null, 3, "comment", [], { scope: "comment" }, { scope: 5, settings: { foreground: "#aaaaaa" } }, { scope: ["string", null, { a: 1 }], settings: { foreground: "#00ff00", fontStyle: 4, background: {} } }, { scope: "keyword", settings: "bold" }],
+  };
+  const th = themeOf(said)!;
+  assert.deepEqual([th.id, th.name, th.type], ["Odd", "Odd", "dark"]);
+  assert.deepEqual(th.colors, { "editor.background": "#101010" });
+  assert.deepEqual(th.tokenColors, [{ settings: { foreground: "#aaaaaa" } }, { scope: ["string"], settings: { foreground: "#00ff00" } }]);
+  for (const [n, v] of Object.entries(cssVars(th))) assert.match(v, /^#[0-9a-f]{8}$/, n);
+  assert.deepEqual(monacoRules(th), [{ token: "string", foreground: "00ff00" }]);
+  assert.deepEqual(monacoColors(th), { "editor.background": "#101010" });
+  for (const v of Object.values(terminalColors(th))) assert.equal(typeof v, "string");
+  // What this browser kept of the last one is read the same way; what is no theme is none.
+  const kept = themeOf(JSON.parse(JSON.stringify(UNTOLD.dark)))!;
+  assert.deepEqual([kept.id, kept.name, kept.type, kept.colors], [UNTOLD.dark.id, UNTOLD.dark.name, UNTOLD.dark.type, UNTOLD.dark.colors]);
+  assert.deepEqual([cssVars(kept), monacoRules(kept)], [cssVars(UNTOLD.dark), monacoRules(UNTOLD.dark)]);
+  for (const none of [null, 4, "dark", [], {}, { theme: "A" }, { theme: "A", kind: "pink" }, { name: {}, type: "dark" }]) assert.equal(themeOf(none), undefined);
+  assert.deepEqual(themeOf({ name: "A", type: "hcLight", colors: [1], tokenColors: {} }), { id: "A", name: "A", type: "hcLight", colors: {}, tokenColors: [] });
 });
