@@ -71,7 +71,7 @@ impl Row {
             n => all.push(format!("{n} files")),
         }
         match self.question.attachments.len() {
-            _ if self.files_gone => all.push("attach its files again".into()),
+            _ if self.files_gone => all.push("its files were lost".into()),
             0 => {}
             1 => all.push("1 attachment".into()),
             n => all.push(format!("{n} attachments")),
@@ -585,7 +585,7 @@ mod tests {
         let mut r = Row::of(&with).expect("of the queue");
         assert_eq!(r.notes(), "a quote · 1 attachment");
         (r.files_gone, r.again) = (true, true);
-        assert_eq!(r.notes(), "a quote · attach its files again · was begun before");
+        assert_eq!(r.notes(), "a quote · its files were lost · was begun before");
         assert_eq!(one_line(&r.question.text), "look at this");
         ui.take(&json!({"type": "queue", "says": "", "items": [with]}), &send);
         ui.take(&json!({"type": "queue_error", "id": 1, "reason": "A command cannot go into this run."}), &send);

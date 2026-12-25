@@ -49,7 +49,7 @@ export function rowsOf(items: Waiting[]): Row[] {
 /** What is said of a message after its words (empty: nothing). */
 export function notesOf(r: Row): string {
   const n = (count: number, what: string) => (count ? `${count} ${what}${count === 1 ? "" : "s"}` : "");
-  return [r.quote && "a quote", n(r.files, "file"), r.filesGone ? "attach its files again" : n(r.attachments, "attachment"), r.again && "was begun before"]
+  return [r.quote && "a quote", n(r.files, "file"), r.filesGone ? "its files were lost" : n(r.attachments, "attachment"), r.again && "was begun before"]
     .filter(Boolean)
     .join(" · ");
 }

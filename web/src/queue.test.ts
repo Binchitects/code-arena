@@ -14,7 +14,7 @@ const items = [
 test("the queue is what waits for the work to be over, in its order, each with what goes with it", () => {
   const rows = rowsOf(waitingOf(items));
   assert.deepEqual(rows.map((r) => r.text), ["then this", "سلام", "last"]);
-  assert.deepEqual(rows.map(notesOf), ["a quote · 2 files", "attach its files again · was begun before", ""]);
+  assert.deepEqual(rows.map(notesOf), ["a quote · 2 files", "its files were lost · was begun before", ""]);
   assert.deepEqual(rowsOf(waitingOf(undefined)), [], "a session of an older version says none");
 });
 
