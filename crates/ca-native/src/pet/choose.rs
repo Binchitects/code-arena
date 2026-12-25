@@ -270,7 +270,7 @@ pub fn register(ui: Ui, send: &Send) {
 }
 
 /// The session's messages that are this part's, taken in; true takes one away from the parts after it.
-pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
+pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let c = ui.state::<Choose>();
     let taken = super::sprite::take(ui, m);
     match m["type"].as_str().unwrap_or("") {
@@ -281,9 +281,9 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             if let Some(id) = m["installed"].as_str() {
                 c.waits.set(false);
                 c.page.close();
-                let name =
-                    floem::reactive::untrack(|| item(ui, id)).map_or_else(|| id.to_string(), |i| text(&i, "name"));
-                toast::info(ui, &format!("{name} is here now: choose it with View: Choose PET Character…"));
+                // Chosen in the dialog, not yet in the settings: that is Save's.
+                open(ui, send);
+                floem::reactive::untrack(|| select(ui, id));
             }
             taken
         }
@@ -606,7 +606,8 @@ fn page_form(ui: Ui, send: Send) -> AnyView {
             let (name, about) = (text(&r, "name"), text(&r, "description"));
             let lines = floem::views::v_stack_from_iter(page_lines(&r).into_iter().map(|(name, value)| {
                 h_stack((
-                    label(move || name).style(move |s| s.width(78.0).flex_shrink(0.0_f32).color(t.get().desc)),
+                    label(move || name)
+                        .style(move |s| s.width(78.0).flex_shrink(0.0_f32).line_height(1.4).color(t.get().desc)),
                     label(move || value.clone()).style(|s| {
                         s.flex_grow(1.0_f32)
                             .flex_basis(0.0)
@@ -756,6 +757,8 @@ mod tests {
         assert_eq!(asked.borrow().last(), Some(&json!({"type": "pet_import", "path": "/tmp/owl.capet"})));
         take(ui, &json!({"type": "pets", "items": [{"id": "owl", "name": "Owl"}], "installed": "owl"}), &send);
         assert!(!c.page.open.get_untracked());
+        assert!(c.form.open.get_untracked(), "it is there to be tried, and kept by Save alone");
+        assert_eq!((c.id.get_untracked().as_str(), sent(&asked)), ("owl", Vec::new()));
     }
 
     #[test]
