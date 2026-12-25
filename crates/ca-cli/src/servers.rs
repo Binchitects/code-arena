@@ -88,6 +88,8 @@ pub struct Server {
     pub next_try: Arc<Mutex<Option<std::time::SystemTime>>>,
     /// The Arena it is on: the start does not wait for it while that one is silent.
     on_arena: Option<ca_arena::ArenaClient>,
+    /// Core Intel's, where its name may be one this computer does not know: reached at Arena's own address then.
+    elsewhere: Option<crate::core_intel::Elsewhere>,
     /// Wakes its connecting to try again now (the IDE's Try again).
     pub wake: Arc<Notify>,
     /// Its tools that only read, whatever it says of them (a preset's own, by name): they never ask.
@@ -135,6 +137,7 @@ impl Server {
             state: Arc::new(Mutex::new(State::Connecting)),
             next_try: Arc::new(Mutex::new(None)),
             on_arena: None,
+            elsewhere: None,
             wake: Arc::new(Notify::new()),
             reads: &[],
             hint: None,
@@ -264,14 +267,27 @@ impl Server {
                     (None, Some(find)) => self.found_key.get_or_init(|| find()).await.clone(),
                     (None, None) => None,
                 };
-                let sign_in = self.auth.clone().map(|a| Arc::new(a) as Arc<dyn ca_mcp::SignIn>);
-                Client::http_signed(url, key, headers.clone(), live.clone(), ca.as_deref(), sign_in)?
+                let (headers, live) = (headers.clone(), live.clone());
+                if let Some(e) = &self.elsewhere {
+                    Client::http_by(e.client(ca.as_deref())?, url, key, headers, live)
+                } else {
+                    let sign_in = self.auth.clone().map(|a| Arc::new(a) as Arc<dyn ca_mcp::SignIn>);
+                    Client::http_signed(url, key, headers, live, ca.as_deref(), sign_in)?
+                }
             }
             Spec::Stdio(s) => Client::stdio(s.clone()).await?,
         };
         c.on_tools_changed(self.changed.clone());
         c.initialize().await?;
         Ok(c)
+    }
+
+    /// What a try to connect gave, a failure at Arena's own address said as one ([`crate::core_intel::Elsewhere`]).
+    fn tried<T>(&self, r: Result<T, McpError>) -> Result<T, McpError> {
+        match &self.elsewhere {
+            Some(e) => e.tried(r, |text| self.shown_error(text)),
+            None => r,
+        }
     }
 
     /// Why it is not connected, in words: a sign-in it needs with the command that makes it.
@@ -303,8 +319,12 @@ impl Server {
 
     /// Connects (again) and lists the tools.
     async fn open(&self) -> Result<Opened, McpError> {
-        let mut c = self.connect().await?;
-        let tools = c.list_tools().await?;
+        let listed = async {
+            let mut c = self.connect().await?;
+            let tools = c.list_tools().await?;
+            Ok((c, tools))
+        };
+        let (c, tools) = self.tried(listed.await)?;
         let opened = Opened { tools, instructions: c.instructions.clone(), protocol: c.protocol.clone() };
         self.keep(&opened.tools, opened.instructions.as_deref());
         *self.conn.lock().await = Some(c);
@@ -441,7 +461,7 @@ impl Server {
         for attempt in 0..2 {
             let mut guard = self.conn.lock().await;
             if guard.is_none() {
-                let c = self.connect().await.inspect_err(|e| self.wants_sign_in(e))?;
+                let c = self.tried(self.connect().await).inspect_err(|e| self.wants_sign_in(e))?;
                 // The revision agreed this time is the one shown.
                 if let State::Connected { tools, .. } = self.state() {
                     self.set(State::Connected { tools, protocol: c.protocol.clone() });
@@ -686,8 +706,9 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
     if let Some(said) = core.as_ref().and_then(crate::core_intel::ignored) {
         notes.push(said);
     }
+    let elsewhere = core.as_ref().and_then(|f| crate::core_intel::Elsewhere::of(c, f));
     if let Some(url) = core.and_then(|f| f.url) {
-        out.push(Server::new(
+        let mut server = Server::new(
             "core-intel",
             "Core Intel's tools",
             Spec::Http {
@@ -699,7 +720,9 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
             },
             false,
             false,
-        ));
+        );
+        server.elsewhere = elsewhere;
+        out.push(server);
     }
     let mut own: Vec<(String, Value)> = app
         .settings
@@ -1504,10 +1527,12 @@ pub fn describe(servers: &Servers) -> Vec<String> {
         .iter()
         .map(|s| {
             // The lines go to an editor's thread too (`code-arena acp`), which keeps them.
+            let at = s.elsewhere.as_ref().and_then(crate::core_intel::Elsewhere::said);
+            let at = at.map(|said| format!(" ({said})")).unwrap_or_default();
             let state = match s.state() {
                 State::Connecting => "connecting".to_string(),
-                State::Connected { tools, protocol: Some(p) } => format!("connected, {tools} tools, MCP {p}"),
-                State::Connected { tools, protocol: None } => format!("connected, {tools} tools"),
+                State::Connected { tools, protocol: Some(p) } => format!("connected, {tools} tools, MCP {p}{at}"),
+                State::Connected { tools, protocol: None } => format!("connected, {tools} tools{at}"),
                 State::Unavailable(w) => format!("not available here ({})", s.shown_error(&w)),
                 State::NeedsSignIn(w) => w,
                 State::Failed(w) => {
