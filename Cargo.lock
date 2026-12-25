@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "ca-desk"
-version = "2.10.0"
+version = "2.11.0"
 dependencies = [
  "ca-pty",
  "image",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "ca-pets"
-version = "2.10.0"
+version = "2.11.0"
 dependencies = [
  "ca-pty",
  "image",
