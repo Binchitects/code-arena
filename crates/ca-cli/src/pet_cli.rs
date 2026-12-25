@@ -85,7 +85,7 @@ pub fn run(app: &App, sub: &PetSub) -> i32 {
     let folders = ide_pets::folders(&app.paths, app.home.as_deref());
     let done = match sub {
         PetSub::List => {
-            print!("{}", list(&folders, &app.settings.ide(CHARACTER, None)));
+            print!("{}", list(&folders, &app.settings.ide("pet.character", None)));
             Ok(())
         }
         PetSub::Use { id } => choose(app, &folders, id),

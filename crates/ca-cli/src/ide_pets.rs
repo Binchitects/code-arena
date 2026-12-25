@@ -108,7 +108,14 @@ fn answer(sh: &Shared, mine: &Mine, m: &Value) -> Value {
         "pet_import" | "pet_install" if !trusted => {
             json!({"type": "pet_shown", "sha256": m["sha256"], "error": THE_WINDOW})
         }
-        "pet_import" => look(&folders, mine, m["path"].as_str().unwrap_or_default()),
+        "pet_import" => {
+            let path = m["path"].as_str().unwrap_or_default();
+            // As a person writes it, who has their own folder in mind.
+            match (path.strip_prefix("~/"), &sh.home) {
+                (Some(rest), Some(home)) => look(&folders, mine, &home.join(rest).to_string_lossy()),
+                _ => look(&folders, mine, path),
+            }
+        }
         "pet_install" => match install(&folders, mine, m["sha256"].as_str().unwrap_or_default()) {
             Ok(id) => with(list(&folders, &chosen(sh)), "installed", json!(id)),
             Err(e) => json!({"type": "pet_shown", "sha256": m["sha256"], "error": e}),
