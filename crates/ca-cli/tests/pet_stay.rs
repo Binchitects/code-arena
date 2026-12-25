@@ -491,6 +491,45 @@ async fn quit_in_the_card_ends_it_with_a_task_of_its_own_that_waits_for_an_answe
 }
 
 #[test]
+fn killed_it_leaves_no_card_behind_and_the_next_one_comes_all_the_same() {
+    let home = Home::new(json!({}));
+    let there = home.stays(&[]);
+    let card = wait("its card", || home.cards().first().copied());
+    assert!(signal(there["pid"].as_u64().expect("pid") as u32, "KILL"));
+    // Its card's input ends with it, and so does the card.
+    wait("its card ends with it", || gone(card).then_some(()));
+    assert!(home.data().join("pet.instance").exists(), "its file is left, and names nobody");
+    assert!(home.status().is_none());
+    let again = home.stays(&[]);
+    assert_ne!(again["pid"], there["pid"]);
+    wait("a card of its own", || (home.cards().len() == 2).then_some(()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn its_session_killed_leaves_it_there_with_nothing_at_work() {
+    let gateway = writer().await;
+    let uri = gateway.uri();
+    let work = tokio::task::spawn_blocking(move || {
+        let home = Home::new(json!({}));
+        let (there, _job) = home.asks(&uri, true);
+        let pid = there["pid"].as_u64().expect("pid");
+        let its = wait("two of its own", || Some(children(pid)).filter(|c| c.len() == 2));
+        let session = *its.iter().find(|p| !home.cards().contains(p)).expect("its session");
+        assert!(signal(session, "KILL"));
+        let now = wait("it knows", || home.status().filter(|s| s["driver"] == false && s["state"] == "idle"));
+        assert_eq!((&now["pid"], &now["card"]), (&there["pid"], &json!("shown")));
+        // The card is told that nothing of its own waits any more.
+        wait("the card knows", || {
+            let last = home.told("told").into_iter().rev().find(|m| m["type"] == "jobs")?;
+            last["items"].as_array().is_some_and(Vec::is_empty).then_some(())
+        });
+        assert!(!home.own().join("made.txt").exists());
+        home
+    });
+    work.await.expect("done");
+}
+
+#[test]
 fn the_driver_goes_when_its_work_is_done_and_the_card_when_it_is_hidden() {
     let home = Home::new(json!({}));
     home.stays(&[("CODE_ARENA_PET_SOON", "1")]);
