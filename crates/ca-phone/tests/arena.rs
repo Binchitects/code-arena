@@ -1,0 +1,397 @@
+//! Signing in to Arena and out again, with the engine from outside as the app has it: the shell's lines go in, the
+//! stand-in Arena is what answers. Its name resolves nowhere: it is reached by its network address.
+#![allow(clippy::unwrap_used)]
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ca_phone::words::arena as words;
+use ca_phone::{Engine, Key, Shell, Zeroizing};
+use serde_json::{Value, json};
+
+#[path = "stand_in/arena.rs"]
+mod stand_in;
+use stand_in::{Arena, CODE, PASSWORD, USER};
+#[path = "stand_in/shell.rs"]
+mod shell;
+use shell::StandIn;
+
+/// The stand-in shell, and every line it was told as it came.
+struct Hears {
+    shell: Arc<StandIn>,
+    all: Mutex<String>,
+}
+
+impl Hears {
+    fn note(&self, line: &str) {
+        self.all.lock().unwrap_or_else(PoisonError::into_inner).push_str(line);
+    }
+}
+
+impl Shell for Hears {
+    fn to_page(&self, lines: &str) {
+        self.note(lines);
+        self.shell.to_page(lines);
+    }
+    fn to_shell(&self, line: &str) {
+        self.note(line);
+        self.shell.to_shell(line);
+    }
+    fn sign(&self, ask: u64, key: Key, sheet: u64, text: &[u8]) {
+        self.shell.sign(ask, key, sheet, text);
+    }
+    fn wrap(&self, ask: u64, open: bool, bytes: &[u8]) {
+        self.shell.wrap(ask, open, bytes);
+    }
+}
+
+struct Phone {
+    engine: Arc<Engine>,
+    shell: Arc<StandIn>,
+    hears: Arc<Hears>,
+}
+
+/// A phone that has the certificate folders `certs`; without one it trusts nobody.
+fn phone(folder: &Path, certs: &[&Path]) -> Phone {
+    let setup = json!({"folder": folder, "certs": certs, "name": "Pixel 8", "app": "2.13.0", "android": "16"});
+    let shell = StandIn::new();
+    let hears = Arc::new(Hears { shell: shell.clone(), all: Mutex::default() });
+    let engine = Arc::new(Engine::start(setup.to_string().as_bytes(), hears.clone()).unwrap());
+    shell.give_to(&engine);
+    shell.say_keys(&engine);
+    Phone { engine, shell, hears }
+}
+
+impl Phone {
+    /// A line of the shell's. What it was told before is forgotten: what comes next is what this brings.
+    fn say(&self, m: Value, secret: Option<&str>) {
+        self.shell.forget();
+        self.engine.shell(m.to_string().as_bytes(), secret.map(|s| Zeroizing::new(s.as_bytes().to_vec())));
+    }
+
+    fn password(&self, arena: &Arena, password: &str) {
+        let m =
+            json!({"type": "shell_signin", "url": arena.url(), "address": arena.at.ip(), "user": USER, "budget": 7.5});
+        self.say(m, Some(password));
+    }
+
+    fn key(&self, arena: &Arena, key: &str) {
+        self.say(json!({"type": "shell_key", "url": arena.url(), "address": arena.at.ip()}), Some(key));
+    }
+
+    fn code(&self, code: &str) {
+        self.say(json!({"type": "shell_signin_code"}), Some(code));
+    }
+
+    fn trust(&self, sha256: &str, trust: bool) {
+        self.say(json!({"type": "shell_ca", "sha256": sha256, "trust": trust}), None);
+    }
+
+    fn sign_out(&self) {
+        self.say(json!({"type": "shell_forget", "what": "arena"}), None);
+    }
+
+    /// Where the signing-in is, waited for until it is not at work any more: its state and its sentence.
+    fn stands(&self) -> (String, Option<String>) {
+        let m = self.shell.shell(|m| m["type"] == "show_signin" && m["state"] != "working");
+        (m["state"].as_str().unwrap().to_string(), m["text"].as_str().map(str::to_string))
+    }
+
+    fn done(&self) {
+        assert_eq!(self.stands(), ("done".into(), None));
+    }
+
+    fn says(&self, state: &str, text: &str) {
+        assert_eq!(self.stands(), (state.into(), Some(text.into())));
+    }
+
+    fn ca(&self) -> Value {
+        self.shell.shell(|m| m["type"] == "show_ca")
+    }
+}
+
+/// An Arena whose CA the phone's own folder has, as Android's folder holds its certificates: hashed names, ending `.0`.
+fn known() -> (tempfile::TempDir, tempfile::TempDir, Arena) {
+    let certs = tempfile::tempdir().unwrap();
+    std::fs::write(certs.path().join("5ed36f99.0"), stand_in::pem("ca.pem")).unwrap();
+    std::fs::write(certs.path().join("0a1b2c3d.0"), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
+        .unwrap();
+    (tempfile::tempdir().unwrap(), certs, Arena::new())
+}
+
+fn names(arena: &Arena) -> Vec<(String, bool)> {
+    arena.world().keys.iter().map(|k| (k.name.clone(), k.revoked)).collect()
+}
+
+fn files(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let files = std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path());
+    files.map(|f| (f.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&f).unwrap())).collect()
+}
+
+fn holds(bytes: &[u8], what: &str) -> bool {
+    bytes.windows(what.len()).any(|w| w == what.as_bytes())
+}
+
+// ---- with a password ----
+
+#[test]
+fn a_password_and_a_code_make_a_key_for_this_phone_with_its_limits() {
+    let (dir, certs, arena) = known();
+    arena.world().second_factor = true;
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&arena, PASSWORD);
+    p.says("code", words::CODE);
+    p.code("000000");
+    p.says("code", words::WRONG_CODE);
+    p.code(CODE);
+    // With no sentence: the gateway, the other name, was reached the same way with the key.
+    p.done();
+    let first = arena.world().keys[0].clone();
+    let mark = first.name.strip_prefix("Code Arena on Pixel 8 ").unwrap().strip_suffix(" (phone)").unwrap();
+    assert!(mark.len() == 4 && mark.bytes().all(|b| b.is_ascii_hexdigit()), "{}", first.name);
+    assert_eq!((first.kind, first.requests_per_minute, first.monthly_budget), ("own", Some(20), Some(7.5)));
+    let of_the_gateway = arena.asked("GET /v1/models");
+    assert!(of_the_gateway.host.starts_with("gateway.arena.invalid"), "{}", of_the_gateway.host);
+    assert_eq!(of_the_gateway.auth, Some(format!("Bearer {}", first.key)));
+    assert_eq!(arena.count("POST /api/auth/logout"), 1, "the web's session is not left behind");
+
+    // Signed in once more it is the same name, and the key of before is taken back.
+    p.password(&arena, PASSWORD);
+    p.says("code", words::CODE);
+    p.code(CODE);
+    p.done();
+    assert_eq!(names(&arena), [(first.name.clone(), true), (first.name.clone(), false)]);
+
+    // Another phone of the same name has a key of its own, and takes nobody's back.
+    let other = tempfile::tempdir().unwrap();
+    let q = phone(other.path(), &[certs.path()]);
+    q.password(&arena, PASSWORD);
+    q.says("code", words::CODE);
+    q.code(CODE);
+    q.done();
+    let all = names(&arena);
+    assert_ne!(all[2].0, first.name);
+    assert_eq!(all.iter().map(|k| k.1).collect::<Vec<_>>(), [true, false, false]);
+
+    // No password, no code and no key is in a line or a file.
+    let key = arena.world().keys[1].key.clone();
+    let told = p.hears.all.lock().unwrap().clone();
+    for not in [PASSWORD, CODE, first.key.as_str(), key.as_str()] {
+        assert!(!holds(told.as_bytes(), not), "{told}");
+        for (name, bytes) in files(dir.path()) {
+            assert!(!holds(&bytes, not), "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_sign_in_that_arena_refuses_leaves_no_key_and_no_file() {
+    let (dir, certs, arena) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&arena, "another");
+    p.says("failed", words::WRONG_PASSWORD);
+    let refusals = [
+        (423, "locked", words::LOCKED_OUT),
+        (403, "disabled", words::DISABLED),
+        (429, "banned", words::BANNED),
+        (503, "unavailable", words::DIRECTORY_AWAY),
+    ];
+    for (status, code, says) in refusals {
+        arena.instead("POST /api/auth/login", 1, status, &[], &json!({"status": code, "error": "in its own words"}));
+        p.password(&arena, PASSWORD);
+        p.says("failed", says);
+    }
+    let too_many = json!({"status": "too_many_keys", "error": "in its own words"});
+    arena.instead("POST /api/account/keys/own", 1, 409, &[], &too_many);
+    p.password(&arena, PASSWORD);
+    p.says("failed", words::TOO_MANY_KEYS);
+    p.code(CODE);
+    p.says("failed", words::NOBODY_SIGNS_IN);
+    assert!(arena.world().keys.is_empty());
+    assert!(files(dir.path()).iter().all(|(name, _)| name.starts_with("kept.db")), "{:?}", files(dir.path()));
+}
+
+#[test]
+fn a_sign_in_that_waits_makes_no_key_once_another_began() {
+    let (dir, certs, arena) = known();
+    arena.world().second_factor = true;
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&arena, PASSWORD);
+    p.says("code", words::CODE);
+    arena.world().second_factor = false;
+    p.password(&arena, PASSWORD);
+    p.done();
+    assert_eq!(arena.count("POST /login/2fa"), 0);
+    assert_eq!(arena.world().keys.len(), 1);
+}
+
+#[test]
+fn a_redirect_is_not_followed_and_only_a_name_on_https_is_asked() {
+    let (dir, certs, arena) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    let elsewhere = format!("{}/elsewhere", arena.url());
+    arena.instead("POST /api/auth/login", 1, 302, &[("location", elsewhere.as_str())], &Value::Null);
+    p.password(&arena, PASSWORD);
+    p.says("failed", words::SENDS_ON);
+    assert_eq!(arena.world().asked.len(), 1);
+    let port = arena.at.port();
+    for (url, says) in [
+        (format!("http://arena.invalid:{port}"), words::PLAIN),
+        (format!("https://127.0.0.1:{port}"), words::NO_NAME),
+        ("https://".into(), words::NO_ADDRESS),
+    ] {
+        p.say(json!({"type": "shell_signin", "url": url, "user": USER}), Some(PASSWORD));
+        p.says("failed", says);
+    }
+    let m = json!({"type": "shell_signin", "url": arena.url(), "address": "my computer", "user": USER});
+    p.say(m, Some(PASSWORD));
+    p.says("failed", words::BAD_NETWORK_ADDRESS);
+    // Without its address the name leads nowhere, and nobody else is asked.
+    p.say(json!({"type": "shell_signin", "url": arena.url(), "user": USER}), Some(PASSWORD));
+    assert_eq!(p.stands().0, "failed");
+    assert_eq!(arena.world().asked.len(), 1);
+}
+
+// ---- with a key made there ----
+
+#[test]
+fn a_pasted_key_is_tried_before_it_is_kept() {
+    let (dir, certs, arena) = known();
+    arena.give_key("own", "sk-of-the-person");
+    let p = phone(dir.path(), &[certs.path()]);
+    p.key(&arena, "two words");
+    p.says("failed", words::NO_KEY);
+    p.key(&arena, "sk-that-nobody-has");
+    p.says("failed", words::KEY_UNKNOWN);
+    assert!(!dir.path().join("arena.wrapped").exists());
+    p.key(&arena, "sk-of-the-person\n");
+    p.says("done", words::SET_A_LIMIT);
+    // The same one pasted again is not taken back, which it would be as "the one before".
+    p.key(&arena, "sk-of-the-person");
+    p.says("done", words::SET_A_LIMIT);
+    assert_eq!(arena.count("POST /sign-out"), 0);
+    assert!(!arena.world().keys[0].revoked);
+    p.sign_out();
+    p.says("ready", words::SIGNED_OUT);
+    assert!(arena.world().keys[0].revoked);
+}
+
+// ---- signing out ----
+
+#[test]
+fn signed_out_the_key_is_taken_back_and_off_the_phone() {
+    let (dir, certs, arena) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&arena, PASSWORD);
+    p.done();
+    assert!(dir.path().join("arena.wrapped").exists());
+    p.sign_out();
+    p.says("ready", words::SIGNED_OUT);
+    assert!(arena.world().keys[0].revoked);
+    assert!(!dir.path().join("arena.wrapped").exists() && !dir.path().join("arena-ca.pem").exists());
+
+    // Arena is away: the key goes off the phone all the same, and the person is told its name there.
+    p.password(&arena, PASSWORD);
+    p.done();
+    let name = arena.world().keys[1].name.clone();
+    arena.drop_line("POST /sign-out", 100);
+    p.sign_out();
+    p.says("ready", &words::not_revoked(Some(&name)));
+    assert!(!dir.path().join("arena.wrapped").exists());
+    assert!(!arena.world().keys[1].revoked);
+
+    // The person's main key is not a program's to take back.
+    arena.give_key("main", "sk-the-main-one");
+    p.key(&arena, "sk-the-main-one");
+    p.says("done", words::SET_A_LIMIT);
+    arena.well();
+    p.sign_out();
+    p.says("ready", words::NOT_OWN);
+    assert!(!arena.world().keys[2].revoked && !dir.path().join("arena.wrapped").exists());
+}
+
+// ---- certificates ----
+
+#[test]
+fn an_unknown_ca_is_shown_and_nothing_is_sent_before_the_person_trusts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("other-ca-arena", &["other-ca"], 0);
+    let sha256 = hex(&stand_in::ca_der("other-ca"));
+    let p = phone(dir.path(), &[]);
+    let nothing_came = || {
+        let w = arena.world();
+        assert_eq!((w.asked.len(), w.bytes), (0, 0));
+    };
+    p.password(&arena, PASSWORD);
+    let shown = p.ca();
+    assert_eq!((&shown["sha256"], &shown["text"]), (&json!(sha256), &json!(words::UNKNOWN_CA)));
+    assert_eq!(shown["name"], "Code Arena tests: a CA nobody trusts");
+    nothing_came();
+    // A yes to another number is no yes to this one.
+    p.trust(&hex(&stand_in::ca_der("ca")), true);
+    p.trust(&sha256, false);
+    p.says("failed", words::NOT_TRUSTED);
+    nothing_came();
+    // A pasted key is as little sent.
+    arena.give_key("own", "sk-of-the-person");
+    p.key(&arena, "sk-of-the-person");
+    p.ca();
+    nothing_came();
+    p.trust(&sha256.to_uppercase(), true);
+    p.says("done", words::SET_A_LIMIT);
+    let kept = std::fs::read(dir.path().join("arena-ca.pem")).unwrap();
+    assert_eq!(kept.trim_ascii(), stand_in::pem("other-ca.pem").trim_ascii());
+    // Kept, it is not asked about again, by the next engine neither.
+    drop(p);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    p.done();
+
+    // Somebody else answers there now: that is a CA nobody knows again, and nothing is sent to it.
+    let port = arena.at.port();
+    drop(arena);
+    let other = Arena::with("arena", &["ca"], port);
+    p.password(&other, PASSWORD);
+    assert_eq!(p.ca()["sha256"], hex(&stand_in::ca_der("ca")));
+    assert_eq!(other.world().bytes, 0);
+}
+
+#[test]
+fn a_certificate_that_no_yes_could_make_right_is_only_said() {
+    let dir = tempfile::tempdir().unwrap();
+    // The right CA, and another name in the certificate; with the CA known to the phone, and with it not.
+    let certs = tempfile::tempdir().unwrap();
+    std::fs::write(certs.path().join("5ed36f99.0"), stand_in::pem("ca.pem")).unwrap();
+    let arena = Arena::with("other-name", &["ca"], 0);
+    for certs in [vec![certs.path()], Vec::new()] {
+        let p = phone(dir.path(), &certs);
+        p.password(&arena, PASSWORD);
+        p.says("failed", words::OTHER_NAME);
+        assert_eq!(arena.world().bytes, 0);
+    }
+    // A server that does not show its CA: nobody could hold its number against anything.
+    let arena = Arena::with("other-ca-arena", &[], 0);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    p.says("failed", words::NO_CA_SHOWN);
+    assert_eq!(arena.world().bytes, 0);
+}
+
+#[test]
+fn a_phone_whose_certificates_cannot_be_read_says_so() {
+    let (empty, missing) = (tempfile::tempdir().unwrap(), Path::new("/there/is/no/such/folder"));
+    for certs in [vec![empty.path()], vec![missing], vec![missing, empty.path()]] {
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(dir.path(), &certs);
+        p.says("ready", words::NO_CERTIFICATES);
+    }
+    // One of two is enough, and a spoilt one beside a good one harms nobody.
+    let (dir, certs, arena) = known();
+    let p = phone(dir.path(), &[missing, certs.path()]);
+    p.password(&arena, PASSWORD);
+    p.done();
+}
+
+fn hex(der: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, der).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}

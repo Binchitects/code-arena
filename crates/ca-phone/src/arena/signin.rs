@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ca_arena::signin::{KeyLimits, PasswordSignIn, Step};
 use ca_arena::ArenaError;
+use ca_arena::signin::{KeyLimits, PasswordSignIn, Step};
 use ca_core::{Secret, durable};
 use ca_net::{NetError, way};
 use rustls::client::WebPkiServerVerifier;
@@ -249,7 +249,11 @@ async fn from_computer(core: &Arc<Core>) -> Option<Place> {
     if !core.line.can("arena") {
         return None;
     }
-    let m = tokio::time::timeout(SOON, core.line.ask(json!({"type": "phone_arena"}))).await.ok()?.ok()?;
+    told(&tokio::time::timeout(SOON, core.line.ask(json!({"type": "phone_arena"}))).await.ok()?.ok()?)
+}
+
+/// What the computer says of its Arena (`phone_arena`). One it cannot say anything about has no address.
+fn told(m: &Value) -> Option<Place> {
     let mut place = Place::of(m["url"].as_str()?, m["gateway"].as_str()).ok()?;
     place.address = m["address"].as_str().and_then(|a| a.parse().ok());
     place.ca = m["ca"].as_str().map(|pem| pem.as_bytes().to_vec());
@@ -389,8 +393,9 @@ async fn keep(
         let mut state = core.arena.state();
         state.open = None;
         state.account = Seen::In(account.clone());
-        state.away = None;
+        (state.away, state.refused) = (None, false);
     }
+    super::stands_anew(core);
     if let Some(before) = before {
         if (&before.place.url, &before.user) != (&account.place.url, &account.user) {
             chats::forget(core).await;
@@ -496,8 +501,9 @@ pub async fn forget(core: &Arc<Core>) {
         let mut state = core.arena.state();
         state.account = Seen::Nobody;
         state.open = None;
-        state.away = None;
+        (state.away, state.refused) = (None, false);
     }
+    super::stands_anew(core);
     core.arena.turned.notify_waiters();
     let own = core.clone();
     core.run(async move {
@@ -588,7 +594,10 @@ async fn shown_at(place: &Place) -> Option<(Vec<CertificateDer<'static>>, Server
 
 /// Of the certificates shown, the CA that would make the whole right, the top one first (the one Arena's own page gives
 /// the number of); or why none does.
-fn ca_of<'a>(shown: &'a [CertificateDer<'static>], name: &ServerName<'_>) -> Result<&'a CertificateDer<'static>, &'static str> {
+fn ca_of<'a>(
+    shown: &'a [CertificateDer<'static>],
+    name: &ServerName<'_>,
+) -> Result<&'a CertificateDer<'static>, &'static str> {
     let mut why = words::NO_CA_SHOWN;
     for ca in shown.iter().rev() {
         let mut roots = RootCertStore::empty();
@@ -666,6 +675,22 @@ fn name_of(ca: &CertificateDer<'_>) -> Option<String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_computer_says_of_its_arena_is_a_way_there_and_no_key() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../ca-cli/tests/fixtures/phone/phone_arena.jsonl");
+        let said: Vec<Value> = std::fs::read_to_string(file)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["m"].clone())
+            .collect();
+        let whole = said.iter().find(|m| m["address"].is_string()).unwrap();
+        let place = told(whole).unwrap();
+        assert_eq!((json!(place.url), json!(place.gateway)), (whole["url"].clone(), whole["gateway"].clone()));
+        assert_eq!(json!(place.address.unwrap().to_string()), whole["address"]);
+        assert_eq!(place.ca.map(|ca| json!(String::from_utf8(ca).unwrap())), Some(whole["ca"].clone()));
+        assert_eq!(told(&json!({"type": "phone_arena"})), None);
+    }
 
     #[test]
     fn a_key_is_one_word_that_fits_a_header() {

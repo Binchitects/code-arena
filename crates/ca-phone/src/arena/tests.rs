@@ -1,6 +1,8 @@
 //! Arena's chats against the stand-in Arena: words that go on a chat, and everything that may come in between. The page's
 //! lines are given to [`page`] itself, as the list that says which row goes through Arena is another part's work.
 
+#![allow(clippy::unwrap_used)]
+
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -89,6 +91,14 @@ fn phone(folder: &Path, arena: &StandIn) -> Phone {
 }
 
 fn phone_with(folder: &Path, arena: &StandIn, times: Times) -> Phone {
+    if !arena.world().keys.iter().any(|k| k.key == KEY) {
+        arena.give_key("own", KEY);
+    }
+    phone_at(folder, arena.at, times)
+}
+
+/// One signed in to the stand-in at `at`, which may be another process'.
+fn phone_at(folder: &Path, at: std::net::SocketAddr, times: Times) -> Phone {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let screen = Arc::new(Screen::default());
     let calls = Calls::start(screen.clone(), || {});
@@ -115,19 +125,15 @@ fn phone_with(folder: &Path, arena: &StandIn, times: Times) -> Phone {
         roots: OnceLock::new(),
         dropped: Default::default(),
     });
-    let port = arena.at.port();
     let place = Place {
-        url: arena.url(),
-        gateway: format!("https://gateway.{}:{port}", stand_in::NAME),
-        address: Some(arena.at.ip()),
+        url: format!("https://{}:{}", stand_in::NAME, at.port()),
+        gateway: format!("https://gateway.{}:{}", stand_in::NAME, at.port()),
+        address: Some(at.ip()),
         ca: Some(stand_in::pem("ca.pem")),
     };
     let closed = KEY.bytes().map(|b| !b).collect();
     let account = Account { place, user: Some(stand_in::USER.into()), key_name: None, closed };
     runtime.block_on(super::signin::write(&core, &account)).unwrap();
-    if !arena.world().keys.iter().any(|k| k.key == KEY) {
-        arena.give_key("own", KEY);
-    }
     Phone { core, screen, runtime: Some(runtime) }
 }
 
@@ -254,6 +260,14 @@ fn a_chat_is_gone_on_with_and_arena_has_both_once() {
     drop(w);
     // Nothing of it is kept for later.
     assert_eq!((p.answers(), p.waiting(&chat)), (vec![], (None, vec![])));
+    // The key is in no line and no file.
+    let told = p.screen.told.lock().unwrap_or_else(PoisonError::into_inner);
+    let told = format!("{:?}{:?}", told.page, told.shell);
+    assert!(!told.contains(KEY), "{told}");
+    for f in std::fs::read_dir(dir.path()).unwrap().map(|f| f.unwrap().path()) {
+        let bytes = std::fs::read(&f).unwrap();
+        assert!(!bytes.windows(KEY.len()).any(|w| w == KEY.as_bytes()), "{}", f.display());
+    }
 }
 
 #[test]
@@ -261,10 +275,15 @@ fn words_said_twice_are_there_once() {
     let (dir, arena, chat) = begun();
     let p = phone(dir.path(), &arena);
     p.send(&chat, "k1", "And now?");
-    p.page(0, is("turn_end"));
+    p.state(0, "idle");
+    let from = p.now();
     p.send(&chat, "k1", "And now?");
-    let took = p.since(0).iter().filter(|m| m["type"] == "took").count();
-    assert_eq!((took, says(&arena, &chat).len()), (2, 4));
+    assert_eq!(p.page(from, is("took"))["key"], "k1");
+    // What came after it would be told before this.
+    p.about(&chat, "state");
+    p.page(from, is("state"));
+    assert!(p.since(from).iter().all(|m| m["type"] != "turn_start"), "{:?}", p.since(from));
+    assert_eq!((says(&arena, &chat).len(), arena.count("POST /messages")), (4, 2));
 }
 
 #[test]
@@ -273,7 +292,10 @@ fn what_is_new_in_arena_is_taken_in_before_the_question_is_added() {
     let p = phone(dir.path(), &arena);
     p.say(json!({"type": "phone_follow", "row": format!("c:{chat}"), "n": 1}));
     p.page(0, is("state"));
-    arena.write(&chat, &[json!({"role": "user", "content": "From the web"}), json!({"role": "assistant", "content": "Yes."})]);
+    arena.write(
+        &chat,
+        &[json!({"role": "user", "content": "From the web"}), json!({"role": "assistant", "content": "Yes."})],
+    );
     // Arena says that nothing is new: only the append finds out.
     let stamp = json!({"unchanged": true, "stamp": "old"});
     arena.instead(&format!("GET /chats/{chat}"), 1, 200, &[], &stamp);
@@ -446,22 +468,90 @@ fn an_answer_arena_did_not_take_is_added_when_it_answers_again() {
     assert_eq!(p.answers(), []);
 }
 
+// ---- a kill ----
+
+const HERE: &str = "== the child is there";
+
+/// The child of [`Child`]: a phone that sends its words to the parent's Arena, and is killed by it.
 #[test]
-fn a_kill_in_mid_answer_leaves_the_part_and_sends_nothing_by_itself() {
-    let (dir, arena, chat) = begun();
-    let p = phone(dir.path(), &arena);
-    arena.answer(vec![text("Half of"), Piece::Wait]);
-    p.send(&chat, "k1", "And now?");
-    p.page(0, is("text"));
-    p.send(&chat, "k2", "And then?");
-    let until = Instant::now() + WAIT;
-    while p.answers() != [(Stage::Answering, "Half of".to_string())] {
-        assert!(Instant::now() < until, "the part is not kept: {:?}", p.answers());
-        std::thread::sleep(Duration::from_millis(5));
+#[ignore = "run by the tests below, which kill it"]
+fn child() {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    // Somebody runs the ignored tests by hand: there is no parent.
+    let Ok(told) = serde_json::from_str::<Value>(&line) else { return };
+    let text = |k: &str| told[k].as_str().unwrap().to_string();
+    let p = phone_at(Path::new(&text("folder")), text("at").parse().unwrap(), soon());
+    p.send(&text("chat"), "k1", "And now?");
+    if let Some(part) = told["part"].as_str() {
+        p.page(0, is("text"));
+        p.send(&text("chat"), "k2", "And then?");
+        let until = Instant::now() + WAIT;
+        while p.answers() != [(Stage::Answering, part.to_string())] {
+            assert!(Instant::now() < until, "the part is not kept: {:?}", p.answers());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!("\n{HERE}");
     }
-    drop(p);
-    let p = phone(dir.path(), &arena);
+    // Until it is killed, or its parent ends.
+    let _ = std::io::stdin().read_line(&mut line);
+}
+
+/// This program once more as the engine's own process, to be ended by the system without a word.
+struct Child(std::process::Child);
+
+impl Child {
+    /// `part`: it says that it is there once this much of an answer is on its disk.
+    fn new(folder: &Path, arena: &StandIn, chat: &str, part: Option<&str>) -> Child {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        arena.give_key("own", KEY);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "arena::tests::child", "--ignored", "--nocapture", "--test-threads=1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let told = json!({"folder": folder, "at": arena.at.to_string(), "chat": chat, "part": part});
+        writeln!(child.stdin.as_mut().unwrap(), "{told}").unwrap();
+        Child(child)
+    }
+
+    /// It said that it is there. When it ends before, what it said is shown.
+    fn is_there(&mut self) {
+        use std::io::{BufRead as _, BufReader};
+        let mut said = Vec::new();
+        for line in BufReader::new(self.0.stdout.take().unwrap()).lines().map_while(Result::ok) {
+            if line == HERE {
+                return;
+            }
+            said.push(line);
+        }
+        panic!("the child ended before: {}", said.join("\n"));
+    }
+
+    fn kill(mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+/// The same phone, started again.
+fn again(folder: &Path, arena: &StandIn) -> Phone {
+    let p = phone(folder, arena);
     p.wait_for(super::begin(&p.core));
+    p
+}
+
+#[test]
+fn killed_in_mid_answer_the_part_is_there_and_nothing_is_sent_by_itself() {
+    let (dir, arena, chat) = begun();
+    arena.answer(vec![text("Half of"), Piece::Wait]);
+    let mut child = Child::new(dir.path(), &arena, &chat, Some("Half of"));
+    child.is_there();
+    child.kill();
+    assert!(arena.world().chat(&chat).is_held(), "nobody let go of the turn");
+    let p = again(dir.path(), &arena);
     // The hold of before is this phone's own, and is let go.
     arena.wait("the turn let go", |w| (!w.chat(&chat).is_held()).then_some(()));
     p.look();
@@ -482,28 +572,63 @@ fn a_kill_in_mid_answer_leaves_the_part_and_sends_nothing_by_itself() {
 }
 
 #[test]
-fn after_a_kill_arena_says_whether_it_has_the_question() {
-    for lost in [true, false] {
+fn killed_with_a_question_on_its_way_arena_is_asked_whether_it_has_it() {
+    for has_it in [true, false] {
         let (dir, arena, chat) = begun();
-        let p = phone(dir.path(), &arena);
-        if lost {
-            arena.lose("POST /messages");
-        } else {
-            arena.drop_line("POST /messages", 100);
-        }
-        p.send(&chat, "k1", "And now?");
-        p.state(0, "not_sent");
-        drop(p);
-        arena.well();
-        let p = phone(dir.path(), &arena);
-        p.wait_for(super::begin(&p.core));
-        let state = p.state(0, if lost { "cut" } else { "not_sent" });
+        arena.silent("POST /messages", has_it);
+        let child = Child::new(dir.path(), &arena, &chat, None);
+        arena.asked("POST /messages");
+        child.kill();
+        let p = again(dir.path(), &arena);
+        let state = p.state(0, if has_it { "cut" } else { "not_sent" });
         assert_eq!((&state["again"], &state["write"]), (&json!(true), &json!(true)));
-        assert_eq!(says(&arena, &chat).len(), if lost { 3 } else { 2 });
+        assert_eq!(says(&arena, &chat).len(), if has_it { 3 } else { 2 });
         p.about(&chat, "arena_again");
         p.state(0, "idle");
         assert_eq!(says(&arena, &chat)[2..], ["user: And now?", "assistant: Yes, gladly."]);
     }
+}
+
+#[test]
+fn killed_before_arena_said_that_it_has_the_answer_it_is_there_once() {
+    for has_it in [true, false] {
+        let (dir, arena, chat) = begun();
+        arena.answer(vec![text("Whole"), Piece::Wait]);
+        let child = Child::new(dir.path(), &arena, &chat, None);
+        arena.asked("POST /v1/chat/completions");
+        arena.silent("POST /messages", has_it);
+        arena.go();
+        arena.asked_times("POST /messages", 2);
+        child.kill();
+        assert_eq!(says(&arena, &chat).len(), if has_it { 4 } else { 3 });
+        let p = again(dir.path(), &arena);
+        // By itself, as nothing of it is the person's to say.
+        p.state(0, "idle");
+        assert_eq!(says(&arena, &chat)[2..], ["user: And now?", "assistant: Whole"]);
+        assert_eq!(p.answers(), []);
+    }
+}
+
+#[test]
+fn a_part_that_arena_did_not_take_waits_for_the_persons_word() {
+    let (dir, arena, chat) = begun();
+    let p = phone(dir.path(), &arena);
+    arena.answer(vec![text("Half of"), Piece::Wait]);
+    p.send(&chat, "k1", "And now?");
+    p.page(0, is("text"));
+    arena.drop_line("POST /messages", 100);
+    let at = p.page(0, is("turn_start"))["at"].clone();
+    p.say(json!({"type": "phone_stop", "row": format!("c:{chat}"), "turn": at}));
+    let cut = p.state(0, "cut");
+    assert_eq!((&cut["text"], &cut["keep"]), (&json!(words::PART_NOT_ADDED), &json!(true)));
+    arena.well();
+    // The one that is kept is known as a part in Arena too, and is there once though the first answer to it is lost.
+    arena.lose("POST /messages");
+    let from = p.now();
+    p.about(&chat, "arena_keep");
+    p.state(from, "idle");
+    assert_eq!(says(&arena, &chat)[2..], ["user: And now?", "assistant: Half of"]);
+    assert_eq!(arena.world().chat(&chat).path()[3].status.as_deref(), Some("stopped"));
 }
 
 // ---- refusals ----
@@ -540,10 +665,12 @@ fn a_refused_key_is_said_and_not_tried_again_and_again() {
     assert_eq!(p.state(0, "not_sent")["text"], words::KEY_REFUSED);
     p.page(0, |m| m["type"] == "queue");
     assert_eq!(p.waiting(&chat).1, ["And now?"]);
-    // One look at the list, one before the words, one after them.
+    // One look at the list, one before the words, one after them, and none again though it looks every 5 ms.
+    arena.asked_times("GET /chats?", 3);
     std::thread::sleep(Duration::from_millis(100));
-    assert!(arena.count("GET /chats?") <= 3, "{}", arena.count("GET /chats?"));
-    assert_eq!(arena.count("POST /messages"), 0);
+    assert_eq!((arena.count("GET /chats?"), arena.count("POST /messages")), (3, 0));
+    // The person is told at the top, and it is not said that Arena is away.
+    assert_eq!((super::wrong(&p.core), &super::standing(&p.core)["away"]), (Some(words::KEY_REFUSED), &Value::Null));
 }
 
 #[test]
@@ -732,11 +859,14 @@ fn a_call_of_the_computers_is_one_line_with_its_result() {
     let arena = StandIn::new();
     let chat = arena.give_chat("The basket", &[("user", "Look.")]);
     let calls = json!([{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"a.py\"}"}}]);
-    arena.write(&chat, &[
-        json!({"role": "assistant", "content": "I look.", "toolCalls": calls}),
-        json!({"role": "tool", "content": "x".repeat(40_000), "toolCallId": "c1", "name": "read_file"}),
-        json!({"role": "assistant", "content": "It is so.", "status": "stopped"}),
-    ]);
+    arena.write(
+        &chat,
+        &[
+            json!({"role": "assistant", "content": "I look.", "toolCalls": calls}),
+            json!({"role": "tool", "content": "x".repeat(40_000), "toolCallId": "c1", "name": "read_file"}),
+            json!({"role": "assistant", "content": "It is so.", "status": "stopped"}),
+        ],
+    );
     let dir = tempfile::tempdir().unwrap();
     let p = phone(dir.path(), &arena);
     let page = p.wait_for(super::chats::thread(&p.core, &chat, None)).unwrap();

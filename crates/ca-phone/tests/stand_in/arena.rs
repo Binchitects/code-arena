@@ -200,6 +200,8 @@ enum How {
     Says(u16, Vec<(String, String)>, String),
     /// It is done as it was asked, and its answer never comes.
     Lost,
+    /// Nothing is said for as long as the asker waits; it is done, or not.
+    Silent(bool),
     /// The connection is gone and nothing is done.
     Dropped,
 }
@@ -254,7 +256,13 @@ impl World {
     }
 
     /// Messages put after `parent`, each the next one's parent.
-    fn add(&mut self, chat: usize, mut parent: Option<String>, given: &[Value], ids: &mut Vec<String>) -> Option<String> {
+    fn add(
+        &mut self,
+        chat: usize,
+        mut parent: Option<String>,
+        given: &[Value],
+        ids: &mut Vec<String>,
+    ) -> Option<String> {
         for m in given {
             let text = |k: &str| m[k].as_str().map(str::to_string);
             let role = text("role").unwrap();
@@ -342,13 +350,12 @@ impl Arena {
         after.iter().for_each(|ca| chain.extend(pem(&format!("{ca}.pem"))));
         let chain = CertificateDer::pem_slice_iter(&chain).collect::<Result<Vec<_>, _>>().unwrap();
         let key = PrivateKeyDer::from_pem_slice(&pem(&format!("{cert}.key"))).unwrap();
-        let config =
-            rustls::ServerConfig::builder_with_provider(ca_net::way::crypto())
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_no_client_auth()
-                .with_single_cert(chain, key)
-                .unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(ca_net::way::crypto())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap();
         let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
         let world = World {
             asked: Vec::new(),
@@ -493,6 +500,11 @@ impl Arena {
         self.world().instead.push(Instead { what: what.into(), times: 1, how: How::Lost });
     }
 
+    /// The next request like `what` is done, or not, and nothing is said about it: its asker waits.
+    pub fn silent(&self, what: &str, done: bool) {
+        self.world().instead.push(Instead { what: what.into(), times: 1, how: How::Silent(done) });
+    }
+
     /// The next `times` requests like `what` are not done, and their connection is gone.
     pub fn drop_line(&self, what: &str, times: usize) {
         self.world().instead.push(Instead { what: what.into(), times, how: How::Dropped });
@@ -542,6 +554,7 @@ enum Reply {
     With(u16, Vec<(String, String)>, String),
     Nothing,
     Answer(Vec<Piece>),
+    Silence,
     Watch,
 }
 
@@ -568,6 +581,12 @@ async fn serve(mut line: impl AsyncRead + AsyncWrite + Unpin, inside: &Arc<Insid
                     route(&mut w, inside, &asked, &cookie, csrf);
                     None
                 }
+                Some(How::Silent(done)) => {
+                    if done {
+                        route(&mut w, inside, &asked, &cookie, csrf);
+                    }
+                    Some(Reply::Silence)
+                }
                 None => Some(route(&mut w, inside, &asked, &cookie, csrf)),
             }
         };
@@ -584,6 +603,11 @@ async fn serve(mut line: impl AsyncRead + AsyncWrite + Unpin, inside: &Arc<Insid
             }
             Some(Reply::Nothing) => write(&mut line, 204, &[], "").await,
             Some(Reply::Answer(pieces)) => answer(&mut line, inside, pieces).await,
+            Some(Reply::Silence) => {
+                let mut buf = [0u8; 1024];
+                let _ = line.read(&mut buf).await;
+                return;
+            }
             Some(Reply::Watch) => {
                 watch(&mut line, inside).await;
                 return;
@@ -703,7 +727,8 @@ async fn answer(
 
 async fn watch(line: &mut (impl AsyncRead + AsyncWrite + Unpin), inside: &Inside) {
     let mut changes = inside.changes.subscribe();
-    if line.write_all(STREAM.as_bytes()).await.is_err() || chunk(line, "data: {\"type\":\"watching\"}\n\n").await.is_err()
+    if line.write_all(STREAM.as_bytes()).await.is_err()
+        || chunk(line, "data: {\"type\":\"watching\"}\n\n").await.is_err()
     {
         return;
     }
@@ -746,7 +771,9 @@ fn route(w: &mut World, inside: &Inside, a: &Asked, cookie: &str, csrf: bool) ->
     }
     let rest = path.strip_prefix("/api/code-arena").unwrap();
     match (a.method.as_str(), rest) {
-        ("GET", "/me") => Reply::Json(200, json!({"userName": USER, "displayName": "Sara", "email": "sara@arena.invalid"})),
+        ("GET", "/me") => {
+            Reply::Json(200, json!({"userName": USER, "displayName": "Sara", "email": "sara@arena.invalid"}))
+        }
         ("GET", "/config") => Reply::Json(
             200,
             json!({"model": "qwen3", "auto": null, "models": [
@@ -758,7 +785,11 @@ fn route(w: &mut World, inside: &Inside, a: &Asked, cookie: &str, csrf: bool) ->
         ("POST", "/sign-out") => {
             let key = w.of(a.auth.as_deref()).unwrap();
             if key.kind != "own" {
-                return problem(409, "not_own", "This key was not made by signing in: replace it on your account's page.");
+                return problem(
+                    409,
+                    "not_own",
+                    "This key was not made by signing in: replace it on your account's page.",
+                );
             }
             key.revoked = true;
             Reply::Nothing
@@ -997,7 +1028,9 @@ fn gateway(w: &mut World, a: &Asked, path: &str) -> Reply {
     };
     match (a.method.as_str(), path) {
         ("GET", "/v1/models") => Reply::Json(200, json!({"data": [{"id": "qwen3"}, {"id": "deep"}]})),
-        ("GET", "/v1/model/info") => Reply::Json(200, json!({"data": [{"model_name": "qwen3", "model_info": {"mode": "chat"}}]})),
+        ("GET", "/v1/model/info") => {
+            Reply::Json(200, json!({"data": [{"model_name": "qwen3", "model_info": {"mode": "chat"}}]}))
+        }
         ("POST", "/v1/chat/completions") => {
             let now = Instant::now();
             key.asked.retain(|t| now.duration_since(*t) < Duration::from_secs(60));

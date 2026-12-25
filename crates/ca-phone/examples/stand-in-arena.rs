@@ -13,7 +13,10 @@ fn main() {
     let port = args.iter().find_map(|a| a.parse().ok()).unwrap_or(8443);
     let a = arena::Arena::with("arena", &["ca"], port);
     a.world().second_factor = args.iter().any(|a| a == "--second-factor");
-    a.give_chat("The basket's total", &[("user", "The total is wrong with a coupon."), ("assistant", "It is taken off twice.")]);
+    a.give_chat(
+        "The basket's total",
+        &[("user", "The total is wrong with a coupon."), ("assistant", "It is taken off twice.")],
+    );
     println!("Arena {} at 127.0.0.1", a.url());
     println!("User {}, password {:?}, code {}", arena::USER, arena::PASSWORD, arena::CODE);
     println!("Its CA is crates/ca-net/tests/certs/ca.pem. Ctrl+C ends it.");

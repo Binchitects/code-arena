@@ -2,7 +2,7 @@
 //! ([`answer`]), and here how an Arena is reached and who holds the key while it is used.
 //!
 //! The key lies on the disk only as bytes the keystore closed. It is opened when Arena is first needed, and let go
-//! [`Times::let_go`] after the last request, or at once when the app locks with no answer under way.
+//! [`Times::let_go`] after the last request, or at once when the app locks or goes behind with no answer under way.
 
 pub mod answer;
 pub mod chats;
@@ -97,6 +97,8 @@ struct State {
     looking: bool,
     /// Since when Arena does not answer.
     away: Option<i64>,
+    /// Arena does not take this phone's key any more.
+    refused: bool,
     chats: HashMap<String, chats::Chat>,
     /// The chat the page shows.
     followed: Option<String>,
@@ -129,25 +131,36 @@ pub struct Clients {
     pub gateway: Gateway,
 }
 
+impl State {
+    /// Nobody looks at the app and no answer is under way: then the key is let go at once.
+    fn is_idle(&self) -> bool {
+        (self.locked || self.behind) && !self.chats.values().any(chats::Chat::runs)
+    }
+}
+
 impl Arena {
     fn state(&self) -> MutexGuard<'_, State> {
         held(&self.state)
     }
 
-    /// An answer is under way, or this app shows itself: only then the key is used.
-    fn is_shut(state: &State) -> bool {
-        state.locked && !state.chats.values().any(chats::Chat::runs)
-    }
-
-    /// What became of a request: whether Arena answers.
+    /// What became of a request: whether Arena answers, and whether it takes this phone's key.
     fn reached(&self, core: &Core, went: Result<(), &ca_arena::ArenaError>) {
-        let mut state = self.state();
-        match went {
-            Err(ca_arena::ArenaError::Net(_)) => {
-                state.away.get_or_insert_with(|| core.clock.now());
+        let changed = {
+            let mut state = self.state();
+            let before = (state.away, state.refused);
+            match went {
+                Err(ca_arena::ArenaError::Net(_)) => {
+                    state.away.get_or_insert_with(|| core.clock.now());
+                }
+                // Any answer is one.
+                Err(ca_arena::ArenaError::Key(_)) => (state.away, state.refused) = (None, true),
+                Ok(()) => (state.away, state.refused) = (None, false),
+                Err(_) => state.away = None,
             }
-            // Any answer is one.
-            _ => state.away = None,
+            before != (state.away, state.refused)
+        };
+        if changed {
+            stands_anew(core);
         }
     }
 
@@ -171,25 +184,40 @@ pub fn standing(core: &Core) -> Value {
     m
 }
 
-/// The clients, the key opened for them if it is not: what every request begins with.
+/// Why nothing goes through Arena though it answers and the phone is signed in, for the line at the top.
+pub fn wrong(core: &Core) -> Option<&'static str> {
+    core.arena.state().refused.then_some(words::arena::KEY_REFUSED)
+}
+
+/// What [`standing`], [`wrong`] or [`signin::settings`] say is another thing now. Who tells the page how things stand is
+/// called from here.
+fn stands_anew(_core: &Core) {}
+
+/// The page shows no chat of Arena's any more (`phone_leave`, or a session of the computer's is followed).
+pub fn left(core: &Core) {
+    core.arena.state().followed = None;
+}
+
+/// The clients, the key opened for them if it is not: what every request begins with. A locked app opens no key; one
+/// that is open while an answer comes is used to the answer's end, and for what waits behind it.
 pub(crate) async fn clients(core: &Arc<Core>) -> Result<Clients, ChatError> {
     let arena = &core.arena;
     let _one = arena.opening.lock().await;
     {
         let mut state = arena.state();
-        if Arena::is_shut(&state) {
-            return Err(ChatError::Locked);
-        }
         if let Some(open) = &mut state.open {
             open.used = Instant::now();
             return Ok(open.clients.clone());
+        }
+        if state.locked {
+            return Err(ChatError::Locked);
         }
     }
     let account = signin::account(core).await.ok_or(ChatError::NotSignedIn)?;
     let clients = open(core, &account).await?;
     let mut state = arena.state();
     // Signed out, signed in anew or locked while the keystore was asked: this key is nobody's any more.
-    if Arena::is_shut(&state) {
+    if state.locked {
         return Err(ChatError::Locked);
     }
     if !matches!(&state.account, Seen::In(now) if Arc::ptr_eq(now, &account)) {
@@ -354,14 +382,12 @@ pub async fn shell(core: &Arc<Core>, m: &Value) {
         let mut state = arena.state();
         match m["type"].as_str() {
             Some("shell_front") => state.behind = m["front"] != true,
-            Some("shell_locked") => {
-                state.locked = m["locked"] == true;
-                // With an answer under way they go once it is over.
-                if Arena::is_shut(&state) {
-                    state.open = None;
-                }
-            }
+            Some("shell_locked") => state.locked = m["locked"] == true,
             _ => {}
+        }
+        // With an answer under way they go once it is over.
+        if state.is_idle() {
+            state.open = None;
         }
         !state.behind && !state.locked && m["up"] != false
     };

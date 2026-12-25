@@ -114,7 +114,8 @@ async fn read_kept(core: &Arc<Core>, only: Option<Vec<String>>) {
     let mark = super::signin::mark(core).await;
     let takes = |row: &str| only.as_ref().is_none_or(|o| o.iter().any(|r| r == row));
     let answers = core.keep.answers().await.unwrap_or_default();
-    let is_known = |reference: &str| answers.iter().any(|a| !a.row.starts_with(answer::NEW) && a.reference == reference);
+    let is_known =
+        |reference: &str| answers.iter().any(|a| !a.row.starts_with(answer::NEW) && a.reference == reference);
     let mut waiting = Vec::new();
     for row in core.keep.queues().await.unwrap_or_default().into_iter().filter(|r| takes(r)) {
         let Ok(mut queue) = core.keep.queue(&row).await else { continue };
@@ -243,7 +244,8 @@ pub async fn look(core: &Arc<Core>) -> Result<(), ChatError> {
         let of = |c: ChatItem| {
             let known = state.chats.get(&c.id);
             // Arena's list does not say which message is the last: known of a chat that was read and is as it was.
-            let read = known.and_then(|k| k.read.try_lock().ok()).filter(|r| r.stamp.is_some() && r.count == c.messages);
+            let read =
+                known.and_then(|k| k.read.try_lock().ok()).filter(|r| r.stamp.is_some() && r.count == c.messages);
             let answer = read.as_ref().and_then(|r| r.messages.iter().rev().find(|m| m.role == "assistant"));
             list::Chat {
                 held: known.and_then(|c| c.held.clone()),
@@ -382,7 +384,9 @@ impl Read {
             for m in r.messages {
                 if m.id.as_ref() == Some(&first) {
                     // The base is the last of those before; the first message held is held already.
-                    if self.base.as_ref() == Some(&first) && !self.messages.iter().any(|h| h.id.as_ref() == Some(&first)) {
+                    if self.base.as_ref() == Some(&first)
+                        && !self.messages.iter().any(|h| h.id.as_ref() == Some(&first))
+                    {
                         before.push(m);
                     }
                     before.append(&mut self.messages);
@@ -552,7 +556,8 @@ fn shapes(messages: &[SyncMessage], first: i64) -> Vec<(usize, Value)> {
                     let mut c = json!({"id": call.id, "name": call.name, "arguments": arguments});
                     // Its result is among the messages right after it.
                     let results = messages.iter().enumerate().skip(i + 1).take_while(|(_, r)| r.role == "tool");
-                    if let Some((at, r)) = results.into_iter().find(|(_, r)| r.tool_call_id.as_ref() == Some(&call.id)) {
+                    if let Some((at, r)) = results.into_iter().find(|(_, r)| r.tool_call_id.as_ref() == Some(&call.id))
+                    {
                         told.insert(at);
                         let text = r.text();
                         c["text"] = json!(start_of(&text, RESULT));

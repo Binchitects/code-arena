@@ -23,13 +23,13 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::chats::{self, Chat, ChatError, Not, Read, hold, is_ours, load, not_added, read_of, start_of};
-use super::{Arena, Clients, State, clients, signin};
+use super::{Clients, Seen, State, clients, signin};
+use crate::Core;
 use crate::keep::{Answer, Queue, Stage, Waiting};
 use crate::list;
 use crate::wire::limits;
 use crate::words;
 use crate::words::arena as says;
-use crate::Core;
 
 /// The row of an answer whose chat is not made yet.
 pub(super) const NEW: &str = "n:";
@@ -208,14 +208,7 @@ pub(super) async fn begin_chat(core: &Arc<Core>, m: &Value) {
                 let _ = write_queue(&own, &id).await;
                 let _ = own.keep.drop_answer(&reference).await;
                 let title: String = text.lines().next().unwrap_or("").chars().take(80).collect();
-                let row = list::Chat {
-                    id: id.clone(),
-                    title,
-                    updated: number,
-                    last: None,
-                    first: None,
-                    held: None,
-                };
+                let row = list::Chat { id: id.clone(), title, updated: number, last: None, first: None, held: None };
                 list::arena(&own, false, vec![row], Vec::new()).await;
                 let row = own.list.row_of(&id);
                 told["row"] = json!(row);
@@ -430,11 +423,8 @@ async fn queue(core: &Arc<Core>, chat: &str, name: &str, m: &Value) {
 /// The answers that are on this phone and not in Arena, as messages after those Arena has.
 pub(super) fn here(state: &State, chat: &str) -> Vec<Value> {
     let Some(c) = state.chats.get(chat) else { return Vec::new() };
-    let mut out: Vec<Value> = c
-        .beside
-        .iter()
-        .map(|a| json!({"role": "assistant", "text": a.text, "ended": "beside"}))
-        .collect();
+    let mut out: Vec<Value> =
+        c.beside.iter().map(|a| json!({"role": "assistant", "text": a.text, "ended": "beside"})).collect();
     if let Some((a, why)) = c.cut.as_ref().filter(|(a, _)| !a.text.is_empty() && !c.runs()) {
         out.push(json!({"role": "assistant", "text": a.text, "ended": "interrupted", "error": why}));
     }
@@ -542,7 +532,7 @@ fn begin(core: &Arc<Core>, chat: &str, what: What) {
         say_notice(&own);
         let _ = chats::look(&own).await;
         let mut state = own.arena.state();
-        if Arena::is_shut(&state) {
+        if state.is_idle() {
             state.open = None;
         }
     });
@@ -582,7 +572,7 @@ async fn turn(core: &Arc<Core>, chat: &str, what: What, stop: &Notify) -> Went {
                     };
                     // First the answer's line, then the queue's: a kill in between leaves both, and they are known to
                     // be one by the `ref`.
-                    let _ = core.keep.set_answer(answer.clone()).await;
+                    write_answer(core, chat, answer.clone()).await;
                     let before = {
                         let mut state = core.arena.state();
                         let c = state.chat(chat);
@@ -634,13 +624,18 @@ async fn turn(core: &Arc<Core>, chat: &str, what: What, stop: &Notify) -> Went {
                     chats::state(core, chat).await;
                     return Went::Failed;
                 }
+                Ok(Where::Answered) => {
+                    // The part was kept already, and the line that said so was lost.
+                    let _ = core.keep.drop_answer(&answer.reference).await;
+                    chats::state(core, chat).await;
+                    return Went::Well;
+                }
                 Ok(Where::Nowhere) => return back(answer, says::GONE),
                 Err(e) => return back(answer, says::chat(&e)),
             };
             if matches!(what, What::Keep) {
-                let status = Some("stopped");
                 hold_turn(core, chat, &c).await;
-                let added = add(core, chat, &c, answer, &question, status, None).await;
+                let added = add(core, chat, &c, answer, &question, As::Stopped).await;
                 let_go(core, chat, &c).await;
                 return if added { Went::Well } else { Went::Failed };
             }
@@ -657,7 +652,7 @@ async fn turn(core: &Arc<Core>, chat: &str, what: What, stop: &Notify) -> Went {
                 answer.model = model;
             }
             // Until now the part of before was kept: it goes as the new answer begins.
-            let _ = core.keep.set_answer(answer.clone()).await;
+            write_answer(core, chat, answer.clone()).await;
             answered(core, chat, &c, answer, &question, stop).await
         }
     }
@@ -814,7 +809,9 @@ async fn let_go(core: &Arc<Core>, chat: &str, c: &Clients) {
 enum Where {
     /// The question is the chat's last message.
     Last(String),
-    /// Something follows it.
+    /// This phone's answer to it follows it.
+    Answered,
+    /// Something else does.
     Before,
     Nowhere,
 }
@@ -828,8 +825,11 @@ async fn question_of(core: &Arc<Core>, chat: &str, c: &Clients, a: &Answer) -> R
     }
     went?;
     Ok(match r.place_of(&a.reference) {
-        Some(at) if at + 1 == r.messages.len() => Where::Last(r.messages[at].id.clone().unwrap_or_default()),
-        Some(_) => Where::Before,
+        Some(at) => match r.messages.get(at + 1) {
+            None => Where::Last(r.messages[at].id.clone().unwrap_or_default()),
+            Some(next) if next.reference == Some(of_answer(&a.reference)) => Where::Answered,
+            Some(_) => Where::Before,
+        },
         None => Where::Nowhere,
     })
 }
@@ -929,16 +929,15 @@ async fn answered(
             (end["ok"], end["stopped"]) = (json!(false), json!(true));
             if answer.text.is_empty() {
                 core.arena.state().chat(chat).cut = Some((answer.clone(), says::NOT_ANSWERED));
-                let _ = core.keep.set_answer(answer).await;
+                write_answer(core, chat, answer).await;
             } else {
-                add(core, chat, c, answer, question, Some("stopped"), None).await;
+                add(core, chat, c, answer, question, As::Stopped).await;
             }
             Went::Stopped
         }
         Some(Ok(done)) if done.finish != Finish::Dropped && !answer.text.trim().is_empty() => {
             end["usage"] = json!({"input": done.usage.prompt, "output": done.usage.completion});
-            answer.stage = Stage::Answered;
-            add(core, chat, c, answer, question, None, Some(done.usage)).await;
+            add(core, chat, c, answer, question, As::Whole(Some(done.usage))).await;
             Went::Well
         }
         Some(done) => {
@@ -949,7 +948,7 @@ async fn answered(
                 _ => says::CUT,
             };
             let kept = cut(answer, why, &mut end);
-            let _ = core.keep.set_answer(kept).await;
+            write_answer(core, chat, kept).await;
             Went::Failed
         }
     };
@@ -966,7 +965,7 @@ async fn write_down(core: &Arc<Core>, chat: &str, mut answer: Answer) {
         let Some(text) = running_text(core, chat) else { continue };
         if text.len() != answer.text.len() {
             answer.text = text;
-            let _ = core.keep.set_answer(answer.clone()).await;
+            write_answer(core, chat, answer.clone()).await;
         }
     }
 }
@@ -999,30 +998,40 @@ fn running_text(core: &Core, chat: &str) -> Option<String> {
     state.chats.get(chat).and_then(|c| c.running.as_ref()).map(|r| r.text.clone())
 }
 
+/// An answer written down, unless somebody signed out meanwhile: then the chat is nobody's any more.
+async fn write_answer(core: &Arc<Core>, chat: &str, answer: Answer) -> bool {
+    let _one = core.arena.writes.lock().await;
+    let ours = {
+        let state = core.arena.state();
+        !matches!(state.account, Seen::Nobody) && state.chats.contains_key(chat)
+    };
+    ours && core.keep.set_answer(answer).await.is_ok()
+}
+
+/// What an answer is added as.
+#[derive(Clone, Copy)]
+enum As {
+    Whole(Option<Usage>),
+    /// The part that came before the person stopped it, or that they kept.
+    Stopped,
+}
+
 /// An answer added after its question; whether it is in the chat now. It is on the disk before it goes, stays there
 /// until Arena has it, and is never put on a branch of its own: when somebody wrote after the question it stays beside
-/// the chat.
-async fn add(
-    core: &Arc<Core>,
-    chat: &str,
-    c: &Clients,
-    mut answer: Answer,
-    question: &str,
-    status: Option<&str>,
-    usage: Option<Usage>,
-) -> bool {
-    if !core.arena.state().chats.contains_key(chat) {
-        return false;
-    }
-    answer.stage = Stage::Answered;
-    let _ = core.keep.set_answer(answer.clone()).await;
+/// the chat. A whole one is added later by itself; a part Arena did not take waits for the person's word again, as
+/// nothing on the disk says that it is less than an answer.
+async fn add(core: &Arc<Core>, chat: &str, c: &Clients, mut answer: Answer, question: &str, what: As) -> bool {
+    let usage = if let As::Whole(usage) = what { usage } else { None };
+    let is_part = matches!(what, As::Stopped);
+    answer.stage = if is_part { Stage::Answering } else { Stage::Answered };
+    write_answer(core, chat, answer.clone()).await;
     let given = SyncMessage {
         role: "assistant".into(),
         content: json!(answer.text),
         model: Some(answer.model.clone()),
         reference: Some(of_answer(&answer.reference)),
         at: Some(now(core)),
-        status: status.map(str::to_string),
+        status: is_part.then(|| "stopped".to_string()),
         prompt_tokens: usage.map(|u| u.prompt as i64),
         cached_tokens: usage.map(|u| u.cached as i64),
         completion_tokens: usage.map(|u| u.completion as i64),
@@ -1071,22 +1080,25 @@ async fn add(
             wait = (wait * 2).min(Duration::from_secs(30));
         }
     }
-    // It is whole and stays `answered`: added once Arena takes it again.
-    put_beside(core, chat, answer).await;
+    if is_part {
+        if let Some(c) = core.arena.state().chats.get_mut(chat) {
+            c.cut = Some((answer, says::PART_NOT_ADDED));
+        }
+    } else {
+        // It stays `answered`: added once Arena takes it again.
+        put_beside(core, chat, answer).await;
+    }
     false
 }
 
 /// Kept on this phone after the chat's own messages, with its stage.
 async fn put_beside(core: &Arc<Core>, chat: &str, answer: Answer) {
+    write_answer(core, chat, answer.clone()).await;
     // Signed out meanwhile: the chat is nobody's any more.
-    if !core.arena.state().chats.contains_key(chat) {
-        return;
+    if let Some(c) = core.arena.state().chats.get_mut(chat) {
+        c.beside.retain(|a| a.reference != answer.reference);
+        c.beside.push(answer);
     }
-    let _ = core.keep.set_answer(answer.clone()).await;
-    let mut state = core.arena.state();
-    let c = state.chat(chat);
-    c.beside.retain(|a| a.reference != answer.reference);
-    c.beside.push(answer);
 }
 
 // ---- what was interrupted ----
@@ -1098,13 +1110,16 @@ pub(super) async fn settle(core: &Arc<Core>) {
     let _one = core.arena.settling.lock().await;
     let open: Vec<String> = {
         let state = core.arena.state();
-        let is = |c: &Chat| c.not_sent() || !c.runs() && c.beside.iter().any(|a| a.stage == Stage::Answered);
+        let is = |c: &Chat| {
+            !c.runs() && (c.not_sent() || c.cut.is_some() || c.beside.iter().any(|a| a.stage == Stage::Answered))
+        };
         let mut open: Vec<String> = state.chats.iter().filter(|(_, c)| is(c)).map(|(id, _)| id.clone()).collect();
         // This phone's own holds of turns that are over: another could not write there for as long as they last.
         let now = core.clock.now();
-        let held = state.holds.iter().filter(|(id, until)| {
-            **until > now && !state.chats.get(*id).is_some_and(Chat::runs) && !open.contains(id)
-        });
+        let held = state
+            .holds
+            .iter()
+            .filter(|(id, until)| **until > now && !state.chats.get(*id).is_some_and(Chat::runs) && !open.contains(id));
         let held: Vec<String> = held.map(|(id, _)| id.clone()).collect();
         open.extend(held);
         open
@@ -1115,51 +1130,86 @@ pub(super) async fn settle(core: &Arc<Core>) {
     let Ok(c) = clients(core).await else { return };
     let mark = signin::mark(core).await;
     for chat in open {
-        settle_one(core, &chat, &c, &mark).await;
-        if !core.arena.state().chats.get(&chat).is_some_and(Chat::runs) {
-            let_go(core, &chat, &c).await;
+        let changed = settle_one(core, &chat, &c, &mark).await;
+        let followed = {
+            let state = core.arena.state();
+            if state.chats.get(&chat).is_some_and(Chat::runs) {
+                continue;
+            }
+            state.followed.as_ref() == Some(&chat)
+        };
+        let_go(core, &chat, &c).await;
+        if changed && followed {
+            // What stood after the chat's own messages is among them now, or the other way round.
+            chats::state(core, &chat).await;
+        } else {
+            say_state(core, &chat);
         }
-        say_state(core, &chat);
     }
 }
 
-async fn settle_one(core: &Arc<Core>, chat: &str, c: &Clients, mark: &str) {
-    let (question, answers) = {
+/// Whether anything of the chat is another thing now.
+async fn settle_one(core: &Arc<Core>, chat: &str, c: &Clients, mark: &str) -> bool {
+    let (question, answers, cut) = {
         let mut state = core.arena.state();
         let chat = state.chat(chat);
         let question = chat.queue.items.first().filter(|w| w.begun && !chat.runs()).cloned();
         let answers: Vec<Answer> = chat.beside.iter().filter(|a| a.stage == Stage::Answered).cloned().collect();
-        (question, answers)
+        let cut = chat.cut.as_ref().filter(|_| !chat.runs()).map(|(a, _)| a.clone());
+        (question, answers, cut)
     };
+    let mut changed = false;
     for mut a in answers {
         match question_of(core, chat, c, &a).await {
-            Err(_) => return,
+            Err(_) => return changed,
             Ok(Where::Last(id)) => {
                 core.arena.state().chat(chat).beside.retain(|b| b.reference != a.reference);
-                add(core, chat, c, a, &id, None, None).await;
+                changed |= add(core, chat, c, a, &id, As::Whole(None)).await;
             }
-            Ok(Where::Before) if read_of(core, chat).lock().await.place_of(&of_answer(&a.reference)).is_some() => {
+            Ok(Where::Answered) => {
                 // Arena took it, and the line that said so was lost.
                 core.arena.state().chat(chat).beside.retain(|b| b.reference != a.reference);
                 let _ = core.keep.drop_answer(&a.reference).await;
+                changed = true;
             }
             Ok(Where::Before | Where::Nowhere) => {
                 a.stage = Stage::Beside;
                 put_beside(core, chat, a).await;
+                changed = true;
             }
         }
     }
-    let Some(w) = question else { return };
+    if let Some(mut a) = cut {
+        let place = question_of(core, chat, c, &a).await;
+        if let Ok(Where::Answered | Where::Before) = place {
+            {
+                let mut state = core.arena.state();
+                let c = state.chat(chat);
+                // The person pressed one of the two meanwhile.
+                if c.runs() || c.cut.take().is_none() {
+                    return changed;
+                }
+            }
+            if matches!(place, Ok(Where::Before)) && !a.text.is_empty() {
+                a.stage = Stage::Beside;
+                put_beside(core, chat, a).await;
+            } else {
+                let _ = core.keep.drop_answer(&a.reference).await;
+            }
+            changed = true;
+        }
+    }
+    let Some(w) = question else { return changed };
     let reference = reference(mark, &w.key);
     let read = read_of(core, chat);
     let found = {
         let mut r = read.lock().await;
         if r.on(&c.arena, chat).await.is_err() {
-            return;
+            return changed;
         }
         r.place_of(&reference).map(|at| at + 1 == r.messages.len())
     };
-    let Some(last) = found else { return };
+    let Some(last) = found else { return changed };
     let known = read.lock().await.model.clone();
     let model = core.arena.state().chat(chat).model.clone().or(known).unwrap_or_default();
     // It is in the chat: not a message that waits, but a question, and one without its answer when nothing follows it.
@@ -1173,13 +1223,13 @@ async fn settle_one(core: &Arc<Core>, chat: &str, c: &Clients, mark: &str) {
         began: core.clock.now(),
     };
     if last {
-        let _ = core.keep.set_answer(answer.clone()).await;
+        write_answer(core, chat, answer.clone()).await;
     }
     {
         let mut state = core.arena.state();
         let c = state.chat(chat);
         if c.runs() {
-            return;
+            return changed;
         }
         c.queue.items.retain(|q| q.id != w.id);
         if c.queue.items.is_empty() {
@@ -1192,12 +1242,14 @@ async fn settle_one(core: &Arc<Core>, chat: &str, c: &Clients, mark: &str) {
     }
     write_queue(core, chat).await;
     say_queue(core, chat, None);
+    true
 }
 
 // ---- what the model reads ----
 
 const SYSTEM: &str = "You answer in a chat that is read on a phone. You have no tools here: you cannot read or change files, run commands or search the web, and you do not pretend to. What stands in square brackets in the messages before says in short what was done with tools elsewhere.";
-const SUMMARY: &str = "The earlier part of this conversation was compacted: its messages are not shown, this summary stands for them.";
+const SUMMARY: &str =
+    "The earlier part of this conversation was compacted: its messages are not shown, this summary stands for them.";
 
 /// The chat down to the question, for a model without tools: the summary in place of what it covers, a call and its
 /// result as short text, and two messages of one side after each other as one, as some models take no others.
@@ -1255,14 +1307,20 @@ mod tests {
     use super::*;
 
     fn said(role: &str, text: &str) -> SyncMessage {
-        SyncMessage { role: role.into(), content: json!(text), id: Some(format!("{role}-{text}")), ..Default::default() }
+        SyncMessage {
+            role: role.into(),
+            content: json!(text),
+            id: Some(format!("{role}-{text}")),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn a_call_of_the_computers_goes_to_the_model_as_short_text_and_no_tool_with_it() {
         let mut r = Read::default();
         let mut call = said("assistant", "I look.");
-        call.tool_calls = Some(json!([{"id": "c1", "function": {"name": "read_file", "arguments": "{\"path\":\"a\"}"}}]));
+        call.tool_calls =
+            Some(json!([{"id": "c1", "function": {"name": "read_file", "arguments": "{\"path\":\"a\"}"}}]));
         let mut result = said("tool", &"x".repeat(5000));
         result.name = Some("read_file".into());
         r.messages = vec![said("user", "one"), call, result, said("assistant", "It is so."), said("user", "two")];

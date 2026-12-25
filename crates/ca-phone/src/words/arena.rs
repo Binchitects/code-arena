@@ -16,8 +16,7 @@ pub const NO_CERTIFICATES: &str =
 
 pub const NO_ADDRESS: &str = "That is not an address of an Arena. It looks like llm.example.";
 pub const PLAIN: &str = "Only an Arena on https is taken: over http everybody on the network could read your key.";
-pub const NO_NAME: &str =
-    "Give Arena's name, not a number: its certificate is made out to the name. The number goes under \"Network address\".";
+pub const NO_NAME: &str = "Give Arena's name, not a number: its certificate is made out to the name. The number goes under \"Network address\".";
 pub const BAD_NETWORK_ADDRESS: &str = "The network address is a number like 192.168.1.20.";
 pub const BAD_BUDGET: &str = "The limit is dollars a month, more than none.";
 pub const NO_PASSWORD: &str = "Give your user name and your password.";
@@ -33,16 +32,19 @@ pub const DISABLED: &str = "Arena does not let this account in. Ask an admin of 
 pub const DIRECTORY_AWAY: &str = "Arena cannot check passwords now. Try again later, or paste a key made in Arena.";
 pub const PAGE_FIRST: &str = "Arena refused. Sign in on its web page once, for what it asks there, then here.";
 pub const NOT_AN_ARENA: &str = "What answers there is not an Arena that signs people in with a password.";
-pub const SENDS_ON: &str = "That address sends on to another one, and your key is not sent after it. Give the address it sends to.";
+pub const SENDS_ON: &str =
+    "That address sends on to another one, and your key is not sent after it. Give the address it sends to.";
 pub const KEYS_OFF: &str = "Arena's admins have turned API keys off for this account.";
-pub const TOO_MANY_KEYS: &str = "Arena makes no more keys for this account now. Delete one there under Your account, API keys, or wait an hour.";
+pub const TOO_MANY_KEYS: &str =
+    "Arena makes no more keys for this account now. Delete one there under Your account, API keys, or wait an hour.";
 pub const KEY_UNKNOWN: &str = "Arena does not know this key. Copy it once more, or make another one there.";
 pub const KEY_MAY_NOT: &str = "This key may not use Code Arena's chats. Ask an admin of Arena.";
 pub const KEYSTORE: &str = "This phone's keystore did not close the key, so nothing of it was kept.";
-pub const SET_A_LIMIT: &str = "Signed in. This key has the limits it was given in Arena: set a monthly one there if it has none.";
-pub const NO_GATEWAY: &str = "Signed in. Arena's gateway does not answer yet: chats can be read, and no answer comes before it does.";
+pub const SET_A_LIMIT: &str =
+    "Signed in. This key has the limits it was given in Arena: set a monthly one there if it has none.";
+pub const NO_GATEWAY: &str =
+    "Signed in. Arena's gateway does not answer yet: chats can be read, and no answer comes before it does.";
 pub const SIGNED_OUT: &str = "Signed out. Arena has taken this phone's key back.";
-pub const FORGOTTEN: &str = "Signed out.";
 
 // ---- a certificate ----
 
@@ -60,7 +62,8 @@ pub fn not_revoked(name: Option<&str>) -> String {
         Some(name) => format!(
             "The key is off this phone, but Arena could not be told. Delete it there under Your account, API keys: \"{name}\"."
         ),
-        None => "The key is off this phone, but Arena could not be told. Delete it there under Your account, API keys.".into(),
+        None => "The key is off this phone, but Arena could not be told. Delete it there under Your account, API keys."
+            .into(),
     }
 }
 
@@ -69,7 +72,9 @@ pub const NOT_OWN: &str = "The key is off this phone. It is your main key, which
 
 /// A key was made and could not be kept, and Arena could not be told either.
 pub fn left_over(name: &str) -> String {
-    format!("The key could not be kept. One is left in Arena: delete it there under Your account, API keys: \"{name}\".")
+    format!(
+        "The key could not be kept. One is left in Arena: delete it there under Your account, API keys: \"{name}\"."
+    )
 }
 
 pub fn no_place(e: NoPlace) -> &'static str {
@@ -128,8 +133,7 @@ pub const UNREADABLE: &str = "What Arena answered could not be read.";
 pub const NO_NAME_FOUND: &str =
     "This phone does not find Arena's name. Is it on the right network? A private Arena may need its network address.";
 pub const AWAY: &str = "Arena does not answer.";
-pub const CERTIFICATE: &str =
-    "The certificate that answers under Arena's name is not one this phone trusts. Nothing was sent. Sign in again to look at it.";
+pub const CERTIFICATE: &str = "The certificate that answers under Arena's name is not one this phone trusts. Nothing was sent. Sign in again to look at it.";
 pub const ON_THE_WEB: &str = "This chat is being answered on Arena's page.";
 /// Who works in a chat when nobody says a name.
 pub const A_COMPUTER: &str = "A computer";
@@ -191,9 +195,10 @@ pub const NOT_ANSWERED: &str = "The question is in the chat and has no answer.";
 pub const NO_WORDS: &str = "The model gave no words.";
 pub const BESIDE: &str = "The answer is on this phone and not in Arena: somebody wrote in the chat before it came.";
 pub const NOT_ADDED: &str = "The answer is on this phone and not in Arena yet. It is added as soon as Arena takes it.";
+pub const PART_NOT_ADDED: &str =
+    "The part of the answer that came is on this phone and not in Arena. Keep it, or ask again.";
 pub const NO_CREDIT: &str = "Your credit in Arena is used up. Ask an admin to raise it.";
-pub const NO_BUDGET: &str =
-    "The monthly limit of this phone's key is used up. Raise it in Arena under Your account, API keys, or go on next month.";
+pub const NO_BUDGET: &str = "The monthly limit of this phone's key is used up. Raise it in Arena under Your account, API keys, or go on next month.";
 pub const TOO_MANY: &str = "This phone's key has asked as often as it may in a minute. Ask again in a minute.";
 pub const TOO_LONG: &str = "This chat is too long for its model. Go on with it on the computer, or begin a new one.";
 pub const NO_MODEL: &str = "Arena does not offer this model to you any more. Choose another one.";
@@ -276,8 +281,23 @@ mod tests {
         arenas.push(ArenaError::Refused(secret.into()));
         arenas.push(ArenaError::Parse { path: secret.into(), message: secret.into() });
         let codes = [
-            "invalid", "locked", "disabled", "not_allowed", "banned", "unavailable", "expired", "too_many", "gone",
-            "too_many_keys", "name_taken", "api_off", "csrf", "answering", "role", "name", "no_turn",
+            "invalid",
+            "locked",
+            "disabled",
+            "not_allowed",
+            "banned",
+            "unavailable",
+            "expired",
+            "too_many",
+            "gone",
+            "too_many_keys",
+            "name_taken",
+            "api_off",
+            "csrf",
+            "answering",
+            "role",
+            "name",
+            "no_turn",
         ];
         for status in [200, 302, 400, 401, 403, 404, 405, 409, 423, 429, 500, 502, 503] {
             for code in codes.iter().map(|c| Some(c.to_string())).chain([None]) {
@@ -328,7 +348,8 @@ mod tests {
         let refused = |m: &str| answer(&LlmError::Refused(m.into()));
         assert_eq!(refused("You have used all your credit. Ask an admin to raise it."), NO_CREDIT);
         assert_eq!(refused("Budget has been exceeded! Current cost: 10.01, Max budget: 10"), NO_BUDGET);
-        let many = "Rate limit reached for this key: too many requests this minute. Limit type: requests. Current limit: 20";
+        let many =
+            "Rate limit reached for this key: too many requests this minute. Limit type: requests. Current limit: 20";
         assert_eq!((refused(many), answer(&LlmError::Away(many.into()))), (TOO_MANY, TOO_MANY));
     }
 }
