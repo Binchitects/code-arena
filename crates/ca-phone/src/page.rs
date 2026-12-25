@@ -43,8 +43,11 @@ pub(crate) async fn heard(core: &Arc<Core>, bytes: &[u8]) {
         "page_open" => open(core, &m).await,
         "page_computer" => {
             // The line goes to that computer; the list then shows its rows.
-            line::show(core, m["id"].as_str().unwrap_or("")).await;
-            list::page(core, &m).await;
+            if line::show(core, m["id"].as_str().unwrap_or("")).await {
+                list::page(core, &m).await;
+            } else {
+                core.note(&m, words::line::NOT_THAT_ONE);
+            }
         }
         n if list::PAGE.contains(&n) => list::page(core, &m).await,
         n if thread::PAGE.contains(&n) => thread::page(core, &m).await,

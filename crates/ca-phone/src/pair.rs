@@ -204,16 +204,12 @@ pub(crate) fn begin(core: &Arc<Core>, code: Code) {
     let (stop, stopped) = oneshot::channel();
     core.line.held().pairing = Some(stop);
     let own_core = core.clone();
-    core.run(async move {
-        tokio::select! {
-            _ = paired(&own_core, code, secret, own) => {}
-            // Another code was read, or everything was taken off this phone.
-            _ = stopped => {}
-        }
-    });
+    core.run(async move { paired(&own_core, code, secret, own, stopped).await });
 }
 
-async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys) {
+/// `stopped`: another code was read, or everything was taken off this phone. Once the computer is among those of this
+/// phone it is gone through with.
+async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys, mut stopped: oneshot::Receiver<()>) {
     let name = words::line::named(&code.name);
     let yes = own.yes.as_deref().unwrap_or_default();
     let digits = texts::spaced(&texts::digits(&code.computer, &secret, &own.who, yes));
@@ -223,7 +219,10 @@ async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys) {
     };
     show("dialling", &words::line::dialling(&name));
     let asks = || show("waits", &words::line::compare(&name));
-    let entered = line::enter(core, code.computer, &code.addresses, code.port, As::New(&own, &secret), asks).await;
+    let entered = tokio::select! {
+        entered = line::enter(core, code.computer, &code.addresses, code.port, As::New(&own, &secret), asks) => entered,
+        _ = &mut stopped => return,
+    };
     let (wire, welcome, worked) = match entered {
         Ok(in_) => in_,
         Err(e) => return failed(core, &words::line::not_paired(&e, &name)),
@@ -241,6 +240,10 @@ async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys) {
     let name = words::line::named(&computer.name);
     {
         let mut state = core.line.held();
+        // Looked at under the lock its other end is dropped under: after "everything" no computer comes back.
+        if stopped.try_recv() == Err(oneshot::error::TryRecvError::Closed) {
+            return;
+        }
         let paired = state.paired.get_or_insert_default();
         paired.computers.retain(|c| c.id != id);
         paired.computers.push(computer);
@@ -277,11 +280,13 @@ pub async fn forget(core: &Arc<Core>, id: Option<&str>) {
     if !save(core).await {
         core.note(&Value::Null, words::NOT_KEPT);
     }
+    // What a line still tells would be kept after it was forgotten: first the line ends.
+    line::anew(core);
+    line::over(core, &gone.iter().map(|c| c.id.as_str()).collect::<Vec<_>>()).await;
     for c in &gone {
         // What was kept of its rows and threads.
         let _ = core.keep.forget(Some(&c.id)).await;
     }
-    line::anew(core);
     page::state(core);
     page::settings(core).await;
 }

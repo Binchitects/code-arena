@@ -44,6 +44,8 @@ const ANSWER: Duration = Duration::from_secs(30);
 const PROBE: Duration = Duration::from_secs(8);
 /// The lines that may wait to be written.
 const WAITING: usize = 256;
+/// A line that is to be dialled again at once is so at most this often.
+const AT_ONCE: Duration = Duration::from_secs(1);
 
 /// What goes by its own part alone: signing in, the `alive` of this file, and a yes or a no (`sheet`).
 const OWN: &[&str] = &["phone_hello", "phone_proof", "phone_pair", "phone_answer", "alive"];
@@ -54,6 +56,8 @@ pub struct Line {
     pub(crate) state: Mutex<State>,
     /// Rung when something changed that the task must look at.
     pub(crate) wake: Notify,
+    /// Rung when a line is no more.
+    ended: Notify,
     /// One writer of `paired.json` at a time.
     pub(crate) saving: tokio::sync::Mutex<()>,
     /// One look for a newer version at a time.
@@ -113,6 +117,8 @@ pub(crate) enum Stands {
 
 /// The line that is signed in.
 struct Up {
+    /// Its computer's id.
+    of: String,
     can: Vec<String>,
     rights: Vec<String>,
     out: mpsc::Sender<Vec<u8>>,
@@ -169,12 +175,12 @@ impl Line {
 
     /// Whether the computer answers now, and what it serves (`phone_welcome.can`).
     pub fn can(&self, word: &str) -> bool {
-        self.held().up.as_ref().is_some_and(|u| u.can.iter().any(|c| c == word))
+        self.held().way().is_some_and(|u| u.can.iter().any(|c| c == word))
     }
 
     /// Whether the line to the shown computer is up.
     pub fn up(&self) -> bool {
-        self.held().up.is_some()
+        self.held().way().is_some()
     }
 
     /// The shown computer's name, for a sentence.
@@ -219,14 +225,17 @@ impl Line {
         if waits.is_some() {
             m["n"] = json!(n);
         }
-        let none = if state.paired.as_ref().and_then(Paired::shown).is_some() {
-            LineError::Away
-        } else {
-            LineError::NoComputer
-        };
-        let up = state.up.as_mut().ok_or(none)?;
-        let (_, m) = shape::read(Way::PhoneToComputer, &m).map_err(|_| LineError::Refused("wrong".into(), None))?;
-        up.out.try_send(line_of(&m)).map_err(|_| LineError::Away)?;
+        let shown = state.paired.as_ref().and_then(Paired::shown).map(|c| c.id.clone()).ok_or(LineError::NoComputer)?;
+        // The line to a computer that was shown before stands for a moment more: nothing is said on it.
+        let up = state.up.as_mut().filter(|u| u.of == shown).ok_or(LineError::Away)?;
+        let not = |why: &str| LineError::Refused(why.into(), None);
+        let (_, m) = shape::read(Way::PhoneToComputer, &m).map_err(|_| not("wrong"))?;
+        let said = line_of(&m);
+        if said.len() > limits::LINE_TO_COMPUTER {
+            // The computer would end the line for it.
+            return Err(not("too_long"));
+        }
+        up.out.try_send(said).map_err(|_| LineError::Away)?;
         if let Some(w) = waits {
             up.waits.insert(n, w);
         }
@@ -235,6 +244,15 @@ impl Line {
 }
 
 impl State {
+    /// The line that is up, if it is the shown computer's.
+    fn way(&self) -> Option<&Up> {
+        self.up.as_ref().filter(|u| self.is_shown(&u.of))
+    }
+
+    fn is_shown(&self, id: &str) -> bool {
+        self.paired.as_ref().is_some_and(|p| p.shown.as_deref() == Some(id))
+    }
+
     /// How the computer stands, as `app_state` has it.
     pub fn tells(&self, m: &mut Value, now: i64) {
         let computers = self.paired.as_ref().map(|p| p.computers.as_slice()).unwrap_or_default();
@@ -260,7 +278,7 @@ impl State {
             .iter()
             .map(|c| json!({"id": c.id, "name": words::line::named(&c.name), "shown": c.id == shown.id}))
             .collect();
-        if let Some(up) = &self.up {
+        if let Some(up) = self.way() {
             m["can"] = json!(up.can);
             m["rights"] = json!(up.rights);
         }
@@ -279,14 +297,18 @@ pub async fn shell(core: &Arc<Core>, m: &Value) {
     {
         let mut state = line.held();
         match m["type"].as_str() {
-            Some("shell_front") if m["front"] == true => state.front = Front::Yes,
+            Some("shell_front") if m["front"] == true => {
+                state.front = Front::Yes;
+                // A computer that refused is asked once more as the person is back, and for nothing less: with a
+                // phone that was long away it asks its own person each time.
+                state.refused = None;
+            }
             Some("shell_front") if state.front == Front::Yes => {
                 state.front = Front::Behind(Instant::now());
             }
             Some("shell_network") if m["up"] == true => state.moved = true,
             _ => return,
         }
-        state.refused = None;
     }
     line.wake.notify_one();
 }
@@ -309,6 +331,18 @@ pub(crate) fn anew(core: &Arc<Core>) {
 pub fn shown(core: &Core) -> Option<String> {
     pair::known(core);
     core.line.held().paired.as_ref().and_then(|p| p.shown.clone())
+}
+
+/// Comes back once no line to one of these computers stands: from then on nothing it said is still taken in.
+pub(crate) async fn over(core: &Core, ids: &[&str]) {
+    loop {
+        let mut ended = std::pin::pin!(core.line.ended.notified());
+        ended.as_mut().enable();
+        if core.line.held().up.as_ref().is_none_or(|u| !ids.contains(&u.of.as_str())) {
+            return;
+        }
+        ended.await;
+    }
 }
 
 /// Another of the paired computers is the shown one from now on: the line to the one before ends. False: there is no
@@ -353,6 +387,7 @@ async fn keep(core: Arc<Core>) {
     pair::known(&core);
     let mut tries = 0;
     loop {
+        let began = Instant::now();
         let ended = match next(&core) {
             Next::Rest => {
                 core.line.wake.notified().await;
@@ -386,7 +421,9 @@ async fn keep(core: Arc<Core>) {
             }
         };
         match ended {
-            Ended::LetGo | Ended::Anew => {}
+            Ended::LetGo => {}
+            // A computer that ends each line with "dial again" does not keep the phone busy.
+            Ended::Anew => sleep_until(began + AT_ONCE).await,
             Ended::Lost(_) => {
                 tokio::select! {
                     _ = sleep(limits::again(tries)) => tries = tries.saturating_add(1),
@@ -437,7 +474,7 @@ fn wanted(state: &State) -> bool {
 fn away(core: &Arc<Core>, id: &str, why: LineError) {
     {
         let mut state = core.line.held();
-        if state.paired.as_ref().is_none_or(|p| p.shown.as_deref() != Some(id)) {
+        if !state.is_shown(id) {
             return;
         }
         if let LineError::Refused(why, _) = &why
@@ -718,7 +755,13 @@ fn refusal(m: &Value) -> LineError {
 /// A paired computer dialled and signed in to.
 async fn sign_in(core: &Arc<Core>, c: &Computer, own: &Keys) -> Result<Given, LineError> {
     let asks = || {
-        core.line.held().stands = Stands::Asks;
+        {
+            let mut state = core.line.held();
+            if !state.is_shown(&c.id) {
+                return;
+            }
+            state.stands = Stands::Asks;
+        }
         page::state(core);
     };
     let pin = c.pin().ok_or(LineError::Away)?;
@@ -749,7 +792,8 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
         if !stays(&state, &id) {
             return Ended::LetGo;
         }
-        state.up = Some(Up { can: strings("can"), rights: strings("rights"), out, waits: HashMap::new() });
+        let (can, rights) = (strings("can"), strings("rights"));
+        state.up = Some(Up { of: id.clone(), can, rights, out, waits: HashMap::new() });
         state.stands = Stands::Up;
     }
     page::state(core);
@@ -781,6 +825,9 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
             tokio::select! {
                 line = hears.next() => {
                     let Ok(line) = line else { return Ended::Lost(LineError::Away) };
+                    if !stays(&core.line.held(), &id) {
+                        return Ended::LetGo;
+                    }
                     lost = Instant::now() + limits::LOST;
                     if let Some((name, m)) = read(&line)
                         && let Some(ended) = heard(core, name, m, &rows)
@@ -826,6 +873,7 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
         state.stands = Stands::Unknown;
         state.up.take()
     };
+    core.line.ended.notify_waiters();
     for waits in up.into_iter().flat_map(|u| u.waits.into_values()) {
         match waits {
             Waits::Engine(tx) => drop(tx.send(Err(LineError::Broke))),
@@ -842,8 +890,7 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
 
 /// Whether the line to computer `id` is still the one that is wanted.
 fn stays(state: &State, id: &str) -> bool {
-    let shown = state.paired.as_ref().and_then(|p| p.shown.as_deref());
-    state.given.is_none() && shown == Some(id) && wanted(state)
+    state.given.is_none() && state.is_shown(id) && wanted(state)
 }
 
 /// What the page asked and nobody answered, though the line lives. Words sent to a session are answered by what the

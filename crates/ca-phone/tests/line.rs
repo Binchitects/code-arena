@@ -182,10 +182,21 @@ fn no_line_of_the_page_is_a_yes() {
     let (heard, sheets) = (c.all().len(), p.shell.shells().len());
 
     let sign = STANDARD.encode([0x30; 70]);
-    let mut tries: Vec<Value> = examples(Way::ShellToEngine);
-    tries.extend(names::all(Way::ShellToEngine).map(|n| json!({"type": n, "sheet": 1, "press": "allow"})));
-    for own in ["phone_hello", "phone_proof", "phone_pair", "phone_answer", "phone_question", "alive", "in_front"] {
-        tries.extend(examples(Way::PhoneToComputer).into_iter().filter(|m| m["type"] == own));
+    // Every message of the protocol that is not the page's, whoever says it to whom: as its examples have it, and with
+    // all a yes could need put into it.
+    let mut tries = Vec::new();
+    for way in Way::ALL.iter().copied().filter(|w| *w != Way::PageToEngine) {
+        let own = |name: &str| names::find(Way::PageToEngine, name).is_none();
+        tries.extend(examples(way).into_iter().filter(|m| own(m["type"].as_str().unwrap())));
+        tries.extend(names::all(way).filter(|n| own(n)).map(|n| {
+            json!({
+                "type": n, "sheet": 1, "press": "allow", "row": "s:7f3a9c1e", "session": "7f3a9c1e", "id": "turn:7",
+                "answer": "yes", "yes": true, "sign": sign, "of": "ab".repeat(32), "by": "Pixel 8",
+            })
+        }));
+    }
+    for name in ["phone_answer", "shell_sheet", "shell_code", "shell_forget", "phone_pair", "lend", "show_sheet"] {
+        assert!(tries.iter().any(|m| m["type"] == name), "{name} is not tried");
     }
     for answer in [json!("yes"), json!("no"), json!(true), json!(["yes"]), json!("always")] {
         for of in ["row", "session"] {
@@ -557,10 +568,63 @@ fn another_of_the_paired_computers_is_shown_when_the_page_asks() {
     a.signed_in(2);
     let state = p.shell.page(shown(a.id()));
     assert_eq!(state["computers"].as_array().unwrap().len(), 2);
-    // One that is not paired changes nothing.
-    p.page(json!({"type": "page_computer", "id": "ab".repeat(32)}));
+    // One that is not paired changes nothing, and that is said.
+    p.page(json!({"type": "page_computer", "id": "ab".repeat(32), "n": 6}));
+    let note = p.shell.page(|m| m["type"] == "app_note" && m["n"] == 6);
+    assert!(note["text"].as_str().unwrap().contains("not paired"), "{note}");
     p.page(json!({"type": "phone_flows"}));
     a.heard(is("phone_flows"));
+}
+
+/// What the page says after it chose another computer is never said to the one before, though that line still stands for
+/// a moment: its sessions are not the other's.
+#[test]
+fn nothing_goes_to_the_computer_that_was_shown_before() {
+    let (a, b) = (Computer::start(), Computer::other(([127, 0, 0, 1], 0).into()));
+    let p = Phone::paired(&a);
+    p.reads(&b.code(), "allow");
+    b.signed_in(1);
+    a.ended(1);
+    p.shell.page(|m| m["computers"].as_array().is_some_and(|c| c.len() == 2) && m["computer"]["away"] == false);
+    for (n, to) in [&a, &b, &a, &b].into_iter().enumerate() {
+        p.page(json!({"type": "page_computer", "id": to.id()}));
+        p.page(json!({"type": "phone_stop", "row": format!("s:of-{}", to.id()), "turn": n}));
+    }
+    // Whether the line to the last one was dialled anew or had not ended yet is all the same.
+    let until = Instant::now() + computer::WAIT;
+    while !b.names().iter().any(|n| n == "phone_flows") {
+        assert!(Instant::now() < until);
+        p.page(json!({"type": "phone_flows"}));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for c in [&a, &b] {
+        for (_, m) in c.all().iter().filter(|(_, m)| m["type"] == "phone_stop") {
+            assert_eq!(m["session"], format!("of-{}", c.id()));
+        }
+    }
+}
+
+/// "Everything" taken off the phone while the computer still asks its person: the pairing ends, and an Allow that comes
+/// after it pairs nobody.
+#[test]
+fn a_pairing_under_way_ends_when_everything_is_taken_off_the_phone() {
+    let c = Computer::start();
+    c.lets(Lets::Asks);
+    let p = Phone::new();
+    p.reads(&c.code(), "allow");
+    p.pairing("waits");
+    p.shell.forget();
+    p.says(json!({"type": "shell_forget", "what": "everything"}));
+    c.ended(1);
+    c.press(Ok(()));
+    p.shell.shell(|m| m["type"] == "show_settings" && m["computers"] == json!([]));
+    p.shell.front(&p.engine, true);
+    p.page(json!({"type": "phone_flows"}));
+    let note = p.shell.page(|m| m["type"] == "app_note" && m["of"] == "phone_flows");
+    assert!(note["text"].as_str().unwrap().contains("No computer is paired"), "{note}");
+    assert!(!holds(&p.files(), c.id().as_bytes()));
+    assert!(!p.shell.shells().iter().any(|m| m["type"] == "show_pairing"));
+    assert_eq!(c.connections(), 1);
 }
 
 // ---- the line ----
@@ -586,20 +650,26 @@ fn after_a_cut_it_comes_back_by_itself_and_says_since_when_it_was_away() {
     p.up();
 }
 
-/// The app in front again, or another network: it dials at once, whatever the wait had grown to.
+/// The app in front again, or another network: it dials at once, whatever the wait had grown to. Held against a phone
+/// that is told nothing and has as long to wait: no clock of the test's is asked.
 #[test]
 fn it_dials_at_once_when_the_app_comes_to_the_front_and_when_the_network_changes() {
-    let c = Computer::start();
-    let p = Phone::paired(&c);
-    c.away(true);
-    c.cut();
-    // The waits are 1, 2, 4 and 8 seconds by now.
-    c.came(5);
-    c.away(false);
-    let asked = Instant::now();
-    p.says(json!({"type": "shell_network", "up": true}));
-    c.signed_in(2);
-    assert!(asked.elapsed() < Duration::from_secs(12), "{:?}", asked.elapsed());
+    let all: Vec<_> = (0..3).map(|_| Computer::start()).map(|c| (Phone::paired(&c), c)).collect();
+    for (_, c) in &all {
+        c.away(true);
+        c.cut();
+    }
+    // After the fifth connection the next would come in 16 seconds.
+    for (_, c) in &all {
+        c.came(5);
+        c.away(false);
+    }
+    let [(front, a), (network, b), (_told_nothing, waits)] = &all[..] else { unreachable!() };
+    front.shell.front(&front.engine, true);
+    network.says(json!({"type": "shell_network", "up": true}));
+    a.signed_in(2);
+    b.signed_in(2);
+    assert_eq!(waits.connections(), 5);
 }
 
 #[test]
@@ -621,10 +691,10 @@ fn behind_the_line_is_let_go_and_in_front_it_is_there_again() {
     let p = Phone::paired(&c);
     p.shell.front(&p.engine, false);
     p.shell.front(&p.engine, true);
-    p.shell.front(&p.engine, false);
     let since = Instant::now();
+    p.shell.front(&p.engine, false);
     c.ended(1);
-    assert!(since.elapsed() >= Duration::from_secs(29), "{:?}", since.elapsed());
+    assert!(since.elapsed() >= Duration::from_secs(30), "{:?}", since.elapsed());
     // Let go is not away: nobody looks, and nothing is wrong.
     assert!(!p.shell.pages().iter().any(|m| m["computer"]["away"] == true));
     assert_eq!(c.connections(), 1);
@@ -690,6 +760,27 @@ fn a_phone_long_away_waits_for_the_person_at_the_computer() {
     c.press(Ok(()));
     c.signed_in(2);
     p.up();
+}
+
+/// Who was told no there is asked about again when the person comes back to the app, and not because they left it or
+/// went into another network.
+#[test]
+fn a_no_at_the_computer_is_not_asked_again_before_the_person_is_back() {
+    let c = Computer::start();
+    let p = Phone::paired(&c);
+    c.lets(Lets::Asks);
+    c.press(Err("denied"));
+    p.shell.forget();
+    c.cut();
+    p.shell.page(|m| m["type"] == "app_state" && m["top"].as_str().is_some_and(|t| t.contains("did not let")));
+    p.says(json!({"type": "shell_network", "up": true}));
+    p.shell.front(&p.engine, false);
+    // It would have dialled at once.
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(c.connections(), 2);
+    c.press(Ok(()));
+    p.shell.front(&p.engine, true);
+    c.signed_in(2);
 }
 
 /// The computer's version says that a newer app is out, where GitHub is out of reach; the switch is over that too.
@@ -819,6 +910,30 @@ fn what_the_computer_tells_reaches_the_page_with_rows() {
             && m["flows"].to_string().contains("\"row\":\"s:")
             && !m.to_string().contains("\"session\"")
     }));
+}
+
+/// The page's line may be as long as the computer's longest, and the engine puts its own number to it: what would end the
+/// line there is not said, and the line lives.
+#[test]
+fn a_message_too_long_for_the_line_is_refused_here() {
+    let c = Computer::start();
+    let p = Phone::paired(&c);
+    let picked = vec!["x".repeat(512); 20];
+    let answer = |text: usize| json!({"picked": picked, "text": "y".repeat(text)});
+    let with = |last: usize| {
+        let mut answers = vec![answer(16 * 1024); 19];
+        answers.push(answer(last));
+        json!({"type": "question_answer", "row": "s:a", "id": 1, "answers": answers}).to_string()
+    };
+    let line = with(limits::LINE_TO_ENGINE - with(0).len());
+    assert_eq!(line.len(), limits::LINE_TO_ENGINE);
+    p.engine.page(line.as_bytes());
+    let note = p.shell.page(|m| m["type"] == "app_note" && m["of"] == "question_answer");
+    assert!(note["text"].as_str().unwrap().contains("too long"), "{note}");
+    // One that fits goes.
+    p.engine.page(with(0).as_bytes());
+    c.heard(is("question_answer"));
+    assert_eq!(c.connections(), 1);
 }
 
 #[test]

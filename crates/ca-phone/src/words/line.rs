@@ -14,6 +14,7 @@ pub const NEWER_CODE: &str = "This code was made by a newer Code Arena. Get the 
 pub const BROKEN_CODE: &str = "This is not the whole code. Read it again, or paste all of its text.";
 pub const NO_KEYS: &str = "This phone's keys are not made yet. Try again.";
 pub const NO_LOCK: &str = "This phone has no screen lock. Set one in Android's settings first: it guards every yes.";
+pub const NOT_THAT_ONE: &str = "This phone is not paired with that computer any more.";
 pub const PAIR_WHAT: &str =
     "This phone will then see that computer's chats and work, and do there what you allow on the computer.";
 pub const PAIR_HOW: &str = "The next screen shows six digits: compare them with the computer's.";
