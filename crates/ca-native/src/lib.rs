@@ -422,6 +422,7 @@ fn app(
     docking::set_send(send.clone());
     // Every part's commands, menus and status bar items, before anything is drawn from them.
     ext::register(ui, &send);
+    scenes::start(ui);
     keep_view_state(ui, send.clone());
     watch_disk(ui, send.clone());
     pet::set_main(main);
