@@ -35,6 +35,8 @@ const DATA: &[&str] = &[
     "plugins",
     // The PET's characters that were brought in, and which were.
     "pets",
+    // That no scene is to come until the person says.
+    "scenes.json",
     // Which plugins are from a catalogue: those are held back whole until they are trusted.
     "catalogues/catalogues.json",
     "trust.json",
