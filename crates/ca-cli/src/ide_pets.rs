@@ -130,6 +130,7 @@ fn answer(sh: &Shared, mine: &Mine, m: &Value) -> Value {
 }
 
 /// The answer to `pets` or `pet_strip` by these settings, for a face that has no session (`resident`).
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub fn shown(folders: &Folders, m: &Value, settings: &ca_settings::Settings) -> Value {
     match kind(m) {
         "pet_strip" => strip(folders, m, &settings.ide("pet.colors", None)),
@@ -245,6 +246,14 @@ fn listen(sh: &Shared) {
     sh.post(json!({"type": "jobs"}));
 }
 
+/// A background task that another Code Arena runs is that one's work: it says so itself, and the PET's process puts
+/// what all of them say together.
+fn its_own(m: &mut Value) {
+    if let Some(items) = m.get_mut("items").and_then(Value::as_array_mut) {
+        items.retain(|j| j["kind"] != "sub-agent" || j["elsewhere"] != true);
+    }
+}
+
 async fn hear(mine: Arc<Mine>, own: u64, out: broadcast::Sender<String>, mut heard: broadcast::Receiver<String>) {
     let mut watch = Watch::default();
     let mut now = watch.tick(Instant::now());
@@ -270,7 +279,8 @@ async fn hear(mine: Arc<Mine>, own: u64, out: broadcast::Sender<String>, mut hea
         tokio::select! {
             m = heard.recv() => match m {
                 Ok(text) if Watch::wants(&text) => {
-                    if let Ok(v) = serde_json::from_str(&text) {
+                    if let Ok(mut v) = serde_json::from_str(&text) {
+                        its_own(&mut v);
                         now = watch.take(&v, Instant::now());
                     }
                 }
@@ -409,6 +419,18 @@ mod tests {
         said(&mut face, "asks").await;
         first.await.expect("it ended by itself");
         second.abort();
+    }
+
+    #[test]
+    fn a_background_task_of_another_code_arena_is_not_this_ones_work() {
+        let mut m = json!({"type": "jobs", "items": [{"id": "mine", "kind": "sub-agent"},
+            {"id": "its", "kind": "sub-agent", "elsewhere": true}, {"id": "s", "kind": "schedule", "elsewhere": true}]});
+        its_own(&mut m);
+        let ids: Vec<&str> = m["items"].as_array().expect("a list").iter().filter_map(|j| j["id"].as_str()).collect();
+        assert_eq!(ids, ["mine", "s"]);
+        let mut other = json!({"type": "ask", "id": 1});
+        its_own(&mut other);
+        assert_eq!(other, json!({"type": "ask", "id": 1}));
     }
 
     /// What keeps the pack's rules for names alike with the catalogues': one is changed, this fails.

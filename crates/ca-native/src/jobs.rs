@@ -33,6 +33,8 @@ pub struct Job {
     pub arguments: Value,
     /// Of an edit it waits on, the first lines it would change, `-` and `+` before them; none from an older driver.
     pub change: Vec<String>,
+    /// Another Code Arena that is open runs it.
+    pub elsewhere: bool,
 }
 
 impl Job {
@@ -58,6 +60,7 @@ impl Job {
                 .as_array()
                 .map(|l| l.iter().filter_map(|l| l.as_str().map(str::to_string)).collect())
                 .unwrap_or_default(),
+            elsewhere: v["elsewhere"] == true,
         }
     }
 }
@@ -129,6 +132,7 @@ mod tests {
                 ask: None,
                 arguments: Value::Null,
                 change: vec![],
+                elsewhere: false,
             }
         );
         assert_eq!(all[1].state, "waiting");

@@ -114,6 +114,9 @@ pub struct Job {
     /// `+new`), with how many more there are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub change: Vec<String>,
+    /// Another Code Arena that is open runs it: this list only shows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
 }
 
 impl Job {
@@ -133,6 +136,7 @@ impl Job {
             ask: None,
             arguments: None,
             change: Vec::new(),
+            elsewhere: false,
         }
     }
 

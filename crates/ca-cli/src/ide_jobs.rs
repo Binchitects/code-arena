@@ -12,7 +12,8 @@
 //!
 //! Messages, all answered while a turn runs too:
 //! - `jobs` [T]: answered by `jobs{items}`, every job (newest first) as `{id, kind, title, scope: {mode, folder,
-//!   edits}, state, owner, started_ms, ended_ms, result, question}`. `kind` is shell | task | debug | sub-agent |
+//!   edits}, state, owner, started_ms, ended_ms, result, question,
+//!   elsewhere?}` (`elsewhere`: another Code Arena that is open runs it). `kind` is shell | task | debug | sub-agent |
 //!   schedule | arena | loop; `state` running | waiting | completed | failed | interrupted | stopped.
 //! - `job_stop{id}` [T]: the job stopped by its own store; answered by `job_stop{id, text | error}`, then `jobs`.
 //!   Arena has no way to stop a run (it goes on there); a schedule's run is stopped whichever process runs it, as
@@ -557,6 +558,7 @@ fn recorded(dir: &Path) -> Vec<Job> {
             if !r.job.state.ended() && r.runner.alive() == Some(false) {
                 interrupted(&mut r.job);
             }
+            r.job.elsewhere = !r.job.state.ended() && r.runner != Proc::of(std::process::id());
             r.job
         })
         .collect()
