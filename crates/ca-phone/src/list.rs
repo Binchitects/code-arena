@@ -163,8 +163,10 @@ impl Source {
         if m["part"] == "first" || m["part"] == "next" {
             let after = m["after"].as_str().filter(|a| !a.is_empty()).map(str::to_string);
             // What works, waits or went wrong comes before all others, whatever its time: a part that ends there says
-            // nothing of the times.
-            let last = rows.last().filter(|r| rank(r) == REST).map(|r| time(r, "updated"));
+            // nothing of the times. After them all go by their time, and one that failed long ago stands among them.
+            let by_time = rows.iter().any(|r| rank(r) == REST)
+                || m["part"] == "next" && self.horizon.is_some_and(|h| h != i64::MAX);
+            let last = rows.last().filter(|_| by_time).map(|r| time(r, "updated"));
             let horizon = after.is_some().then(|| last.unwrap_or(i64::MAX));
             let from = if m["part"] == "first" { i64::MAX } else { self.horizon.unwrap_or(i64::MAX) };
             for (id, was) in &mut self.rows {
@@ -176,9 +178,13 @@ impl Source {
                 if m["part"] == "first" && horizon.is_none() || rank(was) == REST && within {
                     gone.push(id.clone());
                 } else if m["part"] == "first" && rank(was) != REST && last.is_some() {
-                    // It would have been among the first: it does not work, wait or fail any more.
+                    // It would have been among the first: it does not work or wait any more.
                     if within {
                         gone.push(id.clone());
+                        continue;
+                    }
+                    if rank(was) == WRONG {
+                        // The computer does not put what failed long ago among the first.
                         continue;
                     }
                     was["state"] = json!("idle");
@@ -209,13 +215,16 @@ impl Source {
 }
 
 /// Where a row stands: waiting, working, went wrong, and all others.
+const WRONG: u8 = 2;
 const REST: u8 = 3;
+/// What went wrong waits for the person's look so long, as the computer has it too: then its time says where it stands.
+const WRONG_FOR: i64 = 7 * 24 * 3600 * 1000;
 
 fn rank(said: &Value) -> u8 {
     match said["state"].as_str() {
         Some("waiting") => 0,
         Some("working") => 1,
-        Some("failed" | "interrupted") => 2,
+        Some("failed" | "interrupted") => WRONG,
         _ => REST,
     }
 }
@@ -349,7 +358,7 @@ impl State {
     }
 
     /// The whole list in its order.
-    fn view(&self) -> Vec<Shown> {
+    fn view(&self, now: i64) -> Vec<Shown> {
         let mut all = Vec::new();
         let computer = self.computer();
         let sure = |updated: i64| computer.is_none_or(|c| c.sure(updated));
@@ -421,7 +430,8 @@ impl State {
             .map(|mut said| {
                 let row = said["row"].as_str().unwrap_or("").to_string();
                 let mut rank = rank(&said);
-                if rank == 2 && self.seen.get(&row) == Some(&failed_at(&said)) {
+                let at = failed_at(&said);
+                if rank == WRONG && (self.seen.get(&row) == Some(&at) || at < now - WRONG_FOR) {
                     rank = REST;
                     said["seen"] = json!(true);
                 }
@@ -457,7 +467,7 @@ impl State {
         }
         let mut m = self.head(part, now);
         m["n"] = n.clone();
-        let mut left = self.view();
+        let mut left = self.view(now);
         left.retain(|v| (v.sure || all) && !self.told.contains_key(&v.row));
         let more = left.len() > ROWS;
         left.truncate(ROWS);
@@ -494,7 +504,7 @@ impl State {
         if self.anew {
             return vec![self.next("first", &Value::Null, false, now)];
         }
-        let view = self.view();
+        let view = self.view(now);
         let there: HashSet<&str> = view.iter().map(|v| v.row.as_str()).collect();
         let mut gone: Vec<String> = self.told.keys().filter(|r| !there.contains(r.as_str())).cloned().collect();
         for row in &self.fresh {
@@ -895,7 +905,7 @@ async fn seen(core: &Arc<Core>, row: &str) {
     let at = {
         let mut s = held(&core.list.state);
         let row = s.now(row).into_owned();
-        let Some(at) = s.said(&row).filter(|r| rank(r) == 2).map(failed_at) else { return };
+        let Some(at) = s.said(&row).filter(|r| rank(r) == WRONG).map(failed_at) else { return };
         s.seen.insert(row.clone(), at);
         (row, at)
     };
@@ -930,7 +940,7 @@ async fn next(core: Arc<Core>, n: Value) {
             let _gate = core.list.gate.lock().await;
             let mut s = held(&core.list.state);
             let more = s.computer().filter(|c| c.here && !sure).and_then(|c| c.after.clone());
-            let here = s.view().iter().filter(|v| v.sure && !s.told.contains_key(&v.row)).count();
+            let here = s.view(core.clock.now()).iter().filter(|v| v.sure && !s.told.contains_key(&v.row)).count();
             match more.filter(|_| here < ROWS) {
                 Some(after) => s.shown.clone().map(|id| (id, after)),
                 None => {
@@ -1050,7 +1060,7 @@ async fn local(core: &Core, words: &str, mut mark: Mark, most: usize) -> (Vec<Va
         let s = held(&core.list.state);
         let mut sources = vec![ARENA.to_string()];
         sources.extend(s.shown.clone().filter(|_| !mark.arena));
-        (s.view(), sources)
+        (s.view(core.clock.now()), sources)
     };
     if !mark.texts {
         let found = view.iter().filter(|v| {
@@ -1565,6 +1575,40 @@ mod tests {
         assert_eq!(names(&list), ["s:a", "s:d", "s:c", "s:w"]);
         assert_eq!(row(&list, "s:w")["state"], "idle");
         assert_eq!(p.core.keep.rows(PC).await.unwrap().len(), 4);
+    }
+
+    /// One that failed long ago stands where its time puts it, at the computer and here: it does not come to the top when
+    /// the person reads back to it, and a part that ends with it does not hide the others.
+    #[tokio::test]
+    async fn what_failed_long_ago_is_not_under_what_waits_for_the_person() {
+        const DAY: i64 = 24 * 3600 * 1000;
+        let now = 100 * DAY;
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::start(dir.path(), now);
+        let rows = [
+            state("late", now - DAY, "failed"),
+            session("a", now - 2 * DAY, None),
+            state("long ago", now - 20 * DAY, "interrupted"),
+        ];
+        computer(&p.core, PC, &part("first", &rows, Some("x"))).await;
+        let list = asked(&p, json!({"type": "phone_list", "n": 1})).await;
+        assert_eq!(names(&list), ["s:late", "s:a", "s:long ago"]);
+        answers(
+            &p,
+            vec![
+                Ok(part("next", &[state("older", now - 30 * DAY, "failed")], Some("y"))),
+                Ok(part("next", &[session("b", now - 40 * DAY, None)], None)),
+            ],
+        );
+        let two = asked(&p, json!({"type": "phone_list", "n": 2, "after": list["after"]})).await;
+        assert_eq!((names(&two), two.get("after")), (vec!["s:older", "s:b"], None));
+        // The list anew does not name it, and it is not said to be well for that.
+        computer(&p.core, PC, &part("first", &rows[..2], Some("x"))).await;
+        let list = asked(&p, json!({"type": "phone_list", "n": 3, "after": null})).await;
+        assert_eq!(names(&list), ["s:late", "s:a"]);
+        computer_gone(&p.core, PC).await;
+        let list = asked(&p, json!({"type": "phone_list", "n": 4})).await;
+        assert_eq!(row(&list, "s:older")["state"], "failed");
     }
 
     #[tokio::test]
