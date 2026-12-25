@@ -156,11 +156,12 @@ impl Home {
 
     /// Joined as an IDE: what it reads through, and what was answered.
     fn join(&self, version: &str) -> (BufReader<TcpStream>, Value) {
-        let at: Value = serde_json::from_slice(&std::fs::read(self.data().join("pet.instance")).expect("a file"))
-            .expect("json");
+        let at: Value =
+            serde_json::from_slice(&std::fs::read(self.data().join("pet.instance")).expect("a file")).expect("json");
         let mut s = TcpStream::connect(("127.0.0.1", at["port"].as_u64().expect("port") as u16)).expect("connects");
         s.set_read_timeout(Some(LONG)).expect("set");
-        let word = json!({"key": at["key"], "verb": "join", "protocol": 1, "version": version, "pid": 1, "folder": "/w/a"});
+        let word =
+            json!({"key": at["key"], "verb": "join", "protocol": 1, "version": version, "pid": 1, "folder": "/w/a"});
         writeln!(s, "{word}").expect("said");
         let mut r = BufReader::new(s);
         let answer = read(&mut r);
@@ -335,7 +336,8 @@ async fn its_own_tasks_question_is_answered_in_its_own_window_alone_and_no_other
         ]);
         assert_eq!(there["driver"], false, "a card that lies there has no session");
         home.card_says(&json!({"type": "agent_task_new", "prompt": "Make it", "edits": true, "key": "pet:1"}));
-        let started = wait("the driver's word", || home.told("told").into_iter().find(|m| m["type"] == "agent_task_new"));
+        let started =
+            wait("the driver's word", || home.told("told").into_iter().find(|m| m["type"] == "agent_task_new"));
         assert_eq!((&started["key"], &started["error"]), (&json!("pet:1"), &Value::Null), "{started}");
         let waits = || {
             let all = home.told("told");
@@ -350,7 +352,8 @@ async fn its_own_tasks_question_is_answered_in_its_own_window_alone_and_no_other
         home.card_says(&json!({"type": "mode", "mode": "full"}));
         home.card_says(&json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "always"}));
         // Taken in in their order: the question's window is asked for after them, and the question still waits.
-        std::fs::write(home.at("answer"), format!("{}\n", json!({"type": "question_answer", "yes": true}))).expect("yes");
+        std::fs::write(home.at("answer"), format!("{}\n", json!({"type": "question_answer", "yes": true})))
+            .expect("yes");
         assert!(!own.join("made.txt").exists());
         assert!(waits().is_some());
         home.card_says(&json!({"type": "card_question", "id": job["id"]}));

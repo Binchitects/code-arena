@@ -15,6 +15,7 @@
 //! It ends by the PET's Quit, by `code-arena pet stop`, when the PET or `pet.background` is turned off, and when it
 //! has neither an icon nor a card. A tray that goes (a screen that is locked turns some desktops' off) ends nothing.
 
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 mod children;
 #[cfg(feature = "native")]
 mod desk;

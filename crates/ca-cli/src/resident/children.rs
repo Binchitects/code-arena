@@ -162,8 +162,11 @@ mod tests {
     fn what_it_says_is_heard_in_order_and_its_end_last_with_its_code() {
         let (_running, said) = started("echo '{\"n\":1}'; echo no message; echo '{\"n\":2}'; exit 5");
         let heard: Vec<Said> = said.iter().collect();
-        assert!(matches!(&heard[..], [Said::Line(What::Card, 7, a), Said::Line(_, 7, b), Said::Ended(_, 7, Some(5))]
-            if a["n"] == 1 && b["n"] == 2), "{heard:?}");
+        assert!(
+            matches!(&heard[..], [Said::Line(What::Card, 7, a), Said::Line(_, 7, b), Said::Ended(_, 7, Some(5))]
+            if a["n"] == 1 && b["n"] == 2),
+            "{heard:?}"
+        );
     }
 
     #[test]

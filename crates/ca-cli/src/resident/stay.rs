@@ -142,6 +142,7 @@ struct Question {
     run: Running,
     id: String,
     ask: u64,
+    at: Instant,
 }
 
 struct Driver {
@@ -331,13 +332,10 @@ impl Stay {
         self.tray = None;
         let grace = Duration::from_secs(5);
         let mut left = 0;
-        for run in [
-            self.card.take().map(|c| c.run),
-            self.question.take().map(|q| q.run),
-            self.driver.take().map(|d| d.run),
-        ]
-        .into_iter()
-        .flatten()
+        for run in
+            [self.card.take().map(|c| c.run), self.question.take().map(|q| q.run), self.driver.take().map(|d| d.run)]
+                .into_iter()
+                .flatten()
         {
             run.end(grace);
             left += 1;
@@ -716,13 +714,13 @@ impl Stay {
             "job_answer" if self.card.as_ref().is_some_and(|c| c.x11) => {
                 crate::log::line("an answer from the PET's card on X11 is not taken: the question's own window asks");
             }
-            _ => self.to_driver(m),
+            _ => self.said_to_driver(m),
         }
     }
 
     // The PET's own session.
 
-    fn to_driver(&mut self, m: &Value) {
+    fn said_to_driver(&mut self, m: &Value) {
         let Some(m) = crate::remote_face::for_pet(m) else {
             return crate::log::line("the PET's card said what it may not: passed over");
         };
@@ -854,7 +852,9 @@ impl Stay {
         let Some(job) = d.jobs.iter().find(|j| j["id"] == m["id"] && j["state"] == "waiting") else { return };
         let (Some(id), Some(ask)) = (job["id"].as_str().map(str::to_string), job["ask"].as_u64()) else { return };
         let shows = json!({"type": "jobs", "items": [job]});
-        if self.question.as_ref().is_some_and(|q| q.id == id && q.ask == ask) {
+        // Asked for again: its window may lie behind another, and a new one comes in front. Not at a double press.
+        if self.question.as_ref().is_some_and(|q| q.id == id && q.ask == ask && q.at.elapsed() < Duration::from_secs(1))
+        {
             return;
         }
         let program = super::desk::question(&ide_pets::program());
@@ -862,7 +862,7 @@ impl Stay {
             Ok(run) => {
                 run.say(&self.person.settings_message());
                 run.say(&shows);
-                self.question = Some(Question { run, id, ask });
+                self.question = Some(Question { run, id, ask, at: Instant::now() });
             }
             Err(e) => crate::log::line(&format!("the question's window could not be started: {e}")),
         }

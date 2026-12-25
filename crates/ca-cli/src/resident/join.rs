@@ -99,9 +99,7 @@ fn order_of(text: &str) -> Option<Order> {
     let m: Value = serde_json::from_str(text).ok()?;
     match kind {
         _ if m["type"] != kind => None,
-        "pet_now" => {
-            Some(Order::Up(json!({"now": {"state": m["state"], "count": m["count"], "since": m["since"]}})))
-        }
+        "pet_now" => Some(Order::Up(json!({"now": {"state": m["state"], "count": m["count"], "since": m["since"]}}))),
         "settings" => Some(Order::Settings),
         _ => m["folder"].as_str().filter(|f| !f.is_empty()).map(|f| Order::Up(json!({"folder": f}))),
     }

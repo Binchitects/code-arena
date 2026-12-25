@@ -50,11 +50,13 @@ fn file_of(data: &Path) -> PathBuf {
 }
 
 /// The places kept in the data folder now, for a face that has no session (`resident`).
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub fn kept(data: &Path) -> Map<String, Value> {
     read(&file_of(data))
 }
 
 /// What a `place_keep` asks to keep, kept in the data folder.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub fn keep(data: &Path, m: &Value) {
     if let Some((key, x, y)) = place_of(m) {
         Places::default().keep(&file_of(data), &key, x, y);
