@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "my-pet",
+  "version": "0.1.0",
+  "name": "My pet",
+  "description": "What it is, in a sentence.",
+  "author": { "name": "Your name" },
+  "license": "CC-BY-4.0",
+  "canvas": { "width": 192, "height": 192, "ground": 184 },
+  "palette": [{ "id": "body", "name": "Body", "color": "#5b8def" }],
+  "looks": [
+    { "id": "sky", "name": "Sky", "colors": {} },
+    { "id": "rose", "name": "Rose", "colors": { "body": "#d9607a" } }
+  ],
+  "states": {
+    "idle": { "frames": ["idle/1.svg", "idle/2.svg", "idle/1.svg"], "ms": [900, 140, 900], "play": "rest", "still": 0 },
+    "working": { "frames": ["working/1.svg", "working/2.svg"], "ms": 400, "play": "loop", "still": 0 },
+    "asks": { "frames": ["asks/1.svg", "asks/2.svg", "asks/1.svg"], "ms": 250, "play": "once", "still": 1 },
+    "done": { "frames": ["idle/1.svg", "done/1.svg", "idle/1.svg"], "ms": [200, 400, 200], "play": "once", "still": 1 }
+  }
+}

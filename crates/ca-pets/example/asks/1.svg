@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192">
+  <ellipse cx="96" cy="184" rx="44" ry="5" fill="#000" fill-opacity="0.18"/>
+  <g transform="translate(0 0)">
+    <!-- The body has the palette's colour: whoever has your character may change it. Shade is black that lets it through. -->
+    <path d="M96 60C140 60 150 110 150 140C150 170 126 180 96 180C66 180 42 170 42 140C42 110 52 60 96 60Z" fill="#5b8def"/>
+    <path d="M150 140C150 170 126 180 96 180C76 180 60 176 51 166C96 172 132 150 134 86C146 102 150 124 150 140Z" fill="#000" fill-opacity="0.14"/>
+    <circle cx="78" cy="118" r="7" fill="#1d2433"/>
+    <circle cx="114" cy="118" r="7" fill="#1d2433"/>
+    <circle cx="96" cy="140" r="6" fill="#1d2433"/>
+    <path d="M148 116Q168 96 162 72" fill="none" stroke="#5b8def" stroke-width="12" stroke-linecap="round"/>
+  </g>
+</svg>
