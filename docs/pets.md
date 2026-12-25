@@ -16,7 +16,8 @@ character or none, one of its looks, single colours, a name, the size and how mu
 
 - What waits, failed, is done or is at work is also said in words with a mark of its own shape beside the character, whatever
   character is chosen. `pet.speaks` says which states stand out there.
-- While one of the PET's jobs waits on your answer the character is small, so that the question has the room.
+- While something waits on your answer, or while you talk to it ([quick-chat.md](quick-chat.md)), the character is small, so
+  that the words have the room.
 - A press on it opens the IDE when something waits, failed or is done, and takes "failed" and "done" away as seen. Otherwise
   it waves.
 - It moves in bouts and rests between them, and with nothing to do it stands still after some minutes. It is always still

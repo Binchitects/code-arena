@@ -1,0 +1,83 @@
+# The PET's quick chat
+
+The PET's window has a box at its foot. Write a short question and press Return: the answer comes there, a few sentences as
+they are written, and the chat of your session is left as it is. It is answered while the agent works, too.
+
+It can only talk. It has no tools: it reads no file by itself, runs nothing, changes nothing. What acts is a button that you
+press.
+
+The first time you write in it, the chat has nothing. A talk goes on for twelve hours, also over a restart; New begins
+another. It is kept on this machine among the sessions, apart from your projects' own, and is not sent to Arena's chats.
+
+## Answered at once, with no model
+
+A whole line that says one of these is answered by the program itself, in English or Persian. No server is asked.
+
+| You write | You get |
+|---|---|
+| `what is running`, `status`, `چی در حال اجراست` | The agent's answer in the chat, the jobs, and the sessions of your other windows that work |
+| `what waits`, `what needs me`, `چی منتظر منه` | What waits for your answer |
+| `stop`, `stop npm run dev`, `npm run dev را متوقف کن` | The one thing it names, or the only one there is, is stopped. Where several are meant, or it changes files, or it is a schedule's run, or the agent's answer in the chat, they are listed, each with its Stop |
+| `remind me in 20 minutes to look at the build`, `remind me tomorrow at 9 to send it`, `ساعت ۱۵:۳۰ یادم بنداز زنگ بزنم` | The time as it was understood, and Keep |
+| `reminders`, `یادآوری‌ها` | Those that wait, each with Remove |
+
+Anything else is a question for the model.
+
+## Making it a task
+
+Make it a task, under an answer or beside your own words in the box, gives **your** words to the agent as a background task;
+the model's answer never goes with them. You see the words, may tick May change files, and press Start with the pointer. The
+keyboard cannot start work here: Return only asks.
+
+Go on in the IDE puts the question and the answer into the chat's box, not sent. Tell the agent sends the words in the box to
+the answer that is being written in the chat. Escape twice within a second stops the quick answer, or, when there is none, the
+agent's.
+
+## Files
+
+Drop files on the PET, or press the paper clip, and ask. A file is read when you ask, not when it is dropped. Up to five go with
+a question: text files, the first 24 KB of each, and pictures where the model can see them. Where it cannot, you are told, and
+nothing is sent. A file whose name says that it may hold secrets (`.env`, a key) is never sent.
+
+The PET of a window that works on another computer takes no files: the chat's box does. On Wayland nothing can be dropped on the
+window, so the paper clip is the way there.
+
+## What waits for you
+
+Questions stand at the top: a call to allow, the agent's own questions, a virtual machine's sign-in, a fix to be pushed, a
+job's question. Open shows each in the window. Allow once and Deny are there as well when all of these hold:
+
+- all of what would run is shown on the card, with nothing cut;
+- the desktop is not X11. There, and under XWayland, any program can press a button in another's window;
+- you press with the pointer, and the questions have stood still for a little more than half a second.
+
+There is never an "always" on the PET.
+
+## Reminders
+
+A reminder is told once, as a notice on the desktop and on the PET, by whichever of your windows is open at its time. With none
+open it is told at the next start, and says that it is late. After the machine slept it may come up to a minute late. They are
+in `reminders.json` in the data folder; at most 100, of 300 characters each. No model makes one, and nothing is kept before you
+press Keep.
+
+## What is sent
+
+Your question, the talk so far (6 KB at most, the older half goes first), the time, and a line that says what is at work in this
+window and what waits, by its titles. It goes to the session's model, or to the one the `quick` kind of `agent.routes` names:
+
+```json
+"agent.routes": { "quick": { "model": "a-small-fast-model" } }
+```
+
+Thinking is off where the model can do without, unless the route says otherwise. Your `UserPromptSubmit` hooks see the words
+first and may block them, and with `tools.hideSecrets` on, secrets are hidden. When you go to the box, the connection to the
+model's server is made ready, at most once a minute; nothing is asked of a model by it.
+
+A server that answers one request at a time makes a quick question wait for the agent's answer when both use the same model: the
+PET says so. A `quick` route to another model, or another server, is what helps there.
+
+## Limits
+
+- It is as good as the model that answers. Of your work it knows that line of titles, and no more.
+- In the browser's page there is no quick chat.
+- Dates (`remind me on 3 January`) and repeats are not understood; `/loop` and the schedules do what repeats.
