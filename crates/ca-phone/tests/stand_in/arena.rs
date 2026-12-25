@@ -385,7 +385,16 @@ impl Arena {
             .enable_all()
             .build()
             .unwrap();
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let until = Instant::now() + WAIT;
+        let listener = loop {
+            match std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+                // The one that was there before ends in its own time.
+                Err(e) if port != 0 && e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                bound => break bound.unwrap(),
+            }
+        };
         listener.set_nonblocking(true).unwrap();
         let at = listener.local_addr().unwrap();
         let own = inside.clone();

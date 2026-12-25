@@ -95,6 +95,8 @@ struct State {
     locked: bool,
     /// The list is looked after while the app is in front.
     looking: bool,
+    /// See [`answer`]: a chat's turn is held, or let go, by one at a time.
+    holding: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     /// Since when Arena does not answer.
     away: Option<i64>,
     /// Arena does not take this phone's key any more.

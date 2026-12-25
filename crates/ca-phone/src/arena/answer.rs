@@ -722,7 +722,7 @@ async fn send_with(
     }
     let read = read_of(core, chat);
     let mut r = read.lock().await;
-    r.on(&c.arena, chat).await?;
+    look_at(core, &mut r, chat, c).await?;
     let chosen = core.arena.state().chat(chat).model.clone();
     let model = match chosen.or_else(|| r.model.clone()) {
         Some(m) => m,
@@ -771,13 +771,20 @@ async fn send_with(
 
 /// Whether another program works in the chat now. Arena refuses no second one, so it is looked first.
 async fn somebody_holds(core: &Arc<Core>, chat: &str, c: &Clients) -> Result<bool, ArenaError> {
-    // A chat somebody works in was written in lately, so it is among the first of the list.
-    let list = c.arena.chats(200).await?;
-    let mut state = core.arena.state();
-    let ours = is_ours(&state, chat, core.clock.now());
-    let held = !ours && list.chats.iter().any(|c| c.id == chat && c.code_arena);
-    state.chat(chat).held = held.then(|| says::A_COMPUTER.to_string());
-    Ok(held)
+    loop {
+        let before = chats::ours(core).iter().any(|id| id == chat);
+        // A chat somebody works in was written in lately, so it is among the first of the list.
+        let list = c.arena.chats(200).await?;
+        let mut state = core.arena.state();
+        let ours = is_ours(&state, chat, core.clock.now());
+        let held = !ours && list.chats.iter().any(|c| c.id == chat && c.code_arena);
+        if held && before {
+            // This phone let go of it while Arena was asked: what it said may be of that hold.
+            continue;
+        }
+        state.chat(chat).held = held.then(|| says::A_COMPUTER.to_string());
+        return Ok(held);
+    }
 }
 
 fn now(core: &Core) -> String {
@@ -786,6 +793,8 @@ fn now(core: &Core) -> String {
 
 /// This phone's turn from now on; none: Arena's own page answers there, `false`: Arena could not be asked.
 async fn hold_turn(core: &Arc<Core>, chat: &str, c: &Clients) -> Option<bool> {
+    let one = one_hold(core, chat);
+    let _one = one.lock().await;
     // Written first: a hold nobody knows to be this phone's would shut its own chat for it.
     hold(core, chat, true).await;
     match c.arena.hold_turn(chat).await {
@@ -795,6 +804,23 @@ async fn hold_turn(core: &Arc<Core>, chat: &str, c: &Clients) -> Option<bool> {
             None
         }
         Err(_) => Some(false),
+    }
+}
+
+/// A turn is held, or let go, by one at a time.
+fn one_hold(core: &Core, chat: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut state = core.arena.state();
+    // Those nobody has in hand are made anew when they are wanted.
+    state.holding.retain(|_, one| Arc::strong_count(one) > 1);
+    state.holding.entry(chat.to_string()).or_default().clone()
+}
+
+/// What is left of a turn that is over: let go unless another began meanwhile, whose hold it would be.
+async fn let_go_of_old(core: &Arc<Core>, chat: &str, c: &Clients) {
+    let one = one_hold(core, chat);
+    let _one = one.lock().await;
+    if !core.arena.state().chats.get(chat).is_some_and(Chat::runs) {
+        let_go(core, chat, c).await;
     }
 }
 
@@ -816,14 +842,21 @@ enum Where {
     Nowhere,
 }
 
+/// What is new in the chat taken in, and noted whether Arena answers.
+async fn look_at(core: &Core, r: &mut Read, chat: &str, c: &Clients) -> Result<(), ChatError> {
+    let went = r.on(&c.arena, chat).await;
+    match &went {
+        Ok(_) => core.arena.reached(core, Ok(())),
+        Err(ChatError::Arena(e)) => core.arena.reached(core, Err(e)),
+        Err(_) => {}
+    }
+    went.map(drop)
+}
+
 async fn question_of(core: &Arc<Core>, chat: &str, c: &Clients, a: &Answer) -> Result<Where, ChatError> {
     let read = read_of(core, chat);
     let mut r = read.lock().await;
-    let went = r.on(&c.arena, chat).await;
-    if let Err(ChatError::Arena(e)) = &went {
-        core.arena.reached(core, Err(e));
-    }
-    went?;
+    look_at(core, &mut r, chat, c).await?;
     Ok(match r.place_of(&a.reference) {
         Some(at) => match r.messages.get(at + 1) {
             None => Where::Last(r.messages[at].id.clone().unwrap_or_default()),
@@ -1138,7 +1171,7 @@ pub(super) async fn settle(core: &Arc<Core>) {
             }
             state.followed.as_ref() == Some(&chat)
         };
-        let_go(core, &chat, &c).await;
+        let_go_of_old(core, &chat, &c).await;
         if changed && followed {
             // What stood after the chat's own messages is among them now, or the other way round.
             chats::state(core, &chat).await;
@@ -1204,7 +1237,7 @@ async fn settle_one(core: &Arc<Core>, chat: &str, c: &Clients, mark: &str) -> bo
     let read = read_of(core, chat);
     let found = {
         let mut r = read.lock().await;
-        if r.on(&c.arena, chat).await.is_err() {
+        if look_at(core, &mut r, chat, c).await.is_err() {
             return changed;
         }
         r.place_of(&reference).map(|at| at + 1 == r.messages.len())

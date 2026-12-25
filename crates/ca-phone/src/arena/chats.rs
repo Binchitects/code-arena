@@ -217,6 +217,13 @@ pub(super) fn is_ours(state: &State, chat: &str, now: i64) -> bool {
     state.holds.get(chat).is_some_and(|until| *until > now)
 }
 
+/// The chats this phone holds, noted before Arena is asked who holds what: its answer may be older than a letting go
+/// that came meanwhile, and would then tell of a computer that is none.
+pub(super) fn ours(core: &Core) -> Vec<String> {
+    let now = core.clock.now();
+    core.arena.state().holds.iter().filter(|(_, until)| **until > now).map(|(chat, _)| chat.clone()).collect()
+}
+
 // ---- the list ----
 
 fn when(at: Option<&str>) -> i64 {
@@ -227,6 +234,7 @@ fn when(at: Option<&str>) -> i64 {
 pub async fn look(core: &Arc<Core>) -> Result<(), ChatError> {
     load(core).await;
     let c = clients(core).await?;
+    let before = ours(core);
     let asked = c.arena.chats_upto(LIST).await;
     core.arena.reached(core, asked.as_ref().map(drop));
     let found = match asked {
@@ -238,7 +246,7 @@ pub async fn look(core: &Arc<Core>) -> Result<(), ChatError> {
             return Err(e.into());
         }
     };
-    note_holders(core, &found.chats);
+    note_holders(core, &found.chats, &before);
     let chats = {
         let state = core.arena.state();
         let of = |c: ChatItem| {
@@ -267,14 +275,20 @@ pub async fn look(core: &Arc<Core>) -> Result<(), ChatError> {
     Ok(())
 }
 
-/// Who holds which chat by the list; the page is told of the chats that have changed hands.
-pub(super) fn note_holders(core: &Arc<Core>, chats: &[ChatItem]) {
+/// Who holds which chat by the list; the page is told of the chats that have changed hands. `before`: this phone's own
+/// holds as the list was asked for ([`ours`]).
+pub(super) fn note_holders(core: &Arc<Core>, chats: &[ChatItem], before: &[String]) {
     let now = core.clock.now();
     let mut changed = Vec::new();
     {
         let mut state = core.arena.state();
         for c in chats {
-            let by = (c.code_arena && !is_ours(&state, &c.id, now)).then(|| words::A_COMPUTER.to_string());
+            let is_ours = is_ours(&state, &c.id, now);
+            if c.code_arena && !is_ours && before.contains(&c.id) {
+                // The hold the list tells of may be this phone's, let go since: the next list says.
+                continue;
+            }
+            let by = (c.code_arena && !is_ours).then(|| words::A_COMPUTER.to_string());
             if by.is_none() && !state.chats.contains_key(&c.id) {
                 continue;
             }

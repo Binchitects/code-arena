@@ -360,6 +360,28 @@ fn nothing_is_added_while_a_computer_works_in_the_chat() {
 }
 
 #[test]
+fn a_list_from_before_this_phone_let_go_tells_of_no_computer() {
+    let (dir, arena, chat) = begun();
+    let p = phone(dir.path(), &arena);
+    let told = |held: bool| {
+        vec![
+            ca_arena::chats::ChatItem::lenient(&json!({"id": chat, "title": "The basket", "codeArena": held})).unwrap(),
+        ]
+    };
+    p.wait_for(super::chats::hold(&p.core, &chat, true));
+    let before = super::chats::ours(&p.core);
+    assert_eq!(before, [chat.as_str()]);
+    // Arena said it as this phone still held the chat; it is read after the phone let go.
+    p.wait_for(super::chats::hold(&p.core, &chat, false));
+    super::chats::note_holders(&p.core, &told(true), &before);
+    p.about(&chat, "state");
+    assert_eq!(p.page(0, |m| m["type"] == "arena_state")["state"], "idle");
+    // The next list still tells of a hold: that one is a computer's.
+    super::chats::note_holders(&p.core, &told(true), &super::chats::ours(&p.core));
+    p.state(0, "held");
+}
+
+#[test]
 fn an_answer_of_arenas_page_is_waited_for_by_nobody() {
     let (dir, arena, chat) = begun();
     let p = phone(dir.path(), &arena);
