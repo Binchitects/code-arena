@@ -446,7 +446,8 @@ fn system_still() -> Option<bool> {
     };
     if cfg!(target_os = "linux") {
         // Only a desktop that follows this key is asked: elsewhere it is answered too, and means nothing.
-        if !follows_gnome(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()) {
+        let env = ca_settings::env::Env::from_process();
+        if !follows_gnome(env.get("XDG_CURRENT_DESKTOP").unwrap_or_default()) {
             return None;
         }
         match said("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"])?.as_str() {
