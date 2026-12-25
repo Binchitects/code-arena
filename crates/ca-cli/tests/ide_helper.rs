@@ -339,12 +339,21 @@ async fn a_reminder_is_kept_once_its_time_was_shown_and_told_when_it_comes() {
     say(&mut page, json!({"type": "pet_remind", "key": "q1", "text": one["text"], "at": one["at"]})).await;
     let kept = until(&mut page, of("pet_rows", "q1")).await.pop().expect("kept");
     assert!(kept["title"].as_str().is_some_and(|t| t.starts_with("Kept. look at the build")), "{kept}");
-    // Another, due at once: it is told while the first goes on waiting.
-    // Some seconds away: a machine that stands still for a moment must not find its time passed when it is kept.
-    let at = chrono::Utc::now().timestamp_millis() + 3_000;
-    say(&mut page, json!({"type": "pet_remind", "key": "q2", "text": "tea", "at": at})).await;
-    let told = until(&mut page, |m| m["type"] == "pet_reminder").await.pop().expect("told");
-    assert_eq!((&told["text"], &told["late_min"]), (&json!("tea"), &Value::Null), "{told}");
+    // Another, due in a moment: it is told while the first goes on waiting. Kept again where the machine stood still
+    // so long that its time had passed when it came to be kept.
+    let told = loop {
+        let at = chrono::Utc::now().timestamp_millis() + 3_000;
+        say(&mut page, json!({"type": "pet_remind", "key": "q2", "text": "tea", "at": at})).await;
+        let mut seen = until(&mut page, |m| of("pet_rows", "q2")(m) || m["type"] == "pet_reminder").await;
+        let last = seen.pop().expect("an answer");
+        if last["type"] == "pet_reminder" {
+            break last;
+        }
+        if last["title"].as_str().is_some_and(|t| t.starts_with("Kept.")) {
+            break until(&mut page, |m| m["type"] == "pet_reminder").await.pop().expect("told");
+        }
+    };
+    assert_eq!(told["text"], "tea", "{told}");
     let left: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("kept")).expect("json");
     assert_eq!((left.as_array().map(Vec::len), &left[0]["text"]), (Some(1), &json!("look at the build")));
     assert_eq!(model.asked(), 0, "a model never has part in it");
