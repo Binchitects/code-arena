@@ -797,3 +797,29 @@ async fn in_the_terminal_ctrl_o_queues_and_what_ctrl_c_holds_is_there_after_a_re
     fourth.says("Done.");
     until(&mut a, |v| v["type"] == "turn_end").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_terminal_closed_while_a_queued_message_runs_does_not_offer_that_one_again() {
+    let p = Place::new();
+    let mut chat = Chat::start(&p, &[]);
+    chat.until("› ");
+    chat.press(b"first\r");
+    let first = p.asked();
+    chat.press(b"shelf\x0f");
+    chat.until("Queued: it runs when the work is over");
+    chat.press(b"ladder\x0f");
+    chat.until("Queued, number 2");
+    first.says("Done.");
+    // The queue's first is with the model as the terminal is closed, and no key was pressed since it began.
+    let second = p.asked();
+    assert!(second.words().contains("shelf"), "{}", second.words());
+    chat.pty.stop();
+    drop(second);
+    // It ran: only the other is left, held.
+    let (_ide, url) = p.opened(&["--continue"]);
+    let (mut a, state) = page(&url).await;
+    let left = json!({"items": state["queued"]});
+    assert_eq!((texts(&left), &state["queue"]["held"]), (vec!["ladder"], &json!("left")), "{state}");
+    at_rest(&mut a).await;
+    p.not_asked();
+}
