@@ -63,6 +63,9 @@ pub fn ring(data: &Path) {
 
 /// The process that stays, started on its own: it outlives this one.
 pub fn start(program: &Path, login: bool) -> std::io::Result<()> {
+    if let Some(why) = crate::installed::not_inside("a PET that stays") {
+        return Err(std::io::Error::other(why));
+    }
     let mut c = Command::new(program);
     c.args(["pet", "stay"]).args(login.then_some("--login"));
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());

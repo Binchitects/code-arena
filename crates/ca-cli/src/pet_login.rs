@@ -104,6 +104,9 @@ fn program() -> Result<PathBuf, String> {
 /// It starts at login from now on, or no longer.
 pub fn set(on: bool) -> Result<(), String> {
     portable()?;
+    if let Some(why) = crate::installed::not_inside("a start at login").filter(|_| on) {
+        return Err(why);
+    }
     if cfg!(windows) {
         let args = if on { reg_add(&program()?) } else { reg("delete") };
         if !on && !is_on()? {
@@ -133,7 +136,7 @@ fn write(file: &Path, program: &Path) -> std::io::Result<()> {
 /// another way.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub fn repair() {
-    if portable().is_err() || cfg!(windows) {
+    if portable().is_err() || cfg!(windows) || ca_core::inside::vscode() {
         return;
     }
     if let (Some(file), Ok(program)) = (file(), program())

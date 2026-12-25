@@ -1,6 +1,6 @@
 //! How this Code Arena was installed, told from where its program is: by a package manager (apt, dnf, pacman,
-//! Homebrew, winget, Scoop, Chocolatey, Nix), by `install.sh` or `install.ps1`, by `cargo install`, from an archive
-//! unpacked by hand, or run from a build folder. A package manager owns the files it installed: Code Arena must not
+//! Homebrew, winget, Scoop, Chocolatey, Nix), with the VS Code extension that holds it, by `install.sh` or
+//! `install.ps1`, by `cargo install`, from an archive unpacked by hand, or run from a build folder. A package manager owns the files it installed: Code Arena must not
 //! replace them behind its back, so the updater refuses and says which command updates it.
 
 use std::path::Path;
@@ -20,6 +20,8 @@ pub enum Manager {
     Scoop,
     Chocolatey,
     Nix,
+    /// VS Code: the program inside its extension ([`ca_core::inside`]).
+    VsCode,
     /// A program in `/usr/bin` that no marker names: some system package.
     System,
 }
@@ -36,6 +38,7 @@ impl Manager {
             Manager::Scoop => "Scoop",
             Manager::Chocolatey => "Chocolatey",
             Manager::Nix => "Nix",
+            Manager::VsCode => "VS Code",
             Manager::System => "your system's package manager",
         }
     }
@@ -51,6 +54,7 @@ impl Manager {
             Manager::Scoop => "scoop update code-arena",
             Manager::Chocolatey => "choco upgrade code-arena",
             Manager::Nix => "nix profile upgrade code-arena (or update the package in your Nix configuration)",
+            Manager::VsCode => "VS Code, which updates the Code Arena extension it comes with (Extensions view)",
             Manager::System => "the package manager that installed it",
         }
     }
@@ -82,6 +86,9 @@ impl Way {
     /// A line for `--version`, `version` and `doctor`.
     pub fn describe(self) -> String {
         match self {
+            Way::Package(Manager::VsCode) => {
+                "the VS Code extension's own; VS Code updates it with the extension (Extensions view)".into()
+            }
             Way::Package(m) => format!("installed by {}; update it with: {}", m.name(), m.update_command()),
             Way::Script => "installed by the install script; update it with: code-arena update".into(),
             Way::Cargo => "installed by cargo install; update it with: cargo install --git \
@@ -102,12 +109,15 @@ impl Way {
 
     /// What the updater says instead of replacing a package manager's file.
     pub fn refusal(self) -> Option<String> {
-        self.manager().map(|m| {
-            format!(
+        self.manager().map(|m| match m {
+            Manager::VsCode => "This Code Arena is the VS Code extension's own: nothing changed. VS Code updates it \
+                                with the extension (Extensions view, Code Arena)."
+                .into(),
+            m => format!(
                 "Code Arena was installed by {}, which owns its files: nothing changed. Update it with: {}",
                 m.name(),
                 m.update_command()
-            )
+            ),
         })
     }
 }
@@ -117,6 +127,10 @@ impl Way {
 pub fn detect(exe: &Path, install_dir: Option<&str>, marker: &dyn Fn(&str) -> Option<String>) -> Way {
     let lower = exe.to_string_lossy().replace('\\', "/").to_lowercase();
     let has = |part: &str| lower.contains(part);
+    let beside = exe.with_file_name(ca_core::inside::MARKER);
+    if marker(&beside.to_string_lossy()).is_some_and(|t| t.trim() == ca_core::inside::VSCODE) {
+        return Way::Package(Manager::VsCode);
+    }
     if crate::log::built_here(exe) {
         return Way::Build;
     }
@@ -159,10 +173,27 @@ pub fn current() -> Way {
     detect(&exe, dir.as_deref(), &|p| std::fs::read_to_string(p).ok())
 }
 
+/// Why the program inside the VS Code extension does not do `what`, which would point into a folder that VS Code
+/// deletes: None for every other program.
+pub fn not_inside(what: &str) -> Option<String> {
+    ca_core::inside::vscode().then(|| not_inside_said(what))
+}
+
+fn not_inside_said(what: &str) -> String {
+    format!(
+        "This Code Arena is the VS Code extension's own, in a folder that VS Code deletes at an update: {what} is not \
+         for it. Install Code Arena on this computer for that: {}#install",
+        ca_core::SOURCE
+    )
+}
+
 /// What `--version` prints: one line, the version, as every program that reads it (the install scripts, the editor
 /// extensions, older releases among them) expects. How it was installed is said by `version` and `doctor`.
-pub fn version_text() -> String {
-    format!("code-arena {}", ca_core::VERSION)
+///
+/// One piece of text in the program's file, its line's end with it, so that the version of a program for another
+/// system can be read there (`scripts/vsix-program.js`).
+pub fn version_text() -> &'static str {
+    concat!("code-arena ", env!("CARGO_PKG_VERSION"), "\n")
 }
 
 #[cfg(test)]
@@ -216,6 +247,27 @@ mod tests {
         assert_eq!(way("/work/target/release/code-arena", None, None), Way::Build);
         assert_eq!(way("/usr/local/bin/code-arena", None, Some("apt")), Way::Archive, "only /usr/bin is a package's");
         assert_eq!(way("/home/a/Downloads/code-arena-2.1.0/code-arena", None, None), Way::Archive);
+    }
+
+    #[test]
+    fn the_one_inside_the_vs_code_extension_is_known_by_the_file_beside_it_wherever_it_is() {
+        let dir = "/home/a/.vscode-server/extensions/binchitects.binchitects-code-arena-2.13.0-linux-x64/bin";
+        let exe = PathBuf::from(dir).join("code-arena");
+        let beside = PathBuf::from(dir).join("installed-by").to_string_lossy().into_owned();
+        let found = detect(&exe, None, &|p| (p == beside).then(|| "vscode\n".to_string()));
+        assert_eq!(found, Way::Package(Manager::VsCode));
+        assert_eq!(way("/w/target/debug/code-arena", None, Some("vscode")), Way::Package(Manager::VsCode));
+        assert_eq!(way("/usr/bin/code-arena", None, Some("apt")), Way::Package(Manager::Apt));
+        for said in [found.describe(), found.refusal().expect("refused"), Manager::VsCode.update_command().into()] {
+            assert!(said.contains("VS Code") && !said.contains("code-arena update"), "{said}");
+        }
+        assert_eq!(not_inside("a start at login"), None, "this program is none");
+        assert!(not_inside_said("a start at login").contains("a start at login is not for it"));
+    }
+
+    #[test]
+    fn the_version_is_one_line_with_the_crates_number() {
+        assert_eq!(version_text(), format!("code-arena {}\n", ca_core::VERSION));
     }
 
     #[test]

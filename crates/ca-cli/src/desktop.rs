@@ -81,6 +81,9 @@ pub struct DesktopFile {
 
 /// `code-arena install` and `code-arena uninstall`.
 pub fn command(install: bool) -> anyhow::Result<i32> {
+    if let Some(why) = crate::installed::not_inside("an entry in the desktop") {
+        anyhow::bail!("{why}");
+    }
     let places = Places::here().context("this user's folders could not be found")?;
     let ide = ide_program()?;
     let done = if cfg!(windows) {
@@ -614,7 +617,7 @@ pub fn first_start(ide: &Path, p: &Places, once: &Path) -> Vec<PathBuf> {
 /// data folder); said in the log, never stopping the window.
 #[cfg(feature = "native")]
 pub fn register_at_first_start(data: &Path) {
-    if !cfg!(target_os = "linux") {
+    if !cfg!(target_os = "linux") || ca_core::inside::vscode() {
         return;
     }
     let (Some(p), Ok(ide)) = (Places::here(), ide_program()) else { return };

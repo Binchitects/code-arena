@@ -52,6 +52,9 @@ const SIGN_IN: &str = "Code Arena is not signed in. In a terminal, run code-aren
 
 /// `--print-config`: what an editor that takes a custom agent is given.
 pub fn config() -> anyhow::Result<String> {
+    if let Some(why) = crate::installed::not_inside("another editor's settings") {
+        anyhow::bail!("{why}");
+    }
     let program = crate::ide_files::person_path(&std::env::current_exe()?);
     let v = json!({"agent_servers": {ca_core::PRODUCT: {
         "type": "custom", "command": program, "args": ["acp"], "env": {},

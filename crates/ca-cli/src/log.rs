@@ -98,7 +98,11 @@ pub fn open(data: &Path) -> Option<PathBuf> {
         return l.lock().ok().map(|l| l.path.clone());
     }
     let exe = std::env::current_exe().ok();
-    let beside = exe.as_deref().filter(|e| !built_here(e)).and_then(Path::parent).filter(|d| writable(d));
+    let beside = exe
+        .as_deref()
+        .filter(|e| !built_here(e) && !ca_core::inside::vscode())
+        .and_then(Path::parent)
+        .filter(|d| writable(d));
     let log = Log::open(beside, data, MAX)?;
     let path = log.path.clone();
     let _ = LOG.set(Mutex::new(log));

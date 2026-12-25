@@ -61,9 +61,11 @@ enum Event {
     Unsaid,
 }
 
-/// The PET is on, and stays when the IDE closes.
+/// The PET is on, and stays when the IDE closes. The program inside the VS Code extension starts none that stays.
 pub fn wanted(settings: &ca_settings::Settings) -> bool {
-    settings.ide("pet.enabled", None) == true && settings.ide("pet.background", None) == true
+    !ca_core::inside::vscode()
+        && settings.ide("pet.enabled", None) == true
+        && settings.ide("pet.background", None) == true
 }
 
 /// Runs it on the program's first thread; `login`: started by the desktop, and then the card is shown only where no

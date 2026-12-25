@@ -657,7 +657,7 @@ fn main() {
     }
     // `--version` also says how this Code Arena was installed (a package manager, the script, cargo ...).
     if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
-        println!("{}", installed::version_text());
+        print!("{}", installed::version_text());
         return;
     }
     let cli = Cli::parse();
@@ -1176,11 +1176,15 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Pet { what: Some(sub) }) => Ok(pet_cli::run(&app, &sub)),
         Some(Command::Update { check }) => ide_update::command(&app, check).await,
         Some(Command::Install) => {
-            pet_cli::back(&app.paths.data);
+            if !ca_core::inside::vscode() {
+                pet_cli::back(&app.paths.data);
+            }
             desktop::command(true)
         }
         Some(Command::Uninstall) => {
-            pet_cli::leave(&app.paths.data);
+            if !ca_core::inside::vscode() {
+                pet_cli::leave(&app.paths.data);
+            }
             desktop::command(false)
         }
         Some(Command::Version) => {

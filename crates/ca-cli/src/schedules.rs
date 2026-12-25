@@ -2644,6 +2644,9 @@ pub fn command(
             Ok(asked().map_or(0, |sig| 128 + sig))
         }
         ["install", rest @ ..] if timer::Asked::of(rest).is_some() => {
+            if let Some(why) = crate::installed::not_inside("the system's timer") {
+                bail!("{why}");
+            }
             let asked = timer::Asked::of(rest).unwrap_or_default();
             let (said, code) = timer::Timer::here(home).install(&exe, asked)?;
             println!("{said}");
