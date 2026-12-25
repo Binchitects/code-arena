@@ -42,6 +42,8 @@ pub mod face {
     pub const EDITOR: &str = "editor";
     /// The PET's own session (`resident`).
     pub const PET: &str = "pet";
+    /// A session a phone opened (`phone.rs`).
+    pub const PHONE: &str = "phone";
 }
 
 /// Whether the face of this process may be shown the sessions of every folder: the person's own window. A page and an
@@ -442,6 +444,7 @@ pub fn may_open(r: &Row) -> Result<(), String> {
             Some(face::BROWSER) => "It is open in a browser's page: close it there first".into(),
             Some(face::EDITOR) => "It is open in an editor: close it there first".into(),
             Some(face::PET) => "It is the PET's own: it ends by itself a moment after its work".into(),
+            Some(face::PHONE) => "A phone works in it: it can be opened here once its turn has ended".into(),
             Some(face::REMOTE) => "It is open in a window on another computer: close it there first".into(),
             Some(face::HELD) => format!(
                 "It goes on by itself since the connection to its window dropped: that window takes it up once it is back, \

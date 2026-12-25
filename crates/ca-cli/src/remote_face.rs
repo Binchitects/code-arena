@@ -48,6 +48,9 @@ pub enum Client {
     /// The PET's own process, on this computer: its session answers its questions and does its tasks. What it may say
     /// is [`for_pet`]'s to pass, and it keeps no watch on anything ([`quiet`]).
     Pet,
+    /// The process phones are answered by, on this computer (`phone.rs`): a session a phone opened. What goes through is
+    /// `ide_phone::for_driver`'s to pass, and nothing is yet.
+    Phone,
 }
 
 impl Client {
@@ -57,6 +60,7 @@ impl Client {
             Client::Window => None,
             Client::Vscode => Some("vscode"),
             Client::Pet => Some("pet"),
+            Client::Phone => Some("phone"),
         }
     }
 
@@ -66,6 +70,7 @@ impl Client {
             None => Ok(Client::Window),
             Some("vscode") => Ok(Client::Vscode),
             Some("pet") => Ok(Client::Pet),
+            Some("phone") => Ok(Client::Phone),
             Some(other) => Err(format!(
                 "This Code Arena does not know a client named \"{}\" (--client): the one it knows is \"vscode\".",
                 plain(other)
@@ -252,6 +257,13 @@ static WORKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 /// there for one question or one task.
 pub fn quiet() -> bool {
     PET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether this process runs a session a phone opened (`--client phone`).
+static PHONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn phone() -> bool {
+    PHONE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether the settings' tool servers are left out: in the PET's session begun for a talk alone.
@@ -890,6 +902,7 @@ pub async fn serve(
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
     EDITOR.store(client == Client::Vscode, std::sync::atomic::Ordering::Relaxed);
     PET.store(client == Client::Pet, std::sync::atomic::Ordering::Relaxed);
+    PHONE.store(client == Client::Phone, std::sync::atomic::Ordering::Relaxed);
     WORKS.store(can_of(&theirs, "work"), std::sync::atomic::Ordering::Relaxed);
     CAN_MCP.store(client == Client::Vscode && can_of(&theirs, "mcp"), std::sync::atomic::Ordering::Relaxed);
     // Heard before any lock is taken: a driver that holds one is always one a take-over can stop with words.
@@ -1021,7 +1034,11 @@ pub async fn serve(
         Some(never) => match never {},
         None => {
             let quit = to_driver.clone();
-            let passes = move |v: Value| if client == Client::Pet { for_pet(&v) } else { Some(v) };
+            let passes = move |v: Value| match client {
+                Client::Pet => for_pet(&v),
+                Client::Phone => crate::ide_phone::for_driver(&v),
+                Client::Window | Client::Vscode => Some(v),
+            };
             std::thread::spawn(move || lines_in(input, quit, passes));
             let quit = to_driver.clone();
             let seen = follow_session(data, held.clone());

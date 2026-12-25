@@ -816,6 +816,7 @@ macro_rules! listed {
             ide_notify,
             ide_overview,
             ide_pets,
+            ide_phone,
             ide_places,
             ide_plan,
             ide_pr,

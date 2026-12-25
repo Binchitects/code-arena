@@ -71,6 +71,7 @@ mod ide_notebook;
 mod ide_notify;
 mod ide_overview;
 mod ide_pets;
+mod ide_phone;
 mod ide_places;
 mod ide_plan;
 mod ide_pr;
@@ -106,6 +107,8 @@ mod memory_cmds;
 mod overview;
 mod pet_cli;
 mod pet_login;
+mod phone;
+mod phone_cli;
 mod plan_file;
 // What a native launch claims is not built into an IDE served only to a browser.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
@@ -638,6 +641,11 @@ enum Command {
     Pet {
         #[command(subcommand)]
         what: Option<pet_cli::PetSub>,
+    },
+    /// Phones that connect to this computer with the Android app: not there yet in this version.
+    Phone {
+        #[command(subcommand)]
+        what: phone_cli::PhoneSub,
     },
 }
 
@@ -1174,6 +1182,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         }
         Some(Command::Pet { what: None }) => pet_cli::toggle(&app),
         Some(Command::Pet { what: Some(sub) }) => Ok(pet_cli::run(&app, &sub)),
+        Some(Command::Phone { what }) => Ok(phone_cli::run(&what)),
         Some(Command::Update { check }) => ide_update::command(&app, check).await,
         Some(Command::Install) => {
             pet_cli::back(&app.paths.data);
