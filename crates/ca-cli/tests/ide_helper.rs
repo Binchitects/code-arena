@@ -308,6 +308,27 @@ async fn a_reminder_is_kept_once_its_time_was_shown_and_told_when_it_comes() {
     assert_eq!(model.asked(), 0, "a model never has part in it");
 }
 
+/// Another window kept it and was closed: this one, which had seen that none waits, tells it once the person is at its box.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reminder_that_another_program_kept_is_told_once_the_person_goes_to_the_box() {
+    let (model, home) = (Model::start().await, home(json!({})));
+    let folder = tempfile::tempdir().expect("folder");
+    let (_ide, mut page) = ide(home.path(), folder.path(), &model.url).await;
+    // It has started, and knows of none.
+    say(&mut page, json!({"type": "pet_history"})).await;
+    let h = until(&mut page, |m| m["type"] == "pet_history").await.pop().expect("history");
+    assert_eq!(h["reminders"], json!([]), "{h}");
+    let now = chrono::Utc::now().timestamp_millis();
+    let kept = json!([{"id": "r1-9", "text": "from the other window", "at": now, "made": now - 60_000}]);
+    let data = home.path().join("data");
+    std::fs::create_dir_all(&data).expect("data");
+    std::fs::write(data.join("reminders.json"), kept.to_string()).expect("kept");
+    say(&mut page, json!({"type": "pet_history"})).await;
+    let told = until(&mut page, |m| m["type"] == "pet_reminder").await.pop().expect("told");
+    assert_eq!((&told["id"], &told["text"]), (&json!("r1-9"), &json!("from the other window")), "{told}");
+    assert_eq!(model.asked(), 0);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hook_of_the_person_s_sees_a_quick_question_first() {

@@ -65,6 +65,14 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Mine {
+    /// The reminders are read again by the thread that tells them: it sleeps without end while it knows of none, and
+    /// does not see one that another program kept.
+    fn ring(&self) {
+        if let Some(b) = self.bell.get() {
+            b.ring();
+        }
+    }
+
     /// The face's question ended: `key`'s, or whichever it is. True: there was one.
     fn stop(&self, face: Option<u64>, key: Option<&str>) -> bool {
         let mut asking = held(&self.asking);
@@ -250,6 +258,8 @@ impl Area for Here {
                 tokio::task::spawn_blocking(move || Talk::end(&sh, &mine));
             }
             "pet_history" => {
+                // The person is at the box: the reminders another program kept and left are this one's to tell from now.
+                mine.ring();
                 // Whoever asks for it is about to write: the server's connection is made meanwhile.
                 let (gateway, model) = (sh.gateway.clone(), sh.was.model.clone());
                 tokio::spawn(async move { gateway.warm(&model).await });
@@ -266,9 +276,7 @@ impl Area for Here {
                 let m = m.clone();
                 tokio::task::spawn_blocking(move || {
                     let v = remind(&sh.paths.data, &m);
-                    if let Some(b) = mine.bell.get() {
-                        b.ring();
-                    }
+                    mine.ring();
                     send_to(&sh.out, face, v);
                 });
             }
@@ -295,8 +303,12 @@ fn listen(sh: &Shared, mine: &Arc<Mine>) {
             }
             match m {
                 Ok(text) if Work::wants(&text) => {
-                    if let Ok(v) = serde_json::from_str(&text) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&text) {
                         held(&mine.work).take(&v);
+                        // Another program may have kept a reminder and gone: looked for when work ends here.
+                        if kind(&v) == "turn_end" && v["replay"] != true {
+                            mine.ring();
+                        }
                     }
                 }
                 Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
