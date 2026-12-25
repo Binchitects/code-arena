@@ -203,6 +203,10 @@ fn attribute(element: &str, key: &str, value: &str) -> Result<Option<String>, St
     if value.contains(['&', '<', '\\']) {
         return Err(format!("{} holds an entity or an escape: write the character itself.", short(key)));
     }
+    // A comment in a value belongs to style sheets: here it could only hide what the value names.
+    if value.contains("/*") {
+        return Err(format!("{} holds a comment.", short(key)));
+    }
     if low == "xmlns" && value != "http://www.w3.org/2000/svg" {
         return Err("It is not an SVG (its xmlns).".into());
     }
@@ -418,6 +422,7 @@ mod tests {
             "<?xml-stylesheet href=\"x.css\"?>",
             "<rect fill=\"url (http://x/y)\"/>",
             "<rect fill=\"curl url(x)\"/>",
+            "<rect fill=\"url/**/(x.svg#a)\"/>",
             "<rect",
             "<g>",
             "</g>",
