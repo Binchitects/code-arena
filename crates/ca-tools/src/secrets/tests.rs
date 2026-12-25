@@ -234,10 +234,18 @@ fn what_only_looks_like_a_secret_is_left_as_it_is() {
     }
 }
 
+/// Private keys that are in the repository on purpose, each a file of one key: of certificates for names that resolve
+/// nowhere (`arena.invalid`), by a CA nobody trusts, used by a stand-in server in tests (crates/ca-net/tests/certs/make.sh).
+const TEST_KEYS: [&str; 3] = [
+    "crates/ca-net/tests/certs/arena.key",
+    "crates/ca-net/tests/certs/other-ca-arena.key",
+    "crates/ca-net/tests/certs/other-name.key",
+];
+
 #[test]
 fn no_file_of_this_repository_holds_what_would_be_hidden() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let (mut read, mut hit) = (0, vec![]);
+    let (mut read, mut hit, mut keys) = (0, vec![], 0);
     // As git has them: what is built or installed beside them is not this repository's.
     for e in ignore::WalkBuilder::new(&root)
         .hidden(false)
@@ -249,7 +257,16 @@ fn no_file_of_this_repository_holds_what_would_be_hidden() {
             && let Ok(bytes) = std::fs::read(e.path())
         {
             read += 1;
-            for h in scan(&bytes, 0, End::Whole).hits {
+            let hits = scan(&bytes, 0, End::Whole).hits;
+            let at = e.path().strip_prefix(&root).expect("under the root");
+            if TEST_KEYS.iter().any(|k| at == std::path::Path::new(k))
+                && hits.len() == 1
+                && hits[0].kind == "private key"
+            {
+                keys += 1;
+                continue;
+            }
+            for h in hits {
                 let line = bytes[..h.start].iter().filter(|b| **b == b'\n').count() + 1;
                 hit.push(format!("{}:{line} {}", e.path().display(), h.kind));
             }
@@ -257,6 +274,7 @@ fn no_file_of_this_repository_holds_what_would_be_hidden() {
     }
     assert!(read > 500, "{read} files read");
     assert!(hit.is_empty(), "{hit:#?}");
+    assert_eq!(keys, TEST_KEYS.len(), "one that is gone is taken off the list");
 }
 
 fn in_pieces(text: &str, sizes: impl IntoIterator<Item = usize>) -> String {
