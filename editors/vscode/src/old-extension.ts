@@ -13,7 +13,7 @@ const VIEW = "Show Extensions";
 
 /** Starts by `start`, at once or when the old extension is out; `started` is given what it made. */
 export function besideOld<T>(vs: typeof VS, ctx: VS.ExtensionContext, start: () => T, started: (x: T) => void): void {
-  const old = (): VS.Extension<unknown> | undefined => (ctx.extension?.id.toLowerCase() === OLD_ID ? undefined : vs.extensions?.getExtension(OLD_ID));
+  const old = (): VS.Extension<unknown> | undefined => vs.extensions.getExtension(OLD_ID);
   let running = false;
   let told = false;
   let bar: VS.StatusBarItem | null = null;
@@ -62,11 +62,15 @@ export function besideOld<T>(vs: typeof VS, ctx: VS.ExtensionContext, start: () 
     const what = running ? "Only one of the two can work in a window." : "Only one of the two can work in a window, so the new one waits and the old one goes on.";
     void vs.window.showWarningMessage(`${which} ${what} Remove the old one: your sessions and settings stay.`, REMOVE).then((c) => (c === REMOVE ? remove() : undefined));
   };
+  let alone: boolean;
   try {
-    look();
-    ctx.subscriptions.push(vs.commands.registerCommand(REMOVE_COMMAND, remove), vs.extensions.onDidChange(look), { dispose: () => bar?.dispose() });
+    // Under the old name itself nothing is in its way, and the command below is not its to have.
+    alone = ctx.extension.id.toLowerCase() === OLD_ID;
+    old();
   } catch {
-    // An editor that does not answer about its extensions: this one starts, and says itself what fails.
-    go();
+    alone = true; // an editor that does not answer about its extensions: this one starts, and says itself what fails
   }
+  if (alone) return go();
+  ctx.subscriptions.push(vs.commands.registerCommand(REMOVE_COMMAND, remove), vs.extensions.onDidChange(look), { dispose: () => bar?.dispose() });
+  look();
 }

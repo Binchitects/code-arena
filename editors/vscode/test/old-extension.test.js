@@ -49,7 +49,7 @@ test("with no old extension it starts at once, and says nothing", () => {
 test("the old one itself, should it be this very code under the old name, is not in its own way", () => {
   const e = editor({ there: [OLD_ID], self: OLD_ID });
   e.start();
-  assert.deepEqual([e.started, e.said], [1, []]);
+  assert.deepEqual([e.started, e.said, e.cmds], [1, [], {}], "nor does it take the new one's command");
 });
 
 test("beside the old one it starts nothing, says why once, and removes nothing by itself", async () => {
