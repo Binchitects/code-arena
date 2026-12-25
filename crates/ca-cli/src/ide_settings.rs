@@ -455,6 +455,7 @@ pub fn kept(sh: &Shared, settings: &Settings) {
         seen.now = Some(Arc::new(settings.clone()));
     }
     send(&sh.out, message(settings, &files));
+    crate::ide_look::changed(sh);
 }
 
 /// One look at the files: when a settings file changed, the settings are read again and said (`settings`, the
@@ -483,6 +484,9 @@ fn look(sh: &Shared, run: Option<u64>) {
         sh.post(json!({"type": "_settings_read"}));
     }
     drop(seen);
+    if was[..3] != now[..3] {
+        crate::ide_look::changed(sh);
+    }
     if was[0] != now[0] {
         send(&sh.out, read_user(&sh.paths.config, "settings.json"));
     }

@@ -442,10 +442,26 @@ Fixed for 2.12; every day is answered with no scene so far.
 
 ## The page's look
 
-Fixed for 2.12 and not answered yet, as by an older driver: a page has colours of its own until it is.
+The page in a browser is drawn in the window's theme: the driver works it out from the settings, as the window does, and
+the page has the window's own table of colours, sizes and icons (`web/src/generated/`, written by a test of `ca-native`).
 
-- `look_ask{dark, high_contrast}` answers `look{theme, type, colors, tokenColors, names}`, and again when a setting changes it.
-- `look_choose{theme}` writes what the window's theme picker writes, then answers `look`.
+- `look_ask{dark, high_contrast}` says how the page's system is and answers `look{theme, id, kind, colors, tokenColors,
+  names, follows, accessible}` to the face that asked, and again when a setting changes it. `theme` is the theme's name;
+  `kind` is `dark`, `light`, `hc` or `hcLight`; `names` lists every theme there is to choose (`{name, kind, from?}`);
+  `follows` says it goes with the system's dark and light; `accessible{contrast, focus, colors, motion}` is what the
+  accessibility settings ask of a page. With `window.autoDetectHighContrast` a system that asks for more contrast gets a
+  high contrast theme.
+- `look_ask{dark, preview: NAME}` answers `look{preview, …}` with that theme, for a picker. Nothing is kept.
+- `look_choose{theme}` writes what the window's theme picker writes (`workbench.colorTheme`, then
+  `window.autoDetectColorScheme` off) and answers `look` at once; while a turn runs the settings are written when it ends.
+  A name no theme has is `refused{of, reason}`. Every face may choose: each may write the two settings with `set_setting`.
+
+## A file saved in parts
+
+A page's message may be 1 MiB at most, and a file that opens may be 5 MB. A longer text goes as `save_part{of, path, part,
+last, text}`: `of` is `save` or `backup`, the parts are numbered from 0 and sent in order, and the one with `last: true` may
+carry `modified` and `force` as a `save` does. The whole is answered as that `save` or `backup` is. A part that is missing, or
+a text over 5 MB, gives up what came and is answered `saved{path, error}` (of a `backup`: a `notice`).
 
 ## Safety
 
