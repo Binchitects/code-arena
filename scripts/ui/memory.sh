@@ -766,7 +766,7 @@ case_run() {
   name=$1
   calm
   $u start >/dev/null
-  $u sh "echo '{\"arena.syncChats\": false, \"mcp.arenaTools\": false, \"mcp.coreIntelTools\": false, \"agent.mode\": \"yolo\"}' >/tmp/home/config/settings.json"
+  $u sh "echo '{\"arena.syncChats\": false, \"mcp.arenaTools\": false, \"mcp.coreIntelTools\": false, \"codeArena.scenes.show\": \"off\", \"agent.mode\": \"yolo\"}' >/tmp/home/config/settings.json"
   [ -z "${2:-}" ] || $u sh "$2"
   $u restart
   seen=$(wc -l <"$out")
