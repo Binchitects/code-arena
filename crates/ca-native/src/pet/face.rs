@@ -518,9 +518,14 @@ pub(super) fn pointed(
         return form::button(ui, move || words.into(), primary, able, on);
     }
     let t = ui.colors;
+    // Pressed here, not only let go of here.
+    let pressed = Rc::new(Cell::new(false));
+    let (down, left) = (pressed.clone(), pressed.clone());
     label(move || words)
+        .on_event_stop(EventListener::PointerDown, move |_| down.set(true))
+        .on_event_cont(EventListener::PointerLeave, move |_| left.set(false))
         .on_event_stop(EventListener::PointerUp, move |_| {
-            if able() {
+            if pressed.replace(false) && able() {
                 on();
             }
         })

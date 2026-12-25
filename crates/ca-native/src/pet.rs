@@ -291,12 +291,6 @@ pub(crate) fn on_x11() -> bool {
     cfg!(target_os = "linux") && !on_wayland(true, std::env::var_os("WAYLAND_DISPLAY"))
 }
 
-/// Whether Return in the PET's box may start a task that may change files as `edits` says: not on X11, where another
-/// program can press it; the pointer does it there.
-pub(super) fn may_start_by_keys(edits: bool) -> bool {
-    !(edits && on_x11())
-}
-
 /// The size of the window a dialog is asked in, when that is not the main one: a layer is put on the window whose event
 /// is being taken in, and the PET's is a small one.
 pub(crate) fn asked_in() -> Option<Size> {

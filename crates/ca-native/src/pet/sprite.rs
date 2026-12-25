@@ -34,7 +34,6 @@ use serde_json::{Value, json};
 use super::{Pet, show_main};
 use crate::colors::Colors;
 use crate::icons::icon;
-use crate::jobs::Job;
 use crate::settings;
 use crate::state::{Send, Ui};
 use crate::widgets::{action, bold, look, pressable};
@@ -489,11 +488,11 @@ fn called(tried: Option<String>, own: String, of_pack: Option<String>, asked: bo
     }
 }
 
-/// The character, over the quick task. `busy`: the jobs the card lists (while one waits on a question the character
-/// is small, so that it never lies over the question).
-pub(super) fn view(ui: Ui, busy: Memo<Vec<Job>>) -> AnyView {
+/// The character, over the quick chat. It is small while `small` says so: while the room is another's (a question, a
+/// talk), so that it never lies over the words.
+pub(super) fn view(ui: Ui, small: Memo<bool>) -> AnyView {
     match ui.out.get_untracked() {
-        Some(send) => shown(ui, busy, send, None),
+        Some(send) => shown(ui, small, send, None),
         None => floem::views::empty().style(|s| s.hide()).into_any(),
     }
 }
@@ -520,8 +519,8 @@ pub(super) fn rest_size(ui: Ui) -> Size {
 
 /// The character and its badge alone; a press opens the rest of the PET, and it is moved by dragging any of it.
 pub(super) fn rest(ui: Ui, send: Send, opens: impl Fn() + 'static) -> AnyView {
-    let none = create_memo(|_| Vec::new());
-    shown(ui, none, send, Some(Rc::new(opens)))
+    let small = create_memo(|_| false);
+    shown(ui, small, send, Some(Rc::new(opens)))
 }
 
 /// A state's name, in words.
@@ -530,7 +529,7 @@ pub(super) fn said(state: &str) -> String {
 }
 
 /// `rest`: the character and its badge alone, and what a press does then.
-fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send, rest: Option<Rc<dyn Fn()>>) -> AnyView {
+fn shown(ui: Ui, asked_here: Memo<bool>, send: Send, rest: Option<Rc<dyn Fn()>>) -> AnyView {
     let (s, t) = (ui.state::<Pets>(), ui.colors);
     let scope = Scope::current();
     let strip = scope.create_rw_signal(None::<Rc<Strip>>);
@@ -549,7 +548,6 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send, rest: Option<Rc<dyn Fn()>>) -
     let colors = settings::memo(ui, "pet.colors", || None);
     let named = settings::memo(ui, "pet.name", || None);
     let speaks = settings::memo(ui, "pet.speaks", || None);
-    let asked_here = create_memo(move |_| busy.with(|all| all.iter().any(|j| j.state == "waiting")));
     let tall = create_memo(move |_| if asked_here.get() { SMALL } else { tall_of(&size.get()) });
     let who = create_memo(move |_| match s.tried.get() {
         Some(t) => (t.id, t.paints),

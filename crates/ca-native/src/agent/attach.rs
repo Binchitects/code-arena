@@ -601,7 +601,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                     add_path(ui, send, Path::new(p), false);
                 }
             }
-            true
+            // The PET's own pick is the PET's to read.
+            mine(me, key)
         }
         _ => false,
     }

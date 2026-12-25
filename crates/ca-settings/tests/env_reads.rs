@@ -25,6 +25,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/account.rs", "std::env::var_os(\"PATH\")"),
     // Which windows the system gives (Wayland's cannot be hidden), as the window library reads it itself.
     ("ca-native/src/pet.rs", "std::env::var_os(\"WAYLAND_DISPLAY\")"),
+    // The same, for whether another program could press the PET's Allow.
+    ("ca-native/src/pet/card/asks.rs", "std::env::var_os(\"WAYLAND_DISPLAY\")"),
     // Which windows the PET's have (X11's, and how large they are drawn there), as the window library reads it itself.
     ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"WAYLAND_DISPLAY\")"),
     ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"DISPLAY\")"),

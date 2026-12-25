@@ -483,17 +483,27 @@ does not know as `idle`. A character's words are a stranger's: show them as plai
 
 ## The PET's quick chat
 
-Fixed for 2.12; a question is answered with `error` so far. Beside the session: nothing of it is in the thread.
+Beside the session ([quick-chat.md](quick-chat.md)): nothing of it is in the thread. Every answer goes to the client that asked,
+but for `pet_reminder`.
 
+- `pet_ask{key, text, files?}` answers `pet_taken{key}` at once, `pet_words{key, delta}` as the words come (twenty a second at
+  most), `pet_note{key, text}` (it is asked again, it waits in the model's line), and at the end `pet_said{key, text, ms,
+  first_ms, cut, usage}` or `pet_said{key, error}`. `files` are paths; the program's own window alone may give them. One question
+  is answered at a time for a client: a newer one ends the one before, which is then answered by nothing more.
+- A line that asks what the program knows itself is answered `pet_rows{key, title, rows: [{text, state?, job?, ask?, stop?,
+  turn?, elsewhere?, remind?, reminder?}]}` with no model asked. `job` is for `job_open`, and for `job_stop` where `stop` is true;
+  `turn` is the session's own answer (`stop`); `elsewhere` is another program's session. `remind{text, at}` is a reminder as it
+  was understood and not kept yet; `reminder` is the id of one that is kept.
+- `pet_remind{key, text, at}` keeps a reminder (`at` in milliseconds since 1970), `pet_remind{key, remove: id}` takes one out; both
+  answer `pet_rows`. `pet_reminder{id, text, at, late_min?}` goes to every client when its time has come.
+- `pet_stop{key}` ends an answer: no `pet_said` follows. `pet_new` begins a new talk.
+- `pet_history` answers `pet_history{items: [{text, said}], reminders: [{id, text, at, made}], elsewhere: {working, waiting}}` and
+  has the connection to the model's server made ready: ask it when the person goes to the box, not at a start or by a timer.
 - `--client pet` is the PET's own process: its driver begins with `client: "pet"` in the hello, watches nothing, says no
   `alive`, connects the settings' tool servers only with `"work"` in `can`, and takes these alone, whatever else they
   hold: `hello`, `state`, `pets`, `pet_seen`, `pet_ask{text, files?}`, `pet_stop`, `pet_new`, `pet_history`,
   `pet_remind{text, at | remove}`, `attach_pick`, `jobs`, `agent_task_new{prompt, edits}`, `job_stop{id}`,
   `job_answer{id, ask, answer: "yes" | "no"}` and `quit`, each with its `key`. All others are dropped and written to the log.
-- `pet_ask{key, text}` answers `pet_taken{key}`, `pet_words{key, delta}` as the words come, `pet_note{key, text}`, and at the
-  end `pet_said{key, text, ms, first_ms}` or `pet_said{key, error}`. What needs no model (what runs, what waits) is answered
-  `pet_rows{key, title, rows: [{text, job?, ask?}]}`.
-- `pet_stop{key}` ends an answer, `pet_new` begins a new chat, `pet_history` answers `pet_history{items}`.
 
 ## The scenes in empty places
 
