@@ -59,6 +59,12 @@ impl Pty {
         use std::os::unix::process::CommandExt;
         let size = nix::pty::Winsize { ws_row: rows.max(1), ws_col: cols.max(1), ws_xpixel: 0, ws_ypixel: 0 };
         let pair = nix::pty::openpty(Some(&size), None).map_err(std::io::Error::from)?;
+        // Closed in every program started from here on, this terminal's own with them: a shell that holds the other end
+        // of its terminal is never hung up, and went on when the program that had opened it was ended by a signal.
+        for end in [&pair.master, &pair.slave] {
+            use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+            fcntl(end, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(std::io::Error::from)?;
+        }
         let slave = std::fs::File::from(pair.slave);
         let mut cmd = std::process::Command::new(program);
         for name in without {
@@ -410,6 +416,27 @@ mod tests {
         assert!(text.contains("is-a-tty"), "{text}");
         assert!(text.contains("30 100"), "{text}");
         p.stop();
+    }
+
+    /// What a signal that ends the app does to its terminals: nothing of ours runs then, and the system closes our end.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_ends_with_the_other_end_of_its_terminal_also_when_nobody_stops_it() {
+        let d = tempfile::tempdir().expect("temp");
+        let mut p = Pty::spawn(Path::new("sleep"), &["86400".into()], d.path(), &[], 80, 24).expect("spawn");
+        assert_eq!(p.child.try_wait().expect("asked"), None);
+        p.master = std::fs::File::open("/dev/null").expect("no terminal");
+        // The day it sleeps is no way out of here; the wait is for its end, however slow the machine is.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let how = loop {
+            if let Some(how) = p.child.try_wait().expect("asked") {
+                break how;
+            }
+            assert!(std::time::Instant::now() < until, "it goes on with no terminal");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(how.signal(), Some(libc::SIGHUP));
     }
 
     #[cfg(unix)]
