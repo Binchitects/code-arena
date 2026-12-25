@@ -594,3 +594,77 @@ fn a_search_gives_all_its_hits_over_its_pages() {
     }
     assert_eq!(got, want);
 }
+
+/// How long the desk takes with ten thousand sessions, one of them of 10,000 messages. It proves nothing and passes
+/// always: it says the numbers of the machine it runs on, from the question on the line to its answer read.
+/// `cargo test -p ca-cli --test phone_desk -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, which says numbers and proves nothing"]
+fn how_long_it_takes_with_thousands_of_sessions() {
+    const SESSIONS: usize = 10_000;
+    let home = Home::new();
+    let s = home.store();
+    let long = s.create("/w/long", "m", "ask").expect("create");
+    for n in 0..2_500 {
+        s.append(&long, &Message::user(format!("question {n} about the parser and its tests")), true).expect("u");
+        let mut a = Message::assistant("");
+        let given = r#"{"path":"src/parser.rs"}"#.to_string();
+        a.tool_calls.push(ToolCall { id: format!("c{n}"), name: "read_file".into(), arguments: given });
+        s.append(&long, &a, false).expect("a");
+        s.append(&long, &Message::tool(format!("c{n}"), "x".repeat(2_000)), false).expect("t");
+        s.append(&long, &Message::assistant(format!("answer {n}: the parser reads tokens")), false).expect("a");
+    }
+    let some = "The lexer gives tokens and the tree is made of them; nothing is read twice. ".repeat(12);
+    for n in 0..SESSIONS {
+        let id = s.create(&format!("/w/{}", n % 50), "m", "ask").expect("create");
+        s.append(&id, &Message::user(format!("session {n}: look at part{n}")), true).expect("u");
+        for _ in 0..3 {
+            s.append(&id, &Message::assistant(some.clone()), false).expect("a");
+        }
+        let how = if n % 500 == 0 { json!({"ended": "failed"}) } else { json!({"ended": "ok"}) };
+        s.merge_details(&id, 0, how.as_object().expect("object")).expect("ended");
+    }
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look"]);
+    let mut took = |what: &str, m: &Value| {
+        let mut times = Vec::new();
+        let mut a = Value::Null;
+        for _ in 0..15 {
+            let t = Instant::now();
+            a = desk.ask(1, m.clone());
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let first = times[0];
+        times.sort_by(f64::total_cmp);
+        let bytes = a.to_string().len();
+        println!("{what:<46} {:8.1} ms (the first {first:.1}, the slowest {:.1}; {bytes} bytes)", times[7], times[14]);
+        a
+    };
+    println!("{SESSIONS} sessions and one of 2,500 turns; the median of 15");
+    let a = took("the list, its first page", &json!({"type": "phone_list"}));
+    took("the page after it", &json!({"type": "phone_list", "after": a["after"]}));
+    let (mut deep, mut seen) = (String::new(), 0);
+    s.newest(None, |x| {
+        (deep, seen) = (format!("{}:{}", x.updated, x.id), seen + 1);
+        Ok(seen < 9_000)
+    })
+    .expect("read");
+    took("a page far down", &json!({"type": "phone_list", "after": deep}));
+    took("a short session's thread", &json!({"type": "phone_thread", "session": a["rows"][50]["session"]}));
+    took("the long session's last page", &json!({"type": "phone_thread", "session": long}));
+    took("the long session's page in the middle", &json!({"type": "phone_thread", "session": long, "before": 1250}));
+    took("search: a word in one session", &json!({"type": "phone_find", "words": "part7777"}));
+    took("search: a word in 5,000 messages", &json!({"type": "phone_find", "words": "parser"}));
+    took("search: a word in 30,000 messages, 12 times each", &json!({"type": "phone_find", "words": "tokens"}));
+    took("search: a word nowhere", &json!({"type": "phone_find", "words": "zebra"}));
+    // Each writes to the store, so that the list is read anew.
+    let mut times = Vec::new();
+    for n in 0..15 {
+        s.create("/w", "m", "ask").and_then(|id| s.append(&id, &Message::user(format!("new {n}")), true)).expect("new");
+        let t = Instant::now();
+        desk.ask(1, json!({"type": "phone_list"}));
+        times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("the first page after something changed {:16.1} ms (the slowest {:.1})", times[7], times[14]);
+}
