@@ -493,6 +493,11 @@ async fn it_waits_for_the_persons_word_on_a_proposed_plan_and_the_setting_is_tol
     let (mut a, _) = page(&url).await;
     say(&mut a, json!({"type": "set_setting", "key": "chat.whileWorking", "value": "queue"})).await;
     until(&mut a, |v| v["type"] == "status" && v["while_working"] == "queue").await;
+    // Changed in its file, while nothing else is asked of the driver.
+    let file = p.home.path().join("config").join("settings.json");
+    let text = std::fs::read_to_string(&file).expect("settings");
+    std::fs::write(&file, text.replace("\"queue\"", "\"steer\"")).expect("write");
+    until(&mut a, |v| v["type"] == "status" && v["while_working"] == "steer").await;
     say(&mut a, json!({"type": "mode", "mode": "plan"})).await;
     until(&mut a, |v| v["type"] == "status" && v["mode"] == "plan").await;
     say(&mut a, json!({"type": "send", "text": "plan it"})).await;

@@ -585,7 +585,9 @@ impl Area for Here {
     async fn idle(ctx: &mut Ctx<'_>, m: &Value) -> bool {
         match kind(m) {
             "_settings_read" => {
-                if let Some(now) = ctx.sh.kept.of::<Live>().seen().now.clone() {
+                // Let go of before the session takes them: what it says then reads them again (`current`).
+                let now = ctx.sh.kept.of::<Live>().seen().now.clone();
+                if let Some(now) = now {
                     let before = std::mem::replace(&mut ctx.app.settings, (*now).clone());
                     changed(ctx, &before);
                 }
