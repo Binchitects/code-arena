@@ -90,6 +90,9 @@ impl ApplicationHandle {
                 AppUpdateEvent::CloseWindow { window_id } => {
                     self.close_window(window_id, event_loop);
                 }
+                AppUpdateEvent::Resized { window_id, size } => {
+                    self.handle_window_event(window_id, WindowEvent::Resized(size), event_loop);
+                }
                 AppUpdateEvent::RequestTimer { timer } => {
                     self.request_timer(timer, event_loop);
                 }

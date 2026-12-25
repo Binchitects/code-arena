@@ -107,6 +107,9 @@ Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the
 - `src/context.rs`, `src/renderer.rs`: a window for which no graphics adapter is found is drawn by the processor, where
   Floem panicked before it tried. When that fails as well the program ends with a line that says why and with
   `renderer::NO_GRAPHICS` (97).
+- `src/window_id.rs`, `src/app.rs`, `src/app_handle.rs`: a size asked for by the program (`set_content_size`) that the
+  system gives at once is told to the window as a size it was given. On Wayland no event comes for it, and what was
+  drawn at the old size was stretched over the new one.
 - `src/action.rs`: `current_root()`, the root view of the window that is being handled now, so that a dialog can be
   sized from the window it is asked in.
 

@@ -2,6 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use floem_reactive::WriteSignal;
 use floem_winit::{
+    dpi::PhysicalSize,
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy},
     monitor::MonitorHandle,
     window::WindowId,
@@ -64,6 +65,11 @@ pub(crate) enum AppUpdateEvent {
     },
     CloseWindow {
         window_id: WindowId,
+    },
+    /// Code Arena: a size asked for that the system gave at once, with no event of its own.
+    Resized {
+        window_id: WindowId,
+        size: PhysicalSize<u32>,
     },
     CaptureWindow {
         window_id: WindowId,

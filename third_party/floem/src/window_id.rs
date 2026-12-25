@@ -1,4 +1,5 @@
 use crate::{
+    app::{add_app_update_event, AppUpdateEvent},
     screen_layout::screen_layout_for_window,
     window_tracking::{force_window_repaint, with_window},
     ScreenLayout, ViewId,
@@ -326,7 +327,7 @@ pub(crate) fn process_window_updates(id: &WindowId) -> bool {
                             bounds_to_logical_outer_position_and_inner_size(window, bds, true);
                         window.set_outer_position(params.0);
                         // XXX log any returned error?
-                        let _ = window.request_inner_size(params.1);
+                        asked_size(window, params.1);
                     });
                 }
                 WindowUpdate::InnerBounds(bds) => {
@@ -335,7 +336,7 @@ pub(crate) fn process_window_updates(id: &WindowId) -> bool {
                             bounds_to_logical_outer_position_and_inner_size(window, bds, false);
                         window.set_outer_position(params.0);
                         // XXX log any returned error?
-                        let _ = window.request_inner_size(params.1);
+                        asked_size(window, params.1);
                     });
                 }
                 WindowUpdate::RequestAttention(att) => {
@@ -369,13 +370,24 @@ pub(crate) fn process_window_updates(id: &WindowId) -> bool {
                 }
                 WindowUpdate::InnerSize(size) => {
                     with_window(id, |window| {
-                        window.request_inner_size(LogicalSize::new(size.width, size.height))
+                        asked_size(window, LogicalSize::new(size.width, size.height));
                     });
                 }
             }
         }
     }
     result
+}
+
+/// Code Arena: the inner size asked for. Where the system gives it at once (Wayland) no event tells of it, and what was
+/// drawn at the old size would be stretched over the new one.
+fn asked_size(window: &Window, size: LogicalSize<f64>) {
+    if let Some(size) = window.request_inner_size(size) {
+        add_app_update_event(AppUpdateEvent::Resized {
+            window_id: window.id(),
+            size,
+        });
+    }
 }
 
 /// Compute a new logical position and size, given a window, a rectangle and whether the
