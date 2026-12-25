@@ -54,6 +54,9 @@ pub enum Heard {
     Chosen(String),
     /// The icon is seen now, or no longer (a desktop's tray may come and go).
     Seen(bool),
+    /// The desktop is asked for no icon any more, and nothing is heard after this (Linux: the session's bus went, and
+    /// went again and again).
+    Over,
 }
 
 /// Where what is heard goes: called on the tray's own thread, it must come back at once.

@@ -182,7 +182,7 @@ impl Stay {
                     waits = again.iter();
                 }
             }
-            let Some(wait) = waits.next() else { return };
+            let Some(wait) = waits.next() else { return (self.heard)(Heard::Over) };
             if self.sleep(*wait) {
                 return;
             }

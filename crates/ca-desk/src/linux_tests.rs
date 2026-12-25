@@ -302,6 +302,7 @@ fn a_malformed_message_ends_the_connection_and_the_icon_comes_back_on_a_new_one(
     // The waits are used up after this one, and the thread ends by itself.
     let far = Far::accept(&at);
     drop(far);
+    assert_eq!(next(&heard), Heard::Over, "and it says so");
     icon.gone.recv_timeout(NEVER).expect("the thread ended");
     assert!(!icon.seen());
 }
