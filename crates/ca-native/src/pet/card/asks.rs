@@ -354,18 +354,30 @@ fn row(ui: Ui, send: Send, w: Wait, trusted: bool) -> AnyView {
         Some(j) => super::open_job(ui, &send, j),
         None => super::show_main(ui),
     };
-    buttons.push(form::button(ui, || "Open".into(), false, || true, open));
+    let open = form::button(ui, || "Open".into(), false, || true, open).into_any();
+    // With no answers here Open is all there is to press: beside the title, so that it is in sight however little room
+    // the question has. Beside answers it comes after them, under all of what they answer.
+    let beside = if buttons.is_empty() {
+        open
+    } else {
+        buttons.push(open);
+        floem::views::empty().into_any()
+    };
+    let no_answers = buttons.is_empty();
     v_stack((
         h_stack((
             icon("bell", 14.0).style(move |s| s.color(t.get().warning)),
-            label(move || title.clone()).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0)),
+            label(move || title.clone())
+                .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).text_overflow(TextOverflow::Ellipsis)),
+            beside,
         ))
         .style(|s| s.gap(6.0).items_center().width_full()),
         label(move || detail.clone()).style(move |s| small(s).apply_if(no_detail, |s| s.hide())),
         label(move || shown.clone())
             .style(move |s| small(s).font_family(MONO_FONT.clone()).apply_if(no_shown, |s| s.hide())),
         label(move || why).style(move |s| small(s).color(t.get().desc).apply_if(why.is_empty(), |s| s.hide())),
-        floem::views::h_stack_from_iter(buttons).style(|s| s.gap(6.0).padding_top(2.0)),
+        floem::views::h_stack_from_iter(buttons)
+            .style(move |s| s.gap(6.0).padding_top(2.0).apply_if(no_answers, |s| s.hide())),
     ))
     .style(move |s| {
         let c = t.get();
