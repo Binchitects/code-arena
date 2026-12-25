@@ -21,7 +21,8 @@ A whole line that says one of these is answered by the program itself, in Englis
 | `remind me in 20 minutes to look at the build`, `remind me tomorrow at 9 to send it`, `ساعت ۱۵:۳۰ یادم بنداز زنگ بزنم` | The time as it was understood, and Keep |
 | `reminders`, `یادآوری‌ها` | Those that wait, each with Remove |
 
-Anything else is a question for the model.
+Anything else is a question for the model. So is "remind me how a rebase works", which asks to be told something now, and a
+line about stopping that ends with a question mark.
 
 ## Making it a task
 
@@ -47,7 +48,7 @@ window, so the paper clip is the way there.
 Questions stand at the top: a call to allow, the agent's own questions, a virtual machine's sign-in, a fix to be pushed, a
 job's question. Open shows each in the window. Allow once and Deny are there as well when all of these hold:
 
-- all of what would run is shown on the card, with nothing cut;
+- all of what would run is shown on the card, with nothing cut (a long call is scrolled through to its buttons);
 - the desktop is not X11. There, and under XWayland, any program can press a button in another's window;
 - you press with the pointer, and the questions have stood still for a little more than half a second.
 
@@ -56,7 +57,9 @@ There is never an "always" on the PET.
 ## Reminders
 
 A reminder is told once, as a notice on the desktop and on the PET, by whichever of your windows is open at its time. With none
-open it is told at the next start, and says that it is late. After the machine slept it may come up to a minute late. They are
+open it is told at the next start, and says that it is late. After the machine slept it may come up to a minute late. A window
+learns of a reminder that another window kept when you go to its PET's box or when an answer of its agent ends: kept in one
+window that you then close, it is told late by a second window that you did not touch meanwhile. They are
 in `reminders.json` in the data folder; at most 100, of 300 characters each. No model makes one, and nothing is kept before you
 press Keep.
 
@@ -82,6 +85,7 @@ PET says so. A `quick` route to another model, or another server, is what helps 
   (22 short questions one after another, half of them Persian, nothing else running): half of the first words came within
   0.5 s, the first of a new talk after about 0.9 s, the very first of all after 2.7 s; half of the answers were whole within 4.5 s, the
   longest took 14 s. Not measured: while the agent works, with files, other models.
+- A server that fails is asked again twice, some seconds apart, and then the PET says so: your words are back in the box.
 - It asks the model for a few short sentences without headings. Not every answer keeps to that.
 - It is as good as the model that answers. Of your work it knows that line of titles, and no more.
 - In the browser's page there is no quick chat.
