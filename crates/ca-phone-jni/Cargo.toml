@@ -13,15 +13,13 @@ name = "ca_phone_jni"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# Builds `Engine.panicForTest` in: a panic asked for from Java, to see that it comes back as words. No library that is
-# given out has it (scripts/android-engine.sh).
-panic-for-test = []
+# Builds `Engine.panicForTest` and `Engine.callsForTest` in, for android/try/BridgeTry.java: a panic asked for, to see
+# that it comes back as words, and the two calls whose answers come later. No library that is given out has it.
+for-test = ["ca-phone/for-test"]
 
 [dependencies]
 ca-phone.workspace = true
 jni.workspace = true
-serde_json.workspace = true
-zeroize = "1"
 
 # The functions Java calls carry unmangled names, which counts as unsafe code: this crate, beside ca-pty, may use it.
 [lints.clippy]
