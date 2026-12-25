@@ -100,8 +100,9 @@ impl crate::ext::State for Chat {
     }
 }
 
+/// The process is part of it: the card's may end while an answer is on its way, and the next one counts from 1 again.
 fn key(n: u64) -> String {
-    format!("petq:{n}")
+    format!("petq:{}-{n}", std::process::id())
 }
 
 impl Chat {
@@ -330,7 +331,15 @@ pub fn take(ui: Ui, m: &Value) -> bool {
         "pet_reminder" => {
             let late = m["late_min"].as_u64().map(|n| format!(" (its time was {} ago)", ago(n))).unwrap_or_default();
             let words = format!("{}{late}", text("text"));
-            toast::info(ui, &format!("Reminder: {words}"));
+            if super::super::face::is_card() {
+                // The desktop says it too; the card shows it whole, unless it is hidden: then as it is shown again.
+                let p = ui.state::<Pet>();
+                if !p.hidden.get_untracked() {
+                    p.open.set(true);
+                }
+            } else {
+                toast::info(ui, &format!("Reminder: {words}"));
+            }
             s.reminders.update(|l| {
                 l.retain(|(id, _)| *id != text("id"));
                 l.push((text("id"), words));
@@ -506,26 +515,28 @@ fn item(ui: Ui, send: Send, i: Item) -> AnyView {
     .into_any()
 }
 
+/// The person has seen a reminder; the process that stays then keeps it no longer for the next card.
+fn seen(ui: Ui, send: &Send, id: &str) {
+    ui.state::<Chat>().reminders.update(|l| l.retain(|(i, _)| i != id));
+    if super::super::face::is_card() {
+        send(json!({"type": "card_done", "id": id}));
+    }
+}
+
 /// The reminders whose time came, then the talk, or what the box is for while there is none.
 pub fn talk(ui: Ui, send: Send) -> AnyView {
     let (t, s) = (ui.colors, ui.state::<Chat>());
+    let of_due = send.clone();
     let due = dyn_stack(
         move || s.reminders.get(),
         |r| r.clone(),
         move |(id, words)| {
+            let done = of_due.clone();
             let line = format!("Reminder: {words}");
             h_stack((
                 icon("bell", 14.0).style(move |s| s.color(t.get().warning)),
                 label(move || line.clone()).style(|s| small(s).flex_basis(0.0).flex_grow(1.0_f32)),
-                form::button(
-                    ui,
-                    || "Done".into(),
-                    false,
-                    || true,
-                    move || {
-                        s.reminders.update(|l| l.retain(|(i, _)| *i != id));
-                    },
-                ),
+                form::button(ui, || "Done".into(), false, || true, move || seen(ui, &done, &id)),
             ))
             .style(|s| s.width_full().gap(6.0).items_center().padding_horiz(10.0).padding_vert(4.0))
         },

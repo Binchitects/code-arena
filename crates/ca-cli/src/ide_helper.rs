@@ -7,9 +7,9 @@
 //! stop, remind me: `ide_helper/words.rs`) is answered from the program, and no server is asked anything. The rest goes
 //! to a model (`ca_agent::quick`), which can only talk: no tool is sent, and nothing it says is acted on here.
 //!
-//! The talk is kept as a session of its own in the folder `pet` beside the store, plan mode, never sent to Arena's
-//! chats, and never run as a session: it is where a later start reads the talk from. It is taken up again within
-//! [`QUIET`], else a new one begins.
+//! The talk is kept as a session of its own under the PET's own folder (`resident::own_folder`), plan mode, never sent
+//! to Arena's chats, and never run as a session: it is where a later start reads the talk from. It is taken up again
+//! within [`QUIET`], else a new one begins.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -158,9 +158,24 @@ fn quiet(last: i64) -> bool {
     now_ms() - last > QUIET.as_millis() as i64
 }
 
-/// The folder the talks are kept under, no project's.
+/// The folder the talks are kept under, no project's. The PET's own tasks work there too: a talk is told from a session
+/// of theirs by what is kept with it ([`KEPT`]).
 fn talk_folder(data: &Path) -> String {
+    crate::resident::own_folder(data).display().to_string()
+}
+
+/// Where talks were kept at first: still read, so that one goes on.
+fn talk_folder_before(data: &Path) -> String {
     data.join("pet").display().to_string()
+}
+
+/// The most sessions under the PET's folder that are looked at for the talk, the newest first.
+const LOOKED_AT: usize = 50;
+
+/// Whether this process answers the person's own window, or the PET's card for the process that stays, and not a page's
+/// or an editor's, which has its folder's session alone.
+fn is_own() -> bool {
+    crate::overview::sees_all() || crate::remote_face::quiet()
 }
 
 impl Talk {
@@ -178,8 +193,13 @@ impl Talk {
 
     fn read(sh: &Shared) -> Option<Talk> {
         let store = held(&sh.store);
-        let s = store.latest(&talk_folder(&sh.paths.data)).ok().flatten()?;
-        if quiet(s.updated) || store.kept(&s.id, KEPT).ok().flatten().as_deref() != Some(OPEN) {
+        let kept = |s: &ca_session::Summary| store.kept(&s.id, KEPT).ok().flatten();
+        let last = |folder: String| -> Option<ca_session::Summary> {
+            store.list(&folder, LOOKED_AT).ok()?.into_iter().find(|s| kept(s).is_some())
+        };
+        let (now, before) = (last(talk_folder(&sh.paths.data)), last(talk_folder_before(&sh.paths.data)));
+        let s = now.into_iter().chain(before).max_by_key(|s| s.updated)?;
+        if quiet(s.updated) || kept(&s).as_deref() != Some(OPEN) {
             return None;
         }
         let page = store.page(&s.id, MOST_BACK, None).ok()?;
@@ -277,6 +297,8 @@ impl Area for Here {
                 tokio::task::spawn_blocking(move || {
                     let v = remind(&sh.paths.data, &m);
                     mine.ring();
+                    // Whichever of the two is there at its time tells it.
+                    crate::resident::ring(&sh.paths.data);
                     send_to(&sh.out, face, v);
                 });
             }
@@ -393,7 +415,7 @@ async fn asked(
 ) -> Result<Answer, String> {
     let model = sh.gateway.router.get("quick").and_then(|r| r.model.clone()).unwrap_or_else(|| sh.was.model.clone());
     let (sh2, mine2, model2) = (sh.clone(), mine.clone(), model.clone());
-    if !files.is_empty() && !crate::overview::sees_all() {
+    if !files.is_empty() && !is_own() {
         return Err("Files go with a question from the program's own window only. Use the chat's box for them.".into());
     }
     let made = tokio::task::spawn_blocking(move || -> Result<_, String> {
@@ -554,7 +576,7 @@ fn at_work(sh: &Shared) -> Vec<Job> {
 /// The sessions that other programs on this machine work in: the title, how each stands and its model. For the
 /// person's own window only: a page has its folder's session.
 fn elsewhere(sh: &Shared) -> Vec<(String, live::State, String)> {
-    if !crate::overview::sees_all() {
+    if !is_own() {
         return Vec::new();
     }
     let own = std::process::id();
@@ -741,15 +763,20 @@ fn remind(data: &Path, m: &Value) -> Value {
     rows(key, &done.unwrap_or_else(|e| e), Vec::new())
 }
 
-fn told(t: &reminders::Told) -> Value {
+pub fn told(t: &reminders::Told) -> Value {
     json!({"type": "pet_reminder", "id": t.one.id, "text": t.one.text, "at": t.one.at,
            "late_min": t.late.map(|l| l.as_secs() / 60)})
 }
 
+/// What says it on the desktop: the program and its arguments; none where there is no known way.
+pub fn notice(text: &str, late: bool) -> Option<(String, Vec<String>)> {
+    let title = if late { "Reminder (late)" } else { "Reminder" };
+    ca_core::desktop::command(std::env::consts::OS, title, text)
+}
+
 /// Said on the desktop too: the person asked for it, and the window may be behind others or hidden.
 async fn on_the_desktop(text: String, late: Option<Duration>) {
-    let title = if late.is_some() { "Reminder (late)" } else { "Reminder" };
-    if let Some((program, args)) = ca_core::desktop::command(std::env::consts::OS, title, &text) {
+    if let Some((program, args)) = notice(&text, late.is_some()) {
         let call = ca_tools::vm::run::Call::new(&program, &[]).args(args);
         let _ = ca_tools::vm::run::exec(&call, Duration::from_secs(10)).await;
     }

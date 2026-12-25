@@ -8,9 +8,11 @@
 //!   here (`page.rs`), its questions and tasks go to the PET's own driver.
 //! - That driver (`code-arena ide --stdio --client pet`) is there for a question or a task alone and ends
 //!   [`Waits::driver`] after. It takes the kinds [`crate::remote_face::for_pet`] lists, whatever is sent.
-//! - On an X11 card (also under XWayland) other programs of the person's can press keys: an answer that comes from it
-//!   is dropped, and a question is shown whole in a window of its own (`pet card --question`), which only a pointer
-//!   presses.
+//! - No answer to a question is taken from the card, on any system: a question is shown whole in a window of its own
+//!   (`pet card --question`). On X11, where other programs of the person's can press keys, only a pointer presses that.
+//! - It tells the reminders that come due, on the desktop and on the card, whether an IDE is open or not
+//!   (`ide_helper/reminders.rs` sees to it that each is told once). At rest it sleeps until the next one, and without
+//!   end where none waits.
 //!
 //! It ends by the PET's Quit, by `code-arena pet stop`, when the PET or `pet.background` is turned off, and when it
 //! has neither an icon nor a card. A tray that goes (a screen that is locked turns some desktops' off) ends nothing.
@@ -42,8 +44,22 @@ pub fn stay(_login: bool) -> i32 {
     1
 }
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The PET's own folder: its tasks work there when no other is meant, and the quick chat's talks are kept under its
+/// name. Beside Code Arena's data, never inside: what holds the folder a session works in is not hidden from its
+/// commands (`Sandbox::new`), and the data is.
+pub fn own_folder(data: &Path) -> PathBuf {
+    data.with_file_name("code-arena-pet")
+}
+
+/// A reminder was kept or taken away: the process that stays reads them again, when there is one.
+pub fn ring(data: &Path) {
+    if let Some(there) = guard::there(data) {
+        let _ = there.say(guard::Verb::Ping);
+    }
+}
 
 /// The process that stays, started on its own: it outlives this one.
 pub fn start(program: &Path, login: bool) -> std::io::Result<()> {

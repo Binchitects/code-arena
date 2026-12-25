@@ -7,16 +7,15 @@
 use std::path::Path;
 use std::process::Command;
 
-/// The card's process, and whether its window is one of X11's.
-pub fn card(program: &Path) -> Result<(Command, bool), String> {
+/// The card's process: its window is one of X11's wherever that answers.
+pub fn card(program: &Path) -> Result<Command, String> {
     let mut c = Command::new(program);
     c.args(["pet", "card"]);
     // The tests' own, which has no window.
     if cfg!(debug_assertions)
         && let Some(stand_in) = std::env::var_os("CODE_ARENA_PET_CARD")
     {
-        let x11 = std::env::var_os("CODE_ARENA_PET_X11").is_some();
-        return Ok((Command::new(stand_in), x11));
+        return Ok(Command::new(stand_in));
     }
     #[cfg(target_os = "linux")]
     {
@@ -27,13 +26,13 @@ pub fn card(program: &Path) -> Result<(Command, bool), String> {
             if let Some(scale) = scale.filter(|_| std::env::var_os(SCALE).is_none()) {
                 c.env(SCALE, scale.to_string());
             }
-            return Ok((c, true));
+            return Ok(c);
         }
         if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|d| d.is_empty()) {
             return Err("The card cannot be shown: there is no desktop here to show it on.".into());
         }
     }
-    Ok((c, false))
+    Ok(c)
 }
 
 /// The process of the window that shows one question.

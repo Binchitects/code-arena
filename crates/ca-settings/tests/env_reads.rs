@@ -34,7 +34,6 @@ const ALLOWED: &[(&str, &str)] = &[
     // Tests only, in a debug build: the stand-ins for the PET's windows, and its waits made short.
     ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"CODE_ARENA_PET_CARD\")"),
     ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"CODE_ARENA_PET_QUESTION\")"),
-    ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"CODE_ARENA_PET_X11\")"),
     ("ca-cli/src/resident/stay.rs", "std::env::var_os(\"CODE_ARENA_PET_SOON\")"),
     // An app's variables: every one goes through `scrubbed_env`, which keeps the system's and the locale's alone.
     ("ca-agent/src/apps/mod.rs", "scrubbed_env(std::env::vars_os()"),

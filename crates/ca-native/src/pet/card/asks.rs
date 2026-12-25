@@ -2,6 +2,8 @@
 //! questions, a virtual machine's sign-in, a fix to be pushed, and the jobs'. Each can be opened in the window. Allow
 //! once and Deny are there only where a yes can be trusted to be the person's:
 //!
+//! - this is the IDE's own PET, not the card of the process that stays: that one has Open alone, on every system, which
+//!   shows the question whole in a window of its own.
 //! - the card's window is not X11's ([`trusted`]): there any program can put keys and presses into any window, so a yes
 //!   on it says nothing. Under XWayland it is the same.
 //! - all of what the yes would let run is shown ([`Shown::whole`]): nothing is cut, and nothing in it can turn the words
@@ -331,6 +333,9 @@ fn row(ui: Ui, send: Send, w: Wait, trusted: bool) -> AnyView {
     let (no_detail, no_shown) = (detail.is_empty(), shown.is_empty());
     let why = match (w.answers.is_some(), w.shown.whole, trusted) {
         (true, false, _) => "Not all of it is shown here: open it to answer.",
+        (true, true, false) if super::super::face::is_card() => {
+            "Open it to answer: it is asked in a window of its own."
+        }
         (true, true, false) => "Answer it in the window: on this desktop another program could press a button here.",
         _ => "",
     };
@@ -372,7 +377,7 @@ fn row(ui: Ui, send: Send, w: Wait, trusted: bool) -> AnyView {
 /// The questions, no room taken while none waits. It takes no focus and has no default button.
 pub fn view(ui: Ui, send: Send, all: Memo<Vec<Wait>>) -> AnyView {
     let s = ui.state::<Asks>();
-    let trusted = trusted(std::env::consts::OS, std::env::var_os("WAYLAND_DISPLAY"));
+    let trusted = !super::super::face::is_card() && trusted(std::env::consts::OS, std::env::var_os("WAYLAND_DISPLAY"));
     create_effect(move |_| {
         all.track();
         s.changed();

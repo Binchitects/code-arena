@@ -71,23 +71,20 @@ impl crate::ext::State for Card {
     }
 }
 
-/// The kinds the card may say; the process that stays looks at each again.
+/// The kinds the card may say, each by its name; the process that stays looks at each again. No answer to a question is
+/// among them: the question's own window has its one word, `question_answer`.
 fn may_say(kind: &str) -> bool {
-    kind.starts_with("card_")
-        || kind.starts_with("pet")
-        || matches!(
-            kind,
-            "hello"
-                | "state"
-                | "settings"
-                | "themes"
-                | "place_keep"
-                | "jobs"
-                | "job_answer"
-                | "job_stop"
-                | "agent_task_new"
-                | "question_answer"
-        )
+    matches!(
+        kind,
+        // To the process that stays alone.
+        "card_hide" | "card_quit" | "card_open" | "card_question" | "card_done" | "question_answer" | "place_keep"
+        // How it looks, and the character.
+        | "hello" | "state" | "settings" | "themes" | "pets" | "pet_strip" | "pet_seen"
+        // The quick chat, with a file named by the desktop's dialog.
+        | "pet_ask" | "pet_stop" | "pet_new" | "pet_history" | "pet_remind" | "attach_pick"
+        // Its own tasks.
+        | "jobs" | "job_stop" | "agent_task_new"
+    )
 }
 
 /// Opens the card, or the window of one question, and runs until it is closed; what the process ends with.
@@ -247,9 +244,10 @@ fn open(ui: Ui, send: &Send, id: Option<String>) {
     }
 }
 
-/// A waiting job of the PET's own is asked about in a window of its own; the others are only listed here.
+/// A waiting job of the PET's own is asked about in a window of its own; the others are only listed here, and so is one
+/// that another window has or that no yes answers.
 pub(super) fn open_job(ui: Ui, send: &Send, j: &Job) {
-    if j.state == "waiting" {
+    if j.state == "waiting" && !j.elsewhere && j.ask.is_some() {
         send(json!({"type": "card_question", "id": j.id}));
     } else {
         open_ide(ui, send);
@@ -336,6 +334,10 @@ pub(super) fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             wid.set_visible(true);
             p.hidden.set(false);
             super::used(ui);
+            // What came due while it was hidden is what it shows first.
+            if super::card::reminds(ui) {
+                p.open.set(true);
+            }
         }
         "card_hidden" => {
             p.hidden.set(true);
@@ -569,10 +571,29 @@ mod tests {
 
     #[test]
     fn only_the_cards_own_kinds_go_out() {
-        for yes in ["hello", "card_hide", "pet_ask", "job_answer", "place_keep", "question_answer"] {
+        for yes in ["hello", "card_hide", "card_done", "pet_ask", "attach_pick", "place_keep", "question_answer"] {
             assert!(may_say(yes), "{yes}");
         }
-        for no in ["ls", "send", "set_setting", "mode", "trust_set", "save_user", "watch", "keep_view_state", ""] {
+        for no in [
+            "ls",
+            "send",
+            "set_setting",
+            "mode",
+            "trust_set",
+            "save_user",
+            "watch",
+            "keep_view_state",
+            "answer",
+            "job_answer",
+            "job_open",
+            "stop",
+            "pet_import",
+            "pet_install",
+            "pet_remove",
+            "pet_word",
+            "card_else",
+            "",
+        ] {
             assert!(!may_say(no), "{no}");
         }
     }
@@ -674,7 +695,13 @@ mod tests {
     #[test]
     fn a_waiting_job_is_asked_about_in_its_own_window() {
         let (ui, send, said) = card();
-        open_job(ui, &send, &Job { id: "x".into(), state: "waiting".into(), ..Job::default() });
-        assert_eq!(*said.borrow(), [json!({"type": "card_question", "id": "x"})]);
+        let waits = Job { id: "x".into(), state: "waiting".into(), ask: Some(7), ..Job::default() };
+        open_job(ui, &send, &waits);
+        assert_eq!(said.borrow_mut().drain(..).collect::<Vec<_>>(), [json!({"type": "card_question", "id": "x"})]);
+        // Another window's, and one that is answered elsewhere: the process that stays has no question to show.
+        for j in [Job { elsewhere: true, ..waits.clone() }, Job { ask: None, ..waits }] {
+            open_job(ui, &send, &j);
+            assert_eq!(said.borrow_mut().drain(..).collect::<Vec<_>>(), [json!({"type": "card_open", "id": null})]);
+        }
     }
 }

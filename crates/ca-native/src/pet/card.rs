@@ -258,6 +258,11 @@ pub(super) fn view(ui: Ui, send: Send) -> impl IntoView {
     chat::hears(ui, send, body.into_any())
 }
 
+/// Whether a reminder came due that the person has not said they saw.
+pub(super) fn reminds(ui: Ui) -> bool {
+    ui.state::<chat::Chat>().reminders.with_untracked(|r| !r.is_empty())
+}
+
 /// The driver's word on its own quick task, taken away from the parts after it; the rest is left to them.
 pub(super) fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     // The questions are every part's to hear.

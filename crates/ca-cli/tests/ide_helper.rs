@@ -299,7 +299,7 @@ async fn a_question_stopped_says_nothing_more_and_the_talk_is_kept_apart_from_th
 
     // Taken up by the next start, from a session of its own that no project lists and Arena is not sent.
     let data = home.path().join("data");
-    let own = data.join("pet").display().to_string();
+    let own = home.path().join("code-arena-pet").display().to_string();
     let id = {
         let store = ca_session::Store::open(&data.join("sessions.db")).expect("the store");
         let all = store.list(&own, 9).expect("listed");
@@ -321,6 +321,31 @@ async fn a_question_stopped_says_nothing_more_and_the_talk_is_kept_apart_from_th
     let store = ca_session::Store::open(&data.join("sessions.db")).expect("the store");
     assert_eq!(store.kept(&id, "pet").expect("kept").as_deref(), Some("0"), "ended by the person");
     assert_eq!(store.list(&own, 9).expect("listed").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_talk_kept_in_the_folder_of_before_goes_on() {
+    let (model, home) = (Model::start().await, home(json!({})));
+    let data = home.path().join("data");
+    std::fs::create_dir_all(&data).expect("data");
+    let id = {
+        let store = ca_session::Store::open(&data.join("sessions.db")).expect("the store");
+        let id = store.create(&data.join("pet").display().to_string(), "qwen", "plan").expect("made");
+        store.append(&id, &ca_llm::Message::user("Is water wet?"), true).expect("asked");
+        store.append(&id, &ca_llm::Message::assistant("Yes."), false).expect("answered");
+        store.set_kept(&id, "pet", Some("1")).expect("marked");
+        id
+    };
+    let folder = tempfile::tempdir().expect("folder");
+    let (_ide, mut page) = ide(home.path(), folder.path(), &model.url).await;
+    say(&mut page, json!({"type": "pet_history"})).await;
+    let h = until(&mut page, |m| m["type"] == "pet_history").await.pop().expect("history");
+    assert_eq!(h["items"], json!([{"text": "Is water wet?", "said": "Yes."}]));
+    model.go.add_permits(1);
+    ask(&mut page, "q1", "And ice?").await;
+    until(&mut page, of("pet_said", "q1")).await;
+    let store = ca_session::Store::open(&data.join("sessions.db")).expect("the store");
+    assert_eq!(store.summary(&id).expect("there").turns, 2, "the same talk, not another");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

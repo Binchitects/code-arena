@@ -29,10 +29,9 @@ impl Person {
         Settings::load(&self.paths.settings_file(), None, Env::from_process())
     }
 
-    /// The folder its own tasks work in when no other is meant: beside Code Arena's data, never inside. What holds the
-    /// folder a session works in is not hidden from its commands (`Sandbox::new`), and the data is.
+    /// The folder its own tasks work in when no other is meant.
     pub fn own_folder(&self) -> PathBuf {
-        self.paths.data.with_file_name("code-arena-pet")
+        super::own_folder(&self.paths.data)
     }
 
     /// The `settings` the card's parts read theirs from.

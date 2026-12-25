@@ -413,7 +413,10 @@ fn rest_after(ui: Ui, wait: Duration) {
         USED.with(|u| u.set((None, false)));
         let p = ui.state::<Pet>();
         p.rests.set(true);
-        p.open.set(false);
+        // A reminder stays in sight until the person has seen it.
+        if !(face::is_card() && card::reminds(ui)) {
+            p.open.set(false);
+        }
     });
 }
 

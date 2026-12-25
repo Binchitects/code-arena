@@ -17,6 +17,7 @@ use super::children::{self, Running, Said, What};
 use super::guard::{self, Joins, Verb};
 use super::ides::{self, Do, Ide, Up};
 use super::page::Person;
+use crate::ide_helper::{self, reminders};
 use crate::{ide_pets, ide_places, ide_trust};
 
 /// How long things that ended are kept.
@@ -44,6 +45,9 @@ impl Waits {
 /// An answer that never comes keeps the driver no longer than this.
 const NO_ANSWER: Duration = Duration::from_secs(600);
 
+/// The most reminders kept for the card until the person has seen them; the oldest goes.
+const MOST_DUE: usize = 20;
+
 /// What happens.
 enum Event {
     Word(Verb, BufReader<TcpStream>),
@@ -52,6 +56,9 @@ enum Event {
     Left(u64),
     Tray(Heard),
     Child(Said),
+    Reminder(reminders::Told),
+    /// The desktop could not say one.
+    Unsaid,
 }
 
 /// The PET is on, and stays when the IDE closes.
@@ -140,8 +147,6 @@ struct Card {
     run: Running,
     /// Hidden since then.
     hidden: Option<Instant>,
-    /// An X11 window, whose keys any program of the person's can press.
-    x11: bool,
 }
 
 struct Question {
@@ -158,6 +163,8 @@ struct Driver {
     now: Option<Now>,
     /// The keys of what was asked and not answered yet.
     open: BTreeMap<String, Instant>,
+    /// The one of them that is the quick chat's question: a newer one takes its place, and it is answered by nothing.
+    asked: Option<String>,
     /// When it last did or was asked anything.
     last: Instant,
     jobs: Vec<Value>,
@@ -171,6 +178,30 @@ impl Driver {
 
     fn busy(&self) -> bool {
         self.goes(Duration::ZERO).is_none_or(|at| at > Instant::now())
+    }
+
+    /// What `m`, of `kind`, leaves unanswered for now, and what it takes the answer of away.
+    fn asks(&mut self, kind: &str, m: &Value) {
+        // Its answer has no key.
+        let key = if kind == HISTORY { Some(kind) } else { m["key"].as_str() }.map(str::to_string);
+        match kind {
+            "pet_ask" => {
+                if let Some(before) = std::mem::replace(&mut self.asked, key.clone()) {
+                    self.open.remove(&before);
+                }
+            }
+            "pet_stop" | "pet_new" => {
+                if let Some(it) = self.asked.take_if(|it| kind == "pet_new" || key.as_ref() == Some(it)) {
+                    self.open.remove(&it);
+                }
+                return;
+            }
+            "agent_task_new" | "attach_pick" | "pet_remind" | HISTORY => {}
+            _ => return,
+        }
+        if let Some(key) = key {
+            self.open.insert(key, self.last);
+        }
     }
 }
 
@@ -215,6 +246,10 @@ struct Stay {
     at_login: Option<bool>,
     /// What the card was told of the work last.
     told: Value,
+    /// The reminders whose time came, until the person has said on the card that they saw them.
+    due: Vec<Value>,
+    /// Wakes the thread that tells them: somebody may have kept another.
+    bell: reminders::Bell,
     _open: guard::Open,
 }
 
@@ -236,6 +271,8 @@ impl Stay {
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| v["folder"].as_str().map(PathBuf::from));
         let waits = Waits::new();
+        let reminds = to.clone();
+        let bell = reminders::watch(person.paths.data.clone(), move |t| drop(reminds.send(Event::Reminder(t))));
         let mut stay = Stay {
             person,
             desk,
@@ -259,6 +296,8 @@ impl Stay {
             missing: false,
             at_login: None,
             told: Value::Null,
+            due: Vec::new(),
+            bell,
             _open: open,
         };
         stay.look_at_login();
@@ -374,6 +413,7 @@ impl Stay {
     fn take(&mut self, event: Event) {
         match event {
             Event::Word(verb, s) => {
+                self.bell.ring();
                 if verb == Verb::Pet {
                     self.toggle();
                 }
@@ -382,7 +422,11 @@ impl Stay {
             }
             Event::Join(j, s) => self.join(j, s),
             Event::Up(id, up) => self.up(id, up),
-            Event::Left(id) => self.ides.retain(|i| i.id != id),
+            Event::Left(id) => {
+                self.ides.retain(|i| i.id != id);
+                // The reminders it was there for are this one's to tell from now.
+                self.bell.ring();
+            }
             Event::Tray(heard) => self.tray(heard),
             Event::Child(Said::Line(what, n, m)) => match what {
                 What::Card if self.card.as_ref().is_some_and(|c| c.run.n == n) => self.card_says(&m),
@@ -391,7 +435,35 @@ impl Stay {
                 _ => {}
             },
             Event::Child(Said::Ended(what, n, code)) => self.ended(what, n, code),
+            Event::Reminder(t) => self.reminder(&t),
+            // Nobody has seen it: the card comes, without the keys.
+            Event::Unsaid if !self.due.is_empty() && !self.shown() && self.fault.is_none() => self.show(),
+            Event::Unsaid => {}
         }
+    }
+
+    /// A reminder whose time came: said on the desktop, and on the card until the person says they saw it. One that
+    /// nothing here can show stays in the log.
+    fn reminder(&mut self, t: &reminders::Told) {
+        let m = ide_helper::told(t);
+        self.to_card(&m);
+        self.due.push(m);
+        if self.due.len() > MOST_DUE {
+            self.due.remove(0);
+        }
+        let (notice, to) = (ide_helper::notice(&t.one.text, t.late.is_some()), self.to.clone());
+        std::thread::spawn(move || {
+            let said = notice.is_some_and(|(program, args)| {
+                let mut c = Command::new(program);
+                c.args(args).stdin(std::process::Stdio::null());
+                c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                children::quiet(&mut c);
+                c.status().is_ok_and(|s| s.success())
+            });
+            if !said {
+                let _ = to.send(Event::Unsaid);
+            }
+        });
     }
 
     fn status(&self) -> Value {
@@ -662,13 +734,13 @@ impl Stay {
     }
 
     fn start_card(&mut self) {
-        let (program, x11) = match super::desk::card(&ide_pets::program()) {
-            Ok(card) => card,
+        let program = match super::desk::card(&ide_pets::program()) {
+            Ok(program) => program,
             Err(why) => return self.no_card(why),
         };
         match self.start(What::Card, program) {
             Ok(run) => {
-                (self.card, self.fault) = (Some(Card { run, hidden: None, x11 }), None);
+                (self.card, self.fault) = (Some(Card { run, hidden: None }), None);
                 self.told = Value::Null;
             }
             Err(e) => self.no_card(format!("The card could not be started: {e}")),
@@ -723,12 +795,15 @@ impl Stay {
                 None => self.show_or(Asked::Open),
             },
             "card_question" => self.ask(m),
+            // The person has seen a reminder.
+            "card_done" => self.due.retain(|r| r["id"] != m["id"]),
             "place_keep" => ide_places::keep(&self.person.paths.data, m),
             "hello" => {
                 self.to_card(&self.person.settings_message());
                 if let Some(state) = self.person.answer(m) {
                     self.to_card(&state);
                 }
+                self.due.iter().for_each(|r| self.to_card(r));
                 self.told = Value::Null;
             }
             "state" | "settings" | "themes" | "pets" | "pet_strip" => {
@@ -739,9 +814,10 @@ impl Stay {
                     }
                 });
             }
-            // An X11 window's keys can be pressed by any program: what they answer is no answer.
-            "job_answer" if self.card.as_ref().is_some_and(|c| c.x11) => {
-                crate::log::line("an answer from the PET's card on X11 is not taken: the question's own window asks");
+            // The card has no Allow and no Deny on any system, and on X11 any program can press its keys: what comes
+            // from it is no answer.
+            "job_answer" => {
+                crate::log::line("an answer from the PET's card is not taken: the question's own window asks");
             }
             _ => self.said_to_driver(m),
         }
@@ -772,11 +848,7 @@ impl Stay {
         }
         let Some(d) = &mut self.driver else { return };
         d.last = Instant::now();
-        if matches!(kind.as_str(), "agent_task_new" | "pet_ask")
-            && let Some(key) = m["key"].as_str()
-        {
-            d.open.insert(key.to_string(), d.last);
-        }
+        d.asks(&kind, &m);
         d.run.say(&m);
     }
 
@@ -814,8 +886,8 @@ impl Stay {
         // How its work stands is said from here on.
         run.say(&json!({"type": "pets"}));
         run.say(&json!({"type": "jobs"}));
-        self.driver =
-            Some(Driver { run, work, now: None, open: BTreeMap::new(), last: Instant::now(), jobs: Vec::new() });
+        let (open, last) = (BTreeMap::new(), Instant::now());
+        self.driver = Some(Driver { run, work, now: None, open, asked: None, last, jobs: Vec::new() });
         self.to_card(&json!({"type": "card_folder", "folder": ides::name(&folder.display().to_string())}));
         Ok(())
     }
@@ -827,9 +899,12 @@ impl Stay {
             d.last = Instant::now();
         }
         if let Some(key) = m["key"].as_str()
-            && matches!(kind, "agent_task_new" | "pet_said" | "pet_rows")
+            && matches!(kind, "agent_task_new" | "pet_said" | "pet_rows" | "attach_picked")
         {
             d.open.remove(key);
+            d.asked.take_if(|it| it == key);
+        } else if kind == HISTORY {
+            d.open.remove(kind);
         }
         match kind {
             "pet_now" => {
@@ -915,6 +990,9 @@ impl Stay {
         }
     }
 }
+
+/// What the quick chat's earlier talk is asked for by, and comes back as.
+const HISTORY: &str = "pet_history";
 
 /// What the tray calls the PET's own question.
 const OWN: &str = "own";

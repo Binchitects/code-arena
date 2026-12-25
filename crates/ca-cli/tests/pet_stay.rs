@@ -1,6 +1,6 @@
 //! The PET's process that stays, against the program as people run it: one however often it is started, its words, an
 //! IDE that joins and goes, its card and its driver killed, its own task's question answered in a window of its own
-//! only, and its end. The card is a stand-in that writes what it is told and says what the test has it say: no
+//! only, the quick chat on its card, the reminders it tells, and its end. The card is a stand-in that writes what it is told and says what the test has it say: no
 //! desktop is needed. The stand-ins are asked for by variables that a release does not read.
 
 #![cfg(all(target_os = "linux", feature = "native", debug_assertions))]
@@ -348,19 +348,15 @@ async fn writer() -> wiremock::MockServer {
 
 impl Home {
     /// One that stays, with a task of its own begun from its card that waits for an answer: the process, and the job.
-    fn asks(&self, gateway: &str, x11: bool) -> (Value, Value) {
+    fn asks(&self, gateway: &str) -> (Value, Value) {
         std::fs::write(self.at("answer"), "").expect("no answer yet");
-        let mut set = vec![
+        let there = self.stays(&[
             ("ARENA_URL", "https://arena.example"),
             ("ARENA_API_KEY", "sk-test-only"),
             ("ARENA_PROJECT", "p-test"),
             ("ARENA_GATEWAY_URL", gateway),
             ("ARENA_MODEL", "qwen"),
-        ];
-        if x11 {
-            set.push(("CODE_ARENA_PET_X11", "1"));
-        }
-        let there = self.stays(&set);
+        ]);
         assert_eq!(there["driver"], false, "a card that lies there has no session");
         self.card_says(&json!({"type": "agent_task_new", "prompt": "Make it", "edits": true, "key": "pet:1"}));
         let started =
@@ -409,7 +405,7 @@ fn children(pid: u64) -> Vec<u32> {
         .collect()
 }
 
-const NOT_ON_X11: &str = "an answer from the PET's card on X11 is not taken";
+const NOT_HERE: &str = "an answer from the PET's card is not taken";
 const MAY_NOT: &str = "the PET's card said what it may not";
 
 #[tokio::test(flavor = "multi_thread")]
@@ -418,17 +414,33 @@ async fn its_own_tasks_question_is_answered_in_its_own_window_alone_and_no_other
     let uri = gateway.uri();
     let work = tokio::task::spawn_blocking(move || {
         let home = Home::new(json!({}));
-        let (_, job) = home.asks(&uri, true);
-        // From the card's own window, which any program can press keys in: no answer. Nor is anything else taken.
-        home.card_says(&json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "yes"}));
-        home.card_says(&json!({"type": "mode", "mode": "full"}));
-        home.card_says(&json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "always"}));
+        let (_, job) = home.asks(&uri);
+        // What a card that is not the person's would say. An answer is none from it, on any system.
+        for answer in ["yes", "no", "always"] {
+            home.card_says(&json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": answer}));
+        }
+        let hostile = [
+            json!({"type": "question_answer", "yes": true}),
+            json!({"type": "answer", "id": job["ask"], "answer": "yes"}),
+            json!({"type": "answer", "id": job["ask"], "answer": "always"}),
+            json!({"type": "mode", "mode": "full"}),
+            json!({"type": "trust_set", "trusted": true}),
+            json!({"type": "save_user", "name": "settings.json", "text": "{\"agent.mode\": \"full\"}"}),
+            json!({"type": "set_setting", "key": "agent.mode", "value": "full"}),
+            json!({"type": "send", "text": "do it"}),
+        ];
+        for word in &hostile {
+            home.card_says(word);
+        }
         // Each was looked at and dropped, said in the log; and the session, asked after them, has the question still.
-        wait("both answers dropped", || (home.logged(NOT_ON_X11) == 2).then_some(()));
-        wait("the mode dropped", || (home.logged(MAY_NOT) == 1).then_some(()));
+        wait("the answers dropped", || (home.logged(NOT_HERE) == 3).then_some(()));
+        wait("the rest dropped", || (home.logged(MAY_NOT) == hostile.len()).then_some(()));
         let jobs = home.jobs_now();
         assert_eq!((&jobs["items"][0]["state"], &jobs["items"][0]["ask"]), (&json!("waiting"), &job["ask"]), "{jobs}");
         assert!(!home.own().join("made.txt").exists());
+        let settings = std::fs::read_to_string(home.at("config/settings.json")).expect("settings");
+        assert!(!settings.contains("full"), "{settings}");
+        assert!(!home.data().join("trust.json").exists(), "no folder was trusted");
         // The question's window says yes, as soon as it is shown the question.
         std::fs::write(home.at("answer"), format!("{}\n", json!({"type": "question_answer", "yes": true})))
             .expect("yes");
@@ -442,34 +454,155 @@ async fn its_own_tasks_question_is_answered_in_its_own_window_alone_and_no_other
     work.await.expect("done");
 }
 
+/// A model that says "Yes." to a quick question, and nothing for as long as a test runs to one with "slowly" in it.
+async fn talker() -> wiremock::MockServer {
+    let gateway = wiremock::MockServer::start().await;
+    let answers = |r: &wiremock::Request| {
+        let v = json!({"choices": [{"delta": {"content": "Yes."}, "finish_reason": "stop"}]});
+        let reply = wiremock::ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {v}\n\ndata: [DONE]\n\n"));
+        let body: Value = r.body_json().unwrap_or_default();
+        let last = body["messages"].as_array().and_then(|m| m.last()).map(|m| m["content"].to_string());
+        let slow = last.is_some_and(|l| l.contains("slowly"));
+        if slow { reply.set_delay(Duration::from_secs(86_400)) } else { reply }
+    };
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions")).respond_with(answers).mount(&gateway).await;
+    gateway
+}
+
+impl Home {
+    /// Says `m` from the card and gives the first of `kind` with its key that comes after.
+    fn asked(&self, m: &Value, kind: &str) -> Value {
+        let of = |v: &Value| v["type"] == kind && (kind == "pet_history" || v["key"] == m["key"]);
+        let before = self.told("told").iter().filter(|v| of(v)).count();
+        self.card_says(m);
+        wait(kind, || self.told("told").into_iter().filter(|v| of(v)).nth(before))
+    }
+
+    fn driver_gone(&self) {
+        wait("its session goes", || self.status().filter(|s| s["driver"] == false));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_card_whose_keys_no_other_program_can_press_answers_yes_or_no_and_never_always() {
-    let gateway = writer().await;
+async fn the_quick_chat_works_in_its_card_and_its_session_is_there_for_as_long_as_it_is_asked_something() {
+    let gateway = talker().await;
     let uri = gateway.uri();
     let work = tokio::task::spawn_blocking(move || {
         let home = Home::new(json!({}));
-        let (_, job) = home.asks(&uri, false);
-        for word in [
-            json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "always"}),
-            json!({"type": "mode", "mode": "full"}),
-            json!({"type": "trust_set", "trusted": true}),
-            json!({"type": "save_user", "name": "settings.json", "text": "{\"agent.mode\": \"full\"}"}),
-        ] {
-            home.card_says(&word);
-        }
-        wait("all four dropped", || (home.logged(MAY_NOT) == 4).then_some(()));
-        let jobs = home.jobs_now();
-        assert_eq!((&jobs["items"][0]["state"], &jobs["items"][0]["ask"]), (&json!("waiting"), &job["ask"]), "{jobs}");
-        assert!(!home.own().join("made.txt").exists());
-        let settings = std::fs::read_to_string(home.at("config/settings.json")).expect("settings");
-        assert!(!settings.contains("full"), "{settings}");
-        assert_eq!(home.logged(NOT_ON_X11), 0);
-        // Yes to that one call is taken here.
-        home.card_says(&json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "yes"}));
-        wait("its file", || home.own().join("made.txt").exists().then_some(()));
+        home.stays(&[
+            ("ARENA_URL", "https://arena.example"),
+            ("ARENA_API_KEY", "sk-test-only"),
+            ("ARENA_PROJECT", "p-test"),
+            ("ARENA_GATEWAY_URL", &uri),
+            ("ARENA_MODEL", "qwen"),
+            ("CODE_ARENA_PET_SOON", "1"),
+        ]);
+        let ask = |key: &str, text: &str| json!({"type": "pet_ask", "key": key, "text": text});
+        let said = home.asked(&ask("q1", "Is water wet?"), "pet_said");
+        assert_eq!((&said["text"], &said["error"]), (&json!("Yes."), &Value::Null), "{said}");
+        home.driver_gone();
+        // A file goes with a question: it is the person's own window.
+        let notes = home.at("notes.txt");
+        std::fs::write(&notes, "the word is heron").expect("a file");
+        let mut m = ask("q2", "What is the word?");
+        m["files"] = json!([notes.display().to_string()]);
+        let said = home.asked(&m, "pet_said");
+        assert_eq!((&said["text"], &said["error"]), (&json!("Yes."), &Value::Null), "{said}");
+        home.driver_gone();
+        // What the program answers by itself.
+        let rows = home.asked(&ask("q3", "what is running"), "pet_rows");
+        assert_eq!(rows["title"], "Nothing is at work.", "{rows}");
+        home.driver_gone();
+        // An answer that does not come keeps the session; its Stop lets it go.
+        home.asked(&ask("q4", "Tell me slowly"), "pet_taken");
+        assert_eq!(home.status().expect("there")["driver"], true);
+        home.card_says(&json!({"type": "pet_stop", "key": "q4"}));
+        home.driver_gone();
+        // So does a newer question that takes its place, once that one is answered.
+        home.asked(&ask("q5", "And this slowly"), "pet_taken");
+        home.asked(&ask("q6", "Is ice cold?"), "pet_said");
+        home.driver_gone();
+        // The talk is there after each of those ends, under the PET's own folder and not within the data folder.
+        let history = || home.asked(&json!({"type": "pet_history"}), "pet_history")["items"].clone();
+        let talk = history();
+        let words: Vec<&str> = talk.as_array().expect("items").iter().filter_map(|i| i["text"].as_str()).collect();
+        assert_eq!(words, ["Is water wet?", "What is the word?", "Is ice cold?"]);
+        home.driver_gone();
+        assert!(!home.data().join("pet").exists());
+        // Made a task: a session of the same folder, which is not taken for the talk.
+        let task = json!({"type": "agent_task_new", "prompt": "Look around", "edits": false, "key": "pet:1"});
+        let begun = home.asked(&task, "agent_task_new");
+        assert_eq!(begun["error"], Value::Null, "{begun}");
+        home.driver_gone();
+        assert_eq!(history(), talk);
+        home.driver_gone();
         home
     });
-    work.await.expect("done");
+    let home = work.await.expect("done");
+    let bodies: Vec<String> = gateway
+        .received_requests()
+        .await
+        .expect("kept")
+        .iter()
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(bodies.iter().any(|b| b.contains("the word is heron")), "the file's words went with it");
+    drop(home);
+}
+
+#[test]
+fn a_reminder_is_told_with_no_ide_open_once_and_stays_on_the_card_until_it_was_seen() {
+    let home = Home::new(json!({}));
+    let file = home.data().join("reminders.json");
+    let now = chrono::Utc::now().timestamp_millis();
+    let keep = |id: &str| {
+        std::fs::create_dir_all(home.data()).expect("data");
+        let one = json!([{"id": id, "text": format!("tea {id}"), "at": now, "made": now - 60_000}]);
+        std::fs::write(&file, one.to_string()).expect("kept");
+    };
+    let told = |id: &str| home.told("told").iter().filter(|m| m["type"] == "pet_reminder" && m["id"] == id).count();
+    // Its time came while nobody was there.
+    keep("a");
+    home.stays(&[]);
+    wait("the first", || (told("a") == 1).then_some(()));
+    // Another program kept one while this one slept: any word wakes it, and that program says one (`resident::ring`).
+    keep("b");
+    home.status();
+    wait("the second", || (told("b") == 1).then_some(()));
+    assert_eq!(std::fs::read_to_string(&file).expect("there").trim(), "[]", "nobody else tells them");
+    // A card that comes now is told both; one that was seen is told to none again.
+    let states = || home.told("told").iter().filter(|m| m["type"] == "state").count();
+    let hello = || {
+        let before = states();
+        // What follows the first answer comes before the second.
+        home.card_says(&json!({"type": "hello"}));
+        home.card_says(&json!({"type": "hello"}));
+        wait("both answers", || (states() == before + 2).then_some(()));
+    };
+    hello();
+    assert!(told("a") >= 2 && told("b") >= 2);
+    home.card_says(&json!({"type": "card_done", "id": "a"}));
+    hello();
+    let (a, b) = (told("a"), told("b"));
+    hello();
+    assert_eq!(told("a"), a, "seen");
+    assert!(told("b") > b, "not seen yet");
+}
+
+#[test]
+fn a_reminder_kept_in_its_card_is_told_by_it_when_its_time_comes() {
+    let home = Home::new(json!({}));
+    home.stays(&[]);
+    // Kept again where the machine stood still so long that its time had passed when it came to be kept.
+    wait("one kept", || {
+        let at = chrono::Utc::now().timestamp_millis() + 2_000;
+        let rows = home.asked(&json!({"type": "pet_remind", "key": "r", "text": "tea", "at": at}), "pet_rows");
+        rows["title"].as_str().is_some_and(|t| t.starts_with("Kept. tea")).then_some(())
+    });
+    let told = wait("told", || home.told("told").into_iter().find(|m| m["type"] == "pet_reminder"));
+    assert_eq!(told["text"], "tea", "{told}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -478,7 +611,7 @@ async fn quit_in_the_card_ends_it_with_a_task_of_its_own_that_waits_for_an_answe
     let uri = gateway.uri();
     let work = tokio::task::spawn_blocking(move || {
         let home = Home::new(json!({}));
-        let (there, _job) = home.asks(&uri, true);
+        let (there, _job) = home.asks(&uri);
         let pid = there["pid"].as_u64().expect("pid");
         // Its card and its session.
         let its = wait("two of its own", || Some(children(pid)).filter(|c| c.len() == 2));
@@ -514,7 +647,7 @@ async fn its_session_killed_leaves_it_there_with_nothing_at_work() {
     let uri = gateway.uri();
     let work = tokio::task::spawn_blocking(move || {
         let home = Home::new(json!({}));
-        let (there, _job) = home.asks(&uri, true);
+        let (there, _job) = home.asks(&uri);
         let pid = there["pid"].as_u64().expect("pid");
         let its = wait("two of its own", || Some(children(pid)).filter(|c| c.len() == 2));
         let session = *its.iter().find(|p| !home.cards().contains(p)).expect("its session");
