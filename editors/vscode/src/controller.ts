@@ -193,7 +193,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   };
   const turn = new TurnState();
   const changes = new TurnChanges();
-  const asks = new AskActions(vs, { request, show: showChat, running: () => turn.running });
+  const asks = new AskActions(vs, { request, show: showChat, running: () => turn.running, queues: () => turn.queues });
   const inPlace = new EditInPlace(vs, {
     request,
     send: sendLine,
