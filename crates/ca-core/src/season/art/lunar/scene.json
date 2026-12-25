@@ -7,7 +7,7 @@
   "pieces": [
     {"svg": "branch", "x": 20, "y": 0, "w": 380, "h": 80, "tint": "text"},
     {"svg": "buds", "x": 50, "y": 0, "w": 310, "h": 80, "tint": null},
-    {"svg": "flowers1", "x": 78, "y": 0, "w": 214, "h": 86, "tint": null},
+    {"svg": "flowers1", "x": 76, "y": 0, "w": 226, "h": 86, "tint": null},
     {"svg": "flowers2", "x": 50, "y": 0, "w": 312, "h": 62, "tint": null},
     {"svg": "lantern1", "x": 181, "y": 23, "w": 54, "h": 113, "tint": null},
     {"svg": "lantern2", "x": 120, "y": 18, "w": 44, "h": 95, "tint": null},
