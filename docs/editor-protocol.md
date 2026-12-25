@@ -502,7 +502,7 @@ What a client asks, also while a turn runs, each answered by `queue` to every fa
 | `queue_move{id, before}` | put it before that message of the queue (`null`: last) |
 | `queue_now{id}` | while a turn runs: into that run (words only, not a command or files); at rest: its turn begins |
 | `queue_hold`, `queue_continue` | nothing begins until continued; go on |
-| `queue_clear{only?}` | remove all that waits; `only: "after"`: the queue alone; `only: "now"`: the rest alone |
+| `queue_clear{only?}` | remove all that waits; `only: "after"`: the queue alone; `only: "now"`: the rest alone; any other `only` removes nothing (`queue_error`) |
 
 Every request names a message by its `id`, so two faces that change the queue at once do not act on each other's places:
 one that comes for a message already read or removed is answered by `queue_error`. The queue belongs to the session and is

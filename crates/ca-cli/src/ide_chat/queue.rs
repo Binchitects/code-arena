@@ -382,14 +382,16 @@ pub fn command(sh: &Shared, line: &str) -> bool {
     is
 }
 
-/// Stop, between two turns: the queue does not go on.
+/// Stop, between two turns: the queue does not go on, and one of a held queue that was asked for does not begin.
 pub fn stop(sh: &Shared) {
     let queue = sh.kept.of::<Queue>();
     let mut l = queue.list();
-    if l.line.held().is_none() && l.line.hold_for(Held::Stopped) {
-        drop(l);
-        said(sh, None);
+    if l.line.is_empty() {
+        return;
     }
+    l.line.ended(true, false);
+    drop(l);
+    said(sh, None);
 }
 
 /// What an earlier run left is this one's queue, held until the person continues it.
@@ -591,6 +593,8 @@ fn now(sh: &Shared, id: u64) -> Result<(), String> {
 /// `queue_continue`.
 pub fn asked(sh: &Shared, m: &Value) -> bool {
     const GONE: &str = "It does not wait any more.";
+    const WHICH: &str =
+        "Nothing was cleared: `only` is \"after\" (the queue) or \"now\" (what waits for this answer).";
     let queue = sh.kept.of::<Queue>();
     let id = m["id"].as_u64().unwrap_or(0);
     let of_line = || queue.list().line.get(id).is_some();
@@ -613,15 +617,23 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
             let taken = queue.list().line.take(id).is_some();
             yes(taken || queue.change(&sh.inbox, id, None))
         }
-        "queue_clear" => {
-            if m["only"] != "now" {
+        // A word this version does not know clears nothing: it may have meant less than everything.
+        "queue_clear" => match (m["only"].is_null(), m["only"].as_str()) {
+            (true, _) => {
                 queue.list().line.clear();
-            }
-            if m["only"] != "after" {
                 queue.clear(&sh.inbox);
+                Ok(())
             }
-            Ok(())
-        }
+            (_, Some("after")) => {
+                queue.list().line.clear();
+                Ok(())
+            }
+            (_, Some("now")) => {
+                queue.clear(&sh.inbox);
+                Ok(())
+            }
+            _ => Err(WHICH.into()),
+        },
         "queue_move" => yes(queue.list().line.put_before(id, m["before"].as_u64())),
         "queue_now" => now(sh, id),
         // Both are so when there is nothing to hold or to continue: another face was there first.

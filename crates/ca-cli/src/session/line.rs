@@ -363,9 +363,14 @@ impl Line {
     }
 
     /// A turn ended, of the queue's or any other. One the person stopped, or that failed, holds the queue; one that is
-    /// held already stays so for the reason it has.
+    /// held already stays so for the reason it has. Either way the one asked for meanwhile ([`Line::now`]) is asked for
+    /// no more: it would begin by itself against the Stop.
     pub fn ended(&mut self, stopped: bool, failed: bool) {
-        if self.held.is_none() && (stopped || failed) {
+        if !(stopped || failed) {
+            return;
+        }
+        (self.one, self.anyway) = (None, false);
+        if self.held.is_none() {
             self.hold_for(if stopped { Held::Stopped } else { Held::Failed });
         }
     }
@@ -586,6 +591,26 @@ mod tests {
         assert!(!l.now(3), "it waits no more");
         // Asked for, then taken back: it starts no other.
         assert!(l.now(2) && l.take(2).is_some() && !l.ready(None));
+    }
+
+    #[test]
+    fn one_asked_for_of_a_held_queue_does_not_begin_after_a_stop_or_a_failure() {
+        for (stopped, failed) in [(true, false), (false, true)] {
+            // Held by the person; one is asked for while another turn runs (a command, in the terminal), or just as
+            // another message begins a turn. That turn is stopped, or fails.
+            let mut l = line(&["one", "two", "three"]);
+            l.hold();
+            assert!(l.now(3) && l.ready(None));
+            l.ended(stopped, failed);
+            assert!(!l.ready(None) && !l.ready(Some(Waits::Plan)), "nothing begins by itself after it");
+            assert_eq!(l.held(), Some(&Held::Person), "held for the reason it had");
+            assert_eq!(texts(&l), ["three", "one", "two"], "and nothing is lost");
+            // Asked for again, it begins.
+            assert!(l.now(3) && l.ready(None));
+            // A turn that ends well leaves it asked for.
+            l.ended(false, false);
+            assert!(l.ready(None));
+        }
     }
 
     #[test]

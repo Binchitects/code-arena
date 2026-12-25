@@ -324,6 +324,14 @@ async fn a_stop_and_a_failure_hold_it_and_the_person_continues_runs_one_or_clear
     assert_eq!(texts(&q), ["two"]);
     at_rest(&mut a).await;
     p.not_asked();
+    // A word of a later version clears nothing: it may have meant less than all.
+    say(&mut a, json!({"type": "queue_clear", "only": "some"})).await;
+    let no = until(&mut a, |v| v["type"] == "queue_error" || v["type"] == "queue").await;
+    assert_eq!(no["type"], "queue_error", "{no}");
+    assert!(no["reason"].as_str().is_some_and(|r| r.contains("Nothing was cleared")), "{no}");
+    say(&mut a, json!({"type": "state"})).await;
+    let state = until(&mut a, |v| v["type"] == "state").await;
+    assert_eq!(texts(&json!({"items": state["queued"]})), ["two"]);
     say(&mut a, json!({"type": "queue_clear", "only": "after"})).await;
     let q = waits(&mut a, &[]).await;
     assert!(q.get("held").is_none());
