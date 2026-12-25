@@ -1231,7 +1231,7 @@ pub static ALL: &[&Setting] = &[
         "false",
         Scope::User,
         "Code Arena",
-        "The PET: a small window that stays on top, with the jobs at work (Allow once or Deny for one that waits), a quick task and the way back to the IDE. Shown when the IDE opens and with View: Toggle PET or `code-arena pet` (a key of the desktop's may call it); while it is shown, closing the main window hides it and the IDE goes on, until the PET's Quit.",
+        "The PET: a character on your desktop whose badge says how the work stands. Press it for the jobs at work, a quick task and the way back to the IDE; it is the character alone again after two minutes. View: Toggle PET or `code-arena pet` (a key of the desktop's may call it) shows and hides it. pet.background says whether it stays when the IDE closes; when it does not, closing the main window while it is shown hides that window and the IDE goes on, until the PET's Quit.",
     ),
     &row(
         "pet.background",
@@ -1239,7 +1239,7 @@ pub static ALL: &[&Setting] = &[
         "true",
         Scope::User,
         "Code Arena",
-        "With the PET on: it stays, with its icon in the tray, when the IDE closes. Off: it closes with the IDE.",
+        "With the PET on: it is a small process of its own, with an icon in the tray where the desktop has one, and stays when the IDE closes, until its Quit. Off: it is a window of the IDE's and closes with it.",
     ),
     &row(
         "pet.character",
@@ -1295,7 +1295,7 @@ pub static ALL: &[&Setting] = &[
         "\"\"",
         Scope::User,
         "Code Arena",
-        "The folder the PET's tasks are done in when no IDE is open. Empty: the trusted folder opened last.",
+        "With pet.background: the folder the PET's own tasks and questions work in; it must be trusted (open it in the IDE once). Empty: the trusted folder an IDE had last, else an empty one of the PET's own.",
     ),
     &row(
         "codeArena.scenes.show",
