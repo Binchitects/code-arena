@@ -23,7 +23,7 @@ Sections used:
   for you, runs, is done or failed.
 - **A quick chat on the PET.** Ask a short question and get a short answer there, without touching your session's chat,
   while the agent works and with no IDE open. It also tells you what runs and what waits, and reminds you.
-- **The page in the browser looks like the window**, with the same theme, colours and icons.
+- **The page in the browser has the window's theme, colours and icons.** It does not have all of the window's views yet.
 - **Small scenes of the season** in the empty editor and the empty chat.
 
 The PET is off until you turn it on with `code-arena pet on` or `pet.enabled` in the settings.
@@ -134,6 +134,7 @@ The page in the browser
   screen the PET may look a little soft there. The PET lies over full-screen programs: hide it for a film.
 - How quick the quick chat is depends on the model and its server. A server that answers one request at a time makes it wait
   for the agent's answer; a `quick` route to another model helps.
+- The page in the browser has no git view, debugger, test list, problems, output, ports or extensions yet, and no PET.
 - A page cannot save a file that grew past 5 MB, and says so. It shows Code Arena Dark or Light for a theme that an editor
   extension brings. Most browsers keep Ctrl+T for a new tab, so Ctrl+K Ctrl+T opens its theme picker only where the browser
   lets it.
