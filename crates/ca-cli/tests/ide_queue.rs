@@ -529,6 +529,35 @@ async fn it_waits_for_the_persons_word_on_a_proposed_plan_and_the_setting_is_tol
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_command_in_it_is_run_in_its_place_and_those_after_it_follow() {
+    let p = Place::new();
+    let (_ide, url) = p.opened(&[]);
+    let (mut a, _) = page(&url).await;
+    say(&mut a, json!({"type": "send", "text": "begin"})).await;
+    let first = p.asked();
+    queue(&mut a, "one").await;
+    queue(&mut a, "/model other").await;
+    queue(&mut a, "two").await;
+    first.says("Done.");
+    let one = p.asked();
+    assert_eq!((one.body["model"].as_str(), one.words().contains("one")), (Some("qwen"), true));
+    one.says("Done.");
+    // The command asks no model and is no turn: the queue goes on after it all the same, with what it chose.
+    let two = p.asked();
+    assert_eq!((two.body["model"].as_str(), two.words().contains("two")), (Some("other"), true), "{}", two.body);
+    two.says("Done.");
+    until(&mut a, |v| v["type"] == "user" && v["text"] == "two").await;
+    until(&mut a, |v| v["type"] == "turn_end").await;
+    let state = {
+        say(&mut a, json!({"type": "state"})).await;
+        until(&mut a, |v| v["type"] == "state").await
+    };
+    assert_eq!(state["queued"], json!([]), "nothing is left, and nothing kept as begun");
+    at_rest(&mut a).await;
+    p.not_asked();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_whose_files_a_restart_lost_is_not_run_without_them_unasked() {
     let p = Place::new();
     let (ide, url) = p.opened(&[]);
