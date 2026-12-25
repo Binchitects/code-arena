@@ -7,6 +7,9 @@
 //! end (`user{late, queued: [id]}`: the question takes the bubble's place). What waits is said again whenever it
 //! changes (`queue{items}`), so a window that comes in late, or another window, shows the same.
 //!
+//! Those for after the work (`after`) are not here: the bar over the box lists them (`queue_bar.rs`), until one is
+//! sent into this run after all.
+//!
 //! One that came too late for the answer (and a command, which waits whole for its end) is answered by a turn of
 //! its own, begun with its question said again (`user` with `late`): the question takes the place of the bubble
 //! that waited. Several that waited are said again as one question, their words one under the other. A session
@@ -25,7 +28,7 @@ use floem::views::{Decorators, container, dyn_container, empty, h_stack, label, 
 use floem::{AnyView, IntoView, View};
 use serde_json::{Value, json};
 
-use super::control;
+use super::{control, queue_bar};
 use crate::ext::State;
 use crate::icons::icon;
 use crate::model::{Item, Kind, Question};
@@ -59,20 +62,25 @@ impl State for Queue {
 }
 
 /// What it adds to the window's registries, once at start.
-pub fn register(_ui: Ui, _send: &Send) {}
+pub fn register(_ui: Ui, _send: &Send) {
+    queue_bar::register();
+}
 
 /// The session's messages that are a message queued, taken in: one queued, one read by the answer, what waits now,
-/// one that could not be changed, and the question of a turn that says again what waited. Never taken away from
-/// the rest of the window (false).
+/// one that could not be changed, and the question of a turn that says again what waited. Taken away from the rest of
+/// the window (true): only the words a face with no list is told of a queue left over.
 pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
     let q = ui.state::<Queue>();
     match m["type"].as_str().unwrap_or("") {
-        "queued" => {
+        "queued" if m["after"] != true => {
             ui.push(Kind::Queued { id: m["id"].clone(), question: Question::from_json(m), later: m["later"] == true })
         }
         "took_in" => taken_in(ui, m),
         "queue" => {
             let items = m["items"].as_array().cloned().unwrap_or_default();
+            for i in queue_bar::waiting(ui, &items, m) {
+                ui.push(Kind::Queued { id: i["id"].clone(), question: Question::from_json(&i), later: false });
+            }
             now_waiting(ui, &items);
             if q.failed.get_untracked().is_some_and(|f| m["id"].as_u64() == Some(f)) {
                 q.failed.set(None);
@@ -81,7 +89,8 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
         "queue_error" => {
             q.editing.set(None);
             let id = m["id"].as_u64();
-            if id.is_some_and(|id| at(ui, id).is_some()) {
+            if queue_bar::not_changed(ui, id, m["reason"].as_str().unwrap_or(NOT_CHANGED)) {
+            } else if id.is_some_and(|id| at(ui, id).is_some()) {
                 q.failed.set(id);
             } else {
                 crate::widgets::toast::error(ui, NOT_CHANGED);
@@ -102,7 +111,16 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
                 ui.items.update(|l| l.retain(|i| !gone.contains(&i.id)));
             }
         }
-        "state" if q.editing.get_untracked().is_some() => q.editing.set(None),
+        "state" => {
+            if q.editing.get_untracked().is_some() {
+                q.editing.set(None);
+            }
+            let items = m["queued"].as_array().cloned().unwrap_or_default();
+            queue_bar::waiting(ui, &items, &m["queue"]);
+            queue_bar::setting(ui, m);
+        }
+        "status" => queue_bar::setting(ui, m),
+        "notice" if m["of"] == "queued" => return true,
         _ => {}
     }
     false
@@ -305,7 +323,7 @@ pub fn bubble(ui: Ui, send: Send, item: &Item) -> AnyView {
         move || editing.get(),
         move |on| {
             if on {
-                field(ui, send.clone(), me, number).into_any()
+                field(ui, send.clone(), q.editing, q.draft, me, number).into_any()
             } else {
                 let w = words.clone();
                 let rtl = crate::bidi::rtl(&w);
@@ -342,22 +360,29 @@ pub fn bubble(ui: Ui, send: Send, item: &Item) -> AnyView {
 }
 
 /// The words of a queued message being changed: Enter has the session keep them, Escape leaves them as they were.
-fn field(ui: Ui, send: Send, me: u64, number: Option<u64>) -> impl IntoView {
-    let (t, q) = (ui.colors, ui.state::<Queue>());
-    let input = text_input(q.draft)
+pub(super) fn field(
+    ui: Ui,
+    send: Send,
+    editing: RwSignal<Option<u64>>,
+    draft: RwSignal<String>,
+    me: u64,
+    number: Option<u64>,
+) -> impl IntoView {
+    let t = ui.colors;
+    let input = text_input(draft)
         .on_event(EventListener::KeyDown, move |e| {
             if let Event::KeyDown(k) = e {
                 match &k.key.logical_key {
                     Key::Named(NamedKey::Enter) => {
-                        let text = q.draft.get_untracked().trim().to_string();
+                        let text = draft.get_untracked().trim().to_string();
                         if let Some(n) = number
                             && !text.is_empty()
                         {
                             send(json!({"type": "queue_edit", "id": n, "text": text}));
                         }
-                        q.editing.set(None);
+                        editing.set(None);
                     }
-                    Key::Named(NamedKey::Escape) => q.editing.set(None),
+                    Key::Named(NamedKey::Escape) => editing.set(None),
                     _ => {}
                 }
             }
@@ -365,8 +390,8 @@ fn field(ui: Ui, send: Send, me: u64, number: Option<u64>) -> impl IntoView {
             EventPropagation::Stop
         })
         .on_event_cont(EventListener::FocusLost, move |_| {
-            if q.editing.get_untracked() == Some(me) {
-                q.editing.set(None);
+            if editing.get_untracked() == Some(me) {
+                editing.set(None);
             }
         })
         .style(move |s| {
