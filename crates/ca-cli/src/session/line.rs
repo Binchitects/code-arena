@@ -324,7 +324,9 @@ impl Line {
         if self.items.is_empty() {
             return None;
         }
-        let mut item = self.items.remove(0);
+        // The one the person asked for, wherever another face has put it since.
+        let at = self.one.and_then(|id| self.at(id)).unwrap_or(0);
+        let mut item = self.items.remove(at);
         item.began = Some(seq);
         (self.one, self.anyway) = (None, false);
         self.running = Some(item.clone());
@@ -569,6 +571,25 @@ mod tests {
         assert!(!l.now(3), "it waits no more");
         // Asked for, then taken back: it starts no other.
         assert!(l.now(2) && l.take(2).is_some() && !l.ready(None));
+    }
+
+    #[test]
+    fn the_one_asked_for_now_begins_though_another_face_moved_one_before_it() {
+        let mut l = line(&["one", "two", "three"]);
+        l.hold();
+        assert!(l.now(3));
+        // Another face, a moment later: the first goes back to the top.
+        assert!(l.put_before(1, Some(3)));
+        assert_eq!(texts(&l), ["one", "three", "two"]);
+        assert!(l.ready(None));
+        assert_eq!(l.begin(0).map(|i| i.text).as_deref(), Some("three"), "not one the held queue was not asked for");
+        l.ran();
+        assert_eq!(texts(&l), ["one", "two"]);
+        assert!(!l.ready(None), "held as before");
+        // The one asked for was taken back meanwhile: nothing begins.
+        assert!(l.now(2));
+        assert!(l.take(2).is_some());
+        assert!(!l.ready(None));
     }
 
     #[test]
