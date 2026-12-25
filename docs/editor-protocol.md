@@ -434,11 +434,16 @@ Fixed for 2.12; a question is answered with `error` so far. Beside the session: 
 
 ## The scenes in empty places
 
-Fixed for 2.12; every day is answered with no scene so far.
+A small picture of the season behind the words of an empty editor and an empty chat ([scenes.md](scenes.md)). The native
+window works its own out; a page asks.
 
-- `scene_ask{day: "2027-03-18", hour, zone, languages}` answers `scene{day, id?, name?, art?}`, all of it the client's own:
-  its day, its hour, its time zone's name and its languages, neither kept nor logged. Without `id` there is no scene.
-- `scene_not_today{day, id}` shows none for the rest of that day; with `until: "told"` none until `until: "now"` is said.
+- `scene_ask{day: "2027-03-18", hour, zone, languages}` answers the page that asked with `scene{day}`, all of it the client's
+  own: its day, its hour, its time zone's name and its languages, neither kept nor logged. With a scene it also has `id`,
+  `name`, `art` (`crates/ca-core/src/season/art.rs` says how it is read), `toy` (whether a press plays with it) and
+  `chosen` (whether the person picked it, whatever the day). Without `id` there is no scene.
+- `scene_not_today{day, id}` shows none for the rest of that day; with `until: "told"` none until `until: "now"` is said. It is
+  kept in the data folder and answered to every face with `scene_quiet{not}`: the day, `told`, or empty. `state` has the
+  same as `scenes{not}`.
 
 ## The page's look
 
