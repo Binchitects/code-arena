@@ -72,12 +72,13 @@ function answer(body) {
   const said = textOf(last);
   if (/^(Fix|Check this finding|Find what is wrong)/.test(said)) return { call: ["edit_file", { path: "src/sum.js", old_string: "a - b", new_string: "a + b" }] };
   if (/^Change the note/.test(said)) return { call: ["edit_file", { path: "note.txt", old_string: "one", new_string: "uno" }] };
+  if (/^Take your time/.test(said)) return { text: "It took its time.", waits: at("go") };
   return { text: "## The answer\n\nIt is **forty-two**, as `src/sum.js` says." };
 }
 const model = http.createServer((q, r) => {
   let raw = "";
   q.on("data", (d) => { raw += d; });
-  q.on("end", () => {
+  q.on("end", async () => {
     if (q.method === "GET") { r.setHeader("content-type", "application/json"); r.end(JSON.stringify({ data: [{ id: "stand-in" }] })); return; }
     let body = {};
     try { body = JSON.parse(raw); } catch { /* answered as nothing */ }
@@ -85,6 +86,8 @@ const model = http.createServer((q, r) => {
     fs.appendFileSync(at("requests.jsonl"), JSON.stringify(body.messages ?? []) + "\n");
     const a = answer(body);
     r.setHeader("content-type", "text/event-stream");
+    // An answer that is under way until the suite says so.
+    if (a.waits) { r.flushHeaders(); while (!fs.existsSync(a.waits) && !r.destroyed) await new Promise((ok) => setTimeout(ok, 50)); }
     const ev = (delta, finish = null) => r.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: finish }] })}\n\n`);
     if (a.call) {
       ev({ content: "I will change it." });

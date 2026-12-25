@@ -208,7 +208,37 @@ const cases = {
       assert.match(said, /change no file/);
       assert.equal(said.match(/return a \+ b/g).length, 1, said);
       await until("answer", async () => ((await chatText()).match(/forty-two/g) ?? []).length >= 2);
-      assert.doesNotMatch(await screen(), /Queued: /, "it was asked on its own, not into the answer before");
+      assert.doesNotMatch(await screen(), /Queued: |Sent into the answer/, "it was asked on its own, not into the answer before");
+    });
+    await check("while an answer is written Enter sends into it and Ctrl+Enter queues, with the keys as the editor passes them on", async () => {
+      const c = await chat();
+      const said = (sel) => c.eval(`[...${FRAME}.querySelectorAll(${JSON.stringify(sel)})].map((x) => x.textContent)`);
+      const key = async (words, modifiers) => {
+        await c.eval(`${FRAME}.querySelector(".box textarea").focus()`);
+        const w = await workbench();
+        await w.send("Input.insertText", { text: words });
+        await until("the words in the box", () => c.eval(`${FRAME}.querySelector(".box textarea").value === ${JSON.stringify(words)}`));
+        const enter = { key: "Enter", code: "Enter", modifiers, windowsVirtualKeyCode: 13 };
+        await w.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...enter });
+        await w.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
+        await until("the box empty", () => c.eval(`${FRAME}.querySelector(".box textarea").value === ""`));
+      };
+      await ask("Take your time.");
+      await until("both ways", async () => (await said(".ways button")).length === 2);
+      await key("After that, this.", 2);
+      await until("the queue", async () => /^After that, this\.$/.test((await said(".q-list .q-text")).join()));
+      await key("Mind this too.", 0);
+      await until("it waits for the answer", async () => /Mind this too\./.test((await said(".user")).pop()));
+      assert.equal((await said(".q-list li")).length, 1, "it is not in the queue");
+      await vscode.commands.executeCommand("notifications.clearAll");
+      await picture("queue");
+      assert.equal(asked(/^After that, this/).length, 0);
+      fs.writeFileSync(path.join(path.dirname(REAL_REQUESTS), "go"), "");
+      await until("the queued one asked", () => asked(/^After that, this/).length === 1);
+      const [m] = asked(/^After that, this/);
+      assert.match(JSON.stringify(m.slice(0, -1)), /Mind this too\./, "after what was sent into the run");
+      await until("the end", async () => (await said(".ways button")).length === 0 && (await said(".q-list li")).length === 0);
+      assert.deepEqual(c.errors, []);
     });
     await check("Review Changes puts its finding in the Problems list; Dismiss takes it out", async () => {
       fs.writeFileSync(file("src", "sum.js").fsPath, "export function sum(a, b) {\n  return a - b;\n}\n");
