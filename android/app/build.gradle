@@ -40,6 +40,8 @@ android {
 }
 
 dependencies {
+    // Finds the QR code in a camera's picture (Codes.java), and brings nothing else along. The app's only library.
+    implementation 'com.google.zxing:core:3.5.4'
     testImplementation 'junit:junit:4.13.2'
 }
 
