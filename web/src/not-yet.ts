@@ -36,6 +36,11 @@ export const MESSAGES_NOT_YET: (Later & { names: string[] })[] = [
     ],
   },
   {
+    why: "The PET is a window of its own beside the IDE's: a page has none, and brings no character in",
+    release: "never",
+    names: ["pets", "pet_strip", "pet_seen", "pet_import", "pet_install", "pet_remove"],
+  },
+  {
     why: "The pickers over the box and the smaller parts of the chat",
     release: "2.13",
     names: [
