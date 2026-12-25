@@ -61,14 +61,14 @@ zip.workspace = true
 # Code Arena's releases on GitHub, asked with a client of their own (ide_update::github).
 reqwest.workspace = true
 url.workspace = true
-base64 = "0.22"
-sha2 = "0.10"
+base64 = "0.23"
+sha2 = "0.11"
 ring = "0.17"
 # A newer Code Arena's signature: the code-signing certificate's chain to the Arena's CA, and its key's signature.
 rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 rustls-pki-types = "1"
 rustls-native-certs = "0.8"
-walkdir = "2"
+walkdir = "3"
 # A small copy of a picture attached to a message, for its chip (the native window's own features).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 # Mermaid diagrams drawn without a browser (ide_media's own drawer, run in a child process of this program). Pinned:
@@ -78,7 +78,7 @@ mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The desktop's scale for X11 programs, asked for the PET's card (already in the tree, by the window library).
-x11rb = { version = "0.13", default-features = false, optional = true }
+x11rb = { version = "0.14", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # Also its file locks (`fs`): a schedule is run by one process at a time. Its limits (`resource`): a diagram drawn
@@ -91,7 +91,7 @@ nix = { workspace = true, features = ["fs", "hostname", "poll", "resource"] }
 ca-tools = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
 wiremock.workspace = true
-tokio-tungstenite = "0.26"
+tokio-tungstenite = "0.30"
 futures-util.workspace = true
 
 [lints]

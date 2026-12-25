@@ -25,12 +25,12 @@ tray-windows = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-nix = { version = "0.30", default-features = false, features = ["dir", "term", "process", "signal"] }
+nix = { version = "0.32", default-features = false, features = ["dir", "term", "process", "signal"] }
 
 # Windows' own pseudo-terminal (ConPTY), its pipes and processes, a window without a console, and the Job Objects that
 # hold a contained program to its limits.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
@@ -45,8 +45,8 @@ windows-sys = { version = "0.61", features = [
 # The menu bar's icon and its menu. These are the versions the clipboard has in the lock file already.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.5", optional = true }
-objc2-foundation = { version = "0.2", optional = true, features = ["NSArray", "NSData", "NSGeometry", "NSObject", "NSString", "NSThread"] }
-objc2-app-kit = { version = "0.2", optional = true, features = [
+objc2-foundation = { version = "0.3", optional = true, features = ["NSArray", "NSData", "NSGeometry", "NSObject", "NSString", "NSThread"] }
+objc2-app-kit = { version = "0.3", optional = true, features = [
     "NSApplication",
     "NSButton",
     "NSControl",
