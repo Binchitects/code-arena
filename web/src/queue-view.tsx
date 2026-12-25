@@ -1,6 +1,6 @@
 // The queue over the box, the two ways to send while the agent works, and a message that waits for the running answer
 // in the thread. `queue.ts` has the rules; the session has the one queue all its faces show.
-import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onMount, untrack } from "solid-js";
 import { Glyph } from "./glyph";
 import { SentFiles } from "./attach-view";
 import { INTO, QUEUE, RUNS_WITH, type Row, askMeanwhile, givenBack, knowsOf, moveOf, notesOf, otherKey, rowsOf, waitingOf, whenOf } from "./queue.ts";
@@ -105,6 +105,9 @@ export function Ways(props: { ready: boolean; submit: (other: boolean) => void }
 /** The words of a waiting message being changed: Enter has the session keep them, Escape leaves them as they were. */
 function Changing(props: { id: number; text: string }) {
   let area!: HTMLTextAreaElement;
+  // The words as the change began: another face that changes the same message meanwhile does not write over what is
+  // being typed here (the session keeps the change that comes last, as it does for the window).
+  const began = untrack(() => props.text);
   onMount(() => {
     area.focus();
     area.setSelectionRange(area.value.length, area.value.length);
@@ -114,9 +117,9 @@ function Changing(props: { id: number; text: string }) {
       ref={area}
       class="q-change"
       dir="auto"
-      rows={Math.min(4, props.text.split("\n").length)}
+      rows={Math.min(4, began.split("\n").length)}
       aria-label="Change the message: Enter keeps it, Escape leaves it as it was"
-      value={props.text}
+      value={began}
       onKeyDown={(e) => {
         if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
           e.preventDefault();
