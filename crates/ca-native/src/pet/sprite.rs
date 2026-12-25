@@ -18,7 +18,8 @@ use ca_pets::Play;
 use ca_pets::state::State;
 use floem::action::{TimerToken, exec_after};
 use floem::context::PaintCx;
-use floem::kurbo::Rect;
+use floem::event::{Event, EventListener};
+use floem::kurbo::{Point, Rect, Size};
 use floem::peniko::{self, Blob};
 use floem::reactive::{
     Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_effect, create_memo,
@@ -30,7 +31,7 @@ use floem_renderer::Renderer as _;
 use player::{Motion, Player};
 use serde_json::{Value, json};
 
-use super::show_main;
+use super::{Pet, show_main};
 use crate::colors::Colors;
 use crate::icons::icon;
 use crate::jobs::Job;
@@ -492,12 +493,44 @@ fn called(tried: Option<String>, own: String, of_pack: Option<String>, asked: bo
 /// is small, so that it never lies over the question).
 pub(super) fn view(ui: Ui, busy: Memo<Vec<Job>>) -> AnyView {
     match ui.out.get_untracked() {
-        Some(send) => shown(ui, busy, send),
+        Some(send) => shown(ui, busy, send, None),
         None => floem::views::empty().style(|s| s.hide()).into_any(),
     }
 }
 
-fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
+/// How tall the character stands (`pet.size`).
+fn tall_of(size: &Value) -> f64 {
+    match size.as_str() {
+        Some("small") => 96.0,
+        Some("large") => 192.0,
+        _ => 144.0,
+    }
+}
+
+/// How large the window is with the character and its badge alone.
+pub(super) fn rest_size(ui: Ui) -> Size {
+    let s = ui.state::<Pets>();
+    let tall = if s.chosen.get().is_empty() && !s.all.with(|all| all.is_empty()) {
+        0.0
+    } else {
+        tall_of(&settings::setting(ui, "pet.size", None)) + 8.0
+    };
+    Size::new((tall + 16.0).max(168.0), tall + 32.0)
+}
+
+/// The character and its badge alone; a press opens the rest of the PET, and it is moved by dragging any of it.
+pub(super) fn rest(ui: Ui, send: Send, opens: impl Fn() + 'static) -> AnyView {
+    let none = create_memo(|_| Vec::new());
+    shown(ui, none, send, Some(Rc::new(opens)))
+}
+
+/// A state's name, in words.
+pub(super) fn said(state: &str) -> String {
+    words(State::parse(state).unwrap_or(State::Idle), 1).1
+}
+
+/// `rest`: the character and its badge alone, and what a press does then.
+fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send, rest: Option<Rc<dyn Fn()>>) -> AnyView {
     let (s, t) = (ui.state::<Pets>(), ui.colors);
     let scope = Scope::current();
     let strip = scope.create_rw_signal(None::<Rc<Strip>>);
@@ -517,12 +550,7 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
     let named = settings::memo(ui, "pet.name", || None);
     let speaks = settings::memo(ui, "pet.speaks", || None);
     let asked_here = create_memo(move |_| busy.with(|all| all.iter().any(|j| j.state == "waiting")));
-    let tall = create_memo(move |_| match size.get().as_str() {
-        _ if asked_here.get() => SMALL,
-        Some("small") => 96.0,
-        Some("large") => 192.0,
-        _ => 144.0,
-    });
+    let tall = create_memo(move |_| if asked_here.get() { SMALL } else { tall_of(&size.get()) });
     let who = create_memo(move |_| match s.tried.get() {
         Some(t) => (t.id, t.paints),
         None => {
@@ -533,7 +561,13 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
     });
     let motion = create_memo(move |_| {
         let system = player::known(s.system_still.get(), folder_says_motion(ui));
-        Motion::of(motion.get().as_str().unwrap_or(""), crate::accessibility::still(ui), system)
+        let motion = Motion::of(motion.get().as_str().unwrap_or(""), crate::accessibility::still(ui), system);
+        let p = ui.state::<Pet>();
+        match motion {
+            _ if p.hidden_card() => Motion::Still,
+            Motion::Calm | Motion::Lively if p.rests.get() => Motion::Once,
+            motion => motion,
+        }
     });
     let state = create_memo(move |_| match s.now.get().0 {
         State::Idle | State::Sleeping if greets.get() && motion.get() != Motion::Still => State::Greets,
@@ -596,7 +630,11 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
         called(tried, own, of_pack, asked_here.get())
     });
     let pressed = send.clone();
+    let opens = rest.clone();
     let picture = pressable(drawn(strip, frame, scale, true).style(|s| s.size_full()), move || {
+        if let Some(opens) = &opens {
+            return opens();
+        }
         match s.now.get_untracked().0 {
             State::Asks | State::Failed | State::Done => {
                 pressed(json!({"type": "pet_seen"}));
@@ -643,6 +681,12 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
                 .background(c.widget)
         })
     });
+    if rest.is_some() {
+        let all = v_stack((picture, line)).style(|s| {
+            s.size_full().gap(4.0).items_center().justify_center().padding(4.0).selectable(false)
+        });
+        return dragged(all.into_any()).on_cleanup(move || timer.stop()).into_any();
+    }
     let choose = send;
     let head = h_stack((
         label(move || name.get()).style(move |s| {
@@ -665,6 +709,27 @@ fn shown(ui: Ui, busy: Memo<Vec<Job>>, send: Send) -> AnyView {
         // The window closed: nothing of the character runs on.
         .on_cleanup(move || timer.stop())
         .into_any()
+}
+
+/// The window goes with the pointer once that is dragged a little; a press alone stays one.
+fn dragged(view: AnyView) -> AnyView {
+    let from: Rc<Cell<Option<Point>>> = Rc::default();
+    let (down, moves, up) = (from.clone(), from.clone(), from);
+    view.on_event_cont(EventListener::PointerDown, move |e| {
+        if let Event::PointerDown(p) = e {
+            down.set(Some(p.pos));
+        }
+    })
+    .on_event_cont(EventListener::PointerMove, move |e| {
+        if let (Event::PointerMove(p), Some(at)) = (e, moves.get())
+            && at.distance(p.pos) > 4.0
+        {
+            moves.set(None);
+            floem::action::drag_window();
+        }
+    })
+    .on_event_cont(EventListener::PointerUp, move |_| up.set(None))
+    .into_any()
 }
 
 #[cfg(test)]

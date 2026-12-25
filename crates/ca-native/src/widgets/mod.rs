@@ -443,7 +443,8 @@ pub fn window_size(ui: Ui, of: Option<ViewId>) -> Size {
     while let Some(p) = top.and_then(|t| t.parent()) {
         top = Some(p);
     }
-    top.and_then(|t| t.get_size()).filter(|s| s.width > 0.0 && s.height > 0.0).unwrap_or_else(|| {
+    let size = top.and_then(|t| t.get_size()).filter(|s| s.width > 0.0 && s.height > 0.0);
+    size.or_else(|| if of.is_none() { crate::pet::asked_in() } else { None }).unwrap_or_else(|| {
         let (w, h) = ui.window.get_untracked();
         Size::new(w, h)
     })

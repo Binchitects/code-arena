@@ -390,15 +390,17 @@ fn exit(ui: Ui, send: &Send) {
         return;
     }
     let send = send.clone();
-    dialog::ask(&running_question(running, jobs))
+    let ask = dialog::ask(&running_question(running, jobs))
         .detail("Code Arena stops them as it closes, with what they started.")
         .kind(dialog::Kind::Warning)
-        .button("Stop and Exit")
-        .open(ui, move |a| {
-            if a.button == Some(0) {
-                exit_saving(ui, &send);
-            }
-        });
+        .button("Stop and Exit");
+    // The PET that stays says how the work stands, and brings the window back.
+    let ask = if crate::pet::is_away(ui) { ask.button("Keep Working in the Background") } else { ask };
+    ask.open(ui, move |a| match a.button {
+        Some(0) => exit_saving(ui, &send),
+        Some(1) => crate::pet::to_background(ui),
+        _ => {}
+    });
 }
 
 /// Exit while the link to the host is down and the task goes on there: whether it is left to, or stopped as soon as the

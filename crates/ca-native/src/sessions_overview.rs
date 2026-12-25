@@ -127,6 +127,7 @@ pub fn tip(s: &Session) -> String {
             "run" => "a run at work".into(),
             "served task" => "a task another agent gave".into(),
             "editor" => "open in an editor".into(),
+            "pet" => "the PET's own".into(),
             face => format!("open in a {face}"),
         });
     }

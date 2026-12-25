@@ -14,6 +14,14 @@
 //! clamped to the monitors there are when it opens and when a move or a change of scale settles.
 
 //!
+//!
+//! With `pet.background` the PET is a process of its own that stays when the IDE closes (`ca-cli`'s `resident`, the
+//! card `pet/face.rs`): then the IDE opens none itself, its command asks that one, and closing the main window is
+//! File > Exit again. `pet_resident` says whether it is there.
+//!
+//! At rest the PET is the character and its badge alone; a press opens the rest of it, and two minutes in which nobody
+//! touches it close that again. From then on it moves only when the state of the work changes.
+//!
 //! What the window shows is `pet/card.rs`, the character on it `pet/sprite.rs`, how one is chosen `pet/choose.rs`,
 //! and the card as a process of its own `pet/face.rs`.
 
@@ -23,20 +31,22 @@ pub(crate) mod face;
 mod sprite;
 
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use floem::event::EventListener;
 use floem::kurbo::{Point, Size};
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate};
-use floem::views::{Decorators, empty};
+use floem::style::{Style, TextOverflow};
+use floem::views::{Decorators, dyn_container, empty, h_stack, label, v_stack};
 use floem::window::{WindowConfig, WindowId, WindowLevel};
-use floem::{IntoView, WindowIdExt};
+use floem::{AnyView, IntoView, WindowIdExt};
 use serde_json::{Value, json};
 
 use crate::commands::{self, command};
 use crate::settings;
 use crate::state::{Send, Ui};
 use crate::widgets::form::Form;
-use crate::widgets::toast;
+use crate::widgets::{action, toast};
 
 /// The command that shows or hides it.
 pub const TOGGLE: &str = "codeArena.pet.toggle";
@@ -46,6 +56,12 @@ const KEY: &str = "pet";
 const SIZE: Size = Size::new(320.0, 420.0);
 /// Its first place, before it was ever moved: this far in from its monitor's top right corner.
 const IN: Point = Point::new(24.0, 48.0);
+
+/// How long nobody touches it before it is the character alone again, and still.
+const REST: Duration = Duration::from_secs(120);
+/// Said where the desktop lets no program bring a window back.
+pub(super) const BY_HAND: &str = "This desktop lets no program bring a minimized window back: press Code Arena's \
+                                  picture in the dock, or choose it in the overview of windows.";
 
 /// Its window: none, asked for (the system has not made it yet), or open.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,6 +134,8 @@ thread_local! {
     static HOLDER: Cell<bool> = const { Cell::new(false) };
     /// Whether it was opened at start already (turned off and on again later, it is not opened by itself).
     static STARTED: Cell<bool> = const { Cell::new(false) };
+    /// When it was touched last, and whether the timer that waits for [`REST`] runs.
+    static USED: Cell<(Option<Instant>, bool)> = const { Cell::new((None, false)) };
 }
 
 /// The main window, given once it is made.
@@ -128,6 +146,17 @@ pub fn set_main(id: WindowId) {
 /// Whether this IDE holds the desktop's guard.
 pub fn set_holder(holds: bool) {
     HOLDER.with(|h| h.set(holds));
+}
+
+/// Where the PET is, when `pet.background` gives it a process of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Away {
+    /// It is this IDE's.
+    No,
+    /// In the process that stays.
+    There,
+    /// That one has ended, or could not be started; it is tried again when the person asks for the PET.
+    Gone,
 }
 
 /// The PET's own state.
@@ -141,6 +170,14 @@ pub struct Pet {
     busy: RwSignal<bool>,
     /// The main window was hidden by its close while the PET was shown.
     hidden: RwSignal<bool>,
+    /// All of it is shown, not the character alone.
+    open: RwSignal<bool>,
+    /// Nobody touched it for a while: it moves no more than its work does.
+    rests: RwSignal<bool>,
+    /// A word of its own under what it shows.
+    note: RwSignal<Option<String>>,
+    /// The process that stays has the PET.
+    away: RwSignal<Away>,
     /// Its input (never shown as a dialog: its inputs are the PET's).
     form: Form,
 }
@@ -153,8 +190,19 @@ impl crate::ext::State for Pet {
             said: ui.scope.create_rw_signal(None),
             busy: ui.scope.create_rw_signal(false),
             hidden: ui.scope.create_rw_signal(false),
+            open: ui.scope.create_rw_signal(false),
+            rests: ui.scope.create_rw_signal(false),
+            note: ui.scope.create_rw_signal(None),
+            away: ui.scope.create_rw_signal(Away::No),
             form: Form::new(ui),
         }
+    }
+}
+
+impl Pet {
+    /// The card's own window is hidden, followed.
+    fn hidden_card(&self) -> bool {
+        face::is_card() && self.hidden.get()
     }
 }
 
@@ -182,6 +230,10 @@ pub fn register(ui: Ui, send: &Send) {
 
 /// Shown when it is hidden, hidden when it is shown.
 fn toggle(ui: Ui, send: &Send) {
+    if ui.state::<Pet>().away.get_untracked() != Away::No && WINDOW.with(Cell::get) == Shown::Closed {
+        send(json!({"type": "pet_word"}));
+        return;
+    }
     act(ui, send, shift(Shown::toggled));
 }
 
@@ -209,17 +261,62 @@ fn on_wayland(linux: bool, display: Option<std::ffi::OsString>) -> bool {
 /// that there the close button did nothing: it is minimized there.
 pub fn hides_main(ui: Ui) -> bool {
     let Some(m) = MAIN.with(Cell::get).filter(|_| keeps_alive()) else { return false };
+    put_away(ui, m);
+    true
+}
+
+/// Whether the process that stays has the PET: it brings this IDE's window back when that is hidden.
+pub fn is_away(ui: Ui) -> bool {
+    ui.state::<Pet>().away.get_untracked() == Away::There
+}
+
+/// The main window put away while the work goes on: hidden, on Wayland minimized.
+pub fn to_background(ui: Ui) {
+    if let Some(m) = MAIN.with(Cell::get) {
+        put_away(ui, m);
+    }
+}
+
+fn put_away(ui: Ui, m: WindowId) {
     if on_wayland(cfg!(target_os = "linux"), std::env::var_os("WAYLAND_DISPLAY")) {
         m.minimized(true);
     } else {
         m.set_visible(false);
     }
     ui.state::<Pet>().hidden.set(true);
-    true
 }
 
-/// The main window shown and brought to the front.
+/// Whether this process' windows are X11's, whose keys any program of the person's can send.
+pub(crate) fn on_x11() -> bool {
+    cfg!(target_os = "linux") && !on_wayland(true, std::env::var_os("WAYLAND_DISPLAY"))
+}
+
+/// Whether Return in the PET's box may start a task that may change files as `edits` says: not on X11, where another
+/// program can press it; the pointer does it there.
+pub(super) fn may_start_by_keys(edits: bool) -> bool {
+    !(edits && on_x11())
+}
+
+/// The size of the window a dialog is asked in, when that is not the main one: a layer is put on the window whose event
+/// is being taken in, and the PET's is a small one.
+pub(crate) fn asked_in() -> Option<Size> {
+    let root = floem::action::current_root();
+    let main = MAIN.with(Cell::get)?;
+    let other = root.window_id().is_some_and(|w| w != main);
+    root.get_size().filter(|s| other && s.width > 0.0 && s.height > 0.0)
+}
+
+/// The main window shown and brought to the front. In the card's own process: an IDE.
 pub fn show_main(ui: Ui) {
+    if face::is_card() {
+        if let Some(send) = ui.out.get_untracked() {
+            face::open_ide(ui, &send);
+        }
+        return;
+    }
+    if !cfg!(test) && ui.state::<Pet>().hidden.get_untracked() && !on_x11() && cfg!(target_os = "linux") {
+        ui.state::<Pet>().note.set(Some(BY_HAND.into()));
+    }
     if let Some(m) = MAIN.with(Cell::get) {
         m.set_visible(true);
         if m.is_minimized() {
@@ -244,7 +341,7 @@ fn back_to_main(ui: Ui) {
 /// Shown, when it is not.
 fn open(ui: Ui, send: &Send) {
     if WINDOW.with(Cell::get) == Shown::Closed {
-        toggle(ui, send);
+        act(ui, send, shift(Shown::toggled));
     }
 }
 
@@ -258,7 +355,7 @@ fn make(ui: Ui, send: &Send) {
         crate::places::place_of(ui, KEY, SIZE, &monitors, home, |m| Point::new(m.x1 - SIZE.width - IN.x, m.y0 + IN.y));
     let config = WindowConfig::default()
         .title("PET — Code Arena")
-        .size(SIZE)
+        .size(sprite::rest_size(ui))
         .position(at)
         .undecorated(true)
         .resizable(false)
@@ -274,8 +371,7 @@ fn make(ui: Ui, send: &Send) {
             }
             crate::automation::watching(ui, true);
             send(json!({"type": "jobs"}));
-            let body = crate::places::watch(ui, send.clone(), KEY, card::view(ui, send.clone()));
-            crate::widgets::tip::window(ui.colors, body)
+            crate::widgets::tip::window(ui.colors, root(ui, send, wid, face::no_others))
                 .on_event_cont(EventListener::KeyDown, |_| crate::widgets::tip::hide())
                 .on_event_cont(EventListener::WindowClosed, move |_| {
                     crate::automation::watching(ui, false);
@@ -287,22 +383,106 @@ fn make(ui: Ui, send: &Send) {
                         floem::action::exec_after(std::time::Duration::ZERO, move |_| back_to_main(ui));
                     }
                 })
-                .style(move |s| {
-                    let c = ui.colors.get();
-                    crate::workbench::rooted(s, &c)
-                        .background(c.side_bg)
-                        .color(c.side_fg)
-                        .border(1.0)
-                        .border_color(c.widget_border)
-                })
+                .style(move |s| ground(ui, s))
                 .into_any()
         },
         Some(config),
     );
 }
 
+fn ground(ui: Ui, s: Style) -> Style {
+    let c = ui.colors.get();
+    crate::workbench::rooted(s, &c).background(c.side_bg).color(c.side_fg).border(1.0).border_color(c.widget_border)
+}
+
+/// Touched, or shown: it opens as it is asked to, and moves.
+fn used(ui: Ui) {
+    let (_, runs) = USED.with(|u| u.replace((Some(Instant::now()), true)));
+    let p = ui.state::<Pet>();
+    if p.rests.get_untracked() {
+        p.rests.set(false);
+    }
+    if !runs {
+        rest_after(ui, REST);
+    }
+}
+
+/// One timer, armed again for what is left when it was touched meanwhile, and none once it rests.
+fn rest_after(ui: Ui, wait: Duration) {
+    floem::action::exec_after(wait, move |_| {
+        let since = USED.with(Cell::get).0.map_or(REST, |at| at.elapsed());
+        if since < REST {
+            return rest_after(ui, REST - since);
+        }
+        USED.with(|u| u.set((None, false)));
+        let p = ui.state::<Pet>();
+        p.rests.set(true);
+        p.open.set(false);
+    });
+}
+
+/// What its window shows, in an IDE and in the card's own process: the character and its badge, or all of it with a
+/// line that closes it again. `others`: what stands under it.
+fn root(ui: Ui, send: Send, wid: WindowId, others: impl Fn() -> AnyView + 'static) -> impl IntoView {
+    let p = ui.state::<Pet>();
+    p.open.set(false);
+    p.note.set(None);
+    if face::is_card() {
+        face::placed(ui, wid);
+    }
+    used(ui);
+    let size = floem::reactive::create_memo(move |_| if p.open.get() { SIZE } else { sprite::rest_size(ui) });
+    floem::reactive::create_effect(move |was: Option<Size>| {
+        let now = size.get();
+        if was.is_some_and(|was| was != now) {
+            wid.set_content_size(now);
+        }
+        now
+    });
+    let to = send.clone();
+    let body = dyn_container(
+        move || p.open.get(),
+        move |open| {
+            if !open {
+                return sprite::rest(ui, to.clone(), move || p.open.set(true));
+            }
+            v_stack((card::view(ui, to.clone()).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0)), others(), foot(ui)))
+                .style(|s| s.size_full())
+                .into_any()
+        },
+    )
+    .style(|s| s.size_full());
+    let touched = move |_: &floem::event::Event| used(ui);
+    crate::places::watch(ui, send, KEY, body.style(|s| s.size_full()))
+        .into_view()
+        .on_event_cont(EventListener::PointerMove, touched)
+        .on_event_cont(EventListener::PointerDown, touched)
+        .on_event_cont(EventListener::KeyDown, touched)
+        .style(|s| s.size_full())
+}
+
+/// Its last line: its own word, and what makes it the character alone again.
+fn foot(ui: Ui) -> impl IntoView {
+    let (p, t) = (ui.state::<Pet>(), ui.colors);
+    h_stack((
+        label(move || p.note.get().unwrap_or_default()).style(move |s| {
+            s.flex_grow(1.0_f32)
+                .flex_basis(0.0)
+                .min_width(0.0)
+                .font_size(12.0)
+                .color(t.get().desc)
+                .text_overflow(TextOverflow::Wrap)
+        }),
+        action(t, "chevron-up", move || p.open.set(false)),
+    ))
+    .style(|s| s.width_full().gap(6.0).items_center().padding_left(10.0).padding_right(6.0).padding_vert(4.0))
+}
+
 /// Hidden (its own close button).
 fn close(ui: Ui, send: &Send) {
+    if face::is_card() {
+        return face::hide(ui, send);
+    }
     act(ui, send, shift(Shown::hidden));
 }
 
@@ -310,6 +490,27 @@ fn close(ui: Ui, send: &Send) {
 /// parts after it; the rest is left to them.
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     match m["type"].as_str().unwrap_or("") {
+        "pet_resident" => {
+            let there = m["there"] == true;
+            ui.state::<Pet>().away.set(if there { Away::There } else { Away::Gone });
+            if there {
+                // It is shown there: this IDE's own goes.
+                act(ui, send, shift(Shown::hidden));
+            } else {
+                // Nothing else brings a hidden window back now.
+                if ui.state::<Pet>().hidden.get_untracked() {
+                    show_main(ui);
+                }
+                if m["open"] == true && on(ui) {
+                    open(ui, send);
+                }
+            }
+            true
+        }
+        "pet_toggle" if m["own"] == true => {
+            act(ui, send, shift(Shown::toggled));
+            true
+        }
         "pet_toggle" => {
             if on(ui) {
                 toggle(ui, send);
@@ -323,7 +524,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             show_main(ui);
             true
         }
-        _ => card::take(ui, m, send),
+        _ => face::take(ui, m, send) || card::take(ui, m, send),
     }
 }
 

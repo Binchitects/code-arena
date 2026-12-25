@@ -66,6 +66,9 @@ fn heard(ui: Ui, m: &Value) {
 /// as its row of Runs (the Automation view's), opened; a background task in the Tasks view (`job_open`); the others
 /// (a command, a task, a debug session, a loop) have no place of their own there, and only the main window is shown.
 fn open_job(ui: Ui, send: &Send, j: &Job) {
+    if super::face::is_card() {
+        return super::face::open_job(ui, send, j);
+    }
     show_main(ui);
     match j.kind.as_str() {
         "schedule" | "arena" => crate::automation::show_run(ui, send, j),
@@ -82,6 +85,7 @@ fn now_ms() -> u64 {
 /// where it can be answered here.
 fn under_question(j: &Job) -> (Option<String>, Option<(Value, Value)>) {
     let answers = crate::automation::answer_message(j, true).zip(crate::automation::answer_message(j, false));
+    let answers = answers.filter(|_| cfg!(test) || !super::on_x11());
     (crate::automation::asked_with(j), answers)
 }
 
@@ -172,8 +176,15 @@ pub(super) fn view(ui: Ui, send: Send) -> impl IntoView {
         let go = go.clone();
         form::button(ui, || "Start".into(), true, move || !p.busy.get(), go)
     };
+    let by_keys = move || {
+        if super::may_start_by_keys(p.edits.get_untracked()) {
+            go();
+        } else {
+            p.said.set(Some((true, "Press Start: this task may change files.".into())));
+        }
+    };
     let quick = v_stack((
-        p.form.input(ui, p.prompt, "A quick task: what to do", go),
+        p.form.input(ui, p.prompt, "A quick task: what to do", by_keys),
         h_stack((
             p.form.checkbox(ui, p.edits, "May change files", "As the mode allows; not in plan mode"),
             start_button,
