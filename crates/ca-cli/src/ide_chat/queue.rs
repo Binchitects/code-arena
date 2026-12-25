@@ -112,7 +112,7 @@ impl Queue {
 
     /// A message of the queue goes into the running turn after all, under its number: in the inbox and among those
     /// that wait at once, as [`Queue::wait`] puts one, so that a step that reads it finds it waiting.
-    fn into_run(&self, inbox: &Mutex<Vec<String>>, w: Waiting) {
+    fn put_in_run(&self, inbox: &Mutex<Vec<String>>, w: Waiting) {
         let mut l = self.list();
         if let Ok(mut i) = inbox.lock() {
             i.push(w.model.clone());
@@ -585,7 +585,7 @@ fn now(sh: &Shared, id: u64) -> Result<(), String> {
     let mut sent = Sent::new(&msg, item.text, true);
     crate::ide_ext::shape(sh, &mut sent);
     let (shown, model) = (sent.shown, sent.model);
-    queue.into_run(&sh.inbox, Waiting { id, msg, shown, model, later: false, fields: item.fields });
+    queue.put_in_run(&sh.inbox, Waiting { id, msg, shown, model, later: false, fields: item.fields });
     Ok(())
 }
 
@@ -593,8 +593,7 @@ fn now(sh: &Shared, id: u64) -> Result<(), String> {
 /// `queue_continue`.
 pub fn asked(sh: &Shared, m: &Value) -> bool {
     const GONE: &str = "It does not wait any more.";
-    const WHICH: &str =
-        "Nothing was cleared: `only` is \"after\" (the queue) or \"now\" (what waits for this answer).";
+    const WHICH: &str = "Nothing was cleared: `only` is \"after\" (the queue) or \"now\" (what waits for this answer).";
     let queue = sh.kept.of::<Queue>();
     let id = m["id"].as_u64().unwrap_or(0);
     let of_line = || queue.list().line.get(id).is_some();
@@ -725,7 +724,7 @@ mod tests {
             later: false,
             fields: Map::new(),
         };
-        q.into_run(&inbox, w);
+        q.put_in_run(&inbox, w);
         assert_eq!(*inbox.lock().expect("inbox"), ["mind the tests"]);
         assert_eq!(q.words(), ["mind the tests"]);
         // The step reads the inbox, and says so: it waits no more, and is not kept to be offered again.
