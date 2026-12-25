@@ -64,8 +64,8 @@ There is never an "always" on the PET.
 
 ## Reminders
 
-A reminder is told once, as a notice on the desktop and on the PET, by the PET that stays or by whichever of your windows is
-open at its time: no IDE has to be open. On the PET it stands over the talk until you press Done. With nothing of Code Arena's
+A reminder is told once, by the PET that stays or by a window that is open, whichever comes to it first: no IDE has to be
+open. It is a notice on the desktop, and stands on that PET, or in that window's own, over the talk until you press Done. With nothing of Code Arena's
 there (the PET off, quit, or hidden on a desktop with no tray) it is told at the next start, and says that it is late. After the
 machine slept it may come up to a minute late. With no PET that stays, a window
 learns of a reminder that another window kept when you go to its PET's box or when an answer of its agent ends: kept in one

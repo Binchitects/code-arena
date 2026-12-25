@@ -70,7 +70,7 @@ The quick chat
   itself, runs nothing and changes nothing. A talk goes on for twelve hours; New begins another.
 - `what is running`, `what waits`, `stop npm run dev`, `remind me in 20 minutes to look at the build` and `reminders` are
   answered by the program itself, in English or Persian, with no model.
-- A reminder is told once, on the desktop and on the PET, also with no IDE open while the PET stays. One whose time passed
+- A reminder is told once, as a notice on the desktop, also with no IDE open while the PET stays. One whose time passed
   with nothing of Code Arena's there is told at the next start, and says that it is late.
 - Make it a task gives your own words to the agent as a background task, once you have seen them and pressed Start.
 - Drop files on the PET or press its paper clip to ask about them. On Wayland only the paper clip works. A file whose name
