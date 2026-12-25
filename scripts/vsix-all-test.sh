@@ -178,6 +178,48 @@ for t in linux-x64:linux-x64-static alpine-x64:linux-x64-static linux-arm64:linu
 done
 check "  made again they have the same bytes" sh -c "PAGE_DIR='$work/page' sh '$here/vsix-all.sh' --no-page-build '$work/dist' '$work/out2' >/dev/null 2>&1 && diff -r '$work/out' '$work/out2'"
 check "  vsix-check.sh knows which it is asked for" sh -c "sh '$vc' '$o-linux-x64.vsix' linux-x64 >/dev/null && ! sh '$vc' '$o-linux-x64.vsix' alpine-x64 2>/dev/null && ! sh '$vc' '$o-linux-x64.vsix' universal 2>/dev/null && ! sh '$vc' '$f' linux-x64 2>/dev/null"
+# A Windows archive whose names are written with "\" (as some archivers there do) gives the same package.
+mkdir -p "$work/dist-b" "$work/out-b"
+cp "$work"/dist/*.tar.gz "$work/dist-b/"
+for z in win-x64 win-arm64; do
+  node -e '
+const fs = require("node:fs");
+const b = fs.readFileSync(process.argv[1]);
+const turn = (from, n) => { for (let j = from; j < from + n; j++) if (b[j] === 0x2f) b[j] = 0x5c; };
+for (let i = 0; i + 46 < b.length; i++) {
+  if (b.readUInt32LE(i) === 0x04034b50) turn(i + 30, b.readUInt16LE(i + 26));
+  if (b.readUInt32LE(i) === 0x02014b50) { b[i + 5] = 0; turn(i + 46, b.readUInt16LE(i + 28)); } // made on FAT
+}
+fs.writeFileSync(process.argv[2], b);' "$work/dist/code-arena-$version-$z.zip" "$work/dist-b/code-arena-$version-$z.zip"
+done
+check "a Windows archive with \\ in its names is unpacked all the same" sh -c "unzip -Z1 '$work/dist-b/code-arena-$version-win-x64.zip' | grep -qF 'code-arena-$version-win-x64\\code-arena.exe' &&
+  PAGE_DIR='$work/page' sh '$here/vsix-all.sh' --no-page-build '$work/dist-b' '$work/out-b' >'$work/all.log' 2>&1 && diff -r '$work/out' '$work/out-b'"
+[ -f "$work/out-b/code-arena-vscode-$version-win32-x64.vsix" ] || sed 's/^/      | /' "$work/all.log"
+
+# The archives scripts/package.sh itself makes, of made-up programs: the layout vsix-all.sh takes them by is its own.
+# A copy of the script in a folder of its own, since it writes into the dist of the tree it is in.
+pk=$work/pk
+mkdir -p "$pk/scripts" "$pk/crates/ca-cli/assets" "$pk/assets/icon" "$work/out-pk"
+cp "$here/package.sh" "$pk/scripts/"
+cp "$repo/LICENSE" "$pk/"
+cp "$repo/crates/ca-cli/assets/Info.plist" "$pk/crates/ca-cli/assets/"
+cp "$repo/assets/icon/code-arena.icns" "$pk/assets/icon/"
+packaged() {
+  for r in linux-x64-static:elf:62 linux-arm64-static:elf:183 osx-x64:macho:0x01000007 osx-arm64:macho:0x0100000c win-x64:pe:0x8664 win-arm64:pe:0xaa64; do
+    rid=${r%%:*} rest=${r#*:}
+    case $rid in win-*) x=.exe ;; *) x= ;; esac
+    mkdir -p "$pk/target/$rid/release"
+    program "$pk/target/$rid/release/code-arena$x" "${rest%%:*}" "${rest#*:}" "$version" && chmod 755 "$pk/target/$rid/release/code-arena$x" &&
+      cp "$pk/target/$rid/release/code-arena$x" "$pk/target/$rid/release/code-arena-ide$x" &&
+      CARGO_TARGET_DIR="$pk/target" bash "$pk/scripts/package.sh" "$rid" "$rid" "$version" || return 1
+  done
+  PAGE_DIR="$work/page" sh "$here/vsix-all.sh" --no-page-build "$pk/dist" "$work/out-pk"
+}
+packaged_quiet() { packaged >"$work/pk.log" 2>&1 && [ "$(ls "$work/out-pk" | wc -l | tr -d ' ')" = 9 ] && diff -r "$work/out" "$work/out-pk"; }
+if command -v bash >/dev/null 2>&1; then
+  check "the archives package.sh itself makes are taken: all nine packages, the same as of the ones made here" packaged_quiet
+  [ -f "$work/out-pk/code-arena-vscode-$version-win32-arm64.vsix" ] || sed 's/^/      | /' "$work/pk.log"
+fi
 rm "$work/dist/code-arena-$version-osx-arm64.tar.gz"
 check "an archive that is not there is said, and the others are made" sh -c "! PAGE_DIR='$work/page' sh '$here/vsix-all.sh' --no-page-build '$work/dist' '$work/out3' >'$work/all.log' 2>&1 && grep -q 'no VS Code package for darwin-arm64' '$work/all.log' && [ \"\$(ls '$work/out3' | wc -l | tr -d ' ')\" = 8 ]"
 

@@ -62,7 +62,9 @@ for pair in linux-x64:linux-x64-static linux-arm64:linux-arm64-static alpine-x64
   d=$work/$target
   mkdir "$d"
   case $archive in
-    *.zip) unzip -q "$from/$archive" "$name/$exe" -d "$d" >/dev/null 2>&1 || true ;;
+    # The whole of it: an archiver of Windows may write the names with "\", which unzip puts right as it unpacks and
+    # which no name asked for would match.
+    *.zip) unzip -q "$from/$archive" -d "$d" >/dev/null 2>&1 || true ;;
     *) tar -xzf "$from/$archive" -C "$d" "$name/$exe" 2>/dev/null || true ;;
   esac
   if [ -f "$d/$name/$exe" ]; then
