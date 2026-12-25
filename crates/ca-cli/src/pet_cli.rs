@@ -120,13 +120,13 @@ pub fn run(app: &App, sub: &PetSub) -> i32 {
             stop(&app.paths.data);
             println!("The PET is off.");
             // Off, nothing of it is started at a login either; `on` brings that back.
-            aside(&app.paths.data);
+            aside(&app.paths.data, OFF);
         }),
         PetSub::Status { json } => return status(app, *json),
         PetSub::Login { how } => {
             // The person's own word on it: what `off` kept in mind for `on` counts no more.
             if !matches!(how, Login::Status) {
-                let _ = std::fs::remove_file(app.paths.data.join(CAME));
+                let _ = std::fs::remove_file(app.paths.data.join(OFF));
             }
             return crate::pet_login::command(*how);
         }
@@ -218,7 +218,7 @@ fn on(app: &App) -> i32 {
         return 1;
     }
     println!("The PET is on.");
-    back(&app.paths.data);
+    returns(&app.paths.data, OFF);
     if app.settings.ide("pet.background", None) != true {
         println!("It comes with the IDE, and goes with it (pet.background is off).");
         return 0;
@@ -277,25 +277,32 @@ pub fn toggle(app: &App) -> anyhow::Result<i32> {
 /// That it came at login when the program was taken away: an update by a package manager may be both, a removal and an
 /// install.
 const CAME: &str = "pet.login";
+/// That it came at login when the PET was turned off. Its own mark: an install in between (an update runs one) brings
+/// nothing back for a PET that is off.
+const OFF: &str = "pet.login-off";
 
 /// The program is taken away: its process ended, its start at login gone.
 pub fn leave(data: &Path) {
     stop(data);
-    aside(data);
+    aside(data, CAME);
 }
 
-/// Its start at login is taken away, and kept in mind for [`back`].
-fn aside(data: &Path) {
+/// Its start at login is taken away, and kept in mind under `mark` for [`returns`].
+fn aside(data: &Path, mark: &str) {
     if crate::pet_login::is_on() == Ok(true) && crate::pet_login::set(false).is_ok() {
         println!("The PET no longer comes when you log in.");
         let _ = std::fs::create_dir_all(data);
-        let _ = std::fs::write(data.join(CAME), "");
+        let _ = std::fs::write(data.join(mark), "");
     }
 }
 
-/// The program is there again, or the PET on again: so is its start at login, when [`leave`] or `off` took it away.
+/// The program is there again: so is its start at login, when [`leave`] took it away.
 pub fn back(data: &Path) {
-    if std::fs::remove_file(data.join(CAME)).is_ok() && crate::pet_login::set(true).is_ok() {
+    returns(data, CAME);
+}
+
+fn returns(data: &Path, mark: &str) {
+    if std::fs::remove_file(data.join(mark)).is_ok() && crate::pet_login::set(true).is_ok() {
         println!("The PET comes when you log in, as before.");
     }
 }

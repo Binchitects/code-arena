@@ -239,6 +239,9 @@ fn off_takes_the_start_at_login_away_and_on_brings_it_back_for_one_who_had_it() 
     assert!(said.contains("no longer comes when you log in"), "{said}");
     assert!(!entry.exists(), "off: nothing is started at a login");
     assert_eq!(run(&["pet", "login", "status"]).1.trim(), "off");
+    // An update in between runs `install`, which brings back what an uninstall took away, and not this.
+    let _ = run(&["install"]);
+    assert!(!entry.exists(), "the PET is off still");
     let (code, said) = run(&["pet", "on"]);
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("comes when you log in, as before"), "{said}");
