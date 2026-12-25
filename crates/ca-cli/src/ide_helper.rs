@@ -102,10 +102,7 @@ impl Work {
         match kind(m) {
             "turn_start" => self.turn = true,
             // What the turn asked is no longer asked.
-            "turn_end" => {
-                self.turn = false;
-                self.asks.retain(|((k, _), _)| *k == "vm_login");
-            }
+            "turn_end" => *self = Work::default(),
             "ask" => self.asks("ask", id, format!("Allow {}? {}", word("tool"), word("subject"))),
             "question" => {
                 let first = m["questions"][0]["question"].as_str().unwrap_or("The agent asks something.");
@@ -384,6 +381,9 @@ async fn asked(
 ) -> Result<Answer, String> {
     let model = sh.gateway.router.get("quick").and_then(|r| r.model.clone()).unwrap_or_else(|| sh.was.model.clone());
     let (sh2, mine2, model2) = (sh.clone(), mine.clone(), model.clone());
+    if !files.is_empty() && !crate::overview::sees_all() {
+        return Err("Files go with a question from the program's own window only. Use the chat's box for them.".into());
+    }
     let made = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let (files, images) = given(&files, &model2, sees(&sh2, &model2))?;
         let quick = Talk::now(&sh2, &mine2).quick.clone();
@@ -405,7 +405,7 @@ async fn asked(
     let mut unsent = String::new();
     let mut sent: Option<tokio::time::Instant> = None;
     let mut waits = Some(tokio::time::Instant::now() + WAITS);
-    let mut take = |(is_text, text): (bool, String), unsent: &mut String, sent: &mut Option<tokio::time::Instant>| {
+    let take = |(is_text, text): (bool, String), unsent: &mut String, sent: &mut Option<tokio::time::Instant>| {
         if !is_text {
             return told("pet_note", "text", &text);
         }
@@ -463,12 +463,6 @@ fn sees(sh: &Shared, model: &str) -> bool {
 
 /// The files given with a question, as the model reads them, and its pictures; the first that cannot go, and why.
 fn given(paths: &[String], model: &str, sees: bool) -> Result<(String, Vec<String>), String> {
-    if paths.is_empty() {
-        return Ok(Default::default());
-    }
-    if !crate::overview::sees_all() {
-        return Err("Files go with a question from the program's own window only. Use the chat's box for them.".into());
-    }
     if paths.len() > MOST_FILES {
         return Err(format!("{MOST_FILES} files go with one question at most."));
     }
@@ -865,6 +859,38 @@ mod tests {
         let long = format!("a{}", "é".repeat(MOST_FILE));
         let (text, cut) = read_text(&at("d.txt", long.as_bytes())).expect("read").expect("text");
         assert!(cut && text.len() == MOST_FILE - 1 && text.ends_with('é'));
+    }
+
+    #[test]
+    fn what_cannot_go_with_a_question_is_refused_by_name_before_anything_is_sent() {
+        let dir = tempfile::tempdir().expect("dir");
+        let at = |name: &str, bytes: &[u8]| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).expect("written");
+            p.display().to_string()
+        };
+        let png = at("shot.png", b"\x89PNG\r\n\x1a\n and so on");
+        let give = |paths: &[String], sees: bool| given(paths, "qwen", sees);
+        let why = |path: &str, sees: bool| give(&[path.to_string()], sees).expect_err("refused");
+        assert!(why(&png, false).contains("shot.png is a picture, and the model qwen cannot see"));
+        let (text, images) = give(&[at("a.txt", b"one"), png], true).expect("given");
+        assert_eq!((text.as_str(), images.len()), ("<file name=\"a.txt\">\none\n</file>", 1));
+        assert!(images[0].starts_with("data:image/png;base64,"));
+        assert!(why(&at(".env", b"KEY=1"), true).contains("secrets"));
+        assert!(why(&at("a.zip", b"PK\0\x03"), true).contains("neither text nor a picture"));
+        assert!(why(&dir.path().display().to_string(), true).contains("is a folder"));
+        assert!(why("/nothing/here.txt", true).contains("here.txt could not be read"));
+        let long = at("long.txt", "x".repeat(MOST_FILE + 1).as_bytes());
+        assert!(give(&[long], true).expect("given").0.contains("only its first 24 KB"));
+        assert!(give(&vec!["a".to_string(); MOST_FILES + 1], true).expect_err("many").contains("5 files"));
+        // A name that says nothing leads to one that does.
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("notes.txt");
+            std::os::unix::fs::symlink(dir.path().join(".env"), &link).expect("a link");
+            assert!(why(&link.display().to_string(), true).contains("secrets"));
+        }
+        assert_eq!(give(&[], false), Ok(Default::default()));
     }
 
     #[test]
