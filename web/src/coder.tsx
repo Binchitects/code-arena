@@ -14,6 +14,7 @@ import { wroteOf } from "./calls";
 import { setEditorStatus } from "./editor-status";
 import { current, setPickerOpen } from "./theme-store";
 import { base, monacoColors, monacoRules, terminalColors } from "./themes";
+import { Scene } from "./scene-view";
 import { type Symbol as OutlineSymbol, outline } from "./outline";
 import { layoutKey } from "./mode";
 import { filesOpenWith } from "./markdown-view";
@@ -546,7 +547,12 @@ function Editor() {
         )}
       </Show>
       <Show when={!tabs.length}>
-        <div class="editor-empty muted">Open a file from the tree, or Ctrl+P to find one. Ctrl+S saves it.</div>
+        <div class="empty-place">
+          <div class="scene-place" aria-hidden="true">
+            <Scene place="editor" />
+          </div>
+          <div class="editor-empty muted">Open a file from the tree, or Ctrl+P to find one. Ctrl+S saves it.</div>
+        </div>
       </Show>
       <div class="monaco" ref={host} classList={{ hidden: !tabs.length || !!current()?.error || !!current()?.diff }} />
       <div class="monaco" ref={diffHost} classList={{ hidden: !current()?.diff }} />

@@ -64,3 +64,32 @@
 .scene-menu button:focus-visible {
   background: color-mix(in srgb, var(--text) 12%, transparent);
 }
+
+/* The two empty places it stands in: its box fills them, the words are over it. */
+.empty-place {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+:root:not([data-host="vscode"]) .thread:has(.scene-place) {
+  position: relative;
+}
+
+.scene-place {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* The editor's own chat has no scene, and stays as it was. */
+:root[data-host="vscode"] .scene-place {
+  display: none;
+}
+
+.empty-place .editor-empty,
+:root:not([data-host="vscode"]) .empty-words {
+  position: relative;
+  pointer-events: none;
+}

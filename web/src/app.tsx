@@ -58,6 +58,7 @@ import { ModelMenu } from "./model-menu-view";
 import { draftKeeper } from "./draft.ts";
 import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
 import { metrics } from "./metrics";
+import { Scene } from "./scene-view";
 import { SchedulesButton } from "./schedules-view";
 import { createSlash } from "./slash-view";
 import { Panels } from "./panels-view";
@@ -926,8 +927,13 @@ function Thread() {
         </Show>
         <Show when={!items.length}>
           <div class="empty">
-            <h1>Code Arena</h1>
-            <p>Ask about this project, or ask for a change. The agent reads, edits and runs commands as your mode allows.</p>
+            <div class="scene-place" aria-hidden="true">
+              <Scene place="chat" />
+            </div>
+            <div class="empty-words">
+              <h1>Code Arena</h1>
+              <p>Ask about this project, or ask for a change. The agent reads, edits and runs commands as your mode allows.</p>
+            </div>
           </div>
         </Show>
         <For each={items}>
