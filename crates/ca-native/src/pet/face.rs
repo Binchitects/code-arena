@@ -308,13 +308,17 @@ pub(super) fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         }
         "card_hidden" => {
             p.hidden.set(true);
-            p.open.set(false);
             if cfg!(target_os = "linux") && !super::on_x11() {
                 // No window can be hidden there: this one goes, and another comes when it is shown again.
                 floem::quit_app();
             } else {
                 wid.set_visible(false);
             }
+            // Made small only once it is hidden. The other way round, a card that is open, hidden and shown again in
+            // one breath (the tray's icon pressed twice) stayed out of sight under XWayland for good: the desktop holds
+            // a window's picture back from a change of its size until it is drawn anew, and a window taken away
+            // meanwhile never had it given back.
+            p.open.set(false);
         }
         "card_asks_quit" => {
             p.open.set(true);
