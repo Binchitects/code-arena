@@ -52,6 +52,30 @@ pub fn wayland() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
 }
 
+/// Whether the desktop this process was started on is still there for what it starts: each display it was given
+/// answers, X11's with the key it was given. After a logout that it outlived one of them does not, though a new
+/// desktop may have the same names. Only Linux is asked: elsewhere a session's end takes its programs with it.
+pub fn lives() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let x = std::env::var_os("DISPLAY").filter(|d| !d.is_empty()).map(|_| x11().is_some());
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").filter(|d| !d.is_empty()).map(|name| {
+            let at = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_default().join(name);
+            std::os::unix::net::UnixStream::connect(at).is_ok()
+        });
+        lives_by(x, wayland)
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+/// `x`, `wayland`: whether that display answers, none where the process was given none. One that was given no display
+/// was never on a desktop.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn lives_by(x: Option<bool>, wayland: Option<bool>) -> bool {
+    (x.is_some() || wayland.is_some()) && x.unwrap_or(true) && wayland.unwrap_or(true)
+}
+
 /// What is written on the card's window before it is shown (`ca_native::launch_card`): above the others, on every
 /// workspace, in no task bar and no pager, and without the keys as it comes. Only X11 has these; elsewhere the number
 /// is not looked at.
@@ -111,6 +135,17 @@ fn scale(resources: &str) -> Option<f64> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_desktop_lives_while_every_display_it_was_given_answers() {
+        // Wayland with XWayland, X11 alone, Wayland alone.
+        assert!(lives_by(Some(true), Some(true)) && lives_by(Some(true), None) && lives_by(None, Some(true)));
+        // After a new login the names may be the same and X11's key another: the card could not be X11's any more.
+        assert!(!lives_by(Some(false), Some(true)));
+        assert!(!lives_by(Some(true), Some(false)) && !lives_by(Some(false), None) && !lives_by(None, Some(false)));
+        // Started with no display at all.
+        assert!(!lives_by(None, None));
+    }
 
     #[test]
     fn the_scale_is_what_the_desktop_says_for_x11_programs() {

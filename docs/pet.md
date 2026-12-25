@@ -76,8 +76,9 @@ ends at once.
 
 Logging out ends the PET on most desktops. Where it lives on (another login of yours is open, or you log in again within
 seconds), it belongs to a desktop that is no more. The first Code Arena you start on the new desktop, or the start at login,
-tells it so: it ends once nothing is at work in it, and a new one comes in its place. A task of its own that waited for an
-answer there ends with it, as nobody could be shown the question.
+tells it so. It looks whether its own desktop still answers, and if not it ends once nothing is at work in it, and a new
+one comes in its place. A task of its own that waited for an answer there ends with it, as nobody could be shown the
+question.
 
 ## Updates
 

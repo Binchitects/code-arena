@@ -30,6 +30,8 @@ const ALLOWED: &[(&str, &str)] = &[
     // Which windows the PET's have (X11's, and how large they are drawn there), as the window library reads it itself.
     ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"WAYLAND_DISPLAY\")"),
     ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"DISPLAY\")"),
+    // Where Wayland's socket of that name lies, to see whether the desktop the PET was started on still answers.
+    ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"XDG_RUNTIME_DIR\")"),
     ("ca-cli/src/resident/desk.rs", "std::env::var_os(SCALE)"),
     // Tests only, in a debug build: the stand-ins for the PET's windows, and its waits made short.
     ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"CODE_ARENA_PET_CARD\")"),

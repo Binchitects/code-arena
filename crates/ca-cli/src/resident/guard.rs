@@ -11,8 +11,10 @@
 //!
 //! One can outlive the desktop it was started on: the person logs out, and their programs' bus goes on (another login
 //! of theirs is open, or the new one comes within seconds). What it starts then goes to displays that are no more. So
-//! the file says which desktop it is on ([`desk`]), and whoever finds it from another one tells it `moved` ([`here`]):
-//! it ends as soon as nothing is at work in it, and the one that asked starts its own. No word hands it a display.
+//! the file says which desktop it is on ([`desk`]), and whoever finds it from another one tells it `moved` ([`here`]).
+//! It looks for itself: when no window of its own is in sight and a display it was given answers no more, it ends as
+//! soon as nothing is at work in it, and the one that asked starts its own. No word hands it a display, and none ends
+//! one whose desktop is there.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -128,7 +130,7 @@ fn moved(theirs: Option<&[String]>, mine: Option<&[String]>) -> bool {
 }
 
 /// The one the file names, where what it starts comes to this process' desktop. One from another desktop is told so
-/// and not given when it answers that it goes: the caller starts its own then.
+/// and not given when it answers that it goes (its own desktop is gone): the caller starts its own then.
 pub fn here(data: &Path) -> Option<There> {
     let there = there(data)?;
     if moved(there.desk.as_deref(), desk().as_deref()) && there.say(Verb::Moved).is_ok_and(|said| said["goes"] == true)

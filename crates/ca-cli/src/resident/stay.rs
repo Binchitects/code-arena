@@ -241,8 +241,8 @@ struct Stay {
     alone: bool,
     /// The person quit it in its card, which asks first while a task of its own is at work: that stops with it.
     quit: bool,
-    /// It was told that the person is on another desktop now, and nothing of its own was in sight on this one: no
-    /// question of its own can be seen here any more.
+    /// It was told that the person is on another desktop now, and its own was found gone: no question of its own can
+    /// be seen there any more.
     moved: bool,
     /// Its program was not there when last looked for: one that is being put in place anew is away for a moment.
     missing: bool,
@@ -420,7 +420,8 @@ impl Stay {
     fn take(&mut self, event: Event) {
         match event {
             Event::Word(Verb::Moved, s) => {
-                let goes = self.left_behind();
+                // Not on the caller's word alone: one whose own desktop answers stays, whatever the caller has.
+                let goes = self.left_behind() && !super::desk::lives();
                 if goes && !std::mem::replace(&mut self.moved, true) {
                     crate::log::line("the person is on another desktop than the PET was started on: it ends");
                     self.leaves.get_or_insert(false);
@@ -484,7 +485,8 @@ impl Stay {
     }
 
     /// Whether nothing of its own is in sight on the desktop it was started on: a window that is there shows that the
-    /// desktop is, and then one who says it is elsewhere is on a second desktop, and this one stays.
+    /// desktop is, and then one who says it is elsewhere is on a second desktop, and this one stays. With none in
+    /// sight the desktop is asked itself (`desk::lives`).
     fn left_behind(&self) -> bool {
         self.card.is_none() && self.question.is_none() && self.ides.is_empty()
     }
