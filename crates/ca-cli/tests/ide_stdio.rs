@@ -647,6 +647,36 @@ async fn the_pet_s_client_cannot_change_the_mode_trust_a_folder_or_write_a_setti
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_phone_process_s_client_is_taken_nothing_it_says_goes_on_yet_and_it_ends_with_its_pipe() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &["--client", "phone"]);
+    assert_eq!(host.next().expect("the driver's hello")["client"], "phone");
+    host.say(json!({"type": "remote_hello", "protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION"),
+        "client": "phone", "can": []}));
+    for word in [
+        json!({"type": "send", "text": "hello there"}),
+        json!({"type": "answer", "id": 1, "answer": "always"}),
+        json!({"type": "phone_send", "text": "hello there", "key": "p-1", "when": "now"}),
+        json!({"type": "quit"}),
+    ] {
+        host.say(word);
+    }
+    let Host { stdin, lines, said: _, mut _child, reads: _ } = host;
+    drop(stdin);
+    // It says what it says until it ends: no turn is among it.
+    while let Ok(line) = lines.recv_timeout(Duration::from_secs(60)) {
+        let v: Value = serde_json::from_str(&line).expect("json");
+        assert!(!["turn_start", "took", "user", "turn_end"].iter().any(|t| v["type"] == *t), "{v}");
+    }
+    assert!(_child.0.wait().expect("ended").success());
+    let log = log_of(home.path());
+    for kind in ["send", "answer", "phone_send", "quit"] {
+        assert!(log.contains(&format!("a message this client may not send was dropped: {kind}\n")), "{kind}: {log}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_client_the_driver_does_not_know_is_refused_with_words() {
     let (home, folder) = home_and_folder();
     let gw = gateway().await;

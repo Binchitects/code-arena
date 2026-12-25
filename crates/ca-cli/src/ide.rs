@@ -932,7 +932,8 @@ fn thread_page_told(
 }
 
 /// A page of at most `turns` turns of any session's thread, from the store alone: with no driver that runs it, a call's
-/// name, end and change are told as they were kept, and its subject where that was. For a phone (`phone/threads.rs`).
+/// name, end and change are told as they were kept, and its subject where that was. Then how many turns come before the
+/// page, the turn it begins with, and how many messages could not be read. For a phone (`phone/threads.rs`).
 #[allow(dead_code)]
 pub(crate) fn kept_page(
     store: &ca_session::Store,
@@ -2667,9 +2668,8 @@ mod tests {
         r.record(&Message::assistant("Step 5."), false);
         let s = store.lock().expect("lock");
         let (page, _, _) = thread_page(&s, &session, None, &[], &CallFacts::default(), &|_| None);
-        // The same page for a phone, read with no driver; asked for by fewer turns it says how many come before.
+        // The same page for a phone, read with no driver.
         assert_eq!(kept_page(&s, &session, 10, None).0, page);
-        assert!(kept_page(&s, &session, 10, Some(1)).0.is_empty());
         let shape: Vec<String> = page
             .iter()
             .map(|m| match m["role"].as_str() {
@@ -2696,6 +2696,15 @@ mod tests {
         let mark = shape.iter().position(|m| m.starts_with("mark")).expect("a mark");
         assert!(page[..mark].iter().all(|m| m["covered"] == true));
         assert!(page[mark + 1..].iter().all(|m| m["covered"].is_null()));
+        // Asked for one turn of two, it holds the last and says how many come before, and where to ask on from.
+        drop(s);
+        r.record(&Message::user("and now?"), true);
+        r.record(&Message::assistant("Done."), false);
+        let s = store.lock().expect("lock");
+        let (last, earlier, first, unread) = kept_page(&s, &session, 1, None);
+        assert_eq!((last.len(), earlier, first, unread), (2, 1, 2, 0), "{last:?}");
+        let (before, earlier, first, _) = kept_page(&s, &session, 1, Some(first));
+        assert_eq!((before.len(), earlier, first), (page.len(), 0, 1));
     }
 
     /// A run_code call read back is drawn as it ran. Without `safe` in its arguments (the person's default ran it),
