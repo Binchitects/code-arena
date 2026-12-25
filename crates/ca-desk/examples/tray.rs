@@ -1,6 +1,7 @@
 //! The pet's icon alone, to look at it on a desktop and to press it: `cargo run -p ca-desk --example tray`.
 //!
-//! It says what it hears. A line typed changes it: `none`, `asks`, `working`, `failed`, `shown`, `hidden`, `end`.
+//! It says what it hears. A line typed changes it: `none`, `asks`, `many` (seven questions), `working`, `failed`,
+//! `shown`, `hidden`, `login` (the tick at Start at Login, the other way round), `end`.
 
 use std::io::BufRead;
 
@@ -33,12 +34,17 @@ fn start(desk: Desk) {
         match line.trim() {
             "shown" => now.shown = true,
             "hidden" => now.shown = false,
+            "login" => now.at_login = now.at_login.map(|on| !on),
             "end" => break,
             sign => {
                 (now.waits, now.failed, now.working) = (Vec::new(), sign == "failed", usize::from(sign == "working"));
-                if sign == "asks" {
-                    now.waits.push(Waits { id: "1".into(), text: "arena: may it run a command?".into() });
-                }
+                let questions = match sign {
+                    "asks" => 1,
+                    "many" => 7,
+                    _ => 0,
+                };
+                let one = |n: usize| Waits { id: n.to_string(), text: format!("arena_{n}: may it run a command?") };
+                now.waits.extend((1..=questions).map(one));
             }
         }
         tray.set(now.look(), now.items());
