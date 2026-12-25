@@ -20,7 +20,8 @@
 //! They ask (each answered by `queue`, with the message's `id`, or by `queue_error{id, reason}`):
 //!
 //! - `queue_edit{id, text}`, `queue_cancel{id}`: until it is read.
-//! - `queue_clear`: everything that waits; `{only: "after"}`: the queue alone.
+//! - `queue_clear`: everything that waits; `{only: "after"}`: the queue alone; `{only: "now"}`: what waits for the
+//!   running turn or its end alone.
 //! - `queue_move{id, before}`: in the queue, before that one (null: last).
 //! - `queue_now{id}`: of the queue. While a turn runs, into that run (words only); at rest, its turn begins.
 //! - `queue_hold`, `queue_continue`.
@@ -431,6 +432,21 @@ pub fn left_notice(sh: &Shared) -> Option<Value> {
 /// `/queued`, typed.
 pub fn typed(sh: &Shared, rest: &str) {
     let queue = sh.kept.of::<Queue>();
+    // While a turn runs, one asked for now goes into it.
+    let into = {
+        let l = queue.list();
+        let n = rest.strip_prefix("now").and_then(|n| n.trim().trim_start_matches('#').parse::<usize>().ok());
+        n.filter(|_| l.busy).and_then(|n| l.line.items().get(n.checked_sub(1)?).map(|i| i.id))
+    };
+    if let Some(id) = into {
+        let done = now(sh, id);
+        crate::ide_ext::say(&sh.out, done.as_ref().err().map_or("It goes into this run.", String::as_str));
+        if done.is_ok() {
+            keep(sh);
+            said(sh, Some(id));
+        }
+        return;
+    }
     let (words, changed) = {
         let mut l = queue.list();
         let says = l.line.says(waits(sh), l.busy);
@@ -588,7 +604,9 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
             yes(taken || queue.change(&sh.inbox, id, None))
         }
         "queue_clear" => {
-            queue.list().line.clear();
+            if m["only"] != "now" {
+                queue.list().line.clear();
+            }
             if m["only"] != "after" {
                 queue.clear(&sh.inbox);
             }

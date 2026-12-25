@@ -365,13 +365,21 @@ async fn two_faces_change_the_same_queue_and_a_late_one_is_shown_it() {
     assert_eq!(state["queue"]["held"], "person", "{}", state["queue"]);
     say(&mut c, json!({"type": "queue_continue"})).await;
     until(&mut a, |v| v["type"] == "queue" && v.get("held").is_none()).await;
-    // Into the run that goes on: read at its next step, and no turn of its own.
+    // What waits for the running answer is cleared alone: the queue stays.
+    say(&mut c, json!({"type": "send", "text": "scrap", "when": "now"})).await;
+    say(&mut c, json!({"type": "queue_clear", "only": "now"})).await;
+    say(&mut c, json!({"type": "send", "text": "four", "when": "after"})).await;
+    waits(&mut a, &["three", "two, changed", "four"]).await;
+    // Into the run that goes on, by its number and typed: read at its next step, and no turn of its own.
     say(&mut c, json!({"type": "queue_now", "id": two})).await;
-    waits(&mut a, &["two, changed", "three"]).await;
+    waits(&mut a, &["two, changed", "three", "four"]).await;
+    say(&mut c, json!({"type": "send", "text": "/queued now 2"})).await;
+    waits(&mut a, &["two, changed", "four", "three"]).await;
     std::fs::write(p.folder.path().join("a.txt"), "words\n").expect("write");
     first.calls("read_file", &json!({"path": "a.txt"}));
     let second = p.asked();
-    assert!(second.body["messages"].to_string().contains("two, changed"));
+    let read = second.body["messages"].to_string();
+    assert!(read.contains("two, changed") && read.contains("four") && !read.contains("scrap"), "{read}");
     until(&mut a, |v| v["type"] == "took_in" && v["id"] == two).await;
     second.says("Done.");
     let third = p.asked();
@@ -570,4 +578,95 @@ fn a_message_queued_in_an_editor_is_about_what_was_selected_as_it_was_sent() {
     assert!(words.contains("rename it") && words.contains("fn first() {}"), "{words}");
     assert!(!words.contains("fn second() {}"), "{words}");
     next.says("Done.");
+}
+
+/// The terminal's chat: what it showed since the last wait, and its keys.
+struct Chat {
+    pty: ca_pty::Pty,
+    keys: Box<dyn Write + Send>,
+    rx: Receiver<String>,
+    shown: String,
+}
+
+impl Chat {
+    fn start(p: &Place, more: &[&str]) -> Chat {
+        let set: Vec<(String, String)> = p
+            .command()
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
+            .collect();
+        let mut args = vec!["-C".to_string(), p.folder.path().display().to_string()];
+        args.extend(more.iter().map(ToString::to_string));
+        let program = std::path::Path::new(env!("CARGO_BIN_EXE_code-arena"));
+        let without = &["ARENA_MCP_URL", "CODE_ARENA_MODE"];
+        let pty = ca_pty::Pty::spawn_without(program, &args, p.folder.path(), &set, without, 160, 40).expect("pty");
+        let mut reader = pty.reader().expect("reader");
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+                    break;
+                }
+            }
+        });
+        let keys = pty.writer().expect("writer");
+        Chat { pty, keys, rx, shown: String::new() }
+    }
+
+    fn press(&mut self, keys: &[u8]) {
+        self.keys.write_all(keys).and_then(|()| self.keys.flush()).expect("typed");
+    }
+
+    /// Waits until these words are shown.
+    fn until(&mut self, what: &str) {
+        let by = std::time::Instant::now() + LONG;
+        while !self.shown.contains(what) {
+            assert!(std::time::Instant::now() < by, "{what}: {}", self.shown);
+            if let Ok(part) = self.rx.recv_timeout(Duration::from_millis(100)) {
+                self.shown.push_str(&part);
+            }
+        }
+        self.shown.clear();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_the_terminal_ctrl_o_queues_and_what_ctrl_c_holds_is_there_after_a_restart_for_every_face() {
+    let p = Place::new();
+    let mut chat = Chat::start(&p, &[]);
+    chat.until("› ");
+    chat.press(b"first\r");
+    let first = p.asked();
+    // Into the run, taken before what is typed after it.
+    chat.press(b"hammer\r");
+    chat.press(b"shelf\x0f");
+    chat.until("Queued: it runs when the work is over");
+    chat.press(b"ladder\x0f");
+    chat.until("Queued, number 2");
+    std::fs::write(p.folder.path().join("a.txt"), "words\n").expect("write");
+    first.calls("read_file", &json!({"path": "a.txt"}));
+    let second = p.asked();
+    let read = second.body["messages"].to_string();
+    assert!(read.contains("hammer") && !read.contains("shelf"), "{read}");
+    second.says("Done.");
+    // The queue's first, as a turn of its own; stopped, and nothing more starts.
+    let third = p.asked();
+    assert!(third.words().contains("shelf"), "{}", third.words());
+    chat.press(b"\x03");
+    chat.until("/queued send continues");
+    p.not_asked();
+    drop(third);
+    chat.pty.stop();
+    // The IDE on the same session has it, held, and goes on with it.
+    let (_ide, url) = p.ide(&["--continue"]);
+    let (mut a, state) = page(&url).await;
+    let left: Vec<&str> = state["queued"].as_array().into_iter().flatten().filter_map(|i| i["text"].as_str()).collect();
+    assert_eq!((left, &state["queue"]["held"]), (vec!["ladder"], &json!("left")), "{state}");
+    p.not_asked();
+    say(&mut a, json!({"type": "queue_continue"})).await;
+    let fourth = p.asked();
+    assert!(fourth.words().contains("ladder"));
+    fourth.says("Done.");
+    until(&mut a, |v| v["type"] == "turn_end").await;
 }
