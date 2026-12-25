@@ -1,7 +1,11 @@
 // The packaged extension in the VS Code that is installed on this machine, with the real program and a stand-in model.
-//   node test/real/run.js --vsix FILE --cli FILE [--pictures DIR] [--keep]
-// (from the repository's root: make vscode-real builds both first.) Exit 0: all passed, or SKIPPED where it cannot run;
-// 1: a check failed; 2: it could not be run.
+//   node test/real/run.js --vsix FILE [--cli FILE] [--old FILE] [--pictures DIR] [--keep]
+// (from the repository's root: make vscode-real builds the package first.) Exit 0: all passed, or SKIPPED where it cannot
+// run; 1: a check failed; 2: it could not be run.
+//
+// The package is one with the program inside, and that is the program that must run: none is set, and none is on the PATH
+// or in the home of the run. --cli is for the universal package: the program to use with it. --old is a package of the
+// extension under its first name (a release's, up to 2.12); without it this one's own copy under that name stands in.
 //
 // Nothing of the person's is touched, and no window is on their screen:
 // - The editor draws on no display (Ozone's headless platform), and its environment holds none to draw on: it is made of
@@ -31,7 +35,7 @@ const cliJs = path.join(path.dirname(editor), "resources/app/out/cli.js");
 if (!fs.existsSync(cliJs)) skip(`${editor} is not laid out as VS Code is`);
 const need = (n) => { const v = flag(n); if (!v || !fs.existsSync(v)) fail(`${n} FILE is needed${v ? ` (${v} is not there)` : ""}`); return path.resolve(v); };
 const vsix = need("--vsix");
-const cli = need("--cli");
+const cli = flag("--cli") ? need("--cli") : null;
 const pictures = flag("--pictures") ? path.resolve(flag("--pictures")) : null;
 
 // A short path: a socket in it may not be longer than some 100 characters.
@@ -40,8 +44,15 @@ const at = (...p) => path.join(T, ...p);
 const dirs = { home: at("home"), config: at("cfg"), data: at("dat"), state: at("st"), cache: at("ca"), run: at("run"), tmp: at("tmp"), user: at("u"), exts: at("x"), shared: at("sh"), suite: at("suite"), arena: at("arena"), pics: at("pics") };
 for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
 
+/** The system's commands but for any code-arena: a folder of links, first come first served as on a PATH. */
+const commands = at("bin");
+fs.mkdirSync(commands);
+for (const d of ["/usr/local/bin", "/usr/bin", "/bin"]) {
+  for (const f of fs.readdirSync(d)) if (!f.startsWith("code-arena")) try { fs.symlinkSync(path.join(d, f), path.join(commands, f)); } catch { /* one of that name is there */ }
+}
+
 const env = {
-  PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC", NO_PROXY: "127.0.0.1,localhost",
+  PATH: commands, LANG: "C.UTF-8", TZ: "UTC", NO_PROXY: "127.0.0.1,localhost",
   HOME: dirs.home, XDG_CONFIG_HOME: dirs.config, XDG_DATA_HOME: dirs.data, XDG_STATE_HOME: dirs.state, XDG_CACHE_HOME: dirs.cache, XDG_RUNTIME_DIR: dirs.run, TMPDIR: dirs.tmp,
   CODE_ARENA_HOME: dirs.arena,
 };
@@ -122,7 +133,7 @@ const settings = (more = {}) => write(path.join(dirs.user, "User/settings.json")
   "telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoCheckUpdates": false, "extensions.autoUpdate": false, "extensions.ignoreRecommendations": true,
   "security.workspace.trust.enabled": false, "workbench.startupEditor": "none", "workbench.enableExperiments": false, "workbench.tips.enabled": false, "chat.disableAIFeatures": true,
   "git.autofetch": false, "git.openRepositoryInParentFolders": "always", "npm.fetchOnlinePackageInfo": false, "json.schemaDownload.enable": false, "typescript.disableAutomaticTypeAcquisition": true,
-  "window.dialogStyle": "custom", "window.restoreWindows": "none", "window.newWindowDimensions": "maximized", "workbench.secondarySideBar.defaultVisibility": "hidden", "codeArena.cliPath": cli, ...more,
+  "window.dialogStyle": "custom", "window.restoreWindows": "none", "window.newWindowDimensions": "maximized", "workbench.secondarySideBar.defaultVisibility": "hidden", ...(cli ? { "codeArena.cliPath": cli } : {}), ...more,
 });
 
 // ---- the editor ----
@@ -141,6 +152,10 @@ process.on("exit", () => {
 for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => process.exit(2));
 
 const checks = [];
+const check = (group, name, ok, detail = "") => { checks.push({ name, ok }); console.log(`${ok ? "PASS" : "FAIL"} [${group}] ${name}${ok ? "" : ` :: ${detail}`}`); };
+/** The processes that run a program out of the test's extensions folder. */
+const inside = () => fs.readdirSync("/proc").filter((p) => { try { return /^\d+$/.test(p) && fs.readlinkSync(`/proc/${p}/exe`).startsWith(dirs.exts + path.sep); } catch { return false; } });
+const waited = async (f, ms = 30_000) => { for (const end = Date.now() + ms; !f(); await new Promise((r) => setTimeout(r, 100))) if (Date.now() > end) return false; return true; };
 async function launch(name, open, more, limit = 180_000) {
   settings(more);
   const result = at(`result-${name}.json`);
@@ -149,7 +164,7 @@ async function launch(name, open, more, limit = 180_000) {
   const p = spawn(editor, [
     "--ozone-platform=headless", "--disable-gpu", ...places, `--extensionDevelopmentPath=${dirs.suite}`, `--remote-debugging-port=${port}`, "--ozone-override-screen-size=1280,860",
     "--disable-updates", "--disable-telemetry", "--disable-crash-reporter", "--disable-experiments", "--skip-welcome", "--skip-release-notes", "--use-inmemory-secretstorage", "--password-store=basic", ...open,
-  ], { cwd: T, detached: true, stdio: ["ignore", log, log], env: { ...env, ARENA_URL: "https://arena.invalid", ARENA_API_KEY: "sk-test-only", ARENA_GATEWAY_URL: `http://127.0.0.1:${model.address().port}`, ARENA_MODEL: "stand-in", ARENA_PROJECT: "p-test", REAL_CASE: name, REAL_RESULT: result, REAL_CDP: String(port), REAL_REQUESTS: at("requests.jsonl"), REAL_PICTURES: dirs.pics } });
+  ], { cwd: T, detached: true, stdio: ["ignore", log, log], env: { ...env, ARENA_URL: "https://arena.invalid", ARENA_API_KEY: "sk-test-only", ARENA_GATEWAY_URL: `http://127.0.0.1:${model.address().port}`, ARENA_MODEL: "stand-in", ARENA_PROJECT: "p-test", REAL_CASE: name, REAL_RESULT: result, REAL_CDP: String(port), REAL_REQUESTS: at("requests.jsonl"), REAL_PICTURES: dirs.pics, REAL_INSIDE: cli ? "" : dirs.exts, REAL_LOG: at(`${name}.log`) } });
   running = p;
   const ended = new Promise((r) => p.on("close", r));
   const until = Date.now() + limit;
@@ -157,6 +172,10 @@ async function launch(name, open, more, limit = 180_000) {
   const got = fs.existsSync(result) ? JSON.parse(fs.readFileSync(result, "utf8")) : [{ name: "the suite ran to its end", ok: false, detail: p.exitCode === null ? "time is up" : `the editor ended (${p.exitCode})` }];
   for (const c of got) { checks.push(c); console.log(`${c.ok ? "PASS" : "FAIL"} [${name}] ${c.name}${c.ok ? "" : ` :: ${c.detail}`}`); }
   if (!got.every((c) => c.ok)) console.log(fs.readFileSync(at(`${name}.log`), "utf8").split("\n").filter((l) => /error|code.arena/i.test(l)).slice(-15).join("\n"));
+  // The suite closes the editor as a person does: what the extension started must end with it.
+  let gone = false;
+  void ended.then(() => { gone = true; });
+  if (fs.existsSync(result)) check(name, "the editor closes, and no program of the extension's folder runs on", (await waited(() => gone)) && (await waited(() => inside().length === 0)), `closed: ${gone}; running: ${inside().join(" ")}`);
   stop();
   await ended;
   fs.closeSync(log);
@@ -167,18 +186,52 @@ async function launch(name, open, more, limit = 180_000) {
   await new Promise((r) => model.listen(0, "127.0.0.1", r));
   const node = (...a) => spawnSync(editor, [cliJs, ...places, ...a], { cwd: T, env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", timeout: 60_000 });
   settings();
-  const put = node("--install-extension", vsix);
-  const list = node("--list-extensions", "--show-versions");
+  const ID = "binchitects.binchitects-code-arena";
   const version = JSON.parse(fs.readFileSync(path.join(__dirname, "../../package.json"), "utf8")).version;
-  const ok = list.stdout.split("\n").includes(`binchitects.code-arena@${version}`);
-  checks.push({ name: "installed", ok });
-  console.log(`${ok ? "PASS" : "FAIL"} [install] the package is installed, and listed as binchitects.code-arena@${version}${ok ? "" : ` :: ${put.stdout}${put.stderr}${list.stdout}`}`);
+  const listed = () => node("--list-extensions", "--show-versions").stdout.split("\n");
+  const put = node("--install-extension", vsix);
+  const list = listed();
+  check("install", `the package is installed, and listed as ${ID}@${version}`, list.includes(`${ID}@${version}`), `${put.stdout}${put.stderr}${list}`);
+  const own = fs.readdirSync(dirs.exts).find((n) => n.startsWith(`${ID}-`)) ?? "none";
+  const program = path.join(dirs.exts, own, "bin", "code-arena");
+  if (!cli) {
+    const mode = fs.existsSync(program) ? fs.statSync(program).mode & 0o777 : 0;
+    check("install", "the program inside is executable as VS Code unpacked it", mode === 0o755, `${program}: ${mode.toString(8)}`);
+    const on = spawnSync("sh", ["-c", "command -v code-arena"], { env, encoding: "utf8" });
+    check("install", "no code-arena is on the run's PATH", on.status !== 0, on.stdout);
+    // An unpacker that drops the mode: the first start puts it right.
+    fs.chmodSync(program, 0o644);
+  }
 
   fs.copyFileSync(path.join(__dirname, "suite.js"), path.join(dirs.suite, "suite.js"));
   write(path.join(dirs.suite, "package.json"), { name: "real-suite", publisher: "test", version: "0.0.1", engines: { vscode: "^1.96.0" }, main: "./suite.js", activationEvents: ["onStartupFinished"] });
   await launch("folder", [pkg]);
+  if (!cli) {
+    const bin = fs.readdirSync(path.dirname(program)).sort().join(" ");
+    check("folder", "the program wrote nothing into the extension's folder", bin === "code-arena installed-by", bin);
+    const files = (d) => fs.readdirSync(d, { withFileTypes: true, recursive: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
+    const pointing = [dirs.home, dirs.config, dirs.data, dirs.state, dirs.arena].flatMap(files).filter((f) => fs.readFileSync(f).includes(program));
+    check("folder", "and nothing that stays points into it (a menu's entry, a start at login, a timer)", pointing.length === 0, pointing.join(" "));
+  }
   await launch("nofolder", ["--new-window"]);
   await launch("noprogram", [pkg], { "codeArena.cliPath": at("nothing-here") });
+
+  // The extension under its first name, installed beside this one.
+  let old = flag("--old") ? need("--old") : null;
+  if (!old) {
+    old = at("old.vsix");
+    const d = at("old");
+    const sh = (script) => { const r = spawnSync("sh", ["-ec", script], { cwd: T, env, encoding: "utf8" }); if (r.status !== 0) fail(`the old extension's stand-in: ${r.stderr}`); };
+    sh(`unzip -q '${vsix}' -d old`);
+    for (const f of ["extension.vsixmanifest", "extension/package.json"]) fs.writeFileSync(path.join(d, f), fs.readFileSync(path.join(d, f), "utf8").replace("binchitects-code-arena", "code-arena"));
+    sh(`cd old && zip -q -r '${old}' .`);
+  }
+  node("--install-extension", old);
+  const both = listed();
+  check("two", "the old extension is installed beside the new", both.some((l) => l.startsWith("binchitects.code-arena@")) && both.includes(`${ID}@${version}`), String(both));
+  await launch("two", [pkg], cli || flag("--old") ? { "codeArena.cliPath": cli ?? program } : {});
+  const left = listed();
+  check("two", "in the end the new one alone is installed", !left.some((l) => l.startsWith("binchitects.code-arena@")) && left.includes(`${ID}@${version}`), String(left));
 
   const after = times();
   // The person's own editor, when it is open, writes there by itself: a change is told, and is no failure by itself.

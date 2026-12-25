@@ -41,18 +41,21 @@ dist-all: web
 	scripts/package.sh aarch64-unknown-linux-musl linux-arm64-static $(VERSION)
 	scripts/package.sh x86_64-pc-windows-gnu win-x64 $(VERSION)
 
-# The VS Code extension (editors/vscode) as one universal .vsix with no program inside: it is a view over the code-arena
-# installed on the machine where the folder is. Not part of ci. Needs the page: web/node_modules (npm ci).
+# The VS Code extension (editors/vscode) as the universal .vsix, with no program inside. The ones with the program are
+# made of a release's archives: scripts/vsix-all.sh. Not part of ci. Needs the page: web/node_modules (npm ci).
 vsix:
 	editors/vscode/scripts/build-vsix.sh
 
-# The packaged extension in the VS Code installed here, with no window on the screen, a stand-in model and all of its
-# folders in one new folder (editors/vscode/test/real/run.js). Linux; skipped with a word where there is no VS Code.
-# CLI names the program, built with `cargo build -p ca-cli`.
-CLI ?= target/debug/code-arena
+# The extension's package with the program inside, in the VS Code installed here, with no window on the screen, a stand-in
+# model and all of its folders in one new folder (editors/vscode/test/real/run.js). Linux; skipped with a word where
+# there is no VS Code. CLI names the static program that goes into the package, built with
+# `cargo build -p ca-cli --no-default-features --target x86_64-unknown-linux-musl` (or aarch64).
+MACHINE := $(shell uname -m)
+CLI ?= target/$(MACHINE)-unknown-linux-musl/debug/code-arena
+VSIX_TARGET := $(if $(filter aarch64 arm64,$(MACHINE)),linux-arm64,linux-x64)
 vscode-real:
-	PATH="$$PWD/web/node_modules/.bin:$$PATH" editors/vscode/scripts/build-vsix.sh --out target/vscode-real.vsix
-	node editors/vscode/test/real/run.js --vsix target/vscode-real.vsix --cli $(CLI) --pictures target/vscode-pictures
+	PATH="$$PWD/web/node_modules/.bin:$$PATH" editors/vscode/scripts/build-vsix.sh --binary $(CLI) --target $(VSIX_TARGET) --out target/vscode-real.vsix
+	node editors/vscode/test/real/run.js --vsix target/vscode-real.vsix --pictures target/vscode-pictures $(if $(OLD),--old $(OLD))
 
 clean:
 	$(CARGO) clean
