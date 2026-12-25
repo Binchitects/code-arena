@@ -410,4 +410,20 @@ mod drawn {
         let (usual, _) = baked(&one, State::Idle, 192, &Value::Null);
         assert_eq!((usual.ms.len(), usual.ms[0], usual.still), (40, 150, 39));
     }
+
+    #[test]
+    fn a_wide_canvas_makes_no_strip_larger_than_a_square_one_may_be() {
+        let wide = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 32"><rect width="512" height="32" fill="#b3202a"/></svg>"##;
+        let v = json!({"format": 1, "id": "dot", "version": "1.0.0", "name": "Dot",
+            "canvas": {"width": 512, "height": 32},
+            "states": {"idle": {"frames": vec!["idle.svg"; 64], "ms": 100, "still": 63}}});
+        let one = self::files(&v, &[("idle.svg", wide.as_bytes().to_vec())]);
+        // 64 frames of 3072 by 192 would be 150 MB of pixels in every face that shows them.
+        let (large, picture) = baked(&one, State::Idle, 192, &Value::Null);
+        assert_eq!((large.cell, large.ms.len(), large.ms[0], large.still), ((3072, 192), 4, 1600, 3));
+        assert!(u64::from(picture.width()) * u64::from(picture.height()) <= 64 * 256 * 256);
+        // As tall as one may be asked for, a frame alone is as much as is taken: it stands.
+        let (tall, _) = baked(&one, State::Idle, 512, &Value::Null);
+        assert_eq!((tall.cell, tall.ms.len(), tall.still), ((8192, 512), 1, 0));
+    }
 }

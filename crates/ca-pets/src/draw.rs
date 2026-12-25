@@ -15,6 +15,9 @@ use crate::{Fault, Play};
 /// as long, so that no face reads more than some nine million bytes for a state.
 const MOST_IN_TALL: usize = 16;
 const THIN_FROM: u32 = 256;
+/// The pixels of a whole strip at most, as many as 64 frames of 256 by 256 have: a wide canvas makes wide frames, and
+/// a strip of them is thinned in the same way until it is no more than this (one frame alone never is).
+const MOST_PIXELS: u64 = 64 * 256 * 256;
 /// How long a frame stays at least when it and the one before it differ like a flash: under three a second.
 const FLASH_MS: u32 = 340;
 /// How far the light of two frames has to be apart (of 0 to 1) to be a flash.
@@ -48,7 +51,8 @@ pub fn strip(
     let mut art = Artist { pack, files, colors, size: (width, height), sheet: None };
     // Which frames are kept, and for how long.
     let mut kept: Vec<(usize, u32)> = frames.ms.iter().copied().enumerate().collect();
-    while height > THIN_FROM && kept.len() > MOST_IN_TALL {
+    let over = |frames: usize| frames as u64 * u64::from(width) * u64::from(height) > MOST_PIXELS;
+    while (height > THIN_FROM && kept.len() > MOST_IN_TALL) || (kept.len() > 1 && over(kept.len())) {
         kept = kept.chunks(2).map(|two| (two[0].0, two.iter().map(|(_, ms)| ms).sum())).collect();
     }
     let mut pictures: Vec<RgbaImage> = Vec::with_capacity(kept.len());
