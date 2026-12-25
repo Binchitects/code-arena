@@ -132,6 +132,9 @@ The page in the browser
   first; a reminder is then told at the next start.
 - On Wayland the desktop lets no program bring a minimized window back: press Code Arena's picture in the dock. On a scaled
   screen the PET may look a little soft there. The PET lies over full-screen programs: hide it for a film.
+- On a desktop that is X11 alone, any program you run can press a button in another's window. So one could press Allow once
+  in the window that asks about the PET's own task, for that one call. It cannot say always, change the mode or trust a
+  folder that way. The IDE's window is as open there. On Wayland this is not so.
 - How quick the quick chat is depends on the model and its server. A server that answers one request at a time makes it wait
   for the agent's answer; a `quick` route to another model helps.
 - The page in the browser has no git view, debugger, test list, problems, output, ports or extensions yet, and no PET.

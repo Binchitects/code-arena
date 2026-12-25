@@ -57,7 +57,8 @@ The PET can never say "always", change the mode, trust a folder or change a sett
 
 - **On X11, and so through XWayland too, any program of yours can press keys in another's window** and read what is typed
   there. So the window of the PET that stays has no Allow and no Deny, on any system: it has Open, and the question has a
-  window of its own. That one takes the pointer only where the desktop is X11. Return starts no task: Start does, and only
+  window of its own. That one takes the pointer only where the desktop is X11 alone; a program that presses the pointer there
+  can still say Allow once, for the one call shown. Return starts no task: Start does, and only
   the pointer presses it.
 - **A minimized window on Wayland.** The desktop lets no program bring it back. The PET says so when you ask for one:
   press Code Arena's picture in the dock, or choose the window in the overview.
