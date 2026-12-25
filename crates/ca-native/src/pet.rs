@@ -353,6 +353,8 @@ fn make(ui: Ui, send: &Send) {
         .position(at)
         .undecorated(true)
         .resizable(false)
+        // As the card of the process that stays: by the processor, whatever draws the IDE's main window.
+        .by_processor(true)
         .window_level(WindowLevel::AlwaysOnTop);
     let config = crate::window_icon::branded(config);
     let send = send.clone();

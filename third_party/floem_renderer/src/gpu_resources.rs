@@ -37,6 +37,23 @@ pub struct GpuResources {
     pub queue: wgpu::Queue,
 }
 
+/// Code Arena: the way to the graphics card, one for the whole program and never given back. Floem made one for each
+/// window and dropped it with the window; NVIDIA's driver then ends the program with a call to nothing (a segmentation
+/// fault in `libnvidia-eglcore` or `libnvidia-glcore`) as the next frame of another window is asked for, on Wayland.
+fn instance() -> &'static wgpu::Instance {
+    thread_local! {
+        static ONE: std::cell::OnceCell<&'static wgpu::Instance> = const { std::cell::OnceCell::new() };
+    }
+    ONE.with(|one| {
+        *one.get_or_init(|| {
+            Box::leak(Box::new(wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::util::backend_bits_from_env().unwrap_or(Backends::all()),
+                ..Default::default()
+            })))
+        })
+    })
+}
+
 impl GpuResources {
     /// Request GPU resources
     ///
@@ -47,10 +64,7 @@ impl GpuResources {
         on_result: F,
         window: Arc<Window>,
     ) -> Receiver<Result<Self, GpuResourceError>> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::util::backend_bits_from_env().unwrap_or(Backends::all()),
-            ..Default::default()
-        });
+        let instance = instance();
         // Channel passing to do async out-of-band within the winit event_loop since wasm can't
         // execute futures with a return value
         let (tx, rx) = channel::bounded(1);

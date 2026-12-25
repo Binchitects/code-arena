@@ -97,8 +97,6 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   (and `has_dock_icon` to read it back), a PNG set as the program's picture in the macOS Dock
   (`setApplicationIconImage:`, by `objc2` 0.4.1, which floem-winit already uses) once the first window is made.
   winit's window icon does nothing on macOS.
-
-Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.
 - `src/window.rs`, `src/app_handle.rs`, `src/window_handle.rs`, `src/app.rs`: `WindowConfig::aside(Aside)` and
   `Application::aside()`, for the PET's window: it comes with no entry in the task bar and without taking the keys
   (`with_skip_taskbar` on Windows, no Dock picture and no menu bar on macOS, on X11 what the caller writes on the window
@@ -112,6 +110,11 @@ Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the
   drawn at the old size was stretched over the new one.
 - `src/action.rs`: `current_root()`, the root view of the window that is being handled now, so that a dialog can be
   sized from the window it is asked in.
+- `src/window.rs`, `src/app_handle.rs`: `WindowConfig::by_processor(true)`: the processor draws this window, while the
+  program's others keep the graphics card. For the PET inside the IDE: a small still window needs no surface of the
+  driver's own, which is made and thrown away each time the PET is shown and hidden.
+
+Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.
 
 ## CODE_ARENA_MEMDIAG
 

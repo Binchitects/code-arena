@@ -297,6 +297,7 @@ impl ApplicationHandle {
             app_id,
             dock_icon,
             aside,
+            by_processor,
             title,
             enabled_buttons,
             resizable,
@@ -471,7 +472,7 @@ impl ApplicationHandle {
         let Ok(window) = window_builder.build(event_loop) else {
             return;
         };
-        let by_processor = aside.is_some();
+        let by_processor = by_processor || aside.is_some();
         if let Some(aside) = aside {
             (aside.hints)(window.id().into());
             window.set_visible(true);

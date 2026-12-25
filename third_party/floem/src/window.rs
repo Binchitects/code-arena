@@ -27,6 +27,8 @@ pub struct WindowConfig {
     pub(crate) dock_icon: Option<&'static [u8]>,
     // Code Arena: a window beside the others ([`WindowConfig::aside`]).
     pub(crate) aside: Option<Aside>,
+    // Code Arena: drawn by the processor ([`WindowConfig::by_processor`]).
+    pub(crate) by_processor: bool,
     pub(crate) title: String,
     pub(crate) enabled_buttons: WindowButtons,
     pub(crate) resizable: bool,
@@ -64,6 +66,7 @@ impl Default for WindowConfig {
             app_id: None,
             dock_icon: None,
             aside: None,
+            by_processor: false,
             title: "Floem window".to_owned(),
             enabled_buttons: WindowButtons::all(),
             resizable: true,
@@ -105,6 +108,14 @@ impl WindowConfig {
     #[inline]
     pub fn aside(mut self, aside: Aside) -> Self {
         self.aside = Some(aside);
+        self
+    }
+
+    /// Code Arena: the processor draws the window and no graphics card is asked for it, as with [`Aside`], for a small
+    /// window of a program whose others are drawn by the graphics card.
+    #[inline]
+    pub fn by_processor(mut self, by_processor: bool) -> Self {
+        self.by_processor = by_processor;
         self
     }
 

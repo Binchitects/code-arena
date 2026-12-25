@@ -7,3 +7,8 @@ wraps, what the renderers keep by what they drew, and glibc's `mallinfo2` and `m
 guard that counts it (only if the counters were on when it was made); `set_text` and `set_size` add to a count.
 The `unsafe` calls to glibc are here and not in ca-native, whose lints forbid `unsafe`. Off, each is one relaxed
 load. What is drawn does not change.
+
+`src/gpu_resources.rs`: one `wgpu::Instance` for the whole program, never dropped. Floem made one for each window and
+dropped it as the window closed. With NVIDIA's driver (595.112.07) on Wayland that ended the whole program at the next
+frame of another window (a segmentation fault at address 0, called from `libnvidia-eglcore` or `libnvidia-glcore`):
+closing the PET, or an editor in a window of its own, closed the IDE.
