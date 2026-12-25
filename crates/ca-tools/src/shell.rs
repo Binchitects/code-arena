@@ -835,12 +835,13 @@ mod tests {
                 kind,
                 network: false,
                 hosts: None,
-                writable: vec![work],
+                writable: vec![work.clone()],
                 read_only: vec![],
                 hidden: vec![],
                 engine: None,
             }));
-            stopped_whole(d.path(), &ctx).await;
+            // By its real path: its private /tmp has no link that leads there, as macOS' /var would be one.
+            stopped_whole(&work, &ctx).await;
         }
     }
 
