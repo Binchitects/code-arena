@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    # The branch android is where the Android app is tried out: android.yml alone runs there, and no Mac is kept busy.
+    branches: ["**", "!android"]
     tags-ignore: ["v*"]
   pull_request:
 

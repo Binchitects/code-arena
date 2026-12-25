@@ -1,0 +1,144 @@
+name: Android
+
+# The Android app, tried out: its engine for phones and for the emulator, its page, an APK signed with a debug key. What
+# is given out is made by the release alone. Apart from ci.yml: a red run here does not stop the program's own checks.
+# On the branch android every push is built; on main those that touch the app (the job "wanted"). By hand works once
+# this file is on main: GitHub offers a workflow there only.
+on:
+  push:
+    branches: [android, main]
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  wanted:
+    name: Whether the app is touched
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.look.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: look
+        env:
+          BEFORE: ${{ github.event.before }}
+          PUSHED_TO_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          build=true
+          if [ "$PUSHED_TO_MAIN" = true ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            # The crates are those scripts/phone-tree.sh finds in the app's library.
+            git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -qE \
+              '^(android/|web/|scripts/(android-engine|phone-tree)\.sh$|crates/ca-(phone|phone-jni|arena|core|llm|net|settings)/|crates/ca-cli/tests/fixtures/phone/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/android\.yml$)' ||
+              build=false
+          fi
+          echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: The app
+    needs: wanted
+    if: needs.wanted.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: The page (types, tests, the app's build)
+        working-directory: web
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npx vite build --mode android
+
+      - name: Toolchain (rust-toolchain.toml), with the two Android targets
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          rustup default "$toolchain"
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - name: What the library is made of
+        run: sh scripts/phone-tree.sh
+      # ci.yml leaves the branch android out, so the engine's own tests run here too.
+      - name: The engine's tests
+        run: cargo test --locked -p ca-phone -p ca-phone-jni
+      - name: The engine for phones and for the emulator
+        run: sh scripts/android-engine.sh arm64 x86_64
+
+      # The same bridge on a Java machine of this computer's, built with the profile the app's library has: with
+      # `release` the panic that is asked for would end the Java machine.
+      - name: The bridge on a real Java machine
+        run: |
+          cargo build --locked --profile phone -p ca-phone-jni --features for-test
+          out=$RUNNER_TEMP/bridge
+          mkdir -p "$out"
+          "$JAVA_HOME_17_X64/bin/javac" -encoding UTF-8 -d "$out" \
+            android/app/src/main/java/codearena/shell/Engine.java android/try/BridgeTry.java
+          timeout 300 "$JAVA_HOME_17_X64/bin/java" -Xcheck:jni -Djava.library.path="$PWD/target/phone" \
+            -cp "$out" codearena.shell.BridgeTry
+
+      # There is no Gradle wrapper in the repository: the runner's own Gradle is used, and it must be new enough for the
+      # Android plugin in android/settings.gradle.
+      - name: Is the runner's Gradle new enough?
+        run: |
+          wanted=9.6.0
+          have=$(gradle --version | sed -n 's/^Gradle //p')
+          if [ "$(printf '%s\n%s\n' "$wanted" "$have" | sort -V | head -1)" != "$wanted" ]; then
+            echo "::error::This runner has Gradle $have, and the Android plugin in android/settings.gradle wants $wanted or later: take an older plugin there, or wait for the runner's next image."
+            exit 1
+          fi
+      - name: Unit tests, lint and a debug APK
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          gradle -p android --no-daemon --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+
+      # What arrives in the app, by its own list. Kotlin's library in it would mean that a library brought it along.
+      - name: No library nobody asked for
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          gradle -p android --no-daemon --console=plain -q :app:dependencies --configuration releaseRuntimeClasspath | tee "$RUNNER_TEMP/libraries.txt"
+          grep -q '^releaseRuntimeClasspath' "$RUNNER_TEMP/libraries.txt"
+          if grep -q 'kotlin-stdlib' "$RUNNER_TEMP/libraries.txt"; then
+            echo "::error::Kotlin's library is in the app: the list above says what brought it."
+            exit 1
+          fi
+      - name: The APK
+        run: |
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 -v 4 "$apk" >/dev/null
+          libraries=$(unzip -Z1 "$apk" | grep '\.so$' | sort | tr '\n' ' ')
+          [ "$libraries" = "lib/arm64-v8a/libca_phone_jni.so lib/x86_64/libca_phone_jni.so " ] || { echo "::error::libraries in the APK: $libraries"; exit 1; }
+          unzip -Z1 "$apk" | grep -qx 'assets/page/phone.html'
+          cp "$apk" "$RUNNER_TEMP/code-arena-android-debug.apk"
+          ls -l "$RUNNER_TEMP/code-arena-android-debug.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-debug-apk
+          path: ${{ runner.temp }}/code-arena-android-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-lint
+          path: android/app/build/reports
+          if-no-files-found: ignore
+          retention-days: 7
