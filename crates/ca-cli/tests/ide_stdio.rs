@@ -586,6 +586,66 @@ async fn the_editor_s_client_is_said_in_both_hellos_and_runs_the_session() {
     host.until(|v| v["type"] == "bye");
 }
 
+/// The hello of the PET's own process.
+fn pet_hello() -> Value {
+    json!({"type": "remote_hello", "protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION"),
+        "client": "pet", "can": ["work"]})
+}
+
+/// What a driver's log has.
+fn log_of(home: &Path) -> String {
+    std::fs::read_to_string(home.join("data/logs/code-arena.log")).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pet_s_client_cannot_change_the_mode_trust_a_folder_or_write_a_setting_and_the_editor_s_can() {
+    let words = [
+        json!({"type": "mode", "mode": "auto-edit"}),
+        json!({"type": "save_user", "name": "settings.json", "text": "{\"editor.fontSize\": 31}"}),
+        json!({"type": "trust_set", "trusted": false}),
+        json!({"type": "job_answer", "id": "loop:1", "ask": 1, "answer": "always"}),
+        json!({"type": "answer", "id": 1, "answer": "always"}),
+    ];
+    for (client, hello, may) in [("pet", pet_hello(), false), ("vscode", code_hello(), true)] {
+        let (home, folder) = home_and_folder();
+        let gw = gateway().await;
+        let mut host = start(home.path(), folder.path(), &gw.uri(), &["--client", client]);
+        host.next().expect("the driver's hello");
+        host.say(hello);
+        host.say(json!({"type": "hello"}));
+        let state = host.until(|v| v["type"] == "state");
+        assert_ne!(state["mode"], "auto-edit", "{client}");
+        let (settings, trust) = (home.path().join("config/settings.json"), home.path().join("data/trust.json"));
+        let read = |f: &Path| std::fs::read_to_string(f).expect("a file");
+        let before = (read(&settings), read(&trust));
+        for word in &words {
+            host.say(word.clone());
+        }
+        // Lines are taken in their order: the state asked for after them is said when all were looked at.
+        host.say(json!({"type": "hello"}));
+        let state = host.until(|v| v["type"] == "state");
+        assert_eq!(state["mode"] == "auto-edit", may, "{client}: {}", state["mode"]);
+        if may {
+            // Written off the driver's own thread: waited for, each by what it leaves.
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            while read(&settings) == before.0 || read(&trust) == before.1 {
+                assert!(std::time::Instant::now() < until, "{client}: never written");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(read(&settings).contains("31"));
+        } else {
+            let log = log_of(home.path());
+            for kind in ["mode", "save_user", "trust_set", "job_answer", "answer"] {
+                let line = format!("a message this client may not send was dropped: {kind}\n");
+                assert!(log.contains(&line), "{kind}: {log}");
+            }
+            assert_eq!(before, (read(&settings), read(&trust)), "nothing of the person's was written");
+        }
+        host.say(json!({"type": "quit"}));
+        host.until(|v| v["type"] == "bye");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_the_driver_does_not_know_is_refused_with_words() {
     let (home, folder) = home_and_folder();
