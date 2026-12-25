@@ -733,14 +733,7 @@ fn recent(file: &Path, now: chrono::DateTime<chrono::Utc>, arena: Option<&str>) 
 /// what came of it is said: a version in place as an update done, the rest among the background work's notices.
 async fn by_itself(me: &Updates, sh: &Shared) {
     let (settings, data) = (sh.settings.clone(), sh.paths.data.clone());
-    let news = tokio::task::spawn_blocking(move || {
-        if let Some(mut child) = auto::begin(&settings, &data) {
-            let _ = child.wait();
-        }
-        auto::news(&data)
-    })
-    .await
-    .unwrap_or_default();
+    let news = tokio::task::spawn_blocking(move || auto::look(&settings, &data)).await.unwrap_or_default();
     // The session may be another by now.
     let sh = me.latest().unwrap_or_else(|| sh.clone());
     for n in news {

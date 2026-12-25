@@ -707,3 +707,36 @@ fn a_program_that_is_still_open_for_writing_is_waited_for() {
     drop(open);
     assert_eq!(rx.recv_timeout(Duration::from_secs(60)).expect("said"), Ok("2.0.0".to_string()));
 }
+
+/// The news is this computer's own Code Arena's: a program that serves a window elsewhere, the VS Code extension's and
+/// a build folder's leave it where it is.
+#[test]
+fn a_program_that_is_not_looked_after_here_takes_no_news() {
+    let dir = tempfile::tempdir().expect("dir");
+    let settings = Settings::defaults(ca_settings::Env::from_pairs([]));
+    let n = News { said: "Code Arena 99.0.0 is installed: restart to use it.".into(), installed: None, offer: false };
+    tell(dir.path(), &n);
+    for way in [None, Some(Way::Build), Some(Way::Package(Manager::VsCode)), Some(Way::Window)] {
+        assert!(look_as(way, &settings, dir.path()).is_empty(), "{way:?}");
+        assert!(news_file(dir.path()).exists(), "{way:?}: left for a face of this computer's own");
+    }
+    // The tests' own program is in a build folder.
+    assert!(look(&settings, dir.path()).is_empty());
+    assert_eq!(news(dir.path()), [n]);
+}
+
+/// A click in a window on another computer asks no manager here.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_window_on_another_computer_has_no_manager_of_this_one_asked() {
+    let mut h = Here::new();
+    let asked = brewed(&mut h, "true");
+    let gh = github(NEW, b"", "", None).await;
+    let r = releases(&gh, Signing::Absent);
+    let sources = Sources { arena: None, github: &r, mirror: None, rid: RID };
+    let policy = Policy { asked: true, serving: true, ..on_disk() };
+    let to = Target { exe: &h.exe, ca: None, current: "2.0.0", rid: RID, how: How::default() };
+    let o = by_a_click(&h.data(), &sources, &policy, Look::Off, None, &to, |_, _| {}).await;
+    assert!(matches!(o, Outcome::Failed(ref e) if e.contains("on that computer")), "{o:?}");
+    assert!(!asked.exists(), "Homebrew was not asked");
+}

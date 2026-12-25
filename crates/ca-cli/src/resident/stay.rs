@@ -397,10 +397,7 @@ impl Stay {
         let person = self.person.clone();
         std::thread::spawn(move || {
             let data = &person.paths.data;
-            if let Some(mut child) = auto::begin(&person.settings(), data) {
-                let _ = child.wait();
-            }
-            for n in auto::news(data) {
+            for n in auto::look(&person.settings(), data) {
                 let said = ca_core::desktop::command(std::env::consts::OS, "Code Arena", &n.said);
                 // Where the desktop cannot say it, the next face does: `code-arena update --check` has it too.
                 crate::log::line(&n.said);

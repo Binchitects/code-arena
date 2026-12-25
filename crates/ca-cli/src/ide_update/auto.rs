@@ -271,6 +271,23 @@ pub fn begin(settings: &Settings, data: &Path) -> Option<Child> {
     }
 }
 
+/// One look by a face: the work begun when it is due and waited for, and what there is to tell then. A program that
+/// is not looked after here (one that serves a window on another computer, the VS Code extension's, a build folder's)
+/// begins nothing and takes nothing: what this computer's own Code Arena has to tell is not for another's window.
+pub fn look(settings: &Settings, data: &Path) -> Vec<News> {
+    look_as(super::own_exe().map(|exe| crate::installed::of(&exe)), settings, data)
+}
+
+fn look_as(way: Option<Way>, settings: &Settings, data: &Path) -> Vec<News> {
+    if !way.is_some_and(ours) {
+        return Vec::new();
+    }
+    if let Some(mut child) = begin(settings, data) {
+        let _ = child.wait();
+    }
+    news(data)
+}
+
 /// For a face that is open: begins the work when it is due, waits for it, and gives `tell` what the person is to be
 /// told; again each day. On a thread of its own; `settings` reads the person's anew.
 pub fn watch(
@@ -280,10 +297,7 @@ pub fn watch(
 ) {
     std::thread::spawn(move || {
         loop {
-            if let Some(mut child) = begin(&settings(), &data) {
-                let _ = child.wait();
-            }
-            for n in news(&data) {
+            for n in look(&settings(), &data) {
                 if !tell(n) {
                     return;
                 }
@@ -839,7 +853,9 @@ pub async fn by_a_click(
     }
     let (exe, current, into) = (to.exe.to_path_buf(), to.current.to_string(), manager_said(data));
     let job = move |f: Manage| tokio::task::spawn_blocking(move || f(&exe, &into, &current));
-    let outcome = match crate::installed::of(to.exe).manager() {
+    // A window on another computer asks no manager of this one: it is told whose business the update is.
+    let manager = crate::installed::of(to.exe).manager().filter(|_| !policy.serving);
+    let outcome = match manager {
         Some(m @ (Manager::Apt | Manager::Dnf)) => {
             job(Box::new(move |exe, into, current| through_the_system(m, exe, into, current))).await
         }
