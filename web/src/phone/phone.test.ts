@@ -210,6 +210,29 @@ test("an engine that stopped is told that the page is there until it has begun a
   assert.equal(of("phone_send").length, before + 1);
 });
 
+test("words sent to an engine that stopped are not left as on their way for ever: they stand in the box when it is heard again", () => {
+  followed();
+  hear({ type: "app_note", text: p.DOWN });
+  p.write("s:1", "Into the dark");
+  p.sendTo("s:1", "now");
+  const { key } = of("phone_send").at(-1)!;
+  assert.equal(p.boxFor("s:1").sent?.key, key);
+  // It was started again: it knows nothing of them, and says nothing of them.
+  hear(state(), first(row("s:1")));
+  assert.deepEqual([p.boxFor("s:1").text, p.boxFor("s:1").sent], ["Into the dark", undefined]);
+  hear({ type: "phone_follow", row: "s:1", write: true }, { type: "state", row: "s:1", mode: "ask", running: false, messages: [], queued: [] });
+  p.sendTo("s:1", "now");
+  assert.equal(of("phone_send").at(-1)!.key, key);
+  // Had the first ones arrived after all, the word of it takes them out of the box.
+  hear({ type: "took", row: "s:1", key });
+  assert.equal(p.boxFor("s:1").text, "");
+  // Later states of the app give nothing back that is on its way.
+  p.write("s:1", "Next");
+  p.sendTo("s:1", "now");
+  hear(state());
+  assert.equal(p.boxFor("s:1").sent?.text, "Next");
+});
+
 test("the two sentences of a fault are the engine's own, letter for letter", () => {
   const words = readFileSync(new URL("../../../crates/ca-phone/src/words/mod.rs", import.meta.url), "utf8");
   const of = (name: string) => new RegExp(`pub const ${name}: &str = "([^"]*)";`).exec(words)?.[1];

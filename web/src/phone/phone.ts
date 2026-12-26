@@ -374,7 +374,10 @@ function ready(): void {
   again = setTimeout(ready, 3000);
 }
 
+/** The engine began anew, or stopped, and was not heard since: what is said to it meanwhile may fall on nothing. */
+let unheard = false;
 function anew(): void {
+  unheard = true;
   epoch++;
   told.clear();
   dropAsked();
@@ -416,6 +419,14 @@ function takeList(m: Line): void {
 
 function takeApp(m: Line): void {
   clearTimeout(again);
+  if (unheard) {
+    unheard = false;
+    // Words sent while it was not heard: it may have been down, and says nothing of what it never got. They stand
+    // in their box, and go again under their first name: taken once, if they had arrived.
+    batch(() => {
+      for (const row of Object.keys(boxes)) putBox(row, unsure(boxes[row]!));
+    });
+  }
   const [wasAway, arenaWas] = [app.computer.away, app.arena.away];
   batch(() => {
     setApp(
