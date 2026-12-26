@@ -123,7 +123,7 @@ It cannot be changed after the first release either: Android would take it for a
 put on a release. The same run signs the release's APK once with a key it makes and throws away, to show that the release's
 way works, and on the branch `android` and by hand it starts the app in Android's emulator, pairs it with the program and uses it
 (`scripts/android-emulator.sh`, which is given both). The emulator and its Android are fetched each time, about 1.1 GB. GitHub offers
-"by hand" once the workflow is on `main`. The emulator runs the engine for x86_64: the one for phones (arm64) first runs on a phone.
+"by hand" once the workflow is on `main`. That job had not passed yet when this was written (2026-12-26). The emulator runs the engine for x86_64: the one for phones (arm64) first runs on a phone.
 
 ## Versions to bump (all the same number, before the tag)
 

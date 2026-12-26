@@ -269,7 +269,7 @@ computer a new key, so that no old code or pairing holds. A phone that is connec
 a computer with another key later, which is a stranger to it: it says nothing there, is told nothing it could believe, and wipes
 nothing. So remove the lost one by its name first, and wait with `--all` until it is no longer needed.
 
-The other way round, a phone also wipes, and is paired anew, when the computer it is paired with has lost its list of phones.
+The other way round, a phone also wipes, and has to be paired anew, when the computer it is paired with has lost its list of phones.
 
 What somebody with the phone can do until then:
 
