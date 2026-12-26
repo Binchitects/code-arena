@@ -6,9 +6,9 @@ import { render } from "solid-js/web";
 import { Codicon } from "../icon";
 import { UNTOLD, cssVars } from "../themes";
 import { NOTHING_ASKED } from "../window-colors";
-import { app, goTab, keepDrafts, list, note, notes, open, openShell, opened, refresh, screen, start, there, unnote } from "./phone";
+import { app, goTab, keepDrafts, list, note, notes, open, openShell, opened, refresh, screen, start, there, throughArena, unnote } from "./phone";
 import type { Tab } from "./nav";
-import { topLine } from "./may";
+import { topLine, topWays } from "./may";
 import { groups } from "./rows";
 import { About, Task } from "./views/about";
 import { Change, Changes } from "./views/changes";
@@ -90,15 +90,17 @@ function Bar() {
 
 /** The line at the top: there only while something is wrong. */
 function Top() {
-  const arena = () => app.arena.refused === true;
+  const says = createMemo(() => topLine(app, throughArena()));
+  const ways = createMemo(() => topWays(app));
   return (
-    <Show when={topLine(app)}>
+    <Show when={says()}>
       <div class="ph-top" role="status">
         <Codicon name="warning" />
-        <span>{topLine(app)}</span>
-        <Show when={arena()} fallback={<button type="button" class="link" onClick={() => void refresh()}>Try now</button>}>
-          <button type="button" class="link" onClick={() => openShell("arena")}>Sign in</button>
-        </Show>
+        <span>{says()}</span>
+        <span class="ph-top-ways">
+          <Show when={ways().signIn}><button type="button" class="link" onClick={() => openShell("arena")}>Sign in</button></Show>
+          <Show when={ways().again}><button type="button" class="link" onClick={() => void refresh()}>Try now</button></Show>
+        </span>
       </div>
     </Show>
   );

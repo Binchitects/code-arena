@@ -4,8 +4,8 @@ import { Codicon } from "../../icon";
 import { type Row as Waiting, moveOf, notesOf, rowsOf } from "../../queue";
 import { send, session } from "../../stream";
 import { tooLong } from "../box";
-import { app, boxFor, goTo, keepDrafts, open, openRow, queue, sendTo, setQueue, stop, stopping, turn, write } from "../phone";
-import { boxOf } from "../may";
+import { app, boxFor, goTo, keepDrafts, open, openRow, queue, sendTo, setQueue, stop, stopping, throughArena, turn, write } from "../phone";
+import { boxOf, saidToo } from "../may";
 import { IconButton } from "./parts";
 
 /** Words of the person's: as tall as they are, up to some lines; 16 px, so that no phone zooms into it. */
@@ -37,7 +37,7 @@ export function Words(props: { value: string; label: string; hint: string; locke
 }
 
 export function BoxView() {
-  const may = createMemo(() => boxOf(app, openRow(), open(), session.mode));
+  const may = createMemo(() => boxOf(app, openRow(), open(), session.mode, throughArena()));
   const row = () => open()!.row;
   const box = () => boxFor(row());
   const words = () => box().text.trim() !== "";
@@ -67,7 +67,7 @@ export function BoxView() {
           <Show when={arena()?.again}><button type="button" class="primary" onClick={() => send({ type: "arena_again", row: row() })}>{again(arena()!.state)}</button></Show>
         </div>
       </Show>
-      <Show when={box().said}><p class="ph-says danger" role="alert">{box().said}</p></Show>
+      <Show when={saidToo(may().says, box().said)}>{(said) => <p class="ph-says danger" role="alert">{said()}</p>}</Show>
       <Show when={may().there || left() || (may().stop && running())}>
         <div class="ph-write" classList={{ sent: on_() }}>
           <Show when={may().there || left()}>
