@@ -18,6 +18,43 @@ down). When such a session is opened again the chat says so, and nothing runs un
 in the window and on the page (Not now sets the offer aside). The model is told which calls gave no result, so that it looks what they
 did before it makes them again. A command or a skill of yours named `continue` is used in place of this one.
 
+## `/queued`: while the agent works
+
+A message sent while the agent works goes one of two ways, and you choose at each message:
+
+- **Into this run**: the agent reads it at its next step and goes on with it. Until then it can be changed or removed.
+- **Queued**: it is held until the work is over, then runs as a turn of its own. Several run in their order.
+
+The setting `chat.whileWorking` says which of the two Enter does: `steer` (into this run, the default) or `queue`. The
+other is Ctrl+Enter in the window, on the page and in VS Code (Cmd+Enter on macOS), where both also have a button, and
+Ctrl+O in the terminal's chat. A command (`/name`) sent into the run waits for the answer to end, as before.
+
+**The work is over** when the answer has ended; under a goal, when the goal is met or paused; with a plan proposed, once
+you answered it. Commands in the background do not delay the queue. After Stop, or an answer that failed, the queue is
+**held**: nothing starts by itself until you continue it.
+
+The queue is the session's: the window, the page, VS Code and the terminal show the same one, and it is there after a
+restart, held. The list over the box moves, changes and removes a message, sends one into the run that is going on, holds
+the queue, continues it and clears it. The same by typing, while the agent works too:
+
+| Command | What it does |
+|---|---|
+| `/queued` | the messages with their numbers, and how the queue stands |
+| `/queued hold`, `/queued send` (or `continue`) | hold the queue; go on with it |
+| `/queued now N` | send message N into the run, or with nothing running run it next |
+| `/queued up N`, `down N`, `drop N` | move or remove one |
+| `/queued edit N WORDS` | change one |
+| `/queued discard` (or `clear`) | drop them all |
+
+- A queued message runs with the mode, the model and the project in force **when its turn begins**, not those of the
+  moment it was written: what you chose last holds. So a message queued in Yolo asks again once you are back in Ask.
+- Its quote, pieces of files and attachments stay with it. The lines of a file named in it are read when its turn begins.
+- After a restart a message's pictures and other attached files are gone, and its row says so. The queue is held before
+  such a message rather than run it without them: run that one now to send it as it is, or remove it and send it again.
+- At most 100 messages wait, 2 MB in all; one more is refused, and its words stay in the box.
+- `/clear` begins a new session; the queue stays with the one it was made in. A queued `/clear` takes the messages after
+  it along.
+
 ## `/trust [yes | parent | no]`
 
 Shows whether this folder is trusted, and by which answer. In a trusted folder its installed language servers and the

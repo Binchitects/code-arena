@@ -67,12 +67,18 @@
 //! [`TurnEnd::goal`]), `turn_end`, each area's `after_turn`, `status`; then what waited for the turn ([Q]) in the order asked; then a
 //! message the person sent too late for the turn to read (it runs as a turn of its own, begun with
 //! `user{late: true}`: the faces showed it as `queued` when it was sent, and a face that keeps that bubble may put
-//! the question in its place); then `said_next`.
+//! the question in its place); then `said_next`; and, once nothing of these is left and the faces say nothing, the
+//! next message of the queue (below).
 //!
 //! A message the person sends while a turn runs is read by that turn at its next step (`queued`). A command
 //! (`/name`), and whatever an area marks ([`Sent::later`]), waits whole for the turn's end instead
 //! (`queued{later: true}` and `deferred{of: "send"}`) and is sent then with the rest of what waited, its `user`
 //! marked `late` too. So one sent before a command, and not read by the turn, runs after that command's turn.
+//!
+//! A message sent for after the work (`send{when: "after"}`) goes in the session's queue instead (`ide_chat::queue`):
+//! it begins from the loop's last branch, when a goal is met or paused and no plan waits for a yes, one turn for each,
+//! and is held once a turn was stopped or failed. It is sent through the same `send` as one typed, marked `late`; when
+//! it could not be sent (no project picked, no such command) it is back in the queue, which is held for that.
 //!
 //! # Whose the shared messages are
 //!

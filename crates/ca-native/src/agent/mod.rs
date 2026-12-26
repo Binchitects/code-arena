@@ -44,6 +44,7 @@ pub mod pr_bar;
 pub mod pr_watch_bar;
 pub mod question;
 pub mod queue;
+mod queue_bar;
 pub mod quotes;
 pub mod rating;
 pub mod ring;

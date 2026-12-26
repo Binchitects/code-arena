@@ -389,7 +389,8 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
 - Answer again sends `again{q}` with no text, so the question goes as it was sent, its files too. Edit puts words and files
   back in the box and names each file whole in `attachments` (`{id, name, size, kind}` in place of the `id`), for a session
   started since. A stored message shows its `typed` words where the model read others. `user{late, queued}` takes the place
-  of the `queued` rows it names.
+  of the `queued` rows it names. The queue itself is a list over the box
+  ([below](#messages-sent-while-the-agent-works-into-the-run-or-queued)).
 - **Rewind to here** asks `rewind_preview{q, key}` first, answered by `rewind_preview{q, key, messages, files: [{path,
   removed, changed?}], lost: [path], checkpoint}`: how many messages go and what becomes of each file, `changed` for one
   changed since the agent wrote it, `lost` for those whose content is not kept, `checkpoint: false` when nothing is
@@ -457,6 +458,55 @@ something), `idle` or `interrupted` (its last turn was cut off). A client shows 
   folder's (`all: true`); a page and an editor's client with those of the folder they are on (`all: false`).
 - `session_window{id}` opens a session in a window of its own and is answered with `session_window{id, error?}`. A page and
   an editor's client are refused.
+
+## Messages sent while the agent works: into the run, or queued
+
+A `send` that comes while a turn runs is as it always was: a message the turn reads at its next step, or, for a command
+and for files, one that waits for the turn's end. `send` may have `when`, optional:
+
+- `when: "now"`: that, said outright.
+- `when: "after"`: into the session's **queue**. A message of the queue is held until the work is over, then runs as a turn
+  of its own; several run one after the other, in their order. With nothing running and an empty queue it is sent at
+  once; with something in the queue it goes behind it.
+
+With no `when` a message goes as `"now"`: **the driver does not apply the person's setting `chat.whileWorking`** (`steer` or
+`queue`) for a client. `state` and `status` say it as `while_working`; a client that offers both ways reads it and
+always says `when` while a turn runs. A driver before 2.13 does not know `when` and says no `state.queue`: offer one way.
+
+The work is over when the turn has ended, under a goal when the goal is met or paused, and with a proposed plan once the
+person answered it. Commands in the background do not delay the queue. The driver begins the turns; a client starts none.
+One message begins at a time, and it is taken off the queue only when its turn has begun.
+
+What the driver says:
+
+- `queued{id, text, key?, later?, after?, quote?, files?, attachments?}` as a message is put to wait. `later`: it waits for
+  the turn's end; `after`: it is in the queue (always with `later`).
+- `queue{items, says?, held?, waits?, id?}` at each change: all that waits, first what waits for the running turn, then the
+  queue in its order. An item: `{id, text, later, after?, again?, files_gone?, quote?, files?, attachments?}`. `again`: its
+  turn had begun when Code Arena ended. `files_gone`: Code Arena was started again since, and its attachments are lost: the queue
+  is held (`refused`) before such a message, and only `queue_now` for it sends it, without them. `says`: how the queue stands, in words to show (left out while it is empty). `held`: nothing of it begins by itself, and why:
+  `person` (held by hand), `stopped`, `failed` (the last turn was stopped or failed), `left` (Code Arena ended before),
+  `refused` (the first could not be sent; `says` has the reason). `waits`: `goal`, `plan` or `models`. `id`: the message a
+  request was about.
+- `state.queued` is those items and `state.queue` is `{says?, held?, waits?}`.
+- `user{late: true, queued: [id]}`: its turn begins. It runs with the mode, the model and the project in force then.
+- `refused{of: "send", key, reason}`: the queue is full (100 messages, or 2,000,000 bytes): give the words back.
+- `notice{of: "queued"}` after `state`, for a client with no list: what an earlier run left and how to go on with it by
+  typing. A client that shows the queue leaves it out.
+
+What a client asks, also while a turn runs, each answered by `queue` to every face or by `queue_error{id, reason}`:
+
+| Request | What it does |
+|---|---|
+| `queue_edit{id, text}`, `queue_cancel{id}` | change or remove a message until it is read; its quote and files stay with it |
+| `queue_move{id, before}` | put it before that message of the queue (`null`: last) |
+| `queue_now{id}` | while a turn runs: into that run (words only, not a command or files); at rest: its turn begins |
+| `queue_hold`, `queue_continue` | nothing begins until continued; go on |
+| `queue_clear{only?}` | remove all that waits; `only: "after"`: the queue alone; `only: "now"`: the rest alone; any other `only` removes nothing (`queue_error`) |
+
+Every request names a message by its `id`, so two faces that change the queue at once do not act on each other's places:
+one that comes for a message already read or removed is answered by `queue_error`. The queue belongs to the session and is
+kept with it: after a restart it is there again, held.
 
 ## The PET's characters
 

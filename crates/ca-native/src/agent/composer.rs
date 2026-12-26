@@ -45,9 +45,9 @@ use floem::views::{
 use floem::{AnyView, IntoView, View, ViewId};
 use serde_json::{Value, json};
 
-use super::control;
 use super::pickers::pill;
 use super::slots::{self, Menu, Slot};
+use super::{control, queue_bar};
 use crate::chat_bridge::{self, Bridge, Caret, Piece};
 use crate::commands::{self, command};
 use crate::icons::icon;
@@ -75,8 +75,8 @@ const HINTS_SHORT: f64 = 440.0;
 const HINTS_WHOLE: f64 = 600.0;
 
 const ASK: &str = "Ask Code Arena to read, change or run something";
-// One line of the box at the panel's default width: it is not cut.
-const ASK_MEANWHILE: &str = "Type to queue the next message";
+/// While a program from before the queue (on another machine) writes an answer.
+const ASK_OLDER: &str = "Enter: into this run";
 
 /// What a card of the empty view sends: its icon and its words.
 const FIRST_MESSAGES: [(&str, &str); 3] = [
@@ -315,7 +315,8 @@ fn recall_step(key: Recall, at: Option<usize>, count: usize, place: Place) -> Op
 
 /// This session's own messages, the newest first: what the person typed, not what the session said to itself.
 fn sent_here(ui: Ui) -> Vec<String> {
-    ui.items.with_untracked(|items| {
+    let mut here = queue_bar::words(ui);
+    here.extend(ui.items.with_untracked(|items| {
         items
             .iter()
             .rev()
@@ -325,8 +326,9 @@ fn sent_here(ui: Ui) -> Vec<String> {
                 }
                 _ => None,
             })
-            .collect()
-    })
+            .collect::<Vec<_>>()
+    }));
+    here
 }
 
 /// The editor of the box on screen. One whose signals are gone (its view's scope disposed with no cleanup run) is
@@ -428,12 +430,15 @@ fn open_chat(ui: Ui) {
 
 /// A message goes to the session: these words with what the chat's parts send with the next message (a quote,
 /// lines of files, attachments). `typed`: what is put back in the box if the session refuses it. False: there was
-/// nothing to send.
-fn say(ui: Ui, send: &Send, words: &str, typed: &str) -> bool {
+/// nothing to send. `other`: the way the setting does not say (into the running answer, or queued for after it).
+fn say(ui: Ui, send: &Send, words: &str, typed: &str, other: bool) -> bool {
     let me = ui.state::<Composer>();
     let n = me.next.get_untracked();
     let key = format!("{:x}-{n}", me.window.get_untracked());
     let mut msg = json!({"type": "send", "text": words.trim(), "key": key});
+    if let Some(when) = queue_bar::when(ui, other) {
+        msg["when"] = json!(when);
+    }
     chat_bridge::fill(ui, &mut msg);
     if msg["text"].as_str().is_none_or(|t| t.trim().is_empty()) {
         // No part gave it words: what they took out of the box goes back.
@@ -452,13 +457,14 @@ fn say(ui: Ui, send: &Send, words: &str, typed: &str) -> bool {
     true
 }
 
-/// What is in the box is sent (while an answer is written: it waits for it), and the box emptied.
-fn submit(ui: Ui, send: &Send) {
+/// What is in the box is sent (while an answer is written: the way the setting says, or with `other` the other), and
+/// the box emptied.
+fn submit(ui: Ui, send: &Send, other: bool) {
     let typed = text(ui).trim().to_string();
     if (typed.is_empty() && !chat_bridge::more(ui)) || !chat_bridge::ready(ui) {
         return;
     }
-    if say(ui, send, &typed, &typed) {
+    if say(ui, send, &typed, &typed, other) {
         set_text(ui, "");
         let me = ui.state::<Composer>();
         me.at.set(None);
@@ -526,7 +532,8 @@ fn own_key(map: &KeypressMap, editor: &Editor, press: &KeyPress, mods: Modifiers
     }
 }
 
-/// A key pressed in the box. The chat's parts are offered it first (a menu open over the box); then Enter sends,
+/// A key pressed in the box. The chat's parts are offered it first (a menu open over the box); then Enter sends
+/// (while an answer is written, Ctrl+Enter sends the other way),
 /// ↑ and ↓ step through what was sent, Escape goes back to what was typed or stops the turn; the rest is the
 /// editor's, and what it does not take with Ctrl or Alt held is the workbench's. While an input method composes,
 /// every key is its own.
@@ -540,6 +547,15 @@ fn key_in_box(ui: Ui, send: &Send, map: &KeypressMap, editor: &Editor, press: &K
             return true;
         }
         let held = Modifiers::CONTROL | Modifiers::ALT | Modifiers::META | Modifiers::SHIFT;
+        // Ctrl+Enter (Cmd+Enter): the way Enter does not send. With nothing running and nothing queued it is no key of
+        // the box's.
+        if *key == Key::Named(NamedKey::Enter)
+            && (mods & held == Modifiers::CONTROL || mods & held == Modifiers::META)
+            && queue_bar::when(ui, true).is_some()
+        {
+            submit(ui, send, true);
+            return true;
+        }
         if !mods.intersects(held) {
             let me = ui.state::<Composer>();
             let stepped = |which: Recall| {
@@ -549,7 +565,7 @@ fn key_in_box(ui: Ui, send: &Send, map: &KeypressMap, editor: &Editor, press: &K
             };
             match key {
                 Key::Named(NamedKey::Enter) => {
-                    submit(ui, send);
+                    submit(ui, send, false);
                     return true;
                 }
                 // A tab is no part of a message: the menus over the box had it first, and else it takes the keys on
@@ -685,6 +701,45 @@ fn round(
     })
 }
 
+/// Whether a button of the two ways has its name beside its icon. The queue's has it at every width: of two icons
+/// alone nobody knows which one keeps the message for later. The other is the arrow that has always sent, and is named
+/// where there is room.
+fn way_named(queue: bool, width: Width) -> bool {
+    queue || width != Width::Narrow
+}
+
+/// A button of the two ways a message goes while an answer is written: into the queue (`queue`) or into this run. Its
+/// words beside its icon where the view has room; its name and its key in the tooltip always. `other`: Enter does the
+/// other one.
+fn way(ui: Ui, send: Send, queue: bool, other: bool) -> impl IntoView {
+    let (t, me) = (ui.colors, ui.state::<Composer>());
+    let name = if queue { queue_bar::QUEUE } else { queue_bar::INTO };
+    let words =
+        label(move || name).style(move |s| s.font_size(12.0).apply_if(!way_named(queue, me.width.get()), |s| s.hide()));
+    let face = h_stack((icon(if queue { "list-ordered" } else { "arrow-up" }, 14.0), words)).style(|s| s.gap(4.0));
+    let button = pressable(face.style(|s| s.items_center()), move || {
+        submit(ui, &send, other);
+        focus_soon(ui);
+    })
+    .style(move |s| {
+        let c = t.get();
+        let s = s.height(look::H_MD).min_width(look::H_MD).items_center().justify_center().border_radius(look::R_XL);
+        let s = if way_named(queue, me.width.get()) { s.padding_horiz(8.0) } else { s };
+        let s = s.cursor(CursorStyle::Pointer).selectable(false);
+        if other {
+            let s =
+                s.border(1.0).border_color(c.icon.multiply_alpha(0.35)).color(c.button2_fg).background(c.button2_bg);
+            look::focus_ring(s, &c).hover(|s| s.background(c.button2_hover))
+        } else {
+            let s = s.color(c.button_fg).background(c.button_bg);
+            look::focus_ring_on_accent(s, &c).hover(|s| s.background(c.button_hover))
+        }
+    });
+    let key = if other { queue_bar::OTHER_KEY } else { "Enter" };
+    let what = if queue { "a turn of its own, once this work is over" } else { "read at the next step" };
+    tooltip(button, move || label(move || format!("{name} ({key}): {what}")))
+}
+
 /// A toolbar menu's button, once built: where the keys go when what they would go back to is gone.
 pub(super) fn menu_button(ui: Ui, which: Menu) -> Option<ViewId> {
     let me = ui.state::<Composer>();
@@ -736,7 +791,7 @@ fn cards(ui: Ui, send: Send, at_first: impl Fn() -> bool + Copy + 'static) -> im
         ));
         control(t, card, move || {
             // The keys stay in the box: what is typed there goes on.
-            if say(ui, &send, words, "") {
+            if say(ui, &send, words, "", false) {
                 focus_soon(ui);
             }
         })
@@ -926,7 +981,13 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     });
     // What the empty box says, under the text (the text's place is clear, so a press on it is the editor's).
     let composing = editor.doc().preedit().preedit;
-    let ask = label(move || if running.get() { ASK_MEANWHILE } else { ASK }).style(move |s| {
+    let (queues, knows) = (ui.state::<queue_bar::Bar>().enter_queues, ui.state::<queue_bar::Bar>().knows);
+    let ask = label(move || match (running.get(), knows.get()) {
+        (true, true) => queue_bar::ask_meanwhile(queues.get()),
+        (true, false) => ASK_OLDER.into(),
+        _ => ASK.into(),
+    })
+    .style(move |s| {
         let c = t.get();
         let s = s
             .position(Position::Absolute)
@@ -974,13 +1035,27 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
             move || can_send.get(),
             move || {
                 // The keys stay in the box, as when Enter sends.
-                submit(ui, &send);
+                submit(ui, &send, false);
                 focus_soon(ui);
             },
         );
-        // While an answer is written the button is there only with something to queue.
-        tooltip(button, move || label(move || if running.get() { "Queue" } else { "Send" }))
-            .style(move |s| if running.get() && !can_send.get() { s.hide() } else { s })
+        tooltip(button, || label(|| "Send")).style(move |s| if running.get() { s.hide() } else { s })
+    };
+    // While an answer is written there are two, once there is something to send: each says what it does, the one Enter
+    // does is the last and in the first colour.
+    let ways = {
+        let send = send.clone();
+        dyn_container(
+            move || (queues.get(), knows.get()),
+            move |(queues, knows)| {
+                let one = |other: bool| way(ui, send.clone(), queues != other, other);
+                if !knows {
+                    return one(false).into_any();
+                }
+                h_stack((one(true), one(false))).style(|s| s.gap(4.0).items_center()).into_any()
+            },
+        )
+        .style(move |s| if running.get() && can_send.get() { s } else { s.hide() })
     };
     // The toolbar: Attach, Tools, what the parts add before the pickers, the pickers, then what other parts add after them, the room between, what they add before
     // the buttons, and they. Where one row has no room for all of it, the pickers keep a row and the rest goes under.
@@ -997,6 +1072,7 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     tools.push(empty().style(|s| s.flex_grow(1.0_f32)).into_any());
     tools.extend(slots::row(ui, &send, Slot::BoxRight).into_iter().map(whole));
     tools.push(whole(stop.into_any()));
+    tools.push(whole(ways.into_any()));
     tools.push(whole(go.into_any()));
     let tools = h_stack_from_iter(tools).style(|s| s.flex_grow(1.0_f32).gap(2.0).items_center().min_width(0.0));
     // The toolbar's own font: the pills' words were otherwise at times drawn in the editor's.
@@ -1109,7 +1185,10 @@ pub fn register(ui: Ui, send: &Send) {
         insert_at_start: Rc::new(|ui, text| replace(ui, 0, 0, text)),
         add_piece: Rc::new(|ui, piece| replace(ui, 0, 0, &mention_of(&piece))),
         ask_now: Rc::new(|ui, send, text| {
-            say(ui, send, text, "");
+            say(ui, send, text, "", false);
+        }),
+        tell_run: Rc::new(|ui, send, text| {
+            say(ui, send, text, "", queue_bar::enter_queues(ui));
         }),
         focus: Rc::new(open_chat),
         caret: Rc::new(caret),
@@ -1246,9 +1325,47 @@ mod tests {
     }
 
     #[test]
-    fn what_the_box_says_while_an_answer_is_written_fits_its_one_line() {
-        // About 340 px at the panel's default width, some 7 px a letter at the box's size.
-        assert!(ASK_MEANWHILE.chars().count() <= 45, "{ASK_MEANWHILE}");
+    fn the_queues_button_says_queue_at_every_width() {
+        for width in [Width::Narrow, Width::Hints, Width::AllHints, Width::Wide] {
+            assert!(way_named(true, width), "{width:?}");
+            assert_eq!(way_named(false, width), width != Width::Narrow, "{width:?}");
+        }
+    }
+
+    #[test]
+    fn while_an_answer_is_written_enter_sends_one_way_and_ctrl_enter_the_other() {
+        let ui = Ui::new();
+        let (send, said) = sender();
+        let go = |words: &str, other| {
+            ui.draft.set(words.into());
+            submit(ui, &send, other);
+            said.borrow().last().cloned().unwrap_or_default()
+        };
+        assert!(go("at rest", false).get("when").is_none(), "at rest it is sent as ever");
+        ui.running.set(true);
+        // A program from before the queue has one way, and is asked for no other.
+        assert!(go("to an older one", false).get("when").is_none());
+        assert!(queue_bar::when(ui, true).is_none(), "the other key is no key of the box's");
+        ui.take(&json!({"type": "status", "running": true, "while_working": "steer"}), &send);
+        assert_eq!(go("into it", false)["when"], "now");
+        assert_eq!(go("after it", true)["when"], "after");
+        ui.take(&json!({"type": "status", "running": true, "while_working": "queue"}), &send);
+        assert_eq!(go("after it", false)["when"], "after");
+        let into = go("into it", true);
+        assert_eq!(into["when"], "now");
+        // The queue is full: the words come back into the box.
+        take(ui, &json!({"type": "refused", "of": "send", "key": into["key"], "reason": "100 wait already."}), &send);
+        assert_eq!(ui.draft.get_untracked(), "into it");
+        // A question asked at once goes the way Enter sends.
+        register(ui, &send);
+        chat_bridge::ask_now(ui, &send, "Explain this");
+        assert_eq!(said.borrow().last().expect("sent")["when"], "after");
+        // What is told to the run goes into it all the same.
+        chat_bridge::tell_run(ui, &send, "Mind the tests");
+        assert_eq!(said.borrow().last().expect("sent")["when"], "now");
+        // Another program's state, from before the queue.
+        ui.take(&json!({"type": "state", "messages": [], "running": true}), &send);
+        assert!(go("again", false).get("when").is_none());
     }
 
     #[test]
@@ -1384,14 +1501,14 @@ mod tests {
     fn enter_sends_what_is_typed_with_a_key_of_this_windows_and_empties_the_box() {
         let ui = Ui::new();
         let (send, said) = sender();
-        submit(ui, &send);
+        submit(ui, &send, false);
         ui.draft.set("   ".into());
-        submit(ui, &send);
+        submit(ui, &send, false);
         assert!(said.borrow().is_empty(), "nothing typed, nothing sent");
         ui.draft.set("  fix the test \n".into());
-        submit(ui, &send);
+        submit(ui, &send, false);
         ui.draft.set("and run it".into());
-        submit(ui, &send);
+        submit(ui, &send, false);
         let sent = said.borrow().clone();
         assert_eq!(sent.len(), 2);
         assert_eq!((&sent[0]["type"], &sent[0]["text"]), (&json!("send"), &json!("fix the test")));
@@ -1402,7 +1519,7 @@ mod tests {
         let other = Ui::new();
         other.state::<Composer>().window.set(ui.state::<Composer>().window.get_untracked() + 1);
         other.draft.set("fix the test".into());
-        submit(other, &send);
+        submit(other, &send, false);
         assert_ne!(said.borrow()[2]["key"], sent[0]["key"]);
     }
 
@@ -1429,7 +1546,7 @@ mod tests {
             .more(|ui| !ui.message.get_untracked().is_empty())
             .back(|ui, msg| ui.message.set(msg["context"][0].as_str().unwrap_or("").to_string())),
         );
-        submit(ui, &send);
+        submit(ui, &send, false);
         let first = said.borrow()[0].clone();
         assert_eq!((&first["text"], &first["context"]), (&json!("Look at these lines."), &json!(["a.rs:1-2"])));
         assert!(ui.message.get_untracked().is_empty());
@@ -1438,9 +1555,9 @@ mod tests {
         assert!(ui.draft.get_untracked().is_empty(), "no words were typed for it");
         // With words: they come back too. One the session took is forgotten: a refusal named for it does nothing.
         ui.draft.set("explain them".into());
-        submit(ui, &send);
+        submit(ui, &send, false);
         ui.draft.set("and this".into());
-        submit(ui, &send);
+        submit(ui, &send, false);
         let (second, third) = (said.borrow()[1].clone(), said.borrow()[2].clone());
         assert_eq!((&second["text"], &second["context"]), (&json!("explain them"), &json!(["a.rs:1-2"])));
         assert_eq!(third["context"], Value::Null);
@@ -1457,7 +1574,7 @@ mod tests {
         assert!(ui.draft.get_untracked().is_empty());
         // More typed since: the words that come back do not take its place, they go after it.
         ui.draft.set("typed first".into());
-        submit(ui, &send);
+        submit(ui, &send, false);
         ui.draft.set("typed since".into());
         let fourth = said.borrow()[3].clone();
         take(ui, &json!({"type": "queued", "text": "x", "key": "ffff-9"}), &send);
@@ -1467,7 +1584,7 @@ mod tests {
         // A part that says there is something to send and then gives no words: nothing goes, nothing is lost.
         chat_bridge::sent_with("test.pieces", 20, chat_bridge::with(|_, _| {}).more(|_| true));
         ui.draft.set(String::new());
-        submit(ui, &send);
+        submit(ui, &send, false);
         assert_eq!(said.borrow().len(), 4);
     }
 
@@ -1477,7 +1594,7 @@ mod tests {
         let (send, said) = sender();
         for words in ["and the tests", "then commit", "read already"] {
             ui.draft.set(words.into());
-            submit(ui, &send);
+            submit(ui, &send, false);
         }
         let keys: Vec<Value> = said.borrow().iter().map(|m| m["key"].clone()).collect();
         for (n, k) in keys.iter().enumerate() {
@@ -1494,7 +1611,7 @@ mod tests {
         assert_eq!(ui.draft.get_untracked(), "and the tests\n\nthen commit and push");
         // One taken back from the queue is the person's doing: it does not come back.
         ui.draft.set("gone".into());
-        submit(ui, &send);
+        submit(ui, &send, false);
         let k = said.borrow().last().map(|m| m["key"].clone()).unwrap_or_default();
         take(ui, &json!({"type": "queued", "text": "gone", "key": k, "id": 4}), &send);
         take(ui, &json!({"type": "queue", "id": 4, "items": []}), &send);
@@ -1503,7 +1620,7 @@ mod tests {
         // Queued, and the next message begun while it waits: at the drop its words go after the draft, not lost.
         for words in ["run the linter", "then the tests"] {
             ui.draft.set(words.into());
-            submit(ui, &send);
+            submit(ui, &send, false);
         }
         let keys: Vec<Value> = said.borrow().iter().rev().take(2).rev().map(|m| m["key"].clone()).collect();
         for (n, k) in keys.iter().enumerate() {
@@ -1516,7 +1633,7 @@ mod tests {
         assert_eq!(ui.draft.get_untracked(), "and wh\n\nrun the linter\n\nthen the tests");
         // Typed again already: the words are not put there twice.
         ui.draft.set("again".into());
-        submit(ui, &send);
+        submit(ui, &send, false);
         let k = said.borrow().last().map(|m| m["key"].clone()).unwrap_or_default();
         ui.draft.set("again".into());
         take(ui, &json!({"type": "refused", "of": "send", "key": k}), &send);
@@ -1725,7 +1842,7 @@ mod tests {
         assert!(recall(ui, &send, Recall::Up, place));
         assert_eq!(editor.text().to_string(), "sent before");
         assert!(place_in(&editor, Some("sent before")).is_some_and(|p| p.untouched));
-        submit(ui, &send);
+        submit(ui, &send, false);
         assert_eq!(said.borrow().last().expect("sent")["text"], "sent before");
         assert!(editor.text().is_empty() && ui.draft.get_untracked().is_empty());
         // Words chosen: the arrows are the box's own.
@@ -1734,7 +1851,7 @@ mod tests {
         assert!(place_in(&editor, None).is_none());
         // Words given back while a draft is typed go after it, the caret left where the person is typing.
         ui.draft.set("sent".into());
-        submit(ui, &send);
+        submit(ui, &send, false);
         let key = said.borrow().last().expect("sent")["key"].clone();
         ui.draft.set("half typed".into());
         editor.cursor.update(|c| c.set_insert(Selection::caret(4)));

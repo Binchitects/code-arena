@@ -4,7 +4,8 @@
 //! Messages:
 //! - `keep_draft{text}` [T]: what is in the box now (empty: nothing).
 //! - `draft{text}`: after `state`, to the face that asked: what was last typed for this session, for an empty box.
-//! - `notice{text}`: after `state` too: what still waited, looped, was watched or ran, and the command that has it.
+//! - `notice{text}`: after `state` too: what still waited, looped, was watched or ran, and the command that has it. The
+//!   messages' has `of: "queued"`: a face that shows the queue (`queue{held: "left"}`) leaves it out.
 
 use std::sync::{Arc, Mutex};
 
@@ -56,6 +57,9 @@ pub fn greet(out: &broadcast::Sender<String>, face: Option<u64>, sh: &Shared) {
     drop(s);
     if let Some(text) = draft {
         send_to(out, face, json!({"type": "draft", "text": text}));
+    }
+    if let Some(v) = crate::ide_chat::queue::left_notice(sh) {
+        send_to(out, face, v);
     }
     for text in notices {
         send_to(out, face, json!({"type": "notice", "text": text}));

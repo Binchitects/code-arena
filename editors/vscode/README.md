@@ -108,6 +108,11 @@ When an answer waits for you (a permission, a question), the Code Arena icon has
 **needs you**. With the chat out of sight there is one message too, with a **Show** button. With several folders open the
 session works in the first; the chat's title says which.
 
+While an answer is written, Enter sends your message into it (it is read at the next step) and Ctrl+Enter (Cmd+Enter on
+macOS) queues it for when the work is over; both have a button, and the queue is a list over the box. The Code Arena setting
+`chat.whileWorking` (`steer` or `queue`, in **Open Settings**) says which of the two Enter does. A question asked from the
+editor goes the way Enter does. The queue needs code-arena 2.13; an older program reads each message at the next step.
+
 If the program cannot start, the view says why and offers the fix: **Copy install command**, **Open terminal**,
 **Open install page**, **Choose program…**, **Check again**, **Restart**, **Show Log**, or **Open Folder**.
 

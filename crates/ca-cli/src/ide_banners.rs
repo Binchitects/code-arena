@@ -183,13 +183,33 @@ fn unsaid(app: &crate::app::App) -> bool {
 /// Whether a message now would be sent before the session has a model, or to one of the person's providers before
 /// Arena has said it may, both still being asked.
 fn must_wait(ctx: &Ctx<'_>) -> bool {
-    let kept = ctx.sh.kept.of::<Kept>();
-    if !kept.listing.load(Ordering::Acquire) || signed_out(ctx.sh) {
+    asking(ctx.app, ctx.p, ctx.sh)
+}
+
+fn asking(app: &crate::app::App, p: &crate::session::Prepared, sh: &Shared) -> bool {
+    let kept = sh.kept.of::<Kept>();
+    if !kept.listing.load(Ordering::Acquire) || signed_out(sh) {
         return false;
     }
-    let model = &ctx.p.agent.model;
+    let model = &p.agent.model;
     let provider = |name: &str| model.strip_prefix(name).is_some_and(|rest| rest.starts_with(':'));
-    model.is_empty() || unsaid(ctx.app) && ctx.app.providers().iter().any(|(p, _)| provider(&p.name))
+    model.is_empty() || unsaid(app) && app.providers().iter().any(|(p, _)| provider(&p.name))
+}
+
+/// Why no message can be sent now, for the queue: it does not take one out to have it answered with this.
+pub fn hinders(
+    app: &crate::app::App,
+    p: &crate::session::Prepared,
+    sh: &Shared,
+) -> Option<crate::ide_chat::queue::Hinders> {
+    use crate::ide_chat::queue::Hinders;
+    if asking(app, p, sh) {
+        Some(Hinders::Asking)
+    } else if modelless(&p.agent.model, sh.edition) {
+        Some(Hinders::Never(no_model_text(signed_out(sh)).to_string()))
+    } else {
+        None
+    }
 }
 
 /// The ask is over, Arena did not say and nothing was kept: the providers held off meanwhile (and by a session

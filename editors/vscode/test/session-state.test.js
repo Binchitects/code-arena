@@ -35,8 +35,9 @@ test("what waits: asked, answered, stopped, two at once, said again, a job's; al
   on({ type: "turn_end", stopped: true });
   assert.deepEqual([s.waiting, s.running], [0, false], "a turn stopped takes its question along");
   on({ type: "ask", id: 4, subject: "x" });
-  on({ type: "status", running: true });
-  assert.equal(s.waiting, 1);
+  assert.equal(s.queues, false);
+  on({ type: "status", running: true, while_working: "queue" });
+  assert.deepEqual([s.waiting, s.queues], [1, true]);
   on({ type: "state", running: false });
   assert.equal(s.waiting, 0);
   const job = { id: "task:build", state: "waiting", ask: 7, question: "Allow it?", title: "build" };

@@ -130,8 +130,12 @@ They are kept with the session, in the session store. A waiting message that a t
 kept as waiting. When the session is opened again, you are told what was left.
 The window, the web page and the VS Code view show it in the thread; the terminal chat shows it at the start.
 
-- Messages that waited for a turn: `/queued` shows them, `/queued send` sends the messages, `/queued discard` drops
-  them. Commands among them are listed for you to type again. Only the words are kept, not their pictures.
+- Messages that waited for a turn, those of the queue among them: they are the session's queue again, held, in their
+  order. The list over the box has **Continue** and **Clear all**; typed, `/queued` shows them, `/queued send` goes on with
+  them and `/queued discard` drops them ([more](chat-commands.md#queued-while-the-agent-works)). One whose turn had begun
+  is marked so, as it may have done a part of its work. The words, the quote and the lines of files are kept; pictures and
+  other attached files are not, and the message says so. The queue does not run such a message by itself: it is held
+  before it, until you run that one now (it goes without its files) or remove it and send it again with them.
 - Loops: `/loop again` starts them, `/loop forget` drops them.
 - A pull request watch: `/pr watch N` watches again, `/pr stop` drops it. A watch that ended by itself is not offered.
 - Commands run in the background or with no time limit: you and the model are told which processes of before may run

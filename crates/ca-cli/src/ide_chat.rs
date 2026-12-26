@@ -16,7 +16,8 @@
 //! - `pickers.rs`: what the pickers offer, in `state` (the models as the gateway describes them, the levels of
 //!   thinking, the modes).
 //! - `queue.rs`: the messages sent while a turn runs, numbered, changed or taken back until read (`queue_edit`,
-//!   `queue_cancel`, `queue_clear`), and said to be read (`took_in`).
+//!   `queue_cancel`, `queue_clear`), and said to be read (`took_in`); and the queue, whose messages run once the work is
+//!   over (`send{when: "after"}`, `queue_move`, `queue_now`, `queue_hold`, `queue_continue`).
 //! - `compaction.rs`: where the chat was compacted (`compacting`, `compacted`, and the mark and `covered` in each
 //!   page of the thread).
 //! - `context.rs`: what fills the window, piece by piece (`context_detail`'s parts), when it compacts and who set
@@ -30,7 +31,7 @@
 //! - `builtins.rs`: the chat's own commands (`/help`, `/model`, ... and `!command`) answered in the thread or by
 //!   opening a view (`ui_action`), and what follows each turn (`git.autoCommit`, the status line, the notices).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::ide_ext::{Area, Ctx, Rule, Sent, Shared, TurnEnd, kind};
 use crate::session::Prepared;
@@ -42,7 +43,7 @@ mod history;
 pub(crate) mod library;
 pub mod mentions;
 pub mod pickers;
-mod pieces;
+pub(crate) mod pieces;
 pub mod queue;
 pub mod quotes;
 pub(crate) mod rating;
@@ -53,6 +54,12 @@ pub(crate) mod times;
 /// This area in the driver.
 pub struct Here;
 
+/// Which way a plain Send goes while the agent works (`chat.whileWorking`): `steer`, into the run, or `queue`. The
+/// faces read it in `state` and `status`, and say with each message which way it goes (`send{when}`).
+fn while_working(sh: &Shared) -> String {
+    crate::ide_settings::current(sh).string(&ca_settings::schema::WHILE_WORKING).unwrap_or_else(|| "steer".into())
+}
+
 impl Area for Here {
     const MESSAGES: &'static [(&'static str, Rule)] = &[
         ("history", Rule::Turn),
@@ -61,6 +68,10 @@ impl Area for Here {
         ("queue_edit", Rule::Turn),
         ("queue_cancel", Rule::Turn),
         ("queue_clear", Rule::Turn),
+        ("queue_move", Rule::Turn),
+        ("queue_now", Rule::Turn),
+        ("queue_hold", Rule::Turn),
+        ("queue_continue", Rule::Turn),
         ("rewind_preview", Rule::Turn),
         ("compact_at", Rule::Queue),
         ("rate", Rule::Turn),
@@ -73,7 +84,7 @@ impl Area for Here {
             "history" => history::asked(sh, m),
             "library" => library::asked(sh, m),
             "folders" => mentions::asked(sh, m),
-            "queue_edit" | "queue_cancel" | "queue_clear" => queue::asked(sh, m),
+            name if name.starts_with("queue_") => queue::asked(sh, m),
             "rewind_preview" => rewind::asked(sh, m),
             "rate" => rating::asked(sh, m),
             _ => false,
@@ -83,6 +94,8 @@ impl Area for Here {
     fn state(sh: &Shared, p: Option<&Prepared>, v: &mut Value) {
         pickers::state(sh, v);
         v["queued"] = queue::items(sh);
+        v["queue"] = queue::stands(sh);
+        v["while_working"] = json!(while_working(sh));
         context::compact(sh, p, v);
         rating::state(sh, v);
         builtins::state(sh, v);
@@ -90,6 +103,7 @@ impl Area for Here {
 
     fn status(sh: &Shared, p: Option<&Prepared>, v: &mut Value) {
         context::compact(sh, p, v);
+        v["while_working"] = json!(while_working(sh));
     }
 
     fn start(sh: &Shared) {

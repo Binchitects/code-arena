@@ -460,9 +460,21 @@ summary (its key lines; a file read as its outline and the lines cited) and stay
         recipe(
             "Add to what the agent is doing, without stopping it",
             &[
-                "While it works, type in the chat's box and press Enter: the message waits at the end of the thread.",
+                "While it works, type in the chat's box and press Enter (or **Send into this run**): the message waits at \
+the end of the thread.",
                 "The agent reads it at its next step (after its tool calls) and goes on with it; until then **Edit** \
 changes it and **Cancel** takes it out.",
+            ],
+        ),
+        recipe(
+            "Queue what comes next while the agent works",
+            &[
+                "Type it and press Ctrl+Enter (Cmd+Enter on macOS), or **Queue**: it waits above the box until the work \
+is over (under a goal, until the goal is met or paused; with a plan proposed, until you answered it), then runs as a \
+turn of its own, with the mode, model and project chosen then. Several run in their order.",
+                "In the list, move, change or remove one, or send it into this run now; **Hold** keeps the queue from \
+going on. After Stop, a failed answer or a restart it is held: nothing starts until you press **Continue**.",
+                "To have Enter queue and Ctrl+Enter send into the run, set chat.whileWorking to queue in Settings.",
             ],
         ),
         recipe(
@@ -687,7 +699,7 @@ mod tests {
         let ids: std::collections::HashSet<_> = PARTS.iter().map(|p| p.id).collect();
         assert_eq!(ids.len(), 24);
         assert!(PARTS.iter().all(|p| !p.name.is_empty() && p.text.len() > 40 && !p.manual.is_empty()));
-        assert_eq!(recipes().len(), 21);
+        assert_eq!(recipes().len(), 22);
     }
 
     #[test]

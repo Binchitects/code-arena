@@ -144,7 +144,8 @@ fn close(ui: Ui) {
     }
 }
 
-/// A question about the words picked, sent now with them as its quote (queued while an answer is written); the box
+/// A question about the words picked, sent now with them as its quote (while an answer is written, the way Enter
+/// sends: into this run, or queued); the box
 /// and its own quote are left as they are.
 fn ask(ui: Ui, send: &Send, question: &str) {
     let me = ui.state::<Quotes>();
@@ -156,7 +157,11 @@ fn ask(ui: Ui, send: &Send, question: &str) {
     let Some(q) = quote_of(&pick.text, "") else { return };
     let n = me.next.get_untracked();
     me.next.set(n + 1);
-    send(json!({"type": "send", "text": question, "quote": q.text, "key": format!("quote-{n}")}));
+    let mut msg = json!({"type": "send", "text": question, "quote": q.text, "key": format!("quote-{n}")});
+    if let Some(when) = super::queue_bar::when(ui, false) {
+        msg["when"] = json!(when);
+    }
+    send(msg);
     close(ui);
 }
 
