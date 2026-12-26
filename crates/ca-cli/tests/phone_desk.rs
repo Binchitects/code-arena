@@ -628,14 +628,34 @@ async fn a_turn_the_program_ran_is_told_with_what_it_did_and_a_run_at_work_is_on
     ] {
         writeln!(says, "{m}").expect("said");
     }
-    until("state");
+    let state = until("state");
+    // A phone reads without end while the turn is at work, its own session too: the turn is not held up, cut or failed
+    // by it, and the phone is answered each time.
+    let mut desk = Desk::of(&home);
+    desk.may(1, &["look", "answer", "work"]);
+    let session = state["session"].as_str().unwrap_or("none").to_string();
+    for n in 5_000..5_300u64 {
+        let m = match n % 3 {
+            0 => json!({"type": "phone_list", "n": n}),
+            1 => json!({"type": "phone_thread", "session": session, "n": n}),
+            _ => json!({"type": "phone_find", "words": "write it", "n": n}),
+        };
+        desk.say(1, &m);
+    }
     writeln!(says, "{}", json!({"type": "send", "text": "write it"})).expect("said");
     let end = until("turn_end");
     assert_eq!(end["ok"], true, "{end}");
     assert!(folder.path().join("new.txt").is_file());
+    let mut left: HashSet<u64> = (5_000..5_300).collect();
+    while !left.is_empty() {
+        let a = desk.hear(1);
+        let Some(n) = a["n"].as_u64() else { continue };
+        assert!(left.remove(&n), "answered twice: {a}");
+        assert_ne!(a["why"], "failed", "{a}");
+    }
+    let log = std::fs::read_to_string(own.join("data/logs/code-arena.log")).unwrap_or_default();
+    assert!(!log.contains("is locked") && !log.contains("BUSY"), "{log}");
 
-    let mut desk = Desk::of(&home);
-    desk.may(1, &["look", "answer", "work"]);
     // What a turn came to is kept once it has ended, a moment after the editor hears of its end.
     let give_up = Instant::now() + NEVER;
     let row = loop {
