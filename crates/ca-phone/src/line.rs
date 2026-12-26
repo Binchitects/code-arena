@@ -1102,6 +1102,9 @@ async fn heard(
         // heard them: they are not on their way any more. Before the page is told, so that a start after it finds none.
         let _ = core.keep.drop_sending(key).await;
     }
+    if name == "phone_refused" && m["of"] == "phone_follow" {
+        forget_follow(core, m["session"].as_str());
+    }
     match (name, waits) {
         (_, Some(Waits::Engine(tx))) => {
             let _ = tx.send(if name == "phone_refused" { Err(refusal(&m)) } else { Ok(m) });
@@ -1120,9 +1123,6 @@ async fn heard(
             }
         }
         ("phone_refused", None) => {
-            if m["of"] == "phone_follow" {
-                forget_follow(core, m["session"].as_str());
-            }
             if let Some(of) = m["of"].as_str().filter(|of| PAGE_PASSES.contains(of)) {
                 let row = m["session"].as_str().map(list::row_of_session);
                 let said = json!({"type": of, "row": row, "key": m["key"]});
