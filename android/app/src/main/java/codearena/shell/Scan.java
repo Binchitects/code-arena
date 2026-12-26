@@ -63,6 +63,8 @@ final class Scan extends ViewGroup implements SurfaceHolder.Callback {
             post(() -> tell(null));
             return;
         }
+        // The code is a secret while it is read: the camera's picture is in no picture of the screen either.
+        picture.setSecure(true);
         picture.getHolder().setFixedSize(size[0], size[1]);
         picture.getHolder().addCallback(this);
         addView(picture);

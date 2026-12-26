@@ -9,6 +9,14 @@
         android:required="false" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- To look for the computer at once when the phone's network is another one. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- To go on while a run is watched and another app is in front (Stay). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- So that no other app draws over a question, the digits or a password (Android 12 and later). -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
 
     <!-- Left out of every backup and of a move to a new phone: what the app keeps belongs to this one and its keystore. -->
     <application
@@ -46,6 +54,17 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="codearena" />
             </intent-filter>
+            <!-- Words another app shares: they go into the box, and the person sends them or not. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
+
+        <service
+            android:name=".Stay"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

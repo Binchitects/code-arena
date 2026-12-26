@@ -1,5 +1,6 @@
 package codearena.shell;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Locale;
@@ -14,6 +15,12 @@ final class Line {
 
     private static final int LINK = 512;
     private static final int NAME = 64;
+
+    /** Of Arena's address, of a user's name, of the network address, and of words shared into the app. */
+    private static final int SHORT = 512;
+
+    private static final int NETWORK = 64;
+    private static final int WORDS = 64 * 1024;
 
     /** Where Android keeps the system's certificates: the first from Android 14 on, the second before it. */
     private static final String[] CERTS = {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"};
@@ -40,6 +47,16 @@ final class Line {
     Line put(String name, long value) {
         name(name).append(value);
         return this;
+    }
+
+    Line put(String name, BigDecimal value) {
+        name(name).append(value.toPlainString());
+        return this;
+    }
+
+    /** Only when there is something to say. */
+    private Line some(String name, String value) {
+        return value.isEmpty() ? this : put(name, value);
     }
 
     byte[] bytes() {
@@ -97,6 +114,45 @@ final class Line {
     static byte[] link(String url) {
         if (url == null || !url.startsWith("codearena://") || size(url) > LINK) return null;
         return of("shell_link").put("url", url).bytes();
+    }
+
+    /** Signing in with a password, which goes beside the line; null when a field is longer than the engine takes. */
+    static byte[] signin(String url, String address, String user, BigDecimal budget) {
+        if (size(url) > SHORT || size(address) > NETWORK || size(user) > SHORT) return null;
+        return of("shell_signin").put("url", url).some("address", address).put("user", user).put("budget", budget)
+                .bytes();
+    }
+
+    /** Signing in with a key, which goes beside the line; null as with signin. */
+    static byte[] key(String url, String address) {
+        if (size(url) > SHORT || size(address) > NETWORK) return null;
+        return of("shell_key").put("url", url).some("address", address).bytes();
+    }
+
+    /** What the person typed as dollars a month, in whichever digits; null: that is no such number. */
+    static BigDecimal dollars(String typed) {
+        String number = typed.trim().replace(',', '.').replace('\u066b', '.');
+        if (number.isEmpty() || number.length() > 9) return null;
+        for (int i = 0; i < number.length(); i++) {
+            if (number.charAt(i) != '.' && !Character.isDigit(number.charAt(i))) return null;
+        }
+        try {
+            BigDecimal dollars = new BigDecimal(number);
+            return dollars.signum() > 0 ? dollars : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Words another app shared; null for none, or for more than a message holds. */
+    static byte[] shared(String text) {
+        if (text.trim().isEmpty() || size(text) > WORDS) return null;
+        return of("shell_shared").put("text", text).bytes();
+    }
+
+    /** Taken off this phone: "computer" with its id, "arena", "everything". */
+    static byte[] forget(String what, String id) {
+        return of("shell_forget").put("what", what).some("id", id).bytes();
     }
 
     private static int size(String text) {

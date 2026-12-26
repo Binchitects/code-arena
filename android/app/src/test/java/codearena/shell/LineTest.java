@@ -1,10 +1,12 @@
 package codearena.shell;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -53,6 +55,58 @@ public class LineTest {
         isAnExample("shell_keys", Line.keys(who, yes));
         // A phone with no screen lock has no key for a yes.
         isAnExample("shell_keys", Line.keys(who, null));
+        isAnExample("shell_pairing_end", Line.of("shell_pairing_end").bytes());
+        isAnExample("shell_network", Line.of("shell_network").put("up", true).bytes());
+        isAnExample("shell_locked", Line.of("shell_locked").put("locked", true).bytes());
+        isAnExample("shell_again", Line.of("shell_again").bytes());
+        isAnExample("shell_watch_ended", Line.of("shell_watch_ended").bytes());
+        isAnExample("shell_setting", Line.of("shell_setting").put("name", "newer").put("on", false).bytes());
+        isAnExample("shell_shared", Line.shared(field("shell_shared", "text")));
+        isAnExample("shell_forget", Line.forget("computer", field("shell_forget", "id")));
+        isAnExample("shell_forget", Line.forget("everything", ""));
+    }
+
+    /** What is secret is in none of these lines: it goes beside them. */
+    @Test
+    public void whatSigningInSaysIsWhatTheProtocolShows() throws IOException {
+        String url = field("shell_signin", "url");
+        String address = field("shell_signin", "address");
+        isAnExample("shell_signin", Line.signin(url, address, "sara", Line.dollars("10")));
+        isAnExample("shell_signin_code", Line.of("shell_signin_code").bytes());
+        isAnExample("shell_key", Line.key(url, address));
+        String sha256 = field("shell_ca", "sha256");
+        isAnExample("shell_ca", Line.of("shell_ca").put("sha256", sha256).put("trust", true).bytes());
+        // An Arena whose name the phone finds by itself has no network address.
+        assertEquals("{\"type\":\"shell_key\",\"url\":\"llm.example\"}", text(Line.key("llm.example", "")));
+    }
+
+    @Test
+    public void aFieldLongerThanTheEngineTakesIsNotSaid() {
+        String longer = new String(new char[513]).replace('\0', 'a');
+        BigDecimal ten = BigDecimal.TEN;
+        assertNotNull(Line.signin(longer.substring(1), "", "sara", ten));
+        assertNull(Line.signin(longer, "", "sara", ten));
+        assertNull(Line.signin("llm.example", longer.substring(0, 65), "sara", ten));
+        assertNull(Line.signin("llm.example", "", longer, ten));
+        assertNull(Line.key(longer, ""));
+        assertNull(Line.key("llm.example", longer.substring(0, 65)));
+    }
+
+    @Test
+    public void aLimitIsDollarsInWhicheverDigits() {
+        assertEquals(new BigDecimal("12.5"), Line.dollars(" 12,5 "));
+        assertEquals(new BigDecimal("10"), Line.dollars("۱۰"));
+        String[] others = {"", "0", "-5", "1e9", "ten", "1.2.3", ".", "1234567890"};
+        for (String each : others) assertNull(each, Line.dollars(each));
+    }
+
+    @Test
+    public void wordsThatAreNoneOrTooManyAreNotShared() {
+        assertNull(Line.shared(" \n"));
+        String most = new String(new char[64 * 1024]).replace('\0', 'a');
+        assertNotNull(Line.shared(most));
+        assertNull(Line.shared(most + "a"));
+        assertNull("counted in bytes", Line.shared(most.substring(1) + "ت"));
     }
 
     @Test

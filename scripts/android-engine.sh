@@ -2,8 +2,9 @@
 # Builds the Android app's engine (crates/ca-phone-jni) with the NDK and puts it where the Android plugin takes it from:
 #   android/app/src/main/jniLibs/arm64-v8a/      every build
 #   android/app/src/debug/jniLibs/x86_64/        try-out builds alone, for the emulator
+# and beside it the licences of what the app is made of, for its About: android/app/src/main/assets/licences.txt.
 # Usage: scripts/android-engine.sh [arm64|x86_64]...   (both without a word)
-# Wants the NDK below under $ANDROID_HOME/ndk (or CODE_ARENA_NDK, its folder) and Rust's own library for the targets:
+# Wants python3, web/node_modules (npm ci), the NDK below under $ANDROID_HOME/ndk (or CODE_ARENA_NDK, its folder) and Rust's own library for the targets:
 #   rustup target add aarch64-linux-android x86_64-linux-android
 set -eu
 cd "$(dirname "$0")/.."
@@ -29,6 +30,11 @@ fi
 target_dir=${CARGO_TARGET_DIR:-target}
 lib=libca_phone_jni.so
 [ $# -gt 0 ] || set -- arm64 x86_64
+
+# First, as it is done in a moment and may say no: a package that is new and brings no licence.
+mkdir -p "$target_dir"
+cargo metadata --locked --format-version 1 --filter-platform aarch64-linux-android > "$target_dir/android-metadata.json"
+python3 scripts/android-licences.py "$target_dir/android-metadata.json" android/app/src/main/assets/licences.txt
 
 for abi in "$@"; do
   case "$abi" in
