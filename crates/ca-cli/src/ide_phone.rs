@@ -10,7 +10,7 @@
 //! between the look and the act, and no phone's message has a way of its own through the session.
 //!
 //! - `phone_send{text, key, when}` becomes `send`. Refused in a yolo session, and words that begin with `/` or `!`.
-//! - `phone_stop{turn}` becomes `stop` for that turn alone.
+//! - `phone_stop{turn}` becomes `stop` for that turn alone. One that comes when no turn runs holds what waits.
 //! - `phone_answer{id, yes, of, by}` settles the question that is open under that id when its string is the one the
 //!   phone was told (`question.rs`): once, never for always. `answered{id, answer, by, job?}` says so to every face.
 //! - `phone_question{id}`, `phone_changes`, `phone_change{path, from?}` are answered to the line that asked.
@@ -434,6 +434,11 @@ fn read(sh: &Shared, asks: &Asks, said: &Value, from: &From<'_>, running: bool) 
             if running && now.is_some() && now == m["turn"].as_u64() {
                 Ok(Some(json!({"type": "stop"})))
             } else {
+                // Pressed as its turn ended: what waits does not go on against it, as after the person's own Stop. A
+                // turn that runs by now is another's, and is left alone.
+                if !running {
+                    crate::ide_chat::queue::stop(sh);
+                }
                 Err(Refused::new("gone", "That turn is over."))
             }
         }

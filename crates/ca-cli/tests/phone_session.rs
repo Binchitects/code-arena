@@ -761,6 +761,41 @@ fn words_of_its_own_in_an_answer_to_the_agents_question_need_the_right_to_write(
     editor.ends();
 }
 
+/// A phone's Stop that comes as its turn ended stops nothing, and what waits does not go on against it. The person's
+/// own command, which runs at the turn's end until the test lets it go, keeps the driver from hearing the Stop before.
+#[cfg(unix)]
+#[test]
+fn a_stop_that_comes_as_its_turn_ended_holds_what_waits() {
+    let p = Place::with(&on());
+    let desk = Desk::new(&p);
+    let mut editor = p.editor();
+    let mut line = desk.lent();
+    line.follow();
+    line.phone(&json!({"type": "phone_send", "text": "go", "key": "k1", "when": "now"}));
+    let asked = p.asked();
+    let turn = line.named("turn_start")["at"].clone();
+    line.phone(&json!({"type": "phone_send", "text": "then", "key": "k2", "when": "after"}));
+    line.named("queued");
+    editor.say(&json!({"type": "send", "text": "!until [ -f let-go ]; do sleep 0.05; done"}));
+    editor.until(|v| v["type"] == "queued" && v["later"] == true);
+    asked.says("Done.");
+    line.named("turn_end");
+    line.phone_of(1, &["look", "answer"], &json!({"type": "phone_stop", "turn": turn}));
+    std::fs::write(p.folder.path().join("let-go"), "").expect("written");
+    assert_eq!(line.refused("phone_stop"), "gone");
+    let held = |v: &Value| v["type"] == "queue" && v["held"] == "stopped";
+    assert_eq!(editor.until(held)["items"].as_array().map(Vec::len), Some(1));
+    line.told(held);
+    p.not_asked();
+    // Continued by who may write, it goes on.
+    line.phone(&json!({"type": "queue_continue"}));
+    let asked = p.asked();
+    assert_eq!(asked.words(), "then");
+    asked.says("Done.");
+    line.named("turn_end");
+    editor.ends();
+}
+
 /// The program that ran a phone's session is killed in the middle of its turn: what the phone left waiting is still
 /// the phone's in the next program, and begins nothing there in yolo mode.
 #[test]
