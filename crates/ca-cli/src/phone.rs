@@ -3,8 +3,8 @@
 //! docs/phone-protocol.md, and what phone and computer must have alike is `ca_phone::wire`.
 //!
 //! **While `phone.enabled` is off, and that is the default, nothing of it is there**: no code here listens, starts a
-//! process or a thread, or writes a file. The door is there (`door.rs`: the process, pairing, signing in); what a phone
-//! asks for behind it is not, and is told so.
+//! process or a thread, or writes a file. The door is there (`door.rs`: the process, pairing, signing in), and behind
+//! it the desk (`serve.rs`: the list, a session's thread, the search); what a phone asks for beyond that is told so.
 
 use ca_settings::Settings;
 
@@ -17,25 +17,18 @@ pub mod flows;
 pub mod follow;
 #[allow(dead_code)]
 pub mod lend;
-#[allow(dead_code)]
 pub mod list;
 pub mod pair;
 #[allow(dead_code)]
 pub mod passes;
 pub mod phones;
 pub mod qr;
-#[allow(dead_code)]
 pub mod serve;
-#[allow(dead_code)]
 pub mod threads;
 
 /// The folder in Code Arena's data for the computer's key and the paired phones. In no backup: another computer that
 /// had the key would be this one to every phone (`backup.rs` looks).
 pub const FOLDER: &str = "phone";
-
-/// What `serve.rs` says for as long as it is not what stands behind the door (`door::Empty` does).
-#[allow(dead_code)]
-pub const NOT_YET: &str = "Phones cannot be connected in this version of Code Arena: the Android app is not there yet.";
 
 /// Whether phones are answered: the person's `phone.enabled`, which a managed file can forbid. Every part asks this and
 /// nothing else.

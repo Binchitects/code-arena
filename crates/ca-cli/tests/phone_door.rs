@@ -536,7 +536,7 @@ fn a_phone_is_let_in_by_the_persons_allow_and_nothing_is_kept_before() {
     assert_eq!(phones["phones"][0]["rights"], json!(["look", "answer"]));
     let welcome = line.next("phone_welcome");
     assert_eq!((&welcome["id"], &welcome["rights"]), (&json!(phone.id()), &json!(["look", "answer"])));
-    assert_eq!((&welcome["can"], &welcome["port"]), (&json!([]), &json!(code.port)));
+    assert_eq!((&welcome["can"], &welcome["port"]), (&json!(["find"]), &json!(code.port)));
     assert_eq!(welcome["addresses"], json!(["127.0.0.1"]));
     assert!(!welcome["name"].as_str().expect("the computer's name").is_empty());
     assert_eq!(home.kept().len(), 1);
@@ -547,10 +547,13 @@ fn a_phone_is_let_in_by_the_persons_allow_and_nothing_is_kept_before() {
         assert_eq!(mode & 0o077, 0, "{file} is the person's alone");
     }
 
-    // With nothing behind the door yet every message is answered so, and the line stays.
-    line.say(&json!({"type": "phone_list", "n": 7}));
+    // The desk behind the door answers what it serves; what it does not is answered so, and the line stays.
+    line.say(&json!({"type": "phone_list", "n": 6}));
+    let list = line.next("phone_list");
+    assert_eq!((&list["n"], &list["rows"]), (&json!(6), &json!([])));
+    line.say(&json!({"type": "phone_flows", "n": 7}));
     let no = line.next("phone_refused");
-    assert_eq!((&no["why"], &no["of"], &no["n"]), (&json!("not_there_yet"), &json!("phone_list"), &json!(7)));
+    assert_eq!((&no["why"], &no["of"], &no["n"]), (&json!("not_there_yet"), &json!("phone_flows"), &json!(7)));
     for (said, why) in [
         (json!({"type": "terminal_open", "n": 8}), "unknown"),
         (json!({"type": "phone_allow", "number": 1, "rights": ["work"]}), "unknown"),
@@ -911,7 +914,7 @@ fn a_phone_taken_away_is_out_at_once_and_all_of_them_with_the_computers_key() {
     one.proves(&mut again);
     again.refused("not_paired");
     other.say(&json!({"type": "phone_list"}));
-    other.next("phone_refused");
+    other.next("phone_list");
     assert!(home.refused(&["remove", "Pixel 8"]).contains("no phone"));
 
     let before = other.computer;
@@ -1099,7 +1102,7 @@ fn a_silent_line_is_lost_and_one_that_says_it_is_there_is_not() {
     lost.join().expect("seen");
     quiet.ended();
     line.say(&json!({"type": "phone_list"}));
-    line.next("phone_refused");
+    line.next("phone_list");
 }
 
 impl Line {
@@ -1119,7 +1122,7 @@ fn a_phone_has_two_lines_at_most_and_a_new_pairing_ends_the_old_ones() {
     first.ended();
     for line in [&mut second, &mut third] {
         line.say(&json!({"type": "phone_list"}));
-        line.next("phone_refused");
+        line.next("phone_list");
     }
     // Its keys are the same, but the person gave other rights this time.
     let _line = home.pair(&phone, &["look"]);
@@ -1416,5 +1419,199 @@ mod terminal {
         terminal.shows("Enter ends this");
         terminal.types("\r");
         assert_eq!(terminal.ends(), Some(0));
+    }
+}
+
+// The door with the desk behind it: what a phone reads of the sessions, by who it is.
+
+/// A session of one turn that ended well, written as another program of the person's writes it.
+fn session(home: &Home, words: &str, answer: &str) -> String {
+    let store = ca_session::Store::open(&home.data().join("sessions.db")).expect("store");
+    let id = store.create("/w", "m", "ask").expect("create");
+    let asked = store.append(&id, &ca_llm::Message::user(words), true).expect("user");
+    let mut says = ca_llm::Message::assistant(answer);
+    says.reasoning = Some("HIDDEN-THOUGHT about it".into());
+    store.append(&id, &says, false).expect("assistant");
+    let mut ended = serde_json::Map::new();
+    ended.insert("ended".into(), json!("ok"));
+    store.merge_details(&id, asked, &ended).expect("ended");
+    id
+}
+
+impl Line {
+    /// The answer that holds this number; what the computer says by itself meanwhile is passed over.
+    fn answer(&mut self, n: u64) -> Value {
+        loop {
+            let m = self.read().unwrap_or_else(|| panic!("{n}: the line ended"));
+            if m["n"] == json!(n) {
+                return m;
+            }
+        }
+    }
+
+    /// Everything that still comes until the computer ends the line, but `alive`.
+    fn rest(mut self) -> Vec<Value> {
+        let mut all = Vec::new();
+        while let Some(m) = self.read() {
+            if m["type"] != "alive" {
+                all.push(m);
+            }
+        }
+        all
+    }
+}
+
+/// The protocol's examples of what a phone says.
+fn said_by_phones() -> Vec<Value> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/phone");
+    let mut all = Vec::new();
+    for file in std::fs::read_dir(dir).expect("the examples") {
+        let path = file.expect("a file").path();
+        if path.extension().is_some_and(|e| e == "jsonl") {
+            let text = std::fs::read_to_string(&path).expect("read");
+            let lines = text.lines().map(|l| serde_json::from_str::<Value>(l).expect("json"));
+            all.extend(lines.filter(|v| v["way"] == "phone>computer").map(|v| v["m"].clone()));
+        }
+    }
+    assert!(all.len() > 40, "{}", all.len());
+    all
+}
+
+#[test]
+fn a_phone_that_may_only_look_reads_and_changes_nothing_whatever_it_says() {
+    use ca_phone::wire::names::{self, Right};
+    let home = Home::on();
+    let port = home.port();
+    let id = session(&home, "Look at the basket", "It is fine.");
+    let phone = home.paired("Pixel 8", &["look"]);
+    let (mut line, welcome) = phone.comes(port);
+    assert_eq!((&welcome["rights"], &welcome["can"]), (&json!(["look"]), &json!(["find"])));
+
+    // Every message the protocol has, as its examples say it: each is answered once, and by the right alone.
+    let mut wanted = std::collections::HashMap::new();
+    for (n, mut m) in said_by_phones().into_iter().enumerate() {
+        let what = names::find(Way::PhoneToComputer, m["type"].as_str().expect("type")).expect("known");
+        m["n"] = json!(n);
+        if m.get("session").is_some() {
+            m["session"] = json!(id);
+        }
+        line.say(&m);
+        let want = match what.name {
+            _ if what.right == Right::Nobody => "wrong",
+            _ if what.right > Right::Look => "rights",
+            "alive" => continue,
+            // A place in the hits that the example made up.
+            "phone_find" if !m["after"].is_null() && m["after"].as_str().is_none_or(|a| !a.starts_with('m')) => {
+                "wrong"
+            }
+            "phone_list" | "phone_thread" | "phone_find" => what.name,
+            _ => "not_there_yet",
+        };
+        wanted.insert(n as u64, (want, what.name));
+    }
+    let mut read = String::new();
+    while !wanted.is_empty() {
+        let a = line.read().expect("the line stays");
+        read.push_str(&a.to_string());
+        let Some(n) = a["n"].as_u64() else { continue };
+        let (want, of) = wanted.remove(&n).unwrap_or_else(|| panic!("answered twice: {a}"));
+        if a["type"] == "phone_refused" {
+            assert_eq!((&a["why"], &a["of"]), (&json!(want), &json!(of)), "{a}");
+        } else {
+            assert_eq!(a["type"], want, "{a}");
+        }
+    }
+    // It did read; and what is the model's own, or waits to be sent, is not among it.
+    assert!(read.contains("Look at the basket") && read.contains("It is fine."), "{read}");
+    for hidden in ["HIDDEN-THOUGHT", "reasoning", "\"queue\"", "\"queued\""] {
+        assert!(!read.contains(hidden), "{hidden}: {read}");
+    }
+    // Nothing of the session, of the phones or of the settings is another than before.
+    let store = ca_session::Store::open(&home.data().join("sessions.db")).expect("store");
+    let summary = store.summary(&id).expect("it is there");
+    assert_eq!((summary.messages, summary.turns), (2, 1));
+    assert_eq!(home.kept().len(), 1);
+    assert_eq!(home.kept()[0]["rights"], json!(["look"]));
+    assert_eq!(home.status()["on"], true);
+}
+
+#[test]
+fn a_phone_taken_away_reads_nothing_more_and_what_it_asked_before_is_not_answered_after() {
+    let home = Home::on();
+    let port = home.port();
+    let id = session(&home, "the parser", "It parses.");
+    let (gone, stays) = (home.paired("Pixel 8", &ALL), home.paired("Tablet", &["look"]));
+    let (mut line, _) = gone.comes(port);
+    let (mut other, _) = stays.comes(port);
+    // Both have the list, and are told of its changes from now on.
+    for (line, n) in [(&mut line, 1), (&mut other, 2)] {
+        line.say(&json!({"type": "phone_list", "n": n}));
+        assert_eq!(line.answer(n)["rows"][0]["session"], json!(id));
+    }
+    // Much is asked at once, and before it can all be answered the phone is taken away.
+    let mut much = String::new();
+    for n in 100..400 {
+        let m = match n % 3 {
+            0 => json!({"type": "phone_list", "n": n}),
+            1 => json!({"type": "phone_thread", "session": id, "n": n}),
+            _ => json!({"type": "phone_find", "words": "parser", "n": n}),
+        };
+        much.push_str(&format!("{m}\n"));
+    }
+    line.write(much.as_bytes()).expect("said");
+    home.says(&["remove", "Pixel 8"]);
+    let rest = line.rest();
+    let last = rest.last().expect("it is told why");
+    assert_eq!((&last["type"], &last["why"]), (&json!("phone_bye"), &json!("removed")), "{last}");
+    assert_eq!(rest.iter().filter(|m| m["type"] == "phone_bye").count(), 1);
+
+    // Something of the list changes: who is still paired is told, and nobody else is there to be.
+    let later = session(&home, "the lexer", "It reads.");
+    let change = loop {
+        let m = other.read().expect("the line stays");
+        if m["type"] == "phone_list" {
+            break m;
+        }
+    };
+    assert_eq!((&change["part"], &change["rows"][0]["session"]), (&json!("change"), &json!(later)), "{change}");
+    let status = home.status();
+    assert_eq!((&status["process"]["phones"], &status["process"]["here"]), (&json!(1), &json!(1)), "{status}");
+    // With its key it is nobody now, whatever it says first.
+    let mut again = Line::greeted(port);
+    gone.proves(&mut again);
+    again.say(&json!({"type": "phone_list", "n": 5}));
+    again.refused("not_paired");
+}
+
+#[test]
+fn a_phone_that_asks_without_end_and_reads_nothing_holds_no_other_up_and_is_let_go() {
+    let home = Home::on();
+    let port = home.port();
+    let id = session(&home, &"long words ".repeat(2_000), "It is fine.");
+    let (flood, reads) = (home.paired("Pixel 8", &["look"]), home.paired("Tablet", &["look"]));
+    let (mut line, _) = flood.comes(port);
+    let (mut other, _) = reads.comes(port);
+    // It asks, and reads no answer: far more than may wait for one phone.
+    let ask = format!("{}\n", json!({"type": "phone_thread", "session": id})).repeat(50);
+    for _ in 0..40 {
+        // The computer may have ended the line by now.
+        if line.write(ask.as_bytes()).is_err() {
+            break;
+        }
+    }
+    // Meanwhile the other is answered, each time.
+    for n in 0..20 {
+        other.say(&json!({"type": "phone_list", "n": n}));
+        assert_eq!(other.answer(n)["type"], "phone_list");
+    }
+    // The one that does not read is let go by the computer itself, with nothing read on its side.
+    wait("its line is ended", || (home.status()["process"]["here"] == 1).then_some(()));
+    other.say(&json!({"type": "phone_list", "n": 99}));
+    assert_eq!(other.answer(99)["type"], "phone_list");
+    // What still lies on its way ends; where the reason got through, it is that one.
+    let rest = line.rest();
+    assert!(rest.iter().all(|m| m["type"] == "phone_thread" || m["type"] == "phone_bye"), "{:?}", rest.last());
+    if let Some(bye) = rest.iter().find(|m| m["type"] == "phone_bye") {
+        assert_eq!(bye["why"], "full", "{bye}");
     }
 }

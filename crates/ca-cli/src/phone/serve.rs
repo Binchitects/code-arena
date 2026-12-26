@@ -1,16 +1,13 @@
 //! The process phones are answered by (`code-arena phone serve`), and in it the desk: it is told of each phone that
 //! signed in, of what it says and of its going ([`Event`]), gives each message to the part that answers it, and says the
-//! list's changes by itself. The door (`door.rs`) puts phones before it; the process has no door yet, so `run` says that
-//! none of it is there and ends.
+//! list's changes by itself. The door (`door.rs`) puts phones before it: `run` is the process, with this desk behind
+//! its door.
 //!
-//! - A right is looked at here once more, by what the phone may do at that moment: one taken away holds for what is said
-//!   after it, and for what was on its way.
+//! - A right is looked at here once more, by what the phone may do at the moment a message is taken up and again when
+//!   its answer is said: the line itself is asked ([`Out::right`]), as the word of a change may still be on its way.
 //! - One read after another, on a thread for what waits (the store, files); a phone that asks faster than it is answered
 //!   waits at the door. A search runs beside that, one for each phone: the next one ends it.
 //! - The store is open only while a phone is here, and the list is looked at every [`LOOKS`] only while one has it.
-
-// Until there is a door, only a debug build's bare phones come to it.
-#![cfg_attr(not(debug_assertions), allow(dead_code))]
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,6 +20,7 @@ use ca_session::{Stop, Store};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use super::door::{self, Came, Sent};
 use super::list::{self, Lists, Told, find};
 use super::passes::{self, Refused};
 use super::threads;
@@ -39,14 +37,78 @@ const LOOKS: Duration = Duration::from_secs(2);
 /// How long a search may take.
 const FINDS_FOR: Duration = Duration::from_secs(5);
 
-/// Its exit code.
+/// How many of the door's words, and of the desk's, may wait: a phone that asks faster than it is answered waits at the
+/// door then.
+const WAIT: usize = 16;
+
+/// The process: the door, with this desk behind it. Its exit code.
 pub fn run() -> i32 {
     #[cfg(debug_assertions)]
     if let Some(code) = bare::run(&crate::app::paths()) {
         return code;
     }
-    eprintln!("{}", super::NOT_YET);
-    1
+    door::run(|paths| {
+        let (came, comes) = mpsc::channel(WAIT);
+        let (event, events) = mpsc::channel(WAIT);
+        tokio::spawn(desk(paths.clone(), events));
+        tokio::spawn(hands_on(comes, event));
+        Arc::new(Behind(came))
+    })
+}
+
+/// The desk as the door knows it.
+struct Behind(mpsc::Sender<Came>);
+
+impl door::Desk for Behind {
+    fn can(&self) -> Vec<&'static str> {
+        CAN.to_vec()
+    }
+
+    fn hears(&self) -> mpsc::Sender<Came> {
+        self.0.clone()
+    }
+
+    // No session is lent yet (`follow.rs`): a program that offers one is told so and let go.
+    fn lends(&self, _: Value, line: std::io::BufReader<std::net::TcpStream>) {
+        let no = json!({"type": "lend_hello", "ok": false, "lend": super::lend::LINE,
+            "text": "This Code Arena takes no session for phones yet."});
+        let _ = std::io::Write::write_all(&mut line.get_ref(), format!("{no}\n").as_bytes());
+    }
+
+    // Nothing is begun here that a newer program in this one's place would cut off: the desk only reads.
+    fn works(&self) -> bool {
+        false
+    }
+}
+
+/// What the door says, in its order, as the desk hears it.
+async fn hands_on(mut comes: mpsc::Receiver<Came>, desk: mpsc::Sender<Event>) {
+    while let Some(came) = comes.recv().await {
+        let event = match came {
+            Came::In(line, right) => Event::In(line.number, right, Box::new(line)),
+            Came::May(number, right) => Event::May(number, right),
+            Came::Said(number, what, m) => Event::Said(number, what, m),
+            Came::Gone(number) => Event::Gone(number),
+        };
+        if desk.send(event).await.is_err() {
+            return;
+        }
+    }
+}
+
+impl Out for door::Line {
+    fn say(&self, line: Arc<str>) -> bool {
+        // One that has ended takes nothing: the desk lets go of it as of one that is too slow.
+        !matches!(self.put(&line), Sent::Full | Sent::Gone)
+    }
+
+    fn end(&self, why: &'static str) {
+        door::Line::end(self, why);
+    }
+
+    fn right(&self) -> Option<Right> {
+        Some(door::Line::right(self))
+    }
 }
 
 /// A phone's line, as far as the desk speaks on it.
@@ -55,6 +117,11 @@ pub trait Out: Send + 'static {
     fn say(&self, line: Arc<str>) -> bool;
     /// Ends the line, `phone_bye` with this `why` the last on it.
     fn end(&self, why: &'static str);
+    /// What the phone may do at this moment, where the line itself knows: nothing once it has ended, or the phone was
+    /// taken away. None: what the desk was last told ([`Event::May`]) is all there is.
+    fn right(&self) -> Option<Right> {
+        None
+    }
 }
 
 /// What the desk is told of a phone. Each is named by its line's number.
@@ -129,6 +196,11 @@ pub async fn desk(paths: Paths, mut events: mpsc::Receiver<Event>) {
 }
 
 impl Phone {
+    /// What it may do now: never more than the desk was told, and no more than its line says at this moment.
+    fn may(&self) -> Right {
+        self.out.right().map_or(self.right, |now| now.min(self.right))
+    }
+
     fn stops(&self) {
         if let Some(f) = &self.finds {
             f.stop.now();
@@ -166,7 +238,7 @@ impl Desk {
 
     async fn said(&mut self, number: u64, what: &'static Message, m: Value) {
         let Some(p) = self.phones.get_mut(&number) else { return };
-        if p.right < what.right || what.right == Right::Nobody {
+        if p.may() < what.right || what.right == Right::Nobody {
             return self.refuse(
                 number,
                 &m,
@@ -293,7 +365,7 @@ impl Desk {
     async fn found(&mut self, number: u64, m: &Value, mut answer: Value) {
         let Some(p) = self.phones.get_mut(&number) else { return };
         let left = p.finds.take().is_some_and(|f| f.left);
-        let (next, right) = (p.next.take(), p.right);
+        let (next, right) = (p.next.take(), p.may());
         if answer.is_null() {
             self.refuse(number, m, "wrong", "The message is not right: after is not one this computer gave.");
         } else {
@@ -339,7 +411,7 @@ impl Desk {
             return self.refuse(number, m, "failed", "The sessions on the computer could not be read just now.");
         };
         a["n"] = m["n"].clone();
-        if self.phones.get(&number).is_some_and(|p| p.right < Right::Look) {
+        if self.phones.get(&number).is_some_and(|p| p.may() < Right::Look) {
             // Taken away while it was read.
             return self.refuse(number, m, "rights", "This phone may not do that any more.");
         }
@@ -353,7 +425,7 @@ impl Desk {
     /// Whatever goes to a phone goes through here: made anew by the protocol's lists and by its right.
     fn tell(&mut self, number: u64, m: &Value) {
         let Some(p) = self.phones.get(&number) else { return };
-        let Some(told) = passes::to_phone(p.right, m) else { return };
+        let Some(told) = passes::to_phone(p.may(), m) else { return };
         let line = told.to_string();
         if line.len() >= LINE_TO_PHONE {
             // Every part keeps its answers shorter.
@@ -460,6 +532,43 @@ mod tests {
         t.said(1, json!({"type": "phone_list", "n": 2})).await;
         let a = next(&mut phone).await;
         assert_eq!((&a["why"], &a["n"]), (&json!("rights"), &json!(2)));
+    }
+
+    /// A line that knows itself what its phone may do, as the door's does.
+    struct Knows(Line, Arc<std::sync::Mutex<Right>>);
+
+    impl Out for Knows {
+        fn say(&self, line: Arc<str>) -> bool {
+            self.0.say(line)
+        }
+
+        fn end(&self, why: &'static str) {
+            self.0.end(why);
+        }
+
+        fn right(&self) -> Option<Right> {
+            Some(*self.1.lock().expect("lock"))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_phone_taken_away_is_told_nothing_more_though_the_word_of_it_is_still_on_its_way() {
+        let t = tried();
+        let (to, mut phone) = mpsc::channel(16);
+        let may = Arc::new(std::sync::Mutex::new(Right::Look));
+        t.tell(Event::In(1, Right::Look, Box::new(Knows(Line(to), may.clone())))).await;
+        t.said(1, json!({"type": "phone_list", "n": 1})).await;
+        assert_eq!(next(&mut phone).await["n"], 1);
+        // The line knows it; the desk was not told, and what the phone said before is still to be taken up.
+        *may.lock().expect("lock") = Right::Nobody;
+        t.said(1, json!({"type": "phone_list", "n": 2})).await;
+        t.said(1, json!({"type": "phone_find", "words": "parser", "n": 3})).await;
+        t.tell(Event::Gone(1)).await;
+        // Another phone is answered after all of that was taken up.
+        let mut other = t.phone(2, 16).await;
+        t.said(2, json!({"type": "phone_list", "n": 9})).await;
+        assert_eq!(next(&mut other).await["n"], 9);
+        assert_eq!(phone.recv().await, None, "nothing was said to it since");
     }
 
     #[tokio::test(flavor = "multi_thread")]

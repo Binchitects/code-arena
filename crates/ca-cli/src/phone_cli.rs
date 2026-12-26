@@ -8,7 +8,7 @@
 use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ca_core::Paths;
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::pet_login;
 use crate::phone;
 use crate::phone::cert::Key;
-use crate::phone::door::{Empty, at_login_as_set, run as run_with, settings, sound, start};
+use crate::phone::door::{at_login_as_set, settings, sound, start};
 use crate::phone::phones::{self, Kept, shown};
 use crate::phone::qr::Squares;
 use crate::resident::guard::{PHONE, Verb};
@@ -73,7 +73,7 @@ const OFF: &str = "Phones are switched off: code-arena phone on.";
 pub fn run(sub: &PhoneSub) -> i32 {
     let paths = crate::app::paths();
     let done = match sub {
-        PhoneSub::Serve => return run_with(|_| Arc::new(Empty::here())),
+        PhoneSub::Serve => return phone::serve::run(),
         PhoneSub::On => on(&paths),
         PhoneSub::Off => off(&paths),
         PhoneSub::Add { again } => add(&paths, *again),

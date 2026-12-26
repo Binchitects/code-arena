@@ -31,7 +31,7 @@ pub use house::House;
 pub use stay::{at_login_as_set, run, settings, sound, start};
 
 /// A phone that signed in, for as long as its line is up.
-// What a yes is checked by is read by the desk, once there is one.
+// What a yes is checked by is read by the desk, once it takes answers.
 #[allow(dead_code)]
 #[derive(Clone)]
 pub struct Line {
@@ -134,7 +134,6 @@ impl Line {
 }
 
 /// What the door tells the process.
-#[allow(dead_code)]
 pub enum Came {
     /// A phone is in; what it may do.
     In(Line, Right),
@@ -160,9 +159,11 @@ pub trait Desk: Send + Sync + 'static {
     fn works(&self) -> bool;
 }
 
-/// Nobody is behind the door yet: every message of a phone is answered so.
+/// Nobody behind the door, for the door's own tests: every message of a phone is answered so.
+#[cfg(test)]
 pub struct Empty(mpsc::Sender<Came>);
 
+#[cfg(test)]
 impl Empty {
     /// To be made inside a runtime.
     pub fn here() -> Empty {
@@ -189,6 +190,7 @@ impl Empty {
     }
 }
 
+#[cfg(test)]
 impl Desk for Empty {
     fn can(&self) -> Vec<&'static str> {
         Vec::new()
