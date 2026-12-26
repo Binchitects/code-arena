@@ -214,3 +214,31 @@ async fn it_is_found_by_the_words_a_person_uses_where_it_is_only_listed() {
     assert!(results[1].starts_with("A picture of the whole screen"), "{}", results[1]);
     assert_eq!(pictures(main_requests(&seen).last().expect("sent")), 1);
 }
+
+/// A helper the model sends for one works under the session's rules: its question is the person's too.
+#[tokio::test]
+async fn a_sub_agent_asks_the_person_as_the_session_does_and_takes_none_where_nobody_is() {
+    for (says, mode, taken) in [
+        (Some(Answer::Yes), Mode::AutoEdit, 1),
+        (Some(Answer::No), Mode::AutoEdit, 0),
+        // Nobody is there: yolo is no word of theirs.
+        (None, Mode::Yolo, 0),
+    ] {
+        let d = tempfile::tempdir().expect("temp");
+        let (server, _seen) = model(vec![call(1, "screenshot", json!({})), say("Done.")], "").await;
+        let (desk, person) = (Desk::new(), Person::new(says));
+        let mut tools = file_tools();
+        tools.push(desk.tool());
+        let window = Window::new(Some(131_000), Some(32_768), Some(80), 25);
+        let mut a = agent(&server, d.path(), tools, window, mode, "You are a coding agent.");
+        a.approver = person.clone();
+        let crew = common::crew_of(&a);
+        let args = json!({"description": "look", "prompt": "Take a screenshot and say what you see."});
+        let ctx = crew.ctx.clone();
+        let o = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(crew)))).run(args, &ctx).await;
+        assert!(!o.is_error, "{}", o.text);
+        let asked = person.asked();
+        assert_eq!((desk.taken(), asked.len()), (taken, usize::from(says.is_some())), "{mode:?}: {asked:?}");
+        assert!(asked.iter().all(|(title, _, always)| title.contains("your screen") && always.is_none()));
+    }
+}
