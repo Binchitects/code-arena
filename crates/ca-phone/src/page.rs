@@ -60,6 +60,10 @@ pub(crate) async fn heard(core: &Arc<Core>, bytes: &[u8]) {
             }
             arena::page(core, &m).await;
         }
+        // A chat that is in Arena alone, and Arena is not there: no word of it is the computer's.
+        n if ARENA_TOO.contains(&n) && m["row"].as_str().is_some_and(|r| core.list.is_arenas(r)) => {
+            core.note(&m, arena::why_not(core).await);
+        }
         n => {
             debug_assert!(line::PAGE.contains(&n) || PAGE_PASSES.contains(&n), "{n}");
             if n == "phone_follow" {

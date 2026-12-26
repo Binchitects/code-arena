@@ -194,6 +194,14 @@ pub fn wrong(core: &Core) -> Option<&'static str> {
     core.arena.state().refused.then_some(words::arena::KEY_REFUSED)
 }
 
+/// Why a chat that is in Arena alone takes nothing now.
+pub(crate) async fn why_not(core: &Arc<Core>) -> &'static str {
+    if signin::account(core).await.is_none() {
+        return words::arena::NOT_SIGNED_IN;
+    }
+    wrong(core).unwrap_or(words::lists::ARENA_AWAY)
+}
+
 /// What [`standing`] or [`wrong`] say is another thing now: the page is told how things stand. Never called with
 /// Arena's own lock held, as the page's line asks for it.
 fn stands_anew(core: &Core) {

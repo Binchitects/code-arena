@@ -612,6 +612,11 @@ impl List {
         held(&self.state).goes(row)
     }
 
+    /// Whether a row is a chat that is in Arena alone.
+    pub(crate) fn is_arenas(&self, row: &str) -> bool {
+        held(&self.state).now(row).starts_with("c:")
+    }
+
     /// The row a chat is shown in: its own, or its session's. Asked for each time: a chat may get a session meanwhile.
     pub fn row_of(&self, chat: &str) -> String {
         held(&self.state).now(&row_of_chat(chat)).into_owned()
@@ -1016,10 +1021,11 @@ async fn find(core: Arc<Core>, m: Value) {
         if let Some(a) = after {
             q["after"] = json!(a);
         }
-        if let Ok(found) = ask(&core, q).await
-            && found["error"].is_null()
-        {
-            let mut hits: Vec<Value> = found["hits"].as_array().into_iter().flatten().filter_map(of_computer).collect();
+        let found = ask(&core, q).await.unwrap_or_else(|_| json!({"error": ""}));
+        let mut hits: Vec<Value> = found["hits"].as_array().into_iter().flatten().filter_map(of_computer).collect();
+        // What it found before a fault stands, and why there is no more of it is said with it.
+        if found["error"].is_null() || !hits.is_empty() {
+            told["error"] = found["error"].clone();
             told["after"] = found["after"].clone();
             if found["after"].as_str().is_none_or(str::is_empty) {
                 // The computer does not look into the chats that are in Arena alone.
@@ -1755,5 +1761,26 @@ mod tests {
             let none = asked(&p, json!({"type": "phone_find", "n": 4, "words": words})).await;
             assert_eq!(none["hits"], json!([]), "{words}");
         }
+    }
+
+    /// A search that did not end in time tells what it found until then, and why there is no more: both reach the page.
+    /// One that found nothing until then goes on in the kept copy, and says that.
+    #[tokio::test]
+    async fn what_a_search_found_before_its_fault_is_shown_with_the_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::start(dir.path(), 1000);
+        computer(&p.core, PC, &first(&[session("1", 9, None)])).await;
+        let late = "The search did not end in time.";
+        let hit = json!({"session": "1", "title": "Session 1", "folder": "/home/sara/shop", "turn": 4, "text": "…coupon…",
+            "at": 5});
+        *held(&p.core.list.line) = Some(Box::new(move |q| {
+            let hits = if q["words"] == "coupon" { vec![hit.clone()] } else { vec![] };
+            Ok(json!({"type": "phone_find", "words": q["words"], "hits": hits, "error": late}))
+        }));
+        let found = asked(&p, json!({"type": "phone_find", "n": 1, "words": "coupon"})).await;
+        assert_eq!((&found["way"], &found["error"]), (&json!("computer"), &json!(late)), "{found}");
+        assert_eq!((&found["hits"][0]["row"], &found["hits"][0]["before"]), (&json!("s:1"), &json!("5")));
+        let none = asked(&p, json!({"type": "phone_find", "n": 2, "words": "basket"})).await;
+        assert_eq!((&none["way"], &none["error"]), (&json!("kept"), &json!(words_of::ONLY_KEPT)), "{none}");
     }
 }

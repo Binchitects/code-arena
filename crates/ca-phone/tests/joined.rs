@@ -358,6 +358,35 @@ fn a_chat_of_arenas_is_left_without_a_fault() {
     assert!(!told.iter().any(|m| m["type"] == "state"), "{told:?}");
 }
 
+/// Words for a chat of Arena's while Arena is away: it is Arena that is away, and the computer has nothing to do with it.
+/// The words do not go, and the page is told so with their key.
+#[test]
+fn words_for_a_chat_of_arenas_say_that_arena_is_away() {
+    let (arena, c) = (Arena::new(), Computer::start());
+    let p = Phone::new();
+    p.pairs(&c, 1);
+    p.signs_in(&arena);
+    let chat = arena.give_chat("A shop's name", &[("user", "A name for a shop?"), ("assistant", "Three ideas.")]);
+    let row = format!("c:{chat}");
+    p.page(json!({"type": "page_ready"}));
+    p.lists(&row);
+    arena.drop_line("GET /", 100_000);
+    arena.drop_line("POST /", 100_000);
+    p.page(json!({"type": "phone_list"}));
+    p.shell.page(|m| m["type"] == "app_state" && m["arena"]["away"] == true);
+    p.page(json!({"type": "phone_send", "n": 7, "row": row, "text": "A fourth?", "key": "k7", "when": "now"}));
+    let note = p.shell.page(|m| m["type"] == "app_note" && m["n"] == 7);
+    assert_eq!(note["text"], ca_phone::words::lists::ARENA_AWAY, "{note}");
+    assert_eq!((&note["key"], &note["row"]), (&json!("k7"), &json!(row)));
+    // Signed out, it is not Arena that is away.
+    p.says(json!({"type": "shell_forget", "what": "arena"}), None);
+    p.shell.page(|m| m["type"] == "app_state" && m["arena"]["known"] == false);
+    p.page(json!({"type": "phone_send", "n": 8, "row": row, "text": "A fourth?", "key": "k8", "when": "now"}));
+    let note = p.shell.page(|m| m["type"] == "app_note" && m["n"] == 8);
+    assert_eq!(note["text"], arena_words::NOT_SIGNED_IN, "{note}");
+    assert!(!c.names().iter().any(|n| n == "phone_send"));
+}
+
 // ---- what is kept of what was followed ----
 
 /// The session that is followed is kept as one that was opened is: with the computer away its last turns are read.
