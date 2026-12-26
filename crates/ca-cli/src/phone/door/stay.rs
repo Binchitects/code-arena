@@ -2,7 +2,11 @@
 //! the addresses chosen, the words of the person's own programs on 127.0.0.1, and its end. It ends when `phone.enabled`
 //! goes off, on the word `stop`, and to make room for a newer program in its place.
 //!
-//! At rest it waits: once a minute it looks at the computer's addresses, at the settings and at its program's file.
+//! At rest it waits: once a minute it looks at the computer's addresses and at its program's file, and every two seconds
+//! whether a settings file is another one than it was, so that phones switched off there are answered no more at once.
+//!
+//! What a phone has at work is not cut off for another program's sake: with phones still on, the word `stop` and a newer
+//! program wait for its end. With phones off nothing is waited for.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufReader, Write};
@@ -25,6 +29,9 @@ use crate::resident::guard::{self, Heard, Verb};
 
 /// How often it looks at what may have changed by itself.
 const LOOK: Duration = Duration::from_secs(60);
+/// How often it looks whether a settings file was written; and, while its end waits for what is at work, whether it is
+/// over.
+const GLANCE: Duration = Duration::from_secs(2);
 /// How long the lines have to end, and those that wait for a word to hear it.
 const LAST: Duration = Duration::from_secs(3);
 /// The longest line of the person's own programs.
@@ -35,6 +42,12 @@ type Asks = tokio::sync::mpsc::UnboundedReceiver<(Verb, BufReader<TcpStream>)>;
 /// The person's own settings, as their file has them now: no project's are read.
 pub fn settings(paths: &ca_core::Paths) -> Settings {
     Settings::load(&paths.settings_file(), None, Env::from_process())
+}
+
+/// The files that can switch phones off, as they are on the disk.
+fn written(paths: &ca_core::Paths) -> [Option<(u64, SystemTime)>; 2] {
+    let managed = ca_settings::managed::path(&Env::from_process());
+    [stamp(&paths.settings_file()), managed.as_deref().and_then(stamp)]
 }
 
 /// Whether the key and the phones that are kept can be read; they need not be there.
@@ -147,7 +160,12 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
     let mut doors = Doors::default();
     let mut at_login = None;
     let (mut look, mut last) = (Instant::now(), None);
+    let (mut files, mut leaves) = (written(&paths), false);
     let (end, why) = loop {
+        let now = written(&paths);
+        if files != now {
+            (files, look) = (now, Instant::now());
+        }
         if look <= Instant::now() {
             let settings = settings(&paths);
             if !crate::phone::on(&settings) {
@@ -166,19 +184,23 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
             crate::log::line("Code Arena's program is gone: phones are answered no more");
             break (End::Over, "newer");
         }
-        if program.replaced() && !house.desk().works() {
-            break (End::Newer, "newer");
+        if (leaves || program.replaced()) && !house.desk().works() {
+            break (if leaves { End::Over } else { End::Newer }, "newer");
         }
         if let Some(line) = last.take() {
             answer(&line, &house.status());
         }
-        let next = house.tick().map_or(look, |code| code.min(look));
+        let next = house.tick().map_or(look, |code| code.min(look)).min(Instant::now() + GLANCE);
         tokio::select! {
             asked = asks.recv() => match asked {
                 Some((Verb::Stop, line)) => {
-                    answer(&line, &json!({"ok": true, "version": ca_core::VERSION}));
                     let on = crate::phone::on(&settings(&paths));
-                    break (End::Over, if on { "newer" } else { "off" });
+                    let works = on && house.desk().works();
+                    answer(&line, &json!({"ok": true, "version": ca_core::VERSION, "works": works}));
+                    if !on {
+                        break (End::Over, "off");
+                    }
+                    leaves = true;
                 }
                 // Asked how it stands, it looks first: whoever changed a setting says this word.
                 Some((Verb::Ping, line)) => (look, last) = (Instant::now(), Some(line)),
