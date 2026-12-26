@@ -20,8 +20,11 @@ import { BackHead, Counts, Nothing, Waits, minute } from "./parts";
 /** Seconds, while something on the screen counts them. */
 const [second, setSecond] = createSignal(Date.now());
 
-/** The list hears of a new name first. */
-export const title = () => openRow()?.title || open()?.title || "Chat";
+/** The list hears of a new name first. One that has none yet goes by its first words, as it will. */
+export const title = () => {
+  const first = items.find((x) => x.kind === "user" && !x.note);
+  return openRow()?.title || open()?.title || (!earlier.before && first?.kind === "user" && first.text.trim().split("\n", 1)[0]!.slice(0, 80)) || "Chat";
+};
 
 export function Chat() {
   const waits = () => items.some((x) => (x.kind === "ask" && !x.answer) || (x.kind === "question" && !x.closed));
@@ -190,11 +193,8 @@ function Thread() {
 
 const first = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** Whether what runs shows itself already: words that grow, a call, or a question. */
-const speaks = () => {
-  const x = items[items.length - 1];
-  return x?.kind === "assistant" || (x?.kind === "ask" && !x.answer) || (x?.kind === "question" && !x.closed);
-};
+/** Whether what runs shows itself already: words that grow, a call, or a question, which words sent since may stand under. */
+const speaks = () => items[items.length - 1]?.kind === "assistant" || items.some((x) => (x.kind === "ask" && !x.answer) || (x.kind === "question" && !x.closed));
 
 function One(props: { item: Item; index: number }) {
   const x = <K extends Item["kind"]>(kind: K) => (props.item.kind === kind ? (props.item as Extract<Item, { kind: K }>) : undefined);

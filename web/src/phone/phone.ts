@@ -135,7 +135,8 @@ function look(): void {
   if (!list.there) return;
   const r = openRow();
   const follow = at_ === undefined && follows(app, r);
-  const key = [follow, r?.way ?? "", epoch].join(" ");
+  // A chat that has just begun is followed before the list knows it, and that is no other way.
+  const key = [follow, r?.way ?? (follow ? (o.row.startsWith("c:") ? "arena" : "computer") : ""), epoch].join(" ");
   if (key === asked) return;
   const lost = o.how === "followed" && o.way === "computer" && session.running && app.computer.away !== false;
   if (lost && !(follow && r?.way === "computer")) {

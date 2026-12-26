@@ -108,7 +108,7 @@ function Top() {
 /** Sentences that belong to nothing on the screen. */
 function Notes() {
   return (
-    <div class="ph-notes" role="status" aria-live="polite">
+    <div class="ph-notes" classList={{ up: screen().at === "chat" }} role="status" aria-live="polite">
       <For each={notes()}>{(n) => <button type="button" onClick={() => unnote(n.id)}><span dir="auto">{n.text}</span><Codicon name="close" /></button>}</For>
     </div>
   );

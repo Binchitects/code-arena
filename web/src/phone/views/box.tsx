@@ -70,7 +70,7 @@ export function BoxView() {
       </Show>
       <Show when={saidToo(may().says, box().said)}>{(said) => <p class="ph-says danger" role="alert">{said()}</p>}</Show>
       <Show when={may().there || left() || (may().stop && running())}>
-        <div class="ph-write" classList={{ sent: on_() }}>
+        <div class="ph-write" classList={{ sent: on_(), bare: !may().there && !left() }}>
           <Show when={may().there || left()}>
             <Words value={box().text} label="Message" hint={hint()} locked={on_() || left()} onInput={(t) => write(row(), t)} />
           </Show>
@@ -132,7 +132,7 @@ function Waits(props: { only: boolean }) {
         <div class="ph-queue-head">
           <button type="button" class="ph-queue-open" aria-expanded={unfolded()} onClick={() => setUnfolded(!unfolded())}>
             <Codicon name={unfolded() ? "chevron-down" : "chevron-right"} />
-            <span class="ph-queue-words">
+            <span class="ph-queue-words" classList={{ whole: unfolded() }}>
               <span>{many()}</span>
               <span class="muted ph-small" dir="auto">{queue.says ?? (unfolded() ? "" : rows()[0]!.text)}</span>
             </span>
