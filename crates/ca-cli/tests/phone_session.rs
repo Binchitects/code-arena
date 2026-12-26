@@ -602,6 +602,17 @@ fn an_answer_to_one_line_holds_the_number_the_line_asked_with() {
     assert_eq!((&v["m"]["n"], &v["m"]["why"]), (&json!(19), &json!("rights")));
     d.phone(&json!({"type": "phone_change", "path": "nowhere.txt", "n": 20}));
     assert_eq!(d.named("phone_change")["n"], 20);
+    // So do the answers that the session gives to every face, and to that line alone.
+    for (n, m) in
+        [(21, json!({"type": "agent_task", "id": "none"})), (22, json!({"type": "job_stop", "id": "shell:9"}))]
+    {
+        let mut m = m;
+        m["n"] = json!(n);
+        d.phone_of(2, &ALL, &m);
+        let v = d.until(|v| v["type"] == "lend" && v["m"]["type"] == m["type"]);
+        assert_eq!((&v["to"], &v["m"]["n"]), (&json!(2), &json!(n)), "{v}");
+        assert!(v["m"]["error"].is_string(), "{v}");
+    }
     d.phone(&answer(&ask, false));
     p.asked().says("Then not.");
     d.named("turn_end");

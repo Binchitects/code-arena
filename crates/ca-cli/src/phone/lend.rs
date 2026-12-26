@@ -168,6 +168,7 @@ impl Teller {
                 let Some(session) = named_in_it.filter(|_| to.is_some()).or_else(|| self.followed.clone()) else {
                     return vec![];
                 };
+                let to = to.or_else(|| self.phones.asker(&kind));
                 let told: Vec<Value> = match kind.as_str() {
                     // One question by its name (a line that asked for it).
                     TOLD => vec![self.asked(m["id"].as_str().unwrap_or(""), &m)],

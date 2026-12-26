@@ -205,6 +205,15 @@ impl Phones {
         seen.asked.remove(at).map(|(.., n)| n)
     }
 
+    /// The line that asked first, by a number, for what a message named `name` answers. Some answers of the driver's go to
+    /// every face, with no word of who asked (a sub-agent's work, a job stopped): they are that line's.
+    pub fn asker(&self, name: &str) -> Option<u64> {
+        const TO_EVERYONE: &[&str] =
+            &["agent_task", "agent_task_stop", "agent_task_new", "job_stop", "loop_stop", "goal_pause", "goal_cancel"];
+        let seen = self.seen();
+        TO_EVERYONE.contains(&name).then(|| seen.asked.iter().find(|(_, of, _)| *of == name).map(|(l, ..)| *l))?
+    }
+
     /// Words that were taken came to nothing after all: sent again they are new.
     pub fn forget(&self, key: &Value) {
         if let Some(key) = key.as_str() {
