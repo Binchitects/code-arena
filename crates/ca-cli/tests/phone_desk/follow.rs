@@ -96,14 +96,17 @@ fn a_followed_session_is_told_to_those_who_follow_it_and_to_nobody_else() {
     }
     let f = desk.ask(1, follow("s1"));
     assert_eq!((&f["type"], &f["session"], &f["write"]), (&json!("phone_follow"), &json!("s1"), &json!(true)), "{f}");
-    assert_eq!(desk.told(1), json!({"type": "lend_follow", "session": "s1", "to": 1}));
+    desk.begins(1, "s1", 1);
     desk.ask(2, follow("s1"));
     assert_eq!(desk.told(1), json!({"type": "lend_follow", "session": "s1", "to": 2}));
     desk.ask(3, follow("s2"));
     assert_eq!(desk.told(2), json!({"type": "lend_follow", "session": "s2", "to": 3}));
 
-    // To one line, to all of them; and what a lender says of a session it does not have is nobody's.
+    // To one line, to all of them, each once it had its own state: before that it would be the middle of something. And
+    // what a lender says of a session it does not have is nobody's.
     let state = json!({"type": "state", "mode": "ask", "running": false, "messages": []});
+    desk.lends(1, text(&piece("the first alone"), "s1"));
+    assert_eq!(desk.hear(1)["delta"], "the first alone");
     desk.lends(1, json!({"type": "lend", "session": "s1", "m": state, "to": 2}));
     desk.lends(1, text(&piece("one"), "s1"));
     desk.lends(1, text(&piece("not its own"), "s2"));
@@ -181,7 +184,7 @@ fn a_line_that_is_too_slow_is_told_that_it_is_behind_and_catches_up_with_the_sta
     for line in [1, 2] {
         desk.may(line, &ALL);
         desk.ask(line, follow("s1"));
-        desk.told(1);
+        desk.begins(1, "s1", line);
     }
     desk.put(&json!({"line": 1, "stuck": true}));
     desk.lends(1, text(&piece("one"), "s1"));
@@ -434,7 +437,7 @@ fn a_program_that_opens_a_followed_session_gets_it_unless_a_turn_works_in_it() {
     assert_eq!(home.driven()[0].last(), Some(&json!("end")), "its driver was gone before the word");
     // The window has it now, and the phone follows it there without a word of its own.
     desk.has(7, &id, "idle");
-    assert_eq!(desk.told(7), json!({"type": "lend_follow", "session": id, "to": 1}));
+    desk.begins(7, &id, 1);
     desk.lends(7, text(&piece("from the window"), &id));
     assert_eq!(desk.next(1, "text")["delta"], "from the window");
     assert_eq!(home.driven().len(), 1);
@@ -625,7 +628,7 @@ fn a_question_settled_elsewhere_is_settled_on_every_phone_that_was_asked_it() {
         p.comes(&mut desk, line);
     }
     desk.ask(1, follow("s1"));
-    desk.told(1);
+    desk.begins(1, "s1", 1);
     desk.lends(1, text(&question("s1", "p1", "a.txt"), "s1"));
     let ask = desk.next(1, "phone_ask");
     // The second follows nothing: it was asked from its notification.

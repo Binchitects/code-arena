@@ -65,7 +65,8 @@ Closing the digits on the phone, or a line that breaks while the computer asks, 
 phones that come with one code; neither is let in. At the very moment you press Allow while the phone closes the digits,
 the computer can end up with a phone in its list that is not paired on the phone's side. It can do nothing there: remove it.
 
-A phone that was not here for 30 days is asked about again on the computer before it is let in.
+A phone that was not here for 30 days is asked about again on the computer before it is let in, with no more than the rights
+it had.
 
 ### What runs on the computer
 
@@ -175,6 +176,9 @@ until then, not your name either. Trust it only when the number is the same as t
 where you have it:
 
     openssl x509 -in CA-FILE -outform DER | openssl dgst -sha256
+
+A computer whose Code Arena uses this Arena already says it too: `code-arena phone status` prints the SHA-256 of the CA it
+trusts for it, as the app shows it. It prints none where that is the system's own.
 
 An Arena that does not send its CA along cannot be compared so, and is refused: pair a computer that uses this Arena first,
 which brings the certificate.

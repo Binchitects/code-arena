@@ -93,16 +93,23 @@ const MOST_TITLE: usize = 80;
 /// What the ids of the person's own tasks begin with: never a model's call id.
 const YOURS: &str = "yours-";
 
-/// The sub-agents the driver heard of, in every session it ran.
+/// The sub-agents the driver heard of, in every session it ran; and who is told whether one of them works.
 #[derive(Default)]
-pub struct Book(Mutex<Vec<Task>>);
+pub struct Book(Mutex<Vec<Task>>, std::sync::OnceLock<Arc<crate::ide_phone::Phones>>);
 
 impl Book {
     fn with<R>(&self, f: impl FnOnce(&mut Vec<Task>) -> R) -> R {
-        match self.0.lock() {
-            Ok(mut g) => f(&mut g),
-            Err(e) => f(&mut e.into_inner()),
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let r = f(&mut all);
+        if let Some(phones) = self.1.get() {
+            phones.beside(crate::ide_phone::AGENTS, all.iter().any(|t| t.status == "working"));
         }
+        r
+    }
+
+    /// Whether a sub-agent works is told to `phones` from now on.
+    pub(crate) fn tells(&self, phones: Arc<crate::ide_phone::Phones>) {
+        let _ = self.1.set(phones);
     }
 }
 

@@ -61,7 +61,7 @@ impl Look {
 }
 
 /// What a phone was told of the list since it asked for it.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Told {
     /// Each row's hash as it was last told, on whatever page.
     rows: HashMap<String, u64>,
@@ -73,6 +73,15 @@ pub struct Told {
 impl Told {
     fn row(&mut self, row: &Value) {
         self.rows.insert(id_of(row).into(), hash_of(row));
+    }
+
+    /// What a phone knows when the changes that led to `later` did not reach it: what it knew, held against the list
+    /// anew at the next look. The rows of the look it missed are looked after as well, so that one of them that has left
+    /// the top by then is still told as it is, or as gone.
+    #[must_use]
+    pub fn unsaid(mut self, later: Told) -> Told {
+        self.watched.extend(later.watched);
+        self
     }
 }
 

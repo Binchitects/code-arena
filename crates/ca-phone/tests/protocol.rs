@@ -213,11 +213,41 @@ fn a_questions_string_holds_the_fields_of_the_list() {
         for f in fields.iter().filter(|f| f.must) {
             assert!(!body[f.name].is_null(), "{}: {body}", f.name);
         }
+        // The two that are JSON in the list have one shape each, the one a driver writes.
+        let of = |v: &Value| v.as_object().map(|o| o.keys().cloned().collect::<BTreeSet<String>>());
+        let named = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect::<BTreeSet<_>>());
+        if let Some(risk) = body.get("risk") {
+            assert_eq!(of(risk), named(&["destructive", "outside", "network", "words"]), "{risk}");
+        }
+        if let Some(change) = body.get("change") {
+            assert_eq!(of(change), named(&["lines"]), "{change}");
+            assert!(change["lines"].as_array().unwrap().iter().all(Value::is_string), "{change}");
+        }
         assert_eq!((&body["id"], &body["session"]), (&m["id"], &m["session"]));
         assert_eq!(body["cut"] == true, m["cut"] == true);
     }
     let all: BTreeSet<String> = names::BODY_FIELDS.iter().map(|f| f.name.to_string()).collect();
     assert_eq!(seen, all, "each field has an example");
+}
+
+/// Under one number a sheet's title, rows and warning stay as they were: what the person reads is what they allow.
+#[test]
+fn a_sheet_told_again_under_its_number_differs_in_allow_state_and_text_alone() {
+    let mut told: BTreeMap<u64, Vec<Value>> = BTreeMap::new();
+    for (_, _, m) in examples().into_iter().filter(|(n, _, _)| n == "show_sheet") {
+        told.entry(m["sheet"].as_u64().unwrap()).or_default().push(m);
+    }
+    assert!(told.values().any(|t| t.len() > 1), "an example of a sheet told again");
+    for t in told.values() {
+        for m in &t[1..] {
+            for k in ["kind", "title", "rows", "warning"] {
+                assert_eq!(m[k], t[0][k], "{k}");
+            }
+        }
+        if t[0]["kind"] == "ask" && t[0]["state"] == "open" && t.len() > 1 {
+            assert_eq!((&t[0]["allow"], &t[1]["allow"]), (&Value::Bool(false), &Value::Bool(true)));
+        }
+    }
 }
 
 // ---- the document ----

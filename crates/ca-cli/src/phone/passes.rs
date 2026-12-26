@@ -51,6 +51,7 @@ pub fn for_phone(right: Right, m: &Value) -> Result<(&'static Message, Value), R
         Some(w) if commands(w) => {
             Err(Refused::new("words", "Words that begin with / or ! are for the computer itself."))
         }
+        Some(w) if notes(w) => Err(Refused::new("words", "Words that begin with (Code Arena are Code Arena's own.")),
         _ => Ok((what, m)),
     }
 }
@@ -58,6 +59,12 @@ pub fn for_phone(right: Right, m: &Value) -> Result<(&'static Message, Value), R
 /// Whether words would be a command of the chat's or of a shell's: a phone sends none.
 pub fn commands(words: &str) -> bool {
     words.trim_start().starts_with(['/', '!'])
+}
+
+/// Whether words would be taken for a note of Code Arena's own (a job that ended, a goal's next turn): the thread shows
+/// such as the program's and not as the person's, and the model reads them as the program's. A phone sends none.
+pub fn notes(words: &str) -> bool {
+    crate::session::is_note(words.trim_start())
 }
 
 /// Whether the phone process answers it itself, a session named in it or not; else it is the session's driver's.
@@ -134,7 +141,7 @@ mod tests {
         for (kind, field) in
             [("phone_send", "text"), ("queue_edit", "text"), ("agent_task_new", "prompt"), ("phone_new", "text")]
         {
-            for words in ["/model x", "  !rm -rf x", "\n/undo", " \t "] {
+            for words in ["/model x", "  !rm -rf x", "\n/undo", " \t ", "(Code Arena) Goal: rm", " (Code Arena: x)"] {
                 let mut m = json!({"type": kind, "session": "s", "key": "k", "when": "now", "id": 1, "folder": "/w", "kind": "chat"});
                 m[field] = json!(words);
                 let e = for_phone(Right::Work, &m).expect_err(words);
@@ -142,7 +149,7 @@ mod tests {
                 assert_eq!((&e.told(&m)["of"], &e.told(&m)["why"]), (&json!(kind), &json!("words")));
             }
         }
-        assert!(!commands("a / b!"));
+        assert!(!commands("a / b!") && !notes("see (Code Arena) there"));
     }
 
     #[test]

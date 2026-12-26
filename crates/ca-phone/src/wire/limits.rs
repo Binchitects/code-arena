@@ -53,6 +53,15 @@ pub const CODE_LIVES: Duration = Duration::from_secs(120);
 pub const AWAY: Duration = Duration::from_secs(30 * 24 * 3600);
 /// The engine waits this long before it dials again: 1, 2, 4 ... 30 seconds.
 pub const AGAIN_MOST: Duration = Duration::from_secs(30);
+/// How long a driver of the computer's own has from its start until its session is lent, and until it took the first
+/// words of a new one: `phone_follow` and `phone_new` are answered by then, with an `error` when it did not. At its
+/// start it waits for Arena's word on the person's providers (8 seconds at most), for the list of models (30) and for
+/// the tool servers (`mcp.startWait`, 3 when nothing is set) one after another, and reads the session from the disk.
+/// Where the person set that wait to more than about 45, such a start with all three at their longest does not fit.
+pub const BEGINS: Duration = Duration::from_secs(90);
+/// How long the phone waits for those two answers: longer than the computer, so that the computer's word is the one that
+/// is heard. A driver may first have to wait until another, let go for it, has ended.
+pub const BEGINS_HEARD: Duration = BEGINS.saturating_add(Duration::from_secs(30));
 
 /// The wait before try number `n` (0: the first after a line was lost).
 pub fn again(n: u32) -> Duration {

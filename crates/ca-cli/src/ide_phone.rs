@@ -10,11 +10,12 @@
 //! between the look and the act, and no phone's message has a way of its own through the session.
 //!
 //! - `phone_send{text, key, when}` becomes `send`. Refused in a yolo session, and words that begin with `/` or `!`.
-//! - `phone_stop{turn}` becomes `stop` for that turn alone.
+//! - `phone_stop{turn}` becomes `stop` for that turn alone. One that comes when no turn runs holds what waits.
 //! - `phone_answer{id, yes, of, by}` settles the question that is open under that id when its string is the one the
 //!   phone was told (`question.rs`): once, never for always. `answered{id, answer, by, job?}` says so to every face.
 //! - `phone_question{id}`, `phone_changes`, `phone_change{path, from?}` are answered to the line that asked.
-//! - `question_answer` picks among the agent's choices; with words of the phone's own it is refused in yolo.
+//! - `question_answer` picks among the agent's choices; words of the phone's own with it need the right to write, and
+//!   are refused in yolo.
 //! - Everything else a phone may say is a message the driver has already; what would begin work is refused in yolo.
 //!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver. Its list of messages is empty, as what stands
@@ -51,9 +52,13 @@ impl Area for Here {
                 title,
                 mode: sh.mode_now(),
                 asking: n.asking,
+                // The person's tasks go on whatever session is opened.
+                beside: n.beside & AGENTS,
+                beside_since: n.beside_since,
                 ..Now::default()
             };
         });
+        sh.kept.of::<crate::ide_agents::Book>().tells(phones);
         lend::begin(sh);
         set(sh, &sh.settings, true);
     }
@@ -72,10 +77,16 @@ impl Area for Here {
         // A session gets its title from its first words.
         let title = title(ctx.sh);
         let phones = ctx.sh.kept.of::<Phones>();
+        phones.beside(GOAL, ctx.sh.goals.get().working());
         phones.stands.send_modify(|n| {
             (n.state, n.since) = (state, crate::ide_jobs::now_ms());
             n.title = title;
         });
+    }
+
+    /// Every change of the goal is said by a `tasks`.
+    fn tasks(sh: &Shared, _v: &mut Value) {
+        sh.kept.of::<Phones>().beside(GOAL, sh.goals.get().working());
     }
 
     /// Every change of the mode is said by a `status`, a turn running or not.
@@ -103,6 +114,7 @@ pub(crate) fn set(sh: &Shared, settings: &ca_settings::Settings, now: bool) {
     if on {
         lend::line::lends(sh, now);
     } else if was {
+        crate::ide_chat::queue::phones_off(sh);
         lend::line::off(&sh.paths);
     }
 }
@@ -131,7 +143,19 @@ pub(crate) struct Now {
     pub since: u64,
     /// How many questions of the agent's own wait for the person.
     pub asking: usize,
+    /// What goes on with no turn running: [`AGENTS`], [`LOOPS`], [`QUEUE`], [`GOAL`]; and since when.
+    pub beside: u8,
+    pub beside_since: u64,
 }
+
+/// A sub-agent or a background task works.
+pub(crate) const AGENTS: u8 = 1;
+/// A loop runs again and again until it is stopped.
+pub(crate) const LOOPS: u8 = 2;
+/// What waits begins by itself.
+pub(crate) const QUEUE: u8 = 4;
+/// A goal is worked on, turn after turn.
+pub(crate) const GOAL: u8 = 8;
 
 /// What the driver keeps of the phones, for as long as it runs.
 #[derive(Default)]
@@ -177,6 +201,17 @@ impl Phones {
 
     pub fn now(&self) -> Now {
         self.stands.borrow().clone()
+    }
+
+    /// Whether `what` of the work beside the turns goes on: a session of which some does is at work.
+    pub fn beside(&self, what: u8, works: bool) {
+        self.stands.send_if_modified(|n| {
+            let is = if works { n.beside | what } else { n.beside & !what };
+            if n.beside == 0 && is != 0 {
+                n.beside_since = crate::ide_jobs::now_ms();
+            }
+            std::mem::replace(&mut n.beside, is) != is
+        });
     }
 
     pub fn watch(&self) -> watch::Receiver<Now> {
@@ -294,8 +329,8 @@ pub(crate) fn word(sh: &Shared, asks: &Asks, m: &Value, running: bool) -> Option
     let ours = session == sh.session;
     match kind(m) {
         WANTED => {
-            // An agent's own task is a turn at work as well.
-            let works = running || crate::ide_agents::jobs(sh).iter().any(|j| !j.state.ended());
+            // A task, a loop and what goes on by itself would end with the program, as a turn would.
+            let works = running || sh.kept.of::<Phones>().now().beside != 0;
             if works {
                 return None;
             }
@@ -433,14 +468,28 @@ fn read(sh: &Shared, asks: &Asks, said: &Value, from: &From<'_>, running: bool) 
             if running && now.is_some() && now == m["turn"].as_u64() {
                 Ok(Some(json!({"type": "stop"})))
             } else {
+                // Pressed as its turn ended: what waits does not go on against it, as after the person's own Stop. A
+                // turn that runs by now is another's, and is left alone.
+                if !running {
+                    crate::ide_chat::queue::stop(sh);
+                }
                 Err(Refused::new("gone", "That turn is over."))
             }
         }
         "question_answer" => {
-            // Words of the phone's own beside a choice are words for the session, whatever right they came with: the
-            // model reads them, and in yolo mode it asks nobody before it acts on them.
+            // Words of the phone's own beside a choice are words written into the session: the model reads them. So
+            // they need the right to write, as `phone_send` does (in auto-edit mode what they lead to changes files
+            // unasked), and in yolo mode, where nobody is asked before anything, they are never taken.
             let own = |a: &Value| a["text"].as_str().is_some_and(|t| !t.trim().is_empty());
-            if yolo(sh) && m["answers"].as_array().is_some_and(|all| all.iter().any(own)) {
+            let words = m["answers"].as_array().is_some_and(|all| all.iter().any(own));
+            if words && from.right < Right::Work {
+                return Err(Refused::new(
+                    "rights",
+                    "This phone may pick one of the choices, and add no words of its own: its rights are given on the \
+                     computer.",
+                ));
+            }
+            if words && yolo(sh) {
                 return Err(Refused::new(
                     "read_only",
                     "This session runs in yolo mode: a phone picks one of the choices there, and adds no words of its own.",
@@ -495,12 +544,12 @@ fn answer(sh: &Shared, asks: &Asks, said: &Value, from: &From<'_>) -> Result<(),
     if let Some(job) = &job {
         told["job"] = json!(job);
     }
-    send(&sh.out, told.clone());
-    // A line that answered from its list follows no session here: it is told by itself.
-    if !sh.kept.of::<Phones>().seen().followed {
-        told["session"] = json!(sh.session);
-        send_to(&sh.out, Some(from.face), told);
-    }
+    // The line that answered first, with its answer's number: by it alone the app knows its own, and one that answered
+    // from its list follows nothing here. The process tells the other phones by it (`Teller`); the faces hear the second.
+    let mut own = told.clone();
+    (own["session"], own["n"]) = (json!(sh.session), said["n"].clone());
+    send_to(&sh.out, Some(from.face), own);
+    send(&sh.out, told);
     Ok(())
 }
 

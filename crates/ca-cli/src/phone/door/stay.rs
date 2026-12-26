@@ -2,7 +2,11 @@
 //! the addresses chosen, the words of the person's own programs on 127.0.0.1, and its end. It ends when `phone.enabled`
 //! goes off, on the word `stop`, and to make room for a newer program in its place.
 //!
-//! At rest it waits: once a minute it looks at the computer's addresses, at the settings and at its program's file.
+//! At rest it waits: once a minute it looks at the computer's addresses and at its program's file, and every two seconds
+//! whether a settings file is another one than it was, so that phones switched off there are answered no more at once.
+//!
+//! What a phone has at work is not cut off for another program's sake: with phones still on, the word `stop` and a newer
+//! program wait for its end. With phones off nothing is waited for.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufReader, Write};
@@ -25,6 +29,9 @@ use crate::resident::guard::{self, Heard, Verb};
 
 /// How often it looks at what may have changed by itself.
 const LOOK: Duration = Duration::from_secs(60);
+/// How often it looks whether a settings file was written; and, while its end waits for what is at work, whether it is
+/// over.
+const GLANCE: Duration = Duration::from_secs(2);
 /// How long the lines have to end, and those that wait for a word to hear it.
 const LAST: Duration = Duration::from_secs(3);
 /// The longest line of the person's own programs.
@@ -35,6 +42,22 @@ type Asks = tokio::sync::mpsc::UnboundedReceiver<(Verb, BufReader<TcpStream>)>;
 /// The person's own settings, as their file has them now: no project's are read.
 pub fn settings(paths: &ca_core::Paths) -> Settings {
     Settings::load(&paths.settings_file(), None, Env::from_process())
+}
+
+/// The files that can switch phones off, as they are on the disk.
+fn written(paths: &ca_core::Paths) -> [Option<(u64, SystemTime)>; 2] {
+    let managed = ca_settings::managed::path(&Env::from_process());
+    [stamp(&paths.settings_file()), managed.as_deref().and_then(stamp)]
+}
+
+/// Whether one of those files was written, made or taken away since the last look, which this is.
+fn changed(files: &mut [Option<(u64, SystemTime)>; 2], now: [Option<(u64, SystemTime)>; 2]) -> bool {
+    std::mem::replace(files, now) != now
+}
+
+/// When the loop goes round again with nobody to wake it: never later than its next glance at the files.
+fn next(code: Option<Instant>, look: Instant, now: Instant) -> Instant {
+    code.map_or(look, |code| code.min(look)).min(now + GLANCE)
 }
 
 /// Whether the key and the phones that are kept can be read; they need not be there.
@@ -136,7 +159,7 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
     let open = guard::PHONE.open(&paths.data, move |heard, line| {
         match heard {
             Heard::Word(verb) => to.send((verb, line)).map_err(std::io::Error::other)?,
-            Heard::Talk(first) if first["type"] == "lend_hello" => inside.desk().lends(first, line),
+            Heard::Talk(first) if first["type"] == "lend_hello" => inside.desk().lends(&inside, first, line),
             Heard::Talk(_) => talk(&inside, line)?,
             // The PET's alone.
             Heard::Join(_) => {}
@@ -147,7 +170,11 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
     let mut doors = Doors::default();
     let mut at_login = None;
     let (mut look, mut last) = (Instant::now(), None);
+    let (mut files, mut leaves) = (written(&paths), false);
     let (end, why) = loop {
+        if changed(&mut files, written(&paths)) {
+            look = Instant::now();
+        }
         if look <= Instant::now() {
             let settings = settings(&paths);
             if !crate::phone::on(&settings) {
@@ -166,19 +193,26 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
             crate::log::line("Code Arena's program is gone: phones are answered no more");
             break (End::Over, "newer");
         }
-        if program.replaced() && !house.desk().works() {
-            break (End::Newer, "newer");
+        // Told to stop and replaced is an update by a package manager, which says the one and then does the other: the
+        // newer program takes over then too, or nothing would answer phones after it.
+        let replaced = program.replaced();
+        if (leaves || replaced) && !house.desk().works() {
+            break (if replaced { End::Newer } else { End::Over }, "newer");
         }
         if let Some(line) = last.take() {
             answer(&line, &house.status());
         }
-        let next = house.tick().map_or(look, |code| code.min(look));
+        let next = next(house.tick(), look, Instant::now());
         tokio::select! {
             asked = asks.recv() => match asked {
                 Some((Verb::Stop, line)) => {
-                    answer(&line, &json!({"ok": true, "version": ca_core::VERSION}));
                     let on = crate::phone::on(&settings(&paths));
-                    break (End::Over, if on { "newer" } else { "off" });
+                    let works = on && house.desk().works();
+                    answer(&line, &json!({"ok": true, "version": ca_core::VERSION, "works": works}));
+                    if !on {
+                        break (End::Over, "off");
+                    }
+                    leaves = true;
                 }
                 // Asked how it stands, it looks first: whoever changed a setting says this word.
                 Some((Verb::Ping, line)) => (look, last) = (Instant::now(), Some(line)),
@@ -395,6 +429,27 @@ async fn listens(house: Arc<House>, listener: TcpListener, unknown: Arc<Unknown>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phones switched off by a file alone are off within one glance: it goes round that often, and looks at once when a
+    /// file is another than it was.
+    #[test]
+    fn a_settings_file_that_was_written_is_seen_at_the_next_glance() {
+        let now = Instant::now();
+        let later = |s: u64| now + Duration::from_secs(s);
+        assert_eq!(next(None, later(60), now), now + GLANCE);
+        assert_eq!(next(Some(later(1)), later(60), now), later(1));
+        let home = tempfile::tempdir().expect("home");
+        let paths = ca_core::Paths::under(home.path());
+        std::fs::create_dir_all(&paths.config).expect("config");
+        let mut files = written(&paths);
+        assert!(!changed(&mut files, written(&paths)));
+        for text in ["{}", "{\"phone.enabled\": false}"] {
+            std::fs::write(paths.settings_file(), text).expect("written");
+            assert!(changed(&mut files, written(&paths)) && !changed(&mut files, written(&paths)));
+        }
+        std::fs::remove_file(paths.settings_file()).expect("gone");
+        assert!(changed(&mut files, written(&paths)));
+    }
 
     #[test]
     fn a_port_is_chosen_where_no_system_takes_one_for_a_line_out() {

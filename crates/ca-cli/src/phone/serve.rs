@@ -9,7 +9,8 @@
 //!   waits at the door. A search runs beside that, one for each phone: the next one ends it.
 //! - What waits for Arena, or for a schedule's run, is asked beside the desk ([`Later`]): the desk goes on meanwhile.
 //! - The sessions' drivers speak to phones through `follow.rs`. What a followed session says is left out for a line that
-//!   is too slow for it, and `behind` is told in its place ([`Behind`]).
+//!   is too slow for it, and `behind` is told in its place ([`Behind`]). Neither it nor a change of the list takes the
+//!   room that answers have ([`Out::beside`]): a line is ended only when the phone takes not even those.
 //! - The store is open only while a phone is here, and the list is looked at every [`LOOKS`] only while one has it.
 
 use std::collections::{HashMap, HashSet};
@@ -40,6 +41,8 @@ mod arena;
 #[cfg(debug_assertions)]
 mod bare;
 mod folders;
+
+pub use arena::ca_numbers;
 
 /// What this computer serves beside the list and the threads, as `phone_welcome.can` says it.
 const CAN: &[&str] = &["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"];
@@ -132,8 +135,8 @@ impl door::Desk for Served {
         self.came.clone()
     }
 
-    fn lends(&self, hello: Value, line: BufReader<TcpStream>) {
-        if let Err(e) = lender(&hello, line, &self.lends) {
+    fn lends(&self, house: &door::House, hello: Value, line: BufReader<TcpStream>) {
+        if let Err(e) = lender(house, &hello, line, &self.lends) {
             crate::log::line(&format!("a program that lends its session to phones: {e}"));
         }
     }
@@ -152,7 +155,12 @@ pub enum Lends {
 }
 
 /// A program that lends its session, for as long as its line stands; on the line's own thread.
-fn lender(hello: &Value, mut line: BufReader<TcpStream>, desk: &mpsc::Sender<Lends>) -> std::io::Result<()> {
+fn lender(
+    house: &door::House,
+    hello: &Value,
+    mut line: BufReader<TcpStream>,
+    desk: &mpsc::Sender<Lends>,
+) -> std::io::Result<()> {
     let mine = super::lend::LINE;
     let mut out = line.get_ref().try_clone()?;
     if hello["lend"] != json!(mine) {
@@ -174,6 +182,10 @@ fn lender(hello: &Value, mut line: BufReader<TcpStream>, desk: &mpsc::Sender<Len
         let _ = out.shutdown(std::net::Shutdown::Both);
     })?;
     let (number, ends) = (number(), Ends(line.get_ref().try_clone()?));
+    let window = (hello["face"] == "window").then(|| {
+        let to = to.clone();
+        Window(house, house.window_in(Box::new(move |m| drop(to.try_send(m)))))
+    });
     let tells: Tells = Box::new(move |m| {
         // Dropped with this, the line ends.
         let _ends = &ends;
@@ -193,8 +205,18 @@ fn lender(hello: &Value, mut line: BufReader<TcpStream>, desk: &mpsc::Sender<Len
             break;
         }
     }
+    drop(window);
     let _ = desk.blocking_send(Lends::Gone(number));
     Ok(())
+}
+
+/// A window that is told who asks to be let in, until its line ends.
+struct Window<'a>(&'a door::House, u64);
+
+impl Drop for Window<'_> {
+    fn drop(&mut self) {
+        self.0.window_out(self.1);
+    }
 }
 
 /// The end of a lender's line, once the desk lets go of it.
@@ -253,6 +275,14 @@ impl Out for door::Line {
         !matches!(self.put(&line), Sent::Full | Sent::Gone)
     }
 
+    fn beside(&self, line: Arc<str>) -> bool {
+        !matches!(self.put_beside(&line), Sent::Full | Sent::Gone)
+    }
+
+    fn room(&self) -> bool {
+        door::Line::room(self)
+    }
+
     fn end(&self, why: &'static str) {
         door::Line::end(self, why);
     }
@@ -266,6 +296,14 @@ impl Out for door::Line {
 pub trait Out: Send + 'static {
     /// Puts a line (without its end) on its way. False: there is no room, as the phone takes them too slowly.
     fn say(&self, line: Arc<str>) -> bool;
+    /// The same for what the phone did not ask for: false already where only the room kept for answers is left.
+    fn beside(&self, line: Arc<str>) -> bool {
+        self.say(line)
+    }
+    /// Whether [`Out::beside`] would take whatever comes now.
+    fn room(&self) -> bool {
+        true
+    }
     /// Ends the line, `phone_bye` with this `why` the last on it.
     fn end(&self, why: &'static str);
     /// What the phone may do at this moment, where the line itself knows: nothing once it has ended, or the phone was
@@ -511,6 +549,9 @@ impl Desk {
                 (p.behind, p.missed) = (Behind::No, HashSet::new());
                 match self.follow.asked_for(number).map(str::to_string) {
                     Some(session) => {
+                        if let Some(m) = self.follow.overtaken(number) {
+                            self.tell(number, &m);
+                        }
                         self.follow.leaves(number);
                         self.answer(number, &m, Some(json!({"type": "phone_leave", "session": session})));
                     }
@@ -755,7 +796,7 @@ impl Desk {
         let Some(p) = self.phones.get_mut(&number) else { return };
         let Some(told) = passes::to_phone(p.may(), m) else { return };
         if p.behind == Behind::No {
-            if p.out.say(told.to_string().into()) {
+            if p.out.beside(told.to_string().into()) {
                 if m["type"] == "phone_ask" {
                     self.follow.asked(number, &told);
                 }
@@ -826,9 +867,9 @@ impl Desk {
     }
 
     /// The changes of the list told to those that have it. One whose line is full of what its session says is told them
-    /// with the next look: they are not left out.
+    /// with a later look: they are not left out.
     async fn changes(&mut self) {
-        let room = self.phones.iter_mut().filter(|(_, p)| p.behind != Behind::Full);
+        let room = self.phones.iter_mut().filter(|(_, p)| p.behind != Behind::Full && p.out.room());
         let all: Vec<(u64, Told)> = room.filter_map(|(n, p)| Some((*n, p.list.take()?))).collect();
         let numbers: Vec<u64> = all.iter().map(|(n, _)| *n).collect();
         let (paths, lent) = (self.paths.clone(), self.follow.lent());
@@ -836,22 +877,37 @@ impl Desk {
             .read(move |r| {
                 r.lists.lent = lent;
                 let changed = |(n, mut told): (u64, Told)| {
+                    let before = told.clone();
                     let said = logged(r.lists.changes(&r.store, &paths, &mut told, now()));
-                    (n, told, said.unwrap_or_default())
+                    (n, before, told, said.unwrap_or_default())
                 };
                 all.into_iter().map(changed).collect::<Vec<_>>()
             })
             .await;
         // Lost with a fault in reading them: the next look says the first page's rows anew.
-        let read = read.unwrap_or_else(|| numbers.into_iter().map(|n| (n, Told::default(), Vec::new())).collect());
-        for (number, told, said) in read {
+        let lost = |n| (n, Told::default(), Told::default(), Vec::new());
+        let read = read.unwrap_or_else(|| numbers.into_iter().map(lost).collect());
+        for (number, before, told, said) in read {
+            // One that had no room for them after all knows what it knew: a later look holds the list against that, so
+            // that a row which went, or one beside the first page that changed, is still told then.
+            let all = said.iter().all(|m| self.tells_change(number, m));
             if let Some(p) = self.phones.get_mut(&number) {
-                p.list = Some(told);
-            }
-            for m in said {
-                self.tell(number, &m);
+                p.list = Some(if all { told } else { before.unsaid(told) });
             }
         }
+    }
+
+    /// A change of the list, for a line that has room for it beside its answers. False: it has none. Nobody asked for
+    /// this, so nothing is ended for it.
+    fn tells_change(&mut self, number: u64, m: &Value) -> bool {
+        let Some(p) = self.phones.get_mut(&number) else { return true };
+        let Some(told) = passes::to_phone(p.may(), m) else { return true };
+        let line = told.to_string();
+        if line.len() >= limits::LINE_TO_PHONE {
+            crate::log::line(&format!("A change of the list was too long for a phone: {} bytes", line.len()));
+            return true;
+        }
+        p.out.beside(line.into())
     }
 
     /// A search begun, on a connection of its own: what stops it stops nothing else.
@@ -1009,6 +1065,7 @@ mod tests {
         _home: tempfile::TempDir,
         store: Store,
         events: mpsc::Sender<Event>,
+        lends: mpsc::Sender<Lends>,
     }
 
     /// A desk with one session, and what tells it things.
@@ -1019,8 +1076,9 @@ mod tests {
         let id = store.create("/w", "m", "ask").expect("create");
         store.append(&id, &Words::user("the parser"), true).expect("append");
         let (events, come) = mpsc::channel(16);
-        tokio::spawn(desk(paths, come, mpsc::channel(16), None));
-        Tried { _home: home, store, events }
+        let (lends, lent) = mpsc::channel(16);
+        tokio::spawn(desk(paths, come, (lends.clone(), lent), None));
+        Tried { _home: home, store, events, lends }
     }
 
     impl Tried {
@@ -1057,6 +1115,151 @@ mod tests {
         assert_eq!(next(&mut slow).await["n"], 0);
         assert_eq!(next(&mut slow).await, "full");
         assert!(slow.recv().await.is_none(), "nothing is said to it any more");
+    }
+
+    /// A line that has room for answers alone: what it is told beside them goes nowhere until there is room.
+    struct Slow(Line, Arc<AtomicBool>);
+
+    impl Out for Slow {
+        fn say(&self, line: Arc<str>) -> bool {
+            self.0.say(line)
+        }
+
+        fn beside(&self, line: Arc<str>) -> bool {
+            self.room() && self.0.say(line)
+        }
+
+        fn room(&self) -> bool {
+            self.1.load(Ordering::SeqCst)
+        }
+
+        fn end(&self, why: &'static str) {
+            self.0.end(why);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_change_of_the_list_ends_no_line_and_is_told_once_there_is_room() {
+        let t = tried();
+        let (to, mut phone) = mpsc::channel(16);
+        let room = Arc::new(AtomicBool::new(false));
+        t.tell(Event::In(1, Who::default(), Right::Look, Box::new(Slow(Line(to), room.clone())))).await;
+        t.said(1, json!({"type": "phone_list", "n": 1})).await;
+        assert_eq!(next(&mut phone).await["n"], 1);
+        let id = t.store.create("/w", "m", "ask").expect("create");
+        t.store.append(&id, &Words::user("the lexer"), true).expect("append");
+        // It has looked at the list since: two answers with a look between them at least.
+        tokio::time::sleep(2 * LOOKS).await;
+        t.said(1, json!({"type": "phone_find", "words": "lexer", "n": 2})).await;
+        assert_eq!(next(&mut phone).await["n"], 2, "the line is up, and nothing came beside");
+        room.store(true, Ordering::SeqCst);
+        let change = next(&mut phone).await;
+        assert_eq!(change["part"], "change");
+        assert!(change["rows"].as_array().is_some_and(|r| r.iter().any(|r| r["id"] == json!(id))), "{change}");
+    }
+
+    /// A line that seemed to have room and then had none for what was said beside its answers.
+    struct Tight(Line, Arc<AtomicBool>);
+
+    impl Out for Tight {
+        fn say(&self, line: Arc<str>) -> bool {
+            self.0.say(line)
+        }
+
+        fn beside(&self, line: Arc<str>) -> bool {
+            self.1.load(Ordering::SeqCst) && self.0.say(line)
+        }
+
+        fn end(&self, why: &'static str) {
+            self.0.end(why);
+        }
+    }
+
+    /// What a followed session says while its turn runs is not put where an answer would find no room: it is left out,
+    /// and the line hears that it is behind in the room that is kept.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_a_followed_session_says_takes_no_room_that_is_kept_for_answers() {
+        let t = tried();
+        let (to, mut phone) = mpsc::channel(64);
+        let room = Arc::new(AtomicBool::new(true));
+        t.tell(Event::In(1, Who::default(), Right::Look, Box::new(Tight(Line(to), room.clone())))).await;
+        let (told, mut lender) = mpsc::channel::<Value>(64);
+        let lends = |l: Lends| async { assert!(t.lends.send(l).await.is_ok(), "the desk is there") };
+        lends(Lends::In(7, Box::new(move |m| told.try_send(m.clone()).is_ok()))).await;
+        let has = json!({"type": "lend_session", "session": "s1", "folder": "/w", "title": "T", "mode": "ask",
+            "state": "working"});
+        lends(Lends::Said(7, has)).await;
+        // Until the desk has heard the lender, the session is one that is not there.
+        let mut n = 0;
+        loop {
+            n += 1;
+            t.said(1, json!({"type": "phone_follow", "session": "s1", "n": n})).await;
+            let answer = loop {
+                let m = next(&mut phone).await;
+                if m["type"] == "phone_follow" && m["n"] == n {
+                    break m;
+                }
+            };
+            if answer["error"].is_null() {
+                break;
+            }
+        }
+        let to = loop {
+            let m = next(&mut lender).await;
+            if m["type"] == "lend_follow" {
+                break m["to"].clone();
+            }
+        };
+        let state = json!({"type": "state", "mode": "ask", "running": true, "messages": []});
+        lends(Lends::Said(7, json!({"type": "lend", "session": "s1", "m": state, "to": to}))).await;
+        let words = |text: &str| json!({"type": "lend", "session": "s1", "m": {"type": "text", "delta": text}});
+        lends(Lends::Said(7, words("with room"))).await;
+        loop {
+            let m = next(&mut phone).await;
+            if m["type"] == "text" {
+                break;
+            }
+        }
+        room.store(false, Ordering::SeqCst);
+        lends(Lends::Said(7, words("with none"))).await;
+        assert_eq!(next(&mut phone).await, json!({"type": "behind", "session": "s1"}));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_change_that_found_no_room_after_all_is_told_later_though_its_row_is_beside_the_first_page() {
+        let t = tried();
+        let (to, mut phone) = mpsc::channel(64);
+        let room = Arc::new(AtomicBool::new(false));
+        t.tell(Event::In(1, Who::default(), Right::Look, Box::new(Tight(Line(to), room.clone())))).await;
+        let session = |words: &str| {
+            let id = t.store.create("/w", "m", "ask").expect("create");
+            t.store.append(&id, &Words::user(words), true).expect("append");
+            id
+        };
+        let many = |words: &str| (0..limits::ROWS).for_each(|_| drop(session(words)));
+        let old = session("the oldest of them");
+        many("newer");
+        // The phone has it on the second page.
+        t.said(1, json!({"type": "phone_list", "n": 1})).await;
+        let first = next(&mut phone).await;
+        t.said(1, json!({"type": "phone_list", "n": 2, "after": first["after"]})).await;
+        let second = next(&mut phone).await;
+        assert!(second["rows"].to_string().contains(&old), "{second}");
+        // It changes, and is beside the first page again by the time the line has room.
+        t.store.append(&old, &Words::assistant("an answer"), true).expect("append");
+        tokio::time::sleep(2 * LOOKS).await;
+        many("newest");
+        t.said(1, json!({"type": "phone_find", "words": "nothing such", "n": 3})).await;
+        assert_eq!(next(&mut phone).await["n"], 3, "the line is up, and nothing came beside");
+        room.store(true, Ordering::SeqCst);
+        let end = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let change = tokio::time::timeout_at(end, phone.recv()).await.expect("the row is told").expect("up");
+            assert_eq!(change["part"], "change", "{change}");
+            if change["rows"].as_array().is_some_and(|r| r.iter().any(|r| r["id"] == json!(old))) {
+                break;
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1159,12 +1362,12 @@ mod tests {
     async fn a_store_that_cannot_be_read_is_said_and_the_next_answer_tries_again() {
         let t = tried();
         let file = t.store.file().expect("a file");
-        let Tried { _home, store, events } = t;
+        let Tried { _home, store, events, lends } = t;
         drop(store);
         let away = file.with_extension("away");
         std::fs::rename(&file, &away).expect("moved");
         std::fs::create_dir(&file).expect("in its place");
-        let t = Tried { _home, store: Store::in_memory().expect("store"), events };
+        let t = Tried { _home, store: Store::in_memory().expect("store"), events, lends };
         let mut phone = t.phone(1, 16).await;
         for m in ["phone_list", "phone_find"] {
             t.said(1, json!({"type": m, "words": "parser", "n": 1})).await;

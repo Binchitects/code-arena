@@ -1355,6 +1355,14 @@ pub async fn page(core: &Arc<Core>, m: &Value) {
     }
 }
 
+/// How long the computer's answer to one of the page's is waited for: longer where a driver may have to begin first.
+fn answered_within(name: &str) -> Duration {
+    match name {
+        "phone_follow" | "phone_new" => limits::BEGINS_HEARD,
+        _ => ANSWER,
+    }
+}
+
 fn pass(core: &Core, m: &Value) -> Result<(), LineError> {
     let name = m["type"].as_str().unwrap_or("");
     // Looked at once more at the last step before the line: these words and no others.
@@ -1370,7 +1378,7 @@ fn pass(core: &Core, m: &Value) -> Result<(), LineError> {
         let session = turned["session"].as_str().map(str::to_string);
         state.follows = state.shown_id().zip(session).map(|(of, session)| Follows { of, session });
     }
-    core.line.put(&turned, Some(Waits::Page(m.clone(), Instant::now() + ANSWER)))?;
+    core.line.put(&turned, Some(Waits::Page(m.clone(), Instant::now() + answered_within(name))))?;
     if name == "phone_follow" {
         in_front(core);
     }
@@ -1461,6 +1469,16 @@ fn within(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_driver_begins_for_is_waited_for_longer_than_the_computer_takes() {
+        for name in ["phone_follow", "phone_new"] {
+            assert!(answered_within(name) > limits::BEGINS && answered_within(name) > ANSWER, "{name}");
+        }
+        for name in PAGE_PASSES.iter().filter(|n| !["phone_follow", "phone_new"].contains(n)) {
+            assert_eq!(answered_within(name), ANSWER, "{name}");
+        }
+    }
 
     #[test]
     fn what_signs_in_or_answers_a_question_is_not_said_by_the_engines_other_parts() {

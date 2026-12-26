@@ -24,7 +24,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::{LINE, Teller, stands};
-use crate::ide_ext::Shared;
+use crate::ide_ext::{Shared, send};
 use crate::ide_phone::for_driver;
 use crate::overview::face;
 use crate::remote_face::begins_as;
@@ -257,7 +257,12 @@ impl Lender {
             }
             _ => return Err(std::io::Error::other("the process phones are answered by said something else")),
         }
-        let end = self.stays(&mut lines, &mut out).await;
+        let mut asked = Vec::new();
+        let end = self.stays(&mut lines, &mut out, &mut asked).await;
+        // Whoever asked to be let in is asked about on the next line anew, or not any more.
+        for number in asked {
+            send(&self.teller.sh.out, json!({"type": "phone_wants_end", "number": number}));
+        }
         // Nobody follows the session any more, as far as this line goes.
         let session = self.teller.phones.now().session;
         self.teller.sh.post(json!({"type": "_lend_leave", "session": session}));
@@ -265,7 +270,13 @@ impl Lender {
         end
     }
 
-    async fn stays(&mut self, lines: &mut Lines<impl AsyncRead + Unpin>, out: &mut Out) -> std::io::Result<End> {
+    /// `asked`: the numbers of the phones the window was told of, and not yet that they ask no more.
+    async fn stays(
+        &mut self,
+        lines: &mut Lines<impl AsyncRead + Unpin>,
+        out: &mut Out,
+        asked: &mut Vec<u64>,
+    ) -> std::io::Result<End> {
         let (mut now, mut ask) = (self.teller.phones.watch(), self.teller.asks.watch());
         let mut stood = Value::Null;
         let mut hears: Option<broadcast::Receiver<String>> = None;
@@ -297,6 +308,8 @@ impl Lender {
                     let Some(m) = heard(&l) else { continue };
                     if m["type"] == "lend_have" {
                         self.have(&m);
+                    } else if wants(self.face, &m, asked) {
+                        send(&self.teller.sh.out, m);
                     } else if let Some(own) = for_driver(&m) {
                         // Listened to before the driver hears it: its answer is not missed.
                         hears.get_or_insert_with(|| self.teller.sh.out.subscribe());
@@ -366,6 +379,21 @@ fn process(data: &Path) -> Option<(u16, String)> {
 fn heard(line: &str) -> Option<Value> {
     let m = serde_json::from_str(line).ok()?;
     shape::read(Way::ComputerToLender, &m).ok().map(|(_, m)| m)
+}
+
+/// Whether `m` is of a phone that asks to be let in, for the window to say though it never opened its dialog: the
+/// person's answer goes by that one alone. `asked` holds the numbers of those that ask still.
+fn wants(face: &str, m: &Value, asked: &mut Vec<u64>) -> bool {
+    let name = m["type"].as_str().unwrap_or("");
+    if face != "window" || !["phone_wants", "phone_wants_end"].contains(&name) {
+        return false;
+    }
+    let number = m["number"].as_u64().unwrap_or(0);
+    asked.retain(|n| *n != number);
+    if name == "phone_wants" {
+        asked.push(number);
+    }
+    true
 }
 
 async fn next(from: &mut Option<broadcast::Receiver<String>>) -> Result<String, RecvError> {
@@ -460,6 +488,21 @@ mod tests {
         assert_eq!(process(d.path()), None);
         let _runs = PHONE.lock(d.path(), Duration::from_secs(30)).expect("asked").expect("free");
         assert_eq!(process(d.path()), Some((4, "k".to_string())));
+    }
+
+    #[test]
+    fn who_asks_to_be_let_in_is_passed_on_to_a_window_alone_and_known_until_it_asks_no_more() {
+        let line =
+            "{\"type\":\"phone_wants\",\"number\":4,\"name\":\"Pixel\",\"address\":\"10.0.0.2\",\"digits\":\"111222\"}";
+        let m = heard(line).expect("the process may say it");
+        let mut asked = Vec::new();
+        for face in ["page", "editor"] {
+            assert!(!wants(face, &m, &mut asked) && asked.is_empty());
+        }
+        assert!(wants("window", &m, &mut asked) && wants("window", &m, &mut asked));
+        assert_eq!(asked, [4], "told twice it is one");
+        assert!(wants("window", &json!({"type": "phone_wants_end", "number": 4}), &mut asked) && asked.is_empty());
+        assert!(!wants("window", &json!({"type": "lend_leave"}), &mut asked));
     }
 
     #[test]

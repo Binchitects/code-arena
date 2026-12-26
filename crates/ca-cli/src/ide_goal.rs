@@ -323,6 +323,7 @@ struct Seen {
 struct LoopsSeen(Mutex<Vec<Seen>>);
 
 fn set_seen(sh: &Shared, seen: Vec<Seen>) {
+    sh.kept.of::<crate::ide_phone::Phones>().beside(crate::ide_phone::LOOPS, !seen.is_empty());
     if let Ok(mut s) = sh.kept.of::<LoopsSeen>().0.lock() {
         *s = seen;
     }

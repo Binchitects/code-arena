@@ -45,6 +45,7 @@ with `not_there_yet`. With `phone.enabled` off, which is the default, nothing li
 | Lines not signed in yet | 8 at once, 2 from one address |
 | `alive` | after 5 s in which nothing else was said; 15 s with nothing is a lost line |
 | A pairing code, and the wait for Allow | 2 minutes |
+| The answer to `phone_follow` and to `phone_new` | within 90 s of the start of a driver for it (`BEGINS`, which both sides read), with `error` when it did not begin by then. The phone waits 30 s longer, as another driver may have to end first; for any other answer it waits 30 s |
 | Dialling again | after 1, 2, 4, 8, 16, 30, 30 ... s; at once when the app comes to the front or the network changes |
 
 A line longer than its limit ends the line. So does, before the phone is known, any message that is not the one expected.
@@ -65,6 +66,14 @@ phone_pair{secret, name, ...}    ->                                      or a ne
   `app_old` (the app is to be updated) or `program_old` (the computer is), and the line ends.
 - `nonce` is new for every line. It is also the line's number in each yes signed on it.
 - An unknown id and a wrong signature get the same answer, `not_paired`, and so does a phone that was removed.
+- **A phone that was removed while it was away** hears it so. `not_paired` as the answer to its `phone_proof`, on a
+  line whose certificate was checked and is the paired computer's, is that computer's own word: the engine wipes what
+  it kept of that computer, its pairing with it, as after `phone_bye` with `removed`. A lost phone is mostly not
+  connected when it is removed. It wipes nothing after any other refusal (`denied`, `bad_proof` and the rest), with a
+  wrong certificate, when a line breaks, or for anything said before the certificate was checked. Safety goes before
+  ease here: a computer that lost its list of phones, and a phone whose key "who" was made anew, end the same way, and
+  are paired anew. And the other way round, a computer that made itself a new key shows another certificate: a phone
+  that was away then hears no word it can believe, and wipes nothing by itself.
 - A phone not seen for 30 days gets `phone_waits{why: "long_away"}` while the person is asked on the computer.
 - The phone's id is the first 16 bytes of the SHA-256 of its key "who", in hex digits. Both sides work it out.
 - After `phone_welcome` the line is signed in, whether a proof or a pairing brought it there, and its `nonce` stays the
@@ -154,19 +163,21 @@ list is applied in the phone process and once more in the session's driver.
 
 ### Why something was not done
 
-`phone_refused` carries `of`, `session`, `id`, `key` and `n` as the message it is about had them. Its `why`:
+`phone_refused` carries `of`, `session`, `id`, `key` and `n` as the message it is about had them. About a
+`phone_answer` it always has `session` and `n`: the app gives each of its answers an `n`, and finds the sheet by it.
+Its `why`:
 
 | why | said when | then |
 |---|---|---|
 | `app_old`, `program_old` | `phone_hello`: no number of the protocol that both know | the line ends |
-| `not_paired` | `phone_proof`: an id nobody knows, a signature that is not that phone's, a phone that was removed | the line ends |
+| `not_paired` | `phone_proof`: an id nobody knows, a signature that is not that phone's, a phone that was removed | the line ends; the app wipes what it kept of that computer (Signing in) |
 | `bad_proof`, `code_old`, `two_phones`, `denied` | `phone_pair` (Pairing); `denied` also for a phone long away | the line ends |
 | `full` | a line that is one too many of those not signed in | the line ends |
 | `off` | phones were switched off on the computer while this one signed in | the line ends |
 | `unknown` | a message this number of the protocol does not have | nothing else |
 | `wrong` | a field is missing, of another kind or too long; a message of signing in on a line that is in; for `phone_answer`: `sign` is missing with a yes, or is not the key "yes"'s over this line's text for that question | nothing else |
 | `rights` | the phone's right is less than the message needs | nothing else |
-| `not_followed` | a session's message for a session this line does not follow | nothing else |
+| `not_followed` | a session's message for a session this line does not follow; `phone_leave` when it follows none | nothing else |
 | `gone` | what it names is no more: the question is not asked any more, the session, the job, the run | nothing else |
 | `changed` | `phone_answer`: another question is open under that id by now | the app asks for the question again |
 | `too_long` | `phone_answer` with a yes to a question that was sent cut | it is allowed on the computer |
@@ -185,11 +196,21 @@ out: a line too slow even for that is ended with `phone_bye`, `full`.
 
 ## A session followed
 
-One at a time. After `phone_follow` comes `state` with the last page of the thread; while a turn runs, what it has said so
+One at a time. `phone_follow` is answered by a `phone_follow` with its `n`. After it comes `state` with the last page
+of the thread; while a turn runs, what it has said so
 far comes next, as if it were new; then what happens. Every message of it, in both ways, carries `session`: what still
 comes of the one before is told apart by that. A message about a session that is not followed is refused with
 `not_followed`, except `phone_thread`, `phone_question`, and the `phone_answer` to a question the computer has given on this
 line.
+
+- **Overtaken.** A `phone_follow` whose answer is still to come when another one or a `phone_leave` is said is
+  answered all the same, before that newer one: `phone_follow{n, session, write: false, error}`. The app gives each an
+  `n`, also where the engine follows again by itself after a new line, and an answer to an older `n` changes nothing
+  about what is followed now, though it may name the same session. One that came without an `n` is not answered then:
+  nobody could tell it from the answer that counts.
+- **Left.** `phone_leave` is answered `phone_leave{session, n}` with the session it left, or `phone_refused` with
+  `not_followed`. A `phone_leave` with no `n` that comes from the computer is no answer: the session was closed, or is
+  open where it cannot be followed, and `why` says which.
 
 The driver's own messages mean what they mean to every face ([editor-protocol.md](editor-protocol.md)); the lists name the
 fields a phone gets. Two are made another way: a call that asks goes as `phone_ask` instead of `ask`, and its number is a
@@ -209,7 +230,10 @@ until then they stay in the box. Sent again with the same key they are taken onc
 nothing is kept to be sent later by itself.
 
 The queue's messages and their names (`queue`, `queue_move`, `queue_now`, `queue_hold`, `queue_continue`, `when`, `after`) are
-those of the program's own queue.
+those of the program's own queue. In a row of it `phone` is the name of the phone whose words these are; a row without
+it is the computer's own person's. `held` says why nothing of it begins, and `says` the same in words: `yolo` is a
+queue whose next words are a phone's while the session is in that mode, in which nothing of a phone's begins. They go
+on when another mode is chosen, or the person at the computer takes them over by changing them.
 
 ### The question
 
@@ -230,18 +254,26 @@ drawn from it and from nothing else, and its SHA-256 is in the bytes that are si
 - **subject**? text 256 KB
 - **title**? text 4 KB (the question in words, as the window has it)
 - **arguments** JSON 256 KB (the call's, whole)
-- **change**? JSON 256 KB (of an edit, what it would change)
-- **risk**? JSON 16 KB (the warning the window shows)
+- **change**? JSON 256 KB (of an edit, what it would change: `{lines: [text]}`)
+- **risk**? JSON 16 KB (the warning the window shows: `{destructive, outside, network, words}`)
 - **timeless**? yes/no
 - **background**? yes/no
 - **asked** number
 - **cut**? yes/no (not whole)
 <!-- /question -->
 
+Two of them are JSON in that list, and each has one shape, the one the session's driver writes:
+
+- `risk` is `{"destructive", "outside", "network", "words"}`: how likely the command destroys something, reaches
+  outside the workspace and uses the network, each from 0 to 1, and the sentence the window shows, which the sheet
+  shows as its warning as it is. All four are there, or there is no `risk`.
+- `change` is `{"lines": [text, ...]}`: the edit a line each, as the window shows it, those taken away begin with `-`
+  and those that come with `+`; the others say where it is (`line 12`) and how much was left out.
+
 A yes goes so:
 
 1. The person presses Allow on the shell's open sheet. The engine has the bytes signed for that sheet (`sign`, below).
-2. `phone_answer{session, id, answer: "yes", sign}`.
+2. `phone_answer{n, session, id, answer: "yes", sign}`.
 3. The phone process, which alone has the phone's key, checks the signature over the string it sent on this line, and
    says to the driver, in the place of that message:
 
@@ -254,7 +286,12 @@ A yes goes so:
 <!-- /checked -->
 
 4. The driver compares `of` with the question that is open now under that id, and lets the call run once.
-5. `answered{id, answer: "yes", by}`: only now the app says "Taken".
+5. `answered{n, session, id, answer: "yes", by}`: only now the app says "Taken".
+
+**Whose answer it was** is told by `n` alone. `answered` goes to every line that follows the session or was given the
+question; on the one line whose `phone_answer` settled it, it holds that answer's `n`, and on no other any. The app
+says "Taken" for an `n` it gave itself on that line, and never for `by`: two phones may have one name. An `answered`
+without it, whatever its `by` says, was somebody else's.
 
 A no goes the same way without a signature: `yes` is false, and `of` is the SHA-256 of the string the process sent on
 that line. A question of a schedule's run (`run:…`) has no driver: the phone process makes its string and takes its
@@ -309,6 +346,11 @@ the object given at the start. Text goes as bytes of UTF-8, lines of JSON as abo
 
 - `sign` with `who` and `wrap` are answered within 10 s, `sign` with `yes` within 2 minutes; later, or with a number that
   is not asked, the answer is dropped.
+- **A question's sheet** comes twice: with `allow` false first, which is drawn at once, and a moment later under the
+  same number with `allow` true, so that a touch meant for what was there before allows nothing. Under one number
+  `title`, `rows` and `warning` never change, only `allow`, `state` and `text` do: what the person has read is what
+  they allow. Another question, or the same one with other words, is a sheet with a new number, and that starts with
+  `allow` false again.
 - **The page cannot say yes.** Its lines come in at `page`, whose list has no word for an answer, for pairing, for a password or for
   forgetting. `page_open` opens a screen of the shell's, where the person presses. A line that is not on the list is dropped and noted.
 - **The shell holds a check of its own.** It asks for the fingerprint for the key `yes` only when the person pressed Allow on its open sheet N
@@ -318,7 +360,33 @@ the object given at the start. Text goes as bytes of UTF-8, lines of JSON as abo
   themselves: after each `show_fault` without `down`, and after `shell_again`, the shell says `shell_keys` once more,
   and `shell_front` after it. They are this phone's, the same for every computer it is
   paired with. When `give` says `gone` for one, the shell makes it anew and says `shell_keys` again; a computer paired
-  with the old one then refuses the phone (`not_paired`, or `wrong` for a yes) until it is paired anew.
+  with the old one then refuses the phone: with `wrong` for a yes, or, when it was "who", with `not_paired`, after
+  which what was kept of that computer is wiped (Signing in). It is paired anew.
+- **Begun anew.** After `shell_again` the engine says `app_state` to the page by itself, once its parts have begun
+  anew. The page need not guess: for one that was told the engine had stopped, that is the sign to say `page_ready`
+  and to ask for what it shows.
+- **A sign-in given up.** `shell_signin_end` says that the person left the screen of a sign-in to Arena. The engine
+  keeps nothing of it, revokes there a key Arena made for it meanwhile, and says no `show_signin` and no `show_ca` of
+  it any more. A sign-in that has gone through already stays.
+- **Forgetting.** `shell_forget` asks, `show_forgotten` with the same `what` says that it is done. Until then the
+  shell shows that it is under way and deletes nothing itself: Arena's key is opened with a key of the keystore to be
+  revoked there. After `show_forgotten` with `everything` it deletes its keys in the keystore, makes new ones and says
+  `shell_keys`.
+- **The line at the top** (`app_state.top`) is made in the engine alone, and the page draws it as it is. It says
+  Arena's trouble as well as the computer's:
+
+  | what is wrong | `top` |
+  |---|---|
+  | the computer is away, Arena answers | "SHOP-PC is away since 14:02. Chats go through Arena." |
+  | the computer is away, Arena has not answered yet | "SHOP-PC is away since 14:02." |
+  | both are away | "SHOP-PC is away since 14:02. Arena does not answer either." |
+  | the computer is away, Arena refuses the key | "SHOP-PC is away since 14:02. Arena does not take this phone's key any more. Sign in again." |
+  | Arena alone is away | "Arena is away since 14:02." |
+  | Arena alone refuses the key | "Arena does not take this phone's key any more. Sign in again." |
+
+  `arena.unheard` means "not known yet": the phone is signed in, and since the engine began Arena has neither answered
+  nor been found away. It goes with the first answer, or with `away`. While it is there, nothing says that something
+  goes through Arena.
 - **The six digits closed.** `shell_pairing_end` ends the pairing under way: the engine closes that line and keeps
   nothing. A `show_pairing` that was on its way to the shell when it said so is passed over there, until the next code
   is read (`shell_code`): what the engine says of that one is shown, also where no sheet comes before it (a text that is
@@ -349,9 +417,23 @@ lines are up), or `{"ok", "version", "over": true}` when it ends instead; `{"key
 A lender tells the process the state of its session always (`lend_session`), and its messages only between `lend_follow` and `lend_leave`.
 Two of a phone's messages reach it whether its session is followed or not: `phone_question`, which the process passes on
 and the lender answers with the `phone_ask` for that one line (`to`), and the `phone_answer` to it.
+**A second phone.** What a lender says without `to` is for every line that follows its session. The process holds it
+back from a line until that line has had its own `state`, the one with `to`: before it, the phone would get the middle
+of a sentence. What was held back is left out, not kept, as that `state`, and what comes after it with the same `to`,
+have it in them.
+
+**A phone that asks to be let in** is told to the dialog and also, over the lender's line, to a window that never
+opened it: `phone_wants` and `phone_wants_end` go to every lender whose `face` is `window`, unasked, and at once after
+its `lend_hello` for what waits then. The `number` is the same on both ways, so that a window that hears it twice
+shows it once. The answer (`phone_allow`) is taken on a connection of `words` alone, never from a lender. For a paired
+phone long away it carries its `id` and its `rights`, so that no window has to find it by its name; it is offered
+those rights and never more.
+
 Inside `lend`, `m` is a message of the lists "phone to computer" or "computer to phone" without `session`; the process has checked a phone's
 right for it, and the lender's driver checks it again. When a program opens a session that a driver of the process has, it asks with `lend_want`:
-between turns the driver lets it go; while a turn runs the answer says so.
+between turns the driver lets it go; while a turn runs the answer says so. A driver of the process' own whose session
+is taken so between turns ends by itself: it says `remote_refused{error}` on its pipe, which the process takes as the
+session's having gone and passes on to no phone.
 
 A driver the process started itself (`code-arena ide --stdio --client phone`) is a lender on its own pipes. After the
 first lines every such driver begins with ([editor-protocol.md](editor-protocol.md)) it says `lend_session` and `lend`
@@ -389,12 +471,12 @@ the first answered by the phone process, the second by the session's driver. Bet
 | `phone_flow_run` | work |  | One of them run now. | **id** text 128<br>**text**? text 64 KB |
 | `phone_flow_stop` | answer |  | A schedule's run stopped. | **id** text 128<br>**run**? text 128 |
 | `phone_log` | look |  | A schedule run's output, from byte `after` on. | **id** text 128<br>**run** text 128<br>**after**? number |
-| `phone_follow` | look | session | The session's own messages from now on, its `state` first. One session at a time: another ends the one before. |  |
-| `phone_leave` | look |  | No session is followed any more. |  |
+| `phone_follow` | look | session | The session's own messages from now on, its `state` first. One session at a time: another ends the one before. It has an `n` always, so that the answer to one that was overtaken is told from the answer that counts. |  |
+| `phone_leave` | look |  | No session is followed any more. Answered by `phone_leave` with the session's name, or by `phone_refused`, `not_followed`, when none was. |  |
 | `phone_new` | work |  | A new chat or background task in a folder of `phone_folders`, in mode `ask`, begun with these words. | **folder** text 4 KB<br>**kind** `chat` `task`<br>**text** text 64 KB<br>**edits**? yes/no (a task that may change files; else it only reads)<br>**key** text 128 (the phone's own name for these words: sent twice, they are taken once) |
 | `phone_question` | look | session | The question a row waits with, whole, though its session is not followed. Answered by `phone_ask`. | **id** text 128 |
 | `phone_arena` | look |  | How the Arena this computer uses is reached. Never its key. |  |
-| `phone_answer` | answer | driver | Yes (once, to that one call) or no. A yes needs `sign`: `yes(…)` signed with the key "yes" (Signed bytes). | **id** text 128<br>**answer** `yes` `no`<br>**sign**? 8 to 72 bytes |
+| `phone_answer` | answer | driver | Yes (once, to that one call) or no. A yes needs `sign`: `yes(…)` signed with the key "yes" (Signed bytes). It has an `n` always: what settles it, and what refuses it, holds the same. | **id** text 128<br>**answer** `yes` `no`<br>**sign**? 8 to 72 bytes |
 | `phone_send` | work | driver | Words for the session. While it works, `now` is read at its next step and `after` runs as a turn of its own once the work is over; at rest both begin a turn. Words that begin with `/` or `!` are refused, and so is a session in `yolo`. | **text** text 64 KB<br>**key** text 128 (the phone's own name for these words: sent twice, they are taken once)<br>**when** `now` `after` |
 | `phone_stop` | answer | driver | The running turn stopped, and no other: `turn` is its `turn_start.at`. | **turn** number |
 | `question_answer` | answer | driver | The agent's own question answered: each `picked` holds labels of its options; or skipped. | **id** number<br>**answers**? list of up to 20: {**picked** list of up to 20: text 512; **text**? text 16 KB}<br>**skipped**? yes/no |
@@ -427,7 +509,7 @@ the first answered by the phone process, the second by the session's driver. Bet
 | `phone_challenge` |  |  | The answer to `phone_hello`: the protocol's number from here on, and 32 random bytes made for this line. They are in every text signed on it. | **phone** number<br>**nonce** 32 bytes |
 | `phone_waits` |  |  | The person is asked on the computer: about a new phone (both sides show the six digits), or about one not seen for 30 days. | **why** `pair` `long_away`<br>**ends** number (how many milliseconds the computer waits) |
 | `phone_welcome` | look |  | The phone is in. | **id** text 32 (the phone's id, as the computer keeps it)<br>**name** text 64 (the computer's)<br>**version** text 32 (Code Arena's there)<br>**can** list of up to 32: `find` `follow` `send` `queue` `answer` `changes` `tasks` `new` `flows` `arena` (what this computer serves (Abilities))<br>**rights** list of up to 3: `look` `answer` `work`<br>**addresses** list of up to 8: text 64 (its present ones, tried first the next time)<br>**port** number<br>**now** number (its clock) |
-| `phone_refused` |  |  | Not done, and why. Before the welcome the line ends after it. | **of**? text 128 (the message it is about)<br>**session**? text 128 (as that message had it)<br>**id**? id (as that message had it)<br>**key**? text 128<br>**why** `program_old` `app_old` `not_paired` `bad_proof` `code_old` `two_phones` `denied` `full` `off` `rights` `unknown` `wrong` `not_followed` `gone` `changed` `too_long` `read_only` `words` `not_there_yet` `failed`<br>**text**? text 4 KB (the computer's words, for a `why` the app does not know) |
+| `phone_refused` |  |  | Not done, and why. Before the welcome the line ends after it. About a `phone_answer` it always holds that one's `session` and `n`. | **of**? text 128 (the message it is about)<br>**session**? text 128 (as that message had it)<br>**id**? id (as that message had it)<br>**key**? text 128<br>**why** `program_old` `app_old` `not_paired` `bad_proof` `code_old` `two_phones` `denied` `full` `off` `rights` `unknown` `wrong` `not_followed` `gone` `changed` `too_long` `read_only` `words` `not_there_yet` `failed`<br>**text**? text 4 KB (the computer's words, for a `why` the app does not know) |
 | `phone_bye` | look |  | The computer ends the line. `removed`: the phone is not paired any more. `off`: phones were switched off there. `newer`: a newer program takes over, dial again. `full`: the line was too slow for what must reach it. | **why** `removed` `off` `newer` `full` |
 | `phone_rights` | look |  | The person changed what this phone may do. | **rights** list of up to 3: `look` `answer` `work` |
 | `alive` | look |  | As the phone's. |  |
@@ -439,13 +521,13 @@ the first answered by the phone process, the second by the session's driver. Bet
 | `phone_flow_run` | work |  | It runs, or why not. | **id** text 128<br>**run**? text 128<br>**error**? text 4 KB (why it could not be done, or read) |
 | `phone_flow_stop` | answer |  | It was stopped, or why not. | **id** text 128<br>**said**? text 4 KB<br>**error**? text 4 KB (why it could not be done, or read) |
 | `phone_log` | look |  | The output from `after` on, its last 64 KB at most. | **id** text 128<br>**run** text 128<br>**text**? text 64 KB<br>**at**? number (the next `after`)<br>**cut**? yes/no (what came before the text was left out)<br>**ended**? yes/no<br>**error**? text 4 KB (why it could not be done, or read) |
-| `phone_follow` | look | session | The session is followed: its `state` comes next, then what happens in it. | **write** yes/no<br>**why**? text 512 (why it cannot be written in)<br>**error**? text 4 KB (why it could not be done, or read) |
-| `phone_leave` | look | session | The session is not followed any more, and why when the phone did not ask: it was closed, or is open where it cannot be followed. | **why**? text 512 |
+| `phone_follow` | look | session | The session is followed: its `state` comes next, then what happens in it. With `error` it is not: it could not be opened, or another `phone_follow` or a `phone_leave` came before this answer. | **write** yes/no<br>**why**? text 512 (why it cannot be written in)<br>**error**? text 4 KB (why it could not be done, or read) |
+| `phone_leave` | look | session | The session is not followed any more: the answer to the phone's own, with its `n`; or without one, and `why`: it was closed, or is open where it cannot be followed. | **why**? text 512 |
 | `phone_new` | work |  | The new chat's or task's session, or why there is none. | **key** text 128 (the phone's own name for these words: sent twice, they are taken once)<br>**session**? text 128<br>**error**? text 4 KB (why it could not be done, or read) |
 | `phone_arena` | look |  | The Arena this computer uses; empty: it uses none. | **url**? text 512 (`https://DOMAIN`)<br>**gateway**? text 512 (`https://gateway.DOMAIN`)<br>**address**? text 64 (the network address the names are at, when they are this computer's own)<br>**ca**? text 64 KB (the one CA it trusts beside the system's, PEM)<br>**name**? text 512<br>**error**? text 4 KB (why it could not be done, or read) |
 | `phone_ask` | look | driver | A call waits for a yes. `body` is one string of JSON, whole (The question). `cut`: it was longer than 256 KB and is not whole: it can be denied here and allowed on the computer alone. | **id** text 128 (`turn:7`, `job:ID:3`, `run:NAME:ID:1`)<br>**body** text 256 KB<br>**cut**? yes/no |
-| `answered` | look | driver | A question is settled, here or elsewhere. | **id** text 128<br>**answer** text 128 (`yes`, `no`, `always`, `mode`)<br>**by**? text 512 (the phone it was allowed on)<br>**why**? text 512 |
-| `state` | look | driver | The session as it is, with the last page of its thread. | **title**? text 512<br>**folder**? text 4 KB<br>**model**? text 512<br>**mode** text 128<br>**branch**? text 512<br>**running** yes/no<br>**turn_started_at**? number (the running turn's `turn_start.at`)<br>**now**? number<br>**context**? {**used** number; **size** number; **compact_at**? number}<br>**messages** list of up to 5000: {**role** `user` `assistant` `tool` `mark`; **text**? text 256 KB; **typed**? text 256 KB (the words as typed, where the model read others); **turn**? number; **q**? number (the question's number); **note**? yes/no (Code Arena's own words, not the person's); **within**? number; **tool_calls**? list of up to 1000: {**id**? text 128; **name** text 512; **subject**? text 4 KB; **arguments**? JSON 128 KB; **ok**? yes/no; **text**? text 16 KB (its result's start); **cut**? yes/no (the result is longer); **ms**? number; **status**? text 128; **by**? {**word** text 128; **words** text 512}; **diff**? {**path** text 4 KB; **added** number; **removed** number; **created**? yes/no; **from**? text 4 KB (its name before)}; **diffs**? list of up to 200: {**path** text 4 KB; **added** number; **removed** number; **created**? yes/no; **from**? text 4 KB (its name before)}}; **usage**? JSON 4 KB; **ended**? text 128 (how its turn ended, on the turn's last message); **error**? text 4 KB; **arena**? text 128 (Arena's id of it)}<br>**earlier**? number<br>**first_turn**? number<br>**queued**? list of up to 100: {**id** number; **text** text 64 KB; **later**? yes/no (it waits for the turn's end; else the turn reads it at its next step); **after**? yes/no (it is in the queue: it runs once the work is over); **again**? yes/no (its turn had begun when the program ended); **files_gone**? yes/no (files it was sent with are not there any more)} (with the right `work` alone)<br>**queue**? {**held**? `person` `stopped` `failed` `left` `refused` (nothing of it begins by itself, and why); **waits**? `goal` `plan` `models`; **says**? text 512 (how it stands, in words)} (with the right `work` alone)<br>**while_working**? `steer` `queue` (which way a plain Send goes while it works) |
+| `answered` | look | driver | A question is settled, here or elsewhere. On the line whose `phone_answer` settled it, and on no other, it holds that answer's `n`: by it alone the app knows its own. | **id** text 128<br>**answer** text 128 (`yes`, `no`, `always`, `mode`)<br>**by**? text 512 (the name of the phone it was answered on: to be read, as two phones may have one name)<br>**why**? text 512 |
+| `state` | look | driver | The session as it is, with the last page of its thread. | **title**? text 512<br>**folder**? text 4 KB<br>**model**? text 512<br>**mode** text 128<br>**branch**? text 512<br>**running** yes/no<br>**turn_started_at**? number (the running turn's `turn_start.at`)<br>**now**? number<br>**context**? {**used** number; **size** number; **compact_at**? number}<br>**messages** list of up to 5000: {**role** `user` `assistant` `tool` `mark`; **text**? text 256 KB; **typed**? text 256 KB (the words as typed, where the model read others); **turn**? number; **q**? number (the question's number); **note**? yes/no (Code Arena's own words, not the person's); **within**? number; **tool_calls**? list of up to 1000: {**id**? text 128; **name** text 512; **subject**? text 4 KB; **arguments**? JSON 128 KB; **ok**? yes/no; **text**? text 16 KB (its result's start); **cut**? yes/no (the result is longer); **ms**? number; **status**? text 128; **by**? {**word** text 128; **words** text 512}; **diff**? {**path** text 4 KB; **added** number; **removed** number; **created**? yes/no; **from**? text 4 KB (its name before)}; **diffs**? list of up to 200: {**path** text 4 KB; **added** number; **removed** number; **created**? yes/no; **from**? text 4 KB (its name before)}}; **usage**? JSON 4 KB; **ended**? text 128 (how its turn ended, on the turn's last message); **error**? text 4 KB; **arena**? text 128 (Arena's id of it)}<br>**earlier**? number<br>**first_turn**? number<br>**queued**? list of up to 100: {**id** number; **text** text 64 KB; **later**? yes/no (it waits for the turn's end; else the turn reads it at its next step); **after**? yes/no (it is in the queue: it runs once the work is over); **again**? yes/no (its turn had begun when the program ended); **files_gone**? yes/no (files it was sent with are not there any more); **phone**? text 64 (the name of the paired phone whose words these are; none: the computer's own)} (with the right `work` alone)<br>**queue**? {**held**? `person` `stopped` `failed` `left` `refused` `yolo` (nothing of it begins by itself, and why); **waits**? `goal` `plan` `models`; **says**? text 512 (how it stands, in words)} (with the right `work` alone)<br>**while_working**? `steer` `queue` (which way a plain Send goes while it works) |
 | `status` | look | driver | The same without the thread: what changed since. | **model**? text 512<br>**mode**? text 128<br>**branch**? text 512<br>**running**? yes/no<br>**context**? {**used** number; **size** number; **compact_at**? number}<br>**while_working**? `steer` `queue` |
 | `tasks` | look | driver | What it works through: its plan, its goal, the goals after it. | **plan**? {**title** text 512; **steps** list of up to 200: {**number** number; **title** text 512; **status** text 128}}<br>**goal**? {**text** text 16 KB; **status** text 128; **turns** number; **check**? {**kind** text 128; **text** text 4 KB; **by**? text 512}; **said**? text 4 KB; **outcome**? text 4 KB; **cost**? amount; **ms**? number}<br>**next**? list of up to 50: {**text** text 16 KB; **status** text 128; **turns** number; **check**? {**kind** text 128; **text** text 4 KB; **by**? text 512}; **said**? text 4 KB; **outcome**? text 4 KB; **cost**? amount; **ms**? number}<br>**waiting**? number<br>**interrupted**? yes/no (its last turn was cut off) |
 | `user` | look | driver | The person's words (or a note of Code Arena's) begin a turn. | **text** text 64 KB<br>**q**? number<br>**key**? text 128 (as `phone_send` had it: the words are taken)<br>**late**? yes/no (they were sent while the turn before ran)<br>**queued**? list of up to 100: number (the waiting messages it is made of)<br>**note**? yes/no<br>**carried**? yes/no<br>**within**? number |
@@ -462,7 +544,7 @@ the first answered by the phone process, the second by the session's driver. Bet
 | `took` | look | driver | The words sent with this key reached the session. | **key** text 128 |
 | `queued` | work | driver | They wait. | **id**? number (their number, for `queue_…`)<br>**text** text 64 KB<br>**later**? yes/no<br>**after**? yes/no<br>**key**? text 128 |
 | `took_in` | work | driver | The turn reads a waiting message at this step. | **id** number<br>**q**? number<br>**text**? text 64 KB |
-| `queue` | work | driver | Everything that waits, in its order, and how the queue stands. The answer to each `queue_…`. | **items** list of up to 100: {**id** number; **text** text 64 KB; **later**? yes/no (it waits for the turn's end; else the turn reads it at its next step); **after**? yes/no (it is in the queue: it runs once the work is over); **again**? yes/no (its turn had begun when the program ended); **files_gone**? yes/no (files it was sent with are not there any more)}<br>**held**? `person` `stopped` `failed` `left` `refused` (nothing of it begins by itself, and why)<br>**waits**? `goal` `plan` `models`<br>**says**? text 512 (how it stands, in words)<br>**id**? number (the message that was asked about) |
+| `queue` | work | driver | Everything that waits, in its order, and how the queue stands. The answer to each `queue_…`. | **items** list of up to 100: {**id** number; **text** text 64 KB; **later**? yes/no (it waits for the turn's end; else the turn reads it at its next step); **after**? yes/no (it is in the queue: it runs once the work is over); **again**? yes/no (its turn had begun when the program ended); **files_gone**? yes/no (files it was sent with are not there any more); **phone**? text 64 (the name of the paired phone whose words these are; none: the computer's own)}<br>**held**? `person` `stopped` `failed` `left` `refused` `yolo` (nothing of it begins by itself, and why)<br>**waits**? `goal` `plan` `models`<br>**says**? text 512 (how it stands, in words)<br>**id**? number (the message that was asked about) |
 | `queue_error` | work | driver | A `queue_…` that was not done. | **id**? number<br>**reason**? text 4 KB |
 | `refused` | look | driver | The session did not take a message. | **of** text 128<br>**key**? text 128<br>**reason** text 4 KB |
 | `deferred` | look | driver | It takes it when the turn ends. | **of** text 128<br>**key**? text 128 |
@@ -508,7 +590,7 @@ As from phone to computer, with `row` for `session`: `phone_folders`, `phone_flo
 
 | name | right | about | what | fields |
 |---|---|---|---|---|
-| `app_state` |  |  | How things stand. Said at `page_ready` and at each change. | **top**? text 512 (the line at the top; none: nothing is wrong)<br>**computer** {**known** yes/no (it was set up); **away**? yes/no (it does not answer); **since**? number (since when, by this phone's clock); **name**? text 512}<br>**arena** {**known** yes/no (the phone is signed in to it); **away**? yes/no (it does not answer); **since**? number (since when, by this phone's clock); **refused**? yes/no (it answers, but does not take this phone's key any more); **name**? text 512}<br>**computers**? list of up to 20: {**id** text 64; **name** text 512; **shown**? yes/no} (the paired ones)<br>**can** list of up to 32: `find` `follow` `send` `queue` `answer` `changes` `tasks` `new` `flows` `arena` (what the computer shown serves)<br>**rights** list of up to 3: `look` `answer` `work`<br>**while_working**? `steer` `queue`<br>**newer**? text 32 (a newer version of the app is out)<br>**version** text 32 |
+| `app_state` |  |  | How things stand. Said at `page_ready`, at each change, and by itself once the engine's parts have begun anew after `shell_again`. | **top**? text 512 (the line at the top, with the computer's trouble and Arena's; none: nothing is wrong)<br>**computer** {**known** yes/no (it was set up); **away**? yes/no (it does not answer; none: not known yet); **since**? number (since when, by this phone's clock); **name**? text 512}<br>**arena** {**known** yes/no (the phone is signed in to it); **unheard**? yes/no (not known yet: since the engine began it neither answered nor was found away); **away**? yes/no (it does not answer); **since**? number (since when, by this phone's clock); **refused**? yes/no (it answers, but does not take this phone's key any more); **name**? text 512}<br>**computers**? list of up to 20: {**id** text 64; **name** text 512; **shown**? yes/no} (the paired ones)<br>**can** list of up to 32: `find` `follow` `send` `queue` `answer` `changes` `tasks` `new` `flows` `arena` (what the computer shown serves)<br>**rights** list of up to 3: `look` `answer` `work`<br>**while_working**? `steer` `queue`<br>**newer**? text 32 (a newer version of the app is out)<br>**version** text 32 |
 | `app_note` |  |  | A sentence for the person: something they asked for was not done, or is done. | **text** text 4 KB<br>**of**? text 128 (the message it is about)<br>**row**? text 128<br>**key**? text 128 |
 | `app_draft` |  |  | What stood in a row's box when the page was here last. | **row** text 128 (a row of the one list)<br>**text** text 64 KB |
 | `app_words` |  |  | Words shared into the app from another one, for the box. | **text** text 64 KB |
@@ -533,6 +615,7 @@ As from computer to phone, with `row` for `session`: `phone_folders`, `phone_flo
 | `shell_pairing_end` |  |  | "Close" on the six digits, or that screen left: the pairing under way ends, the line to that computer is closed, nothing of it is kept, and no `show_pairing` tells of it any more. One that was gone through with already stays. |  |
 | `shell_signin` |  |  | Signing in to Arena. The password comes beside the line (`secret`), never in it. | **url** text 512<br>**address**? text 64 (the network address the names are at)<br>**user** text 512<br>**budget**? amount (dollars a month for the phone's key; 10 unless changed) |
 | `shell_signin_code` |  |  | The second factor's code (`secret`). |  |
+| `shell_signin_end` |  |  | The sign-in under way is given up: its screen was left. Nothing of it is kept, a key Arena made for it meanwhile is revoked there, and no `show_signin` or `show_ca` tells of it any more. One that was gone through with already stays. |  |
 | `shell_key` |  |  | A key made in Arena and pasted (`secret`). | **url** text 512<br>**address**? text 64 |
 | `shell_ca` |  |  | The person's answer about a CA nobody here knows (`show_ca`). | **sha256** text 64<br>**trust** yes/no |
 | `shell_front` |  |  | The app is in front, or behind. | **front** yes/no |
@@ -542,14 +625,14 @@ As from computer to phone, with `row` for `session`: `phone_folders`, `phone_flo
 | `shell_shared` |  |  | Words shared into the app. | **text** text 64 KB |
 | `shell_setting` |  |  | A switch of the app's settings. | **name** `newer` `keep`<br>**on** yes/no |
 | `shell_watch_ended` |  |  | Android, or the person, ended the lasting notice. |  |
-| `shell_forget` |  |  | Taken off this phone: a computer (`id`), Arena (its key is revoked there first), or everything. | **what** `computer` `arena` `everything`<br>**id**? text 64 |
+| `shell_forget` |  |  | Taken off this phone: a computer (`id`), Arena (its key is revoked there first), or everything. `show_forgotten` says that it is done. | **what** `computer` `arena` `everything`<br>**id**? text 64 |
 | `shell_again` |  |  | "Start again" pressed, after `show_fault` with `down`. |  |
 
 ### From engine to shell
 
 | name | right | about | what | fields |
 |---|---|---|---|---|
-| `show_sheet` |  |  | A sheet is drawn, in the place of one that is open: its words as they are, every sign of them. | **sheet** number (never used twice)<br>**kind** `ask` `pair`<br>**title** text 512<br>**rows** list of up to 200: {**label**? text 512; **text** text 256 KB; **code**? yes/no (in signs of one width, as it is)} (from top to bottom)<br>**warning**? text 4 KB (what the window warns of too)<br>**allow** yes/no (Allow is there; else only Deny and Close)<br>**state**? `open` `signing` `sent` `taken` `not_sent` `elsewhere` (how far the answer is; none: `open`)<br>**text**? text 4 KB (a line under the buttons) |
+| `show_sheet` |  |  | A sheet is drawn, in the place of one that is open: its words as they are, every sign of them. Under one number `title`, `rows` and `warning` never change: `allow`, `state` and `text` do. A question's sheet comes with `allow` false first. | **sheet** number (never used for another sheet)<br>**kind** `ask` `pair`<br>**title** text 512<br>**rows** list of up to 200: {**label**? text 512; **text** text 256 KB; **code**? yes/no (in signs of one width, as it is)} (from top to bottom)<br>**warning**? text 4 KB (what the window warns of too)<br>**allow** yes/no (Allow is there; else only Deny and Close)<br>**state**? `open` `signing` `sent` `taken` `not_sent` `elsewhere` (how far the answer is; none: `open`)<br>**text**? text 4 KB (a line under the buttons) |
 | `show_sheet_end` |  |  | That sheet is over: the shell closes it. | **sheet** number |
 | `show_pairing` |  |  | The six digits while the computer waits for its Allow; then how it ended. | **state** `dialling` `waits` `paired` `failed`<br>**digits**? text 8<br>**computer**? text 512<br>**text**? text 4 KB |
 | `show_signin` |  |  | Where signing in to Arena stands. | **state** `ready` `working` `code` `done` `failed`<br>**url**? text 512 (known from the computer, for the form)<br>**address**? text 64<br>**text**? text 4 KB |
@@ -557,6 +640,7 @@ As from computer to phone, with `row` for `session`: `phone_folders`, `phone_flo
 | `show_screen` |  |  | One of the shell's screens opened. | **what** `pair` `arena` `settings` `about` `page` |
 | `show_notice` |  |  | The lasting notice while something is watched, or an answer comes. No `text`: it ends. | **text**? text 512 |
 | `show_settings` |  |  | What the shell's settings and About show. | **version** text 32<br>**newer** yes/no<br>**keep** yes/no<br>**computers**? list of up to 20: {**id** text 64; **name** text 512; **seen**? number}<br>**arena**? {**url** text 512; **user**? text 512; **key**? text 512 (the name the phone's key has in Arena, never the key)}<br>**fault**? text 512 (the last one: file, line, thread, version, time; none of anybody's words) |
+| `show_forgotten` |  |  | What `shell_forget` asked for is done. At `everything` the shell deletes its keys in the keystore now, and not before: Arena's key is opened with one of them to be revoked. Then it makes new ones and says `shell_keys`. | **what** `computer` `arena` `everything` |
 | `show_fault` |  |  | The engine had a fault and started once more; with `down` it did not, and waits for `shell_again`. | **text** text 4 KB<br>**down**? yes/no |
 | `show_newer` |  |  | A newer version of the app is out. The shell opens its page when the person presses it. | **version** text 32<br>**url** text 512 |
 
@@ -578,7 +662,7 @@ As from computer to phone, with `row` for `session`: `phone_folders`, `phone_flo
 | `phones` |  |  | The paired phones, and where it listens. | **phones** list of up to 100: {**id** text 32; **name** text 64; **rights** list of up to 3: `look` `answer` `work`; **added** number; **seen**? number; **here** yes/no (its line is up)}<br>**addresses** list of up to 64: text 64<br>**port** number<br>**text**? text 4 KB (what is wrong: nothing to listen on, a port taken) |
 | `phone_code` |  |  | The code. | **text** text 1 KB<br>**ends**? number (how many milliseconds it lives; none: it has no secret) |
 | `phone_code_end` |  |  | The code is over: used, too old, or two phones came with it. | **why** `used` `old` `two_phones` `closed` |
-| `phone_wants` |  |  | A phone asks to be let in. The person compares the digits. | **number** number<br>**name** text 64<br>**address** text 64<br>**digits**? text 8 (none: a paired phone not seen for 30 days)<br>**seen**? number (when that was) |
+| `phone_wants` |  |  | A phone asks to be let in. The person compares the digits. | **number** number<br>**name** text 64<br>**address** text 64<br>**digits**? text 8 (none: a paired phone not seen for 30 days)<br>**seen**? number (when that was)<br>**id**? text 32 (of a paired phone: its id in `phones`)<br>**rights**? list of up to 3: `look` `answer` `work` (of a paired phone: what it may do, which is offered and never more) |
 | `phone_wants_end` |  |  | It is not asked any more: settled, or the phone went. | **number** number |
 | `phone_error` |  |  | Not done, and why. | **of** text 128<br>**text** text 4 KB |
 
@@ -588,7 +672,7 @@ As from computer to phone, with `row` for `session`: `phone_folders`, `phone_flo
 |---|---|---|---|---|
 | `lend_hello` |  |  | The first line. | **lend** number (this line's own number: 1)<br>**key** text 128<br>**version** text 32<br>**pid** number<br>**face** `window` `page` `editor` `phone` |
 | `lend_session` |  |  | The session it has open, at the start and at each change of it. None: it has none. | **session**? text 128<br>**folder**? text 4 KB<br>**title**? text 512<br>**mode**? text 128<br>**state**? `waiting` `working` `failed` `interrupted` `stopped` `done` `idle` (waiting, working or at rest)<br>**ask**? text 128<br>**now**? text 512<br>**since**? number |
-| `lend` |  | session | A message of the followed session, for the phones that follow it: `phone_ask` and the driver's own. | **m** JSON 1024 KB (the message, made anew by both ends)<br>**to**? number (for the one phone line that asked) |
+| `lend` |  | session | A message of the followed session, for the phones that follow it: `phone_ask` and the driver's own. | **m** JSON 1024 KB (the message, made anew by both ends)<br>**to**? number (for this phone's line alone; none: for every line that follows the session and had its own `state` already) |
 | `lend_want` |  | session | It wants to open a session the phone process has a driver for. |  |
 
 ### From computer to lender
@@ -598,6 +682,8 @@ As from computer to phone, with `row` for `session`: `phone_folders`, `phone_flo
 | `lend_hello` |  |  | Taken, or not: another number of this line. Then its sessions are only listed and read. | **ok** yes/no<br>**lend** number<br>**text**? text 4 KB |
 | `lend_follow` |  | session | A phone follows the session from now on: its `state` is wanted for line `to`. | **to** number |
 | `lend_leave` |  | session | No phone follows it any more: nothing of it is wanted. |  |
-| `lend` |  | session | A message of a phone's, checked by its rights already; the driver checks it again. A yes comes as `phone_answer{id, yes, of, by}`. | **m** JSON 1024 KB (the message, made anew by both ends)<br>**from** {**line** number; **name** text 64; **rights** list of up to 3: `look` `answer` `work`} (the phone's line, name and rights) |
+| `lend` |  | session | A message of a phone's, checked by its rights already; the driver checks it again. A yes or a no comes as `phone_answer{n, id, yes, of, by}`. | **m** JSON 1024 KB (the message, made anew by both ends)<br>**from** {**line** number; **name** text 64; **rights** list of up to 3: `look` `answer` `work`} (the phone's line, name and rights) |
 | `lend_have` |  | session | The answer to `lend_want`: it is free now, or a turn of the phone's runs in it. | **free** yes/no<br>**text**? text 4 KB |
+| `phone_wants` |  |  | As to the dialog, said unasked to a lender whose `face` is `window` and to no other: it tells the person. The answer, `phone_allow`, is said on the dialog's own connection alone. | **number** number<br>**name** text 64<br>**address** text 64<br>**digits**? text 8 (none: a paired phone not seen for 30 days)<br>**seen**? number (when that was)<br>**id**? text 32 (of a paired phone: its id in `phones`)<br>**rights**? list of up to 3: `look` `answer` `work` (of a paired phone: what it may do, which is offered and never more) |
+| `phone_wants_end` |  |  | It is not asked any more: settled, or the phone went. | **number** number |
 <!-- /messages -->

@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use ca_phone::wire::limits::BEGINS;
 use ca_phone::wire::names::{self, About, Message, Right, Way};
 use ca_phone::wire::{keys, shape, texts};
 use serde_json::{Value, json};
@@ -28,8 +29,6 @@ use super::phones;
 pub const MOST: usize = 3;
 /// How long one of its own stays with nobody following and nothing at work: a phone whose line broke comes back to it.
 const RESTS: Duration = Duration::from_secs(15);
-/// How long one of its own has to lend its session: it opens the folder and starts the tool servers first.
-const LENDS_WITHIN: Duration = Duration::from_secs(90);
 /// How long words given to a driver count as its work while it has not said what became of them.
 const TAKES_WITHIN: Duration = Duration::from_secs(60);
 /// How long something that names no key may take to be seen as work.
@@ -45,6 +44,7 @@ const NEWS: usize = 200;
 const NOBODY: u64 = 0;
 
 pub const GONE: &str = "This session is not there any more.";
+const OVERTAKEN: &str = "Another session was opened before this one was there.";
 const CLOSED: &str = "It was closed on the computer.";
 const STOPPED: &str = "Its work stopped on the computer: open it again to go on.";
 const NOT_OPENED: &str = "The session could not be opened on the computer.";
@@ -158,6 +158,9 @@ struct Follows {
     answered: bool,
     /// The lender.
     on: Option<u64>,
+    /// It had the `state` that its lender told this line itself. What is said to everybody before that is the middle of
+    /// something, and is in that `state` or comes after it for this line alone: it is left out.
+    begun: bool,
 }
 
 /// A question as it was told on a line.
@@ -231,7 +234,10 @@ impl Own {
     fn given(&mut self, m: &Value, now: Instant) {
         let kind = m["type"].as_str().unwrap_or("");
         if let Some(key) = m["key"].as_str() {
-            self.open.insert(key.into(), now + TAKES_WITHIN);
+            // The first words of a new one are answered within the time it had to begin.
+            let until = now + TAKES_WITHIN;
+            let until = if self.new.is_some() { until.min(self.began + BEGINS) } else { until };
+            self.open.insert(key.into(), until);
         } else if ["queue_now", "queue_continue", "phone_answer", "question_answer"].contains(&kind) {
             self.stirred = Some(now + STIRS);
         }
@@ -368,16 +374,33 @@ impl Follow {
 
     /// `phone_follow`: its session's messages from now on, and no other's.
     pub fn follows(&mut self, line: u64, m: &Value) {
+        if let Some(m) = self.overtaken(line) {
+            self.does.push(Do::To(line, m));
+        }
         self.leaves(line);
         let session = m["session"].as_str().unwrap_or("").to_string();
         let Some(l) = self.lines.get_mut(&line) else { return };
         l.reads = None;
-        l.follows = Some(Follows { session: session.clone(), n: Some(m["n"].clone()), answered: false, on: None });
+        l.follows = Some(Follows {
+            session: session.clone(),
+            n: Some(m["n"].clone()),
+            answered: false,
+            on: None,
+            begun: false,
+        });
         match self.lender_of(&session) {
             Some(lender) => self.joins_line(line, lender),
             None if self.moves(&session) => {}
             None => self.does.push(Do::Open(session)),
         }
+    }
+
+    /// A `phone_follow` or `phone_leave` came before this line's last `phone_follow` was answered: that one is answered
+    /// now by its number, before the newer one. One without a number could not be told from the answer that counts.
+    pub fn overtaken(&mut self, line: u64) -> Option<Value> {
+        let f = self.lines.get_mut(&line)?.follows.as_mut()?;
+        let n = f.n.take().filter(|n| !f.answered && !n.is_null())?;
+        Some(json!({"type": "phone_follow", "n": n, "session": f.session, "write": false, "error": OVERTAKEN}))
     }
 
     /// `phone_leave`, another session, or the line's end.
@@ -407,7 +430,7 @@ impl Follow {
     fn joins_line(&mut self, line: u64, lender: u64) {
         let (Some(l), Some(on)) = (self.lines.get_mut(&line), self.lenders.get_mut(&lender)) else { return };
         let (Some(f), Some(has)) = (&mut l.follows, &on.has) else { return };
-        f.on = Some(lender);
+        (f.on, f.begun) = (Some(lender), false);
         on.followed = true;
         if let Some(own) = &mut on.own {
             own.rests = None;
@@ -590,8 +613,8 @@ impl Follow {
             }
             let before = l.asked.len();
             l.asked.retain(|a| a.session != session || a.id != id);
-            let follows = l.follows.as_ref().is_some_and(|f| f.session == session);
-            if l.asked.len() < before {
+            let follows = l.follows.as_ref().is_some_and(|f| f.session == session && f.begun);
+            if l.asked.len() < before || to == Some(*number) {
                 self.does.push(Do::To(*number, m));
             } else if follows {
                 self.does.push(Do::Of(*number, m));
@@ -609,7 +632,10 @@ impl Follow {
     pub fn heard(&mut self, lender: u64, m: &Value) {
         if m["type"] == "remote_refused" {
             let why = m["error"].as_str().unwrap_or(NOT_OPENED).to_string();
-            return self.fails(lender, &why);
+            return match self.lenders.get(&lender) {
+                Some(l) if l.own.is_some() && l.has.is_some() => self.taken(lender),
+                _ => self.fails(lender, &why),
+            };
         }
         let Ok((what, m)) = shape::read(Way::LenderToComputer, m) else { return };
         match what.name {
@@ -709,12 +735,13 @@ impl Follow {
         let Some(to) = m["to"].as_u64() else {
             // A number is one line's own.
             inner.as_object_mut().map(|o| o.remove("n"));
-            let on = |l: &Line| l.follows.as_ref().is_some_and(|f| f.on == Some(lender));
+            let on = |l: &Line| l.follows.as_ref().is_some_and(|f| f.on == Some(lender) && f.begun);
             let lines: Vec<u64> = self.lines.iter().filter(|(_, l)| on(l)).map(|(n, _)| *n).collect();
             return self.does.extend(lines.into_iter().map(|n| Do::Of(n, inner.clone())));
         };
-        let Some(line) = self.lines.get(&to) else { return };
-        let follows = line.follows.as_ref().is_some_and(|f| f.on == Some(lender));
+        let Some(line) = self.lines.get_mut(&to) else { return };
+        let follows = line.follows.as_mut().filter(|f| f.on == Some(lender)).map(|f| f.begun |= what.name == "state");
+        let follows = follows.is_some();
         if !inner["n"].is_null() || what.name == "phone_refused" || what.name == "phone_ask" && !follows {
             self.does.push(Do::To(to, inner));
         } else if follows {
@@ -824,6 +851,16 @@ impl Follow {
         }
         if let Some(h) = l.has {
             self.lost(lender, &h.session, why);
+        }
+    }
+
+    /// Another program took the session from one of its own, which ends by itself. Its words for that are for no phone:
+    /// once it has ended the session is looked at anew, and those who follow it go with whoever has it, or read why not.
+    fn taken(&mut self, lender: u64) {
+        let new = self.lenders.get_mut(&lender).and_then(|l| l.own.as_mut()).and_then(|o| o.new.take());
+        self.lets_go(lender);
+        if let Some(new) = new {
+            self.newly(new.name, Err(STOPPED.into()));
         }
     }
 
@@ -954,7 +991,7 @@ impl Follow {
             let Some(own) = &mut l.own else { continue };
             own.open.retain(|_, until| *until > now);
             if l.has.is_none() {
-                if now.saturating_duration_since(own.began) >= LENDS_WITHIN {
+                if now.saturating_duration_since(own.began) >= BEGINS {
                     stuck.push(*n);
                 }
             } else if own.new.as_ref().is_some_and(|new| !own.open.contains_key(&new.name.1))
@@ -1198,12 +1235,28 @@ mod tests {
     }
 
     #[test]
+    fn the_first_words_of_a_new_chat_have_what_is_left_of_the_time_it_had_to_begin() {
+        let new =
+            New { from: Value::Null, words: json!({"type": "phone_send", "key": "k"}), name: ("p".into(), "k".into()) };
+        let words = new.words.clone();
+        let mut own = Own::new(None, Some(new));
+        own.given(&words, own.began + BEGINS - Duration::from_secs(5));
+        assert_eq!(own.open["k"], own.began + BEGINS, "phone_new is answered by then");
+        own.given(&words, own.began);
+        assert_eq!(own.open["k"], own.began + TAKES_WITHIN);
+        // Words for a session that stands have their own time.
+        own.new = None;
+        own.given(&words, own.began + BEGINS);
+        assert_eq!(own.open["k"], own.began + BEGINS + TAKES_WITHIN);
+    }
+
+    #[test]
     fn one_that_never_lends_its_session_is_let_go_and_the_phone_is_told() {
         let mut f = Follow::default();
         let n = begun(&mut f);
-        f.tick(Instant::now() + LENDS_WITHIN - Duration::from_secs(5));
+        f.tick(Instant::now() + BEGINS - Duration::from_secs(5));
         assert!(told(&mut f).is_empty() && f.lenders.contains_key(&n));
-        f.tick(Instant::now() + LENDS_WITHIN + Duration::from_secs(1));
+        f.tick(Instant::now() + BEGINS + Duration::from_secs(1));
         assert_eq!(told(&mut f)[0]["error"], NOT_OPENED);
         assert!(f.lenders.is_empty() && f.followed(1).is_none());
     }
@@ -1222,6 +1275,88 @@ mod tests {
         f.tick(Instant::now() + JOINS_WITHIN + Duration::from_secs(1));
         assert_eq!(told(&mut f)[0]["why"], CLOSED);
         assert!(f.followed(1).is_none() && f.joins.is_empty());
+    }
+
+    fn lent(f: &mut Follow, n: u64, m: Value, to: Option<u64>) {
+        f.heard(n, &json!({"type": "lend", "session": "s1", "m": m, "to": to}));
+    }
+
+    /// The messages for the line `to`, by their names.
+    fn names_for(f: &mut Follow, to: u64) -> Vec<Value> {
+        let its = f.does().into_iter().filter_map(|d| match d {
+            Do::To(n, m) | Do::Of(n, m) if n == to => Some(m),
+            _ => None,
+        });
+        its.collect()
+    }
+
+    #[test]
+    fn a_follow_that_was_overtaken_is_answered_by_its_number_before_the_newer_one() {
+        let mut f = Follow::default();
+        f.comes(1, Who::default());
+        f.follows(1, &json!({"type": "phone_follow", "n": 1, "session": "s1"}));
+        f.follows(1, &json!({"type": "phone_follow", "n": 2, "session": "s1"}));
+        let first = told(&mut f);
+        assert_eq!((first.len(), &first[0]["n"], &first[0]["write"]), (1, &json!(1), &json!(false)));
+        assert!(first[0]["error"].is_string());
+        // `phone_leave` does as much; and one without a number is not answered.
+        assert_eq!(f.overtaken(1).expect("answered")["n"], 2);
+        f.leaves(1);
+        f.follows(1, &json!({"type": "phone_follow", "session": "s1"}));
+        f.follows(1, &json!({"type": "phone_follow", "n": 4, "session": "s1"}));
+        assert!(told(&mut f).is_empty());
+        // Answered once is answered.
+        f.lends(7, Box::new(|_| true));
+        has(&mut f, 7, "idle");
+        assert_eq!(told(&mut f)[0]["n"], 4);
+        assert!(f.overtaken(1).is_none());
+    }
+
+    #[test]
+    fn what_is_said_to_everybody_waits_for_a_lines_own_state_with_each_lender_anew() {
+        let mut f = Follow::default();
+        f.comes(1, Who::default());
+        f.comes(2, Who::default());
+        f.lends(7, Box::new(|_| true));
+        has(&mut f, 7, "working");
+        let delta = |t: &str| json!({"type": "text", "text": t});
+        for line in [1, 2] {
+            f.follows(line, &json!({"type": "phone_follow", "n": line, "session": "s1"}));
+        }
+        f.does();
+        lent(&mut f, 7, json!({"type": "state"}), Some(1));
+        f.does();
+        lent(&mut f, 7, delta("the end of a sentence"), None);
+        let all = f.does();
+        assert!(matches!(&all[..], [Do::Of(1, m)] if m["type"] == "text"), "the second has no state yet");
+        lent(&mut f, 7, json!({"type": "state"}), Some(2));
+        lent(&mut f, 7, delta("more"), None);
+        let second: Vec<Value> = names_for(&mut f, 2).iter().map(|m| m["type"].clone()).collect();
+        assert_eq!(second, ["state", "text"]);
+        // Another program has the session: what it says to everybody waits for its own `state`.
+        f.lends(8, Box::new(|_| true));
+        has(&mut f, 8, "working");
+        f.does();
+        lent(&mut f, 8, delta("the middle"), None);
+        assert!(f.does().is_empty());
+        lent(&mut f, 8, json!({"type": "state"}), Some(1));
+        lent(&mut f, 8, delta("whole"), None);
+        assert_eq!(names_for(&mut f, 1).len(), 2);
+    }
+
+    #[test]
+    fn a_session_taken_from_a_driver_of_its_own_is_looked_at_anew_and_the_drivers_words_reach_no_phone() {
+        let mut f = Follow::default();
+        let n = begun(&mut f);
+        has(&mut f, n, "idle");
+        f.does();
+        f.heard(n, &json!({"type": "remote_refused", "error": "Written by the driver."}));
+        assert!(f.does().is_empty() && f.ending.contains_key(&n));
+        f.gone(n);
+        assert!(matches!(&f.does()[..], [Do::Open(s)] if s == "s1"));
+        f.stands("s1", Stand::Read("It is open in a terminal.".into()), |_, _| panic!("nothing is begun"));
+        let said = told(&mut f);
+        assert_eq!((&said[0]["type"], &said[0]["why"]), (&json!("phone_leave"), &json!("It is open in a terminal.")));
     }
 
     #[test]

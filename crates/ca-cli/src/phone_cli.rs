@@ -166,8 +166,10 @@ fn off(paths: &Paths) -> Done {
 
 /// The process told to end, and waited for. Nothing is made where there is none.
 fn ends(data: &Path) -> Result<(), String> {
-    if let Some(there) = PHONE.there(data) {
-        let _ = there.say(Verb::Stop);
+    if let Some(there) = PHONE.there(data)
+        && there.say(Verb::Stop).is_ok_and(|said| said["works"] == true)
+    {
+        return Err("Your phone's work goes on: the process that answers phones ends once it is over.".into());
     }
     if !data.join(PHONE.lock).exists() {
         return Ok(());
@@ -256,7 +258,11 @@ fn status(paths: &Paths, as_json: bool) -> Done {
     let login = pet_login::PHONE.is_on();
     if as_json {
         let phones = kept.as_ref().ok().map(|k| k.as_ref().map_or(0, |k| k.phones.len()));
-        println!("{}", json!({"on": on, "atLogin": login.as_ref().ok(), "phones": phones, "process": there}));
+        println!(
+            "{}",
+            json!({"on": on, "atLogin": login.as_ref().ok(), "phones": phones, "process": there,
+            "arenaCa": phone::serve::ca_numbers(paths)})
+        );
         return Ok(0);
     }
     println!("Phones are {}.", if on { "switched on" } else { "switched off: code-arena phone on" });
@@ -279,6 +285,10 @@ fn status(paths: &Paths, as_json: bool) -> Done {
         Ok(false) => println!("  at login  no"),
         Err(why) if on => println!("  at login  no. {why}"),
         Err(_) => {}
+    }
+    // What the app shows of a CA it does not know, to be held against.
+    for number in phone::serve::ca_numbers(paths) {
+        println!("  Arena's CA  SHA-256 {number}");
     }
     if on && let Some(why) = settings.managed_lock("phone.enabled") {
         println!("  {why}");
@@ -388,15 +398,28 @@ fn question(want: &Value) -> String {
         ),
         None => format!("{name} asks to be let in again, from {from}. It was not here since {}.", day(&want["seen"])),
     };
-    format!(
-        "\n{who}\n\n  look    it reads and follows\n  answer  it also allows once, denies, chooses and stops\n  \
-         work    it also writes, begins and runs (every command and change still asks)\n\n\
-         Let it in with: look, answer or work? Anything else is no: "
-    )
+    let rights = offered(want);
+    let means = |right: &str| match right {
+        "look" => "  look    it reads and follows\n",
+        "answer" => "  answer  it also allows once, denies, chooses and stops\n",
+        _ => "  work    it also writes, begins and runs (every command and change still asks)\n",
+    };
+    let all: String = rights.iter().map(|r| means(r)).collect();
+    let names = match rights.as_slice() {
+        [some @ .., last] if !some.is_empty() => format!("{} or {last}", some.join(", ")),
+        one => one.concat(),
+    };
+    format!("\n{who}\n\n{all}\nLet it in with: {names}? Anything else is no: ")
 }
 
-fn answered(typed: &str) -> Option<&'static str> {
-    ["look", "answer", "work"].into_iter().find(|right| typed.trim().eq_ignore_ascii_case(right))
+/// The rights a phone may be let in with: a paired one long away, with those it had and no more.
+fn offered(want: &Value) -> Vec<&'static str> {
+    let had = want["rights"].as_array();
+    ["look", "answer", "work"].into_iter().filter(|r| had.is_none_or(|had| had.iter().any(|h| h == r))).collect()
+}
+
+fn answered(want: &Value, typed: &str) -> Option<&'static str> {
+    offered(want).into_iter().find(|right| typed.trim().eq_ignore_ascii_case(right))
 }
 
 fn day(at: &Value) -> String {
@@ -476,7 +499,7 @@ fn asks(talk: &mut Talk, mut waits: Vec<Value>, again: bool) -> Done {
         match talk.heard.recv() {
             Ok(Heard::Typed(typed)) => match &mut open {
                 Some((want, given @ None)) => {
-                    let right = answered(&typed);
+                    let right = answered(want, &typed);
                     *given = Some(right.unwrap_or_default());
                     let rights: Vec<&str> = right.into_iter().collect();
                     talk.say(&json!({"type": "phone_allow", "number": want["number"], "rights": rights}))?;
@@ -675,24 +698,37 @@ mod dialog {
     fn speaks(data: &Path, asked: &mpsc::Receiver<Value>, to_ui: &broadcast::Sender<String>) {
         let mut line: Option<TcpStream> = None;
         for m in asked {
-            if line.is_none() {
-                match comes(data).and_then(|_| joined(data, to_ui.clone())) {
-                    Ok(joined) => line = Some(joined),
-                    Err(why) => {
-                        not_done(to_ui, &m, &why);
-                        continue;
+            // On the line there is; where that broke since the last word, on a new one, once.
+            let mut why = None;
+            for _ in 0..2 {
+                if line.is_none() {
+                    match comes(data).and_then(|_| joined(data, to_ui.clone())) {
+                        Ok(joined) => line = Some(joined),
+                        Err(e) => {
+                            why = Some(e);
+                            break;
+                        }
                     }
                 }
-            }
-            let said = line.as_mut().is_some_and(|out| out.write_all(format!("{m}\n").as_bytes()).is_ok());
-            if !said {
+                let said = line.as_ref().is_some_and(|out| says(out, &m).is_ok());
+                if said {
+                    why = None;
+                    break;
+                }
                 line = None;
-                not_done(to_ui, &m, "The process that answers phones has gone. Try again.");
+                why = Some("The process that answers phones has gone. Try again.".into());
+            }
+            if let Some(why) = why {
+                not_done(to_ui, &m, &why);
             }
         }
         if let Some(line) = line {
             let _ = line.shutdown(std::net::Shutdown::Both);
         }
+    }
+
+    fn says(mut out: &TcpStream, m: &Value) -> std::io::Result<()> {
+        out.write_all(format!("{m}\n").as_bytes())
     }
 
     fn joined(data: &Path, to_ui: broadcast::Sender<String>) -> Result<TcpStream, String> {
@@ -784,6 +820,10 @@ mod dialog {
             // It went: the dialog hears of it.
             let told: Value = serde_json::from_str(&ui.recv().await.expect("told")).expect("json");
             assert_eq!((&told["type"], &told["of"]), (&json!("phone_error"), &json!("phones")));
+            // The next word finds its line broken: it is said on another one, and nobody has to press twice.
+            window.send((1, json!({"type": "phone_code", "n": 5}))).expect("sent");
+            let told: Value = serde_json::from_str(&ui.recv().await.expect("told")).expect("json");
+            assert_eq!((&told["type"], &told["n"]), (&json!("phone_code"), &json!(5)), "{told}");
             drop(open);
         }
     }
@@ -795,6 +835,8 @@ mod tests {
 
     #[test]
     fn only_a_right_that_is_named_lets_a_phone_in() {
+        let new = json!({"number": 1, "digits": "493201"});
+        let answered = |typed: &str| super::answered(&new, typed);
         assert_eq!(
             (answered("work"), answered(" Look \n"), answered("answer")),
             (Some("work"), Some("look"), Some("answer"))
@@ -802,6 +844,11 @@ mod tests {
         for no in ["", "\n", "y", "yes", "no", "all", "work look", "a"] {
             assert_eq!(answered(no), None, "{no:?}");
         }
+        // One long away comes in with what it had, and no more is offered.
+        let away = json!({"number": 1, "rights": ["look", "answer"]});
+        assert_eq!((super::answered(&away, "answer"), super::answered(&away, "work")), (Some("answer"), None));
+        assert!(question(&away).contains("with: look or answer? ") && !question(&away).contains("work"));
+        assert!(question(&new).contains("with: look, answer or work? "));
     }
 
     #[test]

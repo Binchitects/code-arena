@@ -31,10 +31,10 @@
  "yes": {
   "session": "7f3a9c1e",
   "id": "turn:7",
-  "body": "{\"v\":1,\"id\":\"turn:7\",\"session\":\"7f3a9c1e\",\"computer\":\"SHOP-PC\",\"folder\":\"/home/sara/shop\",\"chat\":\"Fix the basket's total\",\"from\":\"turn\",\"tool\":\"run_shell\",\"subject\":\"npm test -- --grep \\\"basket\\\"\",\"title\":\"Run a command?\",\"arguments\":{\"command\":\"npm test -- --grep \\\"basket\\\"\",\"timeout\":120},\"risk\":{\"level\":\"low\",\"words\":\"It runs this project's own tests.\"},\"timeless\":false,\"background\":false,\"asked\":1798230600000}",
-  "body_sha256": "71f49a6bad5e59721982da0804504828b69e1bc4c40714fc4e2b89260fbff43f",
-  "text": "636f64652d6172656e612070686f6e652031207965730a00000020f9c02884340cdb4dcb26821c1c1a59ec46d7f382cd94e41a8499e0132f33b4ad00000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000000083766336139633165000000067475726e3a37000000037965730000002071f49a6bad5e59721982da0804504828b69e1bc4c40714fc4e2b89260fbff43f",
-  "sign": "MEQCIHflh5JsWVprbkIG34aeSF/EDBFsy6PwruUnPAXxTGuKAiBVDvbm1RluHmegRU9se/KKQ+xR1OxidVlFZ45lJwOBYA=="
+  "body": "{\"v\":1,\"id\":\"turn:7\",\"session\":\"7f3a9c1e\",\"computer\":\"SHOP-PC\",\"folder\":\"/home/sara/shop\",\"chat\":\"Fix the basket's total\",\"from\":\"turn\",\"tool\":\"run_shell\",\"subject\":\"npm test -- --grep \\\"basket\\\"\",\"title\":\"Run a command?\",\"arguments\":{\"command\":\"npm test -- --grep \\\"basket\\\"\",\"timeout\":120},\"risk\":{\"destructive\":0.02,\"outside\":0.0,\"network\":0.12,\"words\":\"Laya: destructive 2%, outside the workspace 0%, network 12%\"},\"timeless\":false,\"background\":false,\"asked\":1798230600000}",
+  "body_sha256": "ae93b6f39bbc6b3a4d6fc808db9cc3564371327d1870c1604e2c7a56c102eaa1",
+  "text": "636f64652d6172656e612070686f6e652031207965730a00000020f9c02884340cdb4dcb26821c1c1a59ec46d7f382cd94e41a8499e0132f33b4ad00000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000000083766336139633165000000067475726e3a370000000379657300000020ae93b6f39bbc6b3a4d6fc808db9cc3564371327d1870c1604e2c7a56c102eaa1",
+  "sign": "MEQCIAwCpALz/bsFHyKiLGDFApgRSGwY/2Gxk58dAiqJa38HAiAdocob+2OLr9BEUCb4O6TrAKpGuIb3cuKiz9o8IIPlSQ=="
  },
  "codes": [
   {

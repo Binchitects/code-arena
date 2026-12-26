@@ -75,6 +75,10 @@ pub enum Sent {
 /// How many lines, and how many bytes, may wait for a phone. One line can be a megabyte.
 const WAITING: usize = 512;
 const WAITING_BYTES: usize = 4 * 1024 * 1024;
+/// What of it is kept for answers: what a session says while a turn runs, and the changes of the list, are never put
+/// where the answer to something the phone asked for would have no room. One of the longest lines fits.
+const KEPT: usize = 64;
+const KEPT_BYTES: usize = limits::LINE_TO_PHONE;
 
 impl Line {
     /// What the phone may do at this moment, nothing once its line has ended: looked at again when a message is taken
@@ -100,6 +104,24 @@ impl Line {
 
     /// Puts a line (without its end) on its way that `passes::to_phone` made already.
     pub fn put(&self, line: &str) -> Sent {
+        self.put_within(line, WAITING_BYTES)
+    }
+
+    /// The same for what nobody waits for: with room for answers left beside it.
+    pub fn put_beside(&self, line: &str) -> Sent {
+        if self.out.capacity() <= KEPT && !self.out.is_closed() {
+            return Sent::Full;
+        }
+        self.put_within(line, WAITING_BYTES - KEPT_BYTES)
+    }
+
+    /// Whether [`Line::put_beside`] would take one of the longest lines now.
+    pub fn room(&self) -> bool {
+        let waits = self.now.waits.load(Ordering::SeqCst);
+        self.out.capacity() > 2 * KEPT && waits + limits::LINE_TO_PHONE <= WAITING_BYTES - KEPT_BYTES
+    }
+
+    fn put_within(&self, line: &str, most: usize) -> Sent {
         let line = format!("{line}\n");
         if line.len() > limits::LINE_TO_PHONE {
             return Sent::NotForIt;
@@ -108,7 +130,7 @@ impl Line {
             return Sent::Gone;
         }
         let length = line.len();
-        if self.now.waits.fetch_add(length, Ordering::SeqCst) + length > WAITING_BYTES {
+        if self.now.waits.fetch_add(length, Ordering::SeqCst) + length > most {
             self.now.waits.fetch_sub(length, Ordering::SeqCst);
             return Sent::Full;
         }
@@ -153,8 +175,9 @@ pub trait Desk: Send + Sync + 'static {
     /// on, then `Gone`. A phone that asks faster than it is answered waits while this is full.
     fn hears(&self) -> mpsc::Sender<Came>;
     /// A program that lends its session: its first line (`lend_hello`), and the connection. Called on a thread of the
-    /// connection's own, which may be kept; its time limits for reading and writing are still there.
-    fn lends(&self, hello: Value, line: BufReader<std::net::TcpStream>);
+    /// connection's own, which may be kept; its time limits for reading and writing are still there. A window is told
+    /// by `house` who asks to be let in ([`House::window_in`]).
+    fn lends(&self, house: &House, hello: Value, line: BufReader<std::net::TcpStream>);
     /// Whether something runs here that must not be cut off by handing over to a newer program.
     fn works(&self) -> bool;
 }
@@ -200,7 +223,7 @@ impl Desk for Empty {
         self.0.clone()
     }
 
-    fn lends(&self, _: Value, line: BufReader<std::net::TcpStream>) {
+    fn lends(&self, _: &House, _: Value, line: BufReader<std::net::TcpStream>) {
         let no = json!({"type": "lend_hello", "ok": false, "lend": super::lend::LINE,
             "text": "This Code Arena takes no session for phones yet."});
         let _ = std::io::Write::write_all(&mut line.get_ref(), format!("{no}\n").as_bytes());
@@ -623,7 +646,7 @@ mod tests {
         fn hears(&self) -> mpsc::Sender<Came> {
             self.0.clone()
         }
-        fn lends(&self, _: Value, _: BufReader<std::net::TcpStream>) {}
+        fn lends(&self, _: &House, _: Value, _: BufReader<std::net::TcpStream>) {}
         fn works(&self) -> bool {
             false
         }
@@ -662,6 +685,34 @@ mod tests {
         }
         fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
             ca_net::way::crypto().signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    #[test]
+    fn a_line_full_of_what_a_session_says_has_room_for_answers() {
+        let line = || {
+            let (out, told) = mpsc::channel(WAITING);
+            let now =
+                Now { right: watch::channel(Right::Work).0, waits: AtomicUsize::new(0), over: watch::channel(None).0 };
+            let (id, name, yes) = (String::new(), String::new(), Vec::new());
+            let now = Arc::new(now);
+            (Line { number: 1, id, name, yes, nonce: [0; 32], computer: [0; 32], out, now }, told)
+        };
+        // By their number, and by how long they are.
+        let long = "x".repeat(limits::LINE_TO_PHONE / 2);
+        for (words, room) in [("x", KEPT), (&*long, 2)] {
+            let (line, told) = line();
+            assert!(line.room());
+            let mut said = 0;
+            while line.put_beside(words) == Sent::Yes {
+                said += 1;
+            }
+            assert!(said > 0 && line.put_beside(words) == Sent::Full && !line.room());
+            for _ in 1..room {
+                assert_eq!(line.put(words), Sent::Yes);
+            }
+            drop(told);
+            assert_eq!(line.put("x"), Sent::Gone);
         }
     }
 

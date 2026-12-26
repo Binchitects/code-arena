@@ -51,16 +51,20 @@ pub fn stands(now: &Now, ask: Option<&str>) -> Value {
         v["title"] = json!(now.title);
     }
     let waits = ask.is_some() || now.asking > 0;
+    // A turn is over and its work is not: who looks at this does not end the program, nor say that all is done.
+    let beside = now.state != "working" && now.beside != 0;
     v["state"] = json!(match now.state {
         _ if waits => "waiting",
+        _ if beside => "working",
         "" => "idle",
         state => state,
     });
     if let Some(ask) = ask {
         v["ask"] = json!(ask);
     }
-    if now.since > 0 {
-        v["since"] = json!(now.since);
+    let since = if beside { now.beside_since } else { now.since };
+    if since > 0 {
+        v["since"] = json!(since);
     }
     shape::tell(Way::LenderToComputer, &v).unwrap_or(json!({"type": "lend_session"}))
 }
@@ -107,6 +111,8 @@ pub struct Teller {
     followed: Option<String>,
     /// The questions of jobs the followers were told, by their number.
     jobs: HashSet<u64>,
+    /// The question whose answer was told to the line it came from: said to everybody a moment later, it is known.
+    settled: Option<Value>,
     /// The store read from here, on a connection of its own.
     store: Option<ca_session::Store>,
 }
@@ -114,7 +120,7 @@ pub struct Teller {
 impl Teller {
     pub fn new(sh: Shared) -> Teller {
         let (asks, phones) = (sh.kept.of::<Asks>(), sh.kept.of::<Phones>());
-        Teller { sh, asks, phones, followed: None, jobs: HashSet::new(), store: None }
+        Teller { sh, asks, phones, followed: None, jobs: HashSet::new(), settled: None, store: None }
     }
 
     /// The driver works in another session now.
@@ -137,8 +143,22 @@ impl Teller {
         self.followed.as_deref().map(|s| lent(s, None, json!({"type": "behind"})))
     }
 
+    /// Words a phone named by a key came to nothing after all (the session refused them, a task was not begun): they
+    /// are not remembered as taken, so that the same words sent again under that key are new. Looked at before the
+    /// phone is told, and read no further than the name unless it is one of the two.
+    fn not_taken(&self, text: &str) {
+        if !matches!(first(text), Some("refused" | "agent_task_new")) {
+            return;
+        }
+        let Ok(m) = serde_json::from_str::<Value>(text) else { return };
+        if m["type"] == "refused" || !m["error"].is_null() {
+            self.phones.forget(&m["key"]);
+        }
+    }
+
     /// What of a message of the driver's goes to the phones, as lines of this kind.
     pub fn lines(&mut self, text: &str) -> Vec<Value> {
+        self.not_taken(text);
         let Some(to) = addressed(text) else { return vec![] };
         if to.is_none() && self.followed.is_none() {
             return vec![];
@@ -182,6 +202,12 @@ impl Teller {
                                 None => format!("turn:{n}"),
                             });
                             self.jobs.remove(&n);
+                        }
+                        let id = Some(m["id"].clone());
+                        if to.is_some() {
+                            self.settled = id;
+                        } else if self.settled.take_if(|s| Some(&*s) == id.as_ref()).is_some() {
+                            return vec![];
                         }
                         vec![m]
                     }
@@ -465,5 +491,12 @@ mod tests {
         now.asking = 1;
         assert_eq!(stands(&now, None)["state"], "waiting", "the agent's own question");
         assert_eq!(stands(&Now::default(), None), json!({"type": "lend_session"}));
+        // The turn is over and a task goes on: at work since the task began.
+        (now.asking, now.state, now.beside, now.beside_since) = (0, "done", crate::ide_phone::AGENTS, 9);
+        let v = stands(&now, None);
+        assert_eq!((&v["state"], &v["since"]), (&json!("working"), &json!(9)));
+        now.beside = 0;
+        let v = stands(&now, None);
+        assert_eq!((&v["state"], &v["since"]), (&json!("done"), &json!(5)));
     }
 }

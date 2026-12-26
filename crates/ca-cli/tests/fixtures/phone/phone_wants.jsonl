@@ -1,2 +1,4 @@
 {"way": "computer>local", "m": {"type": "phone_wants", "number": 1, "name": "Pixel 8", "address": "192.168.1.31", "digits": "124787"}}
-{"way": "computer>local", "m": {"type": "phone_wants", "number": 2, "name": "Pixel 8", "address": "192.168.1.31", "seen": 1795230600000}}
+{"way": "computer>local", "m": {"type": "phone_wants", "number": 2, "name": "Pixel 8", "address": "192.168.1.31", "seen": 1795230600000, "id": "d809597228821beb60cfad38a0412020", "rights": ["look", "answer"]}}
+{"way": "computer>lender", "m": {"type": "phone_wants", "number": 1, "name": "Pixel 8", "address": "192.168.1.31", "digits": "124787"}}
+{"way": "computer>lender", "m": {"type": "phone_wants", "number": 2, "name": "Pixel 8", "address": "192.168.1.31", "seen": 1795230600000, "id": "d809597228821beb60cfad38a0412020", "rights": ["look", "answer"]}}

@@ -443,8 +443,10 @@ fn held_words(id: &str, now: i64, since: i64) -> String {
 }
 
 /// Why a session is not opened in another place: a program has it open, which goes on writing it, or its folder went.
+/// One that a phone's driver has at rest is let go of there for the program that opens it (`phone/lend/line.rs`).
 pub fn may_open(r: &Row) -> Result<(), String> {
-    if let Some(o) = &r.open {
+    let let_go = |o: &&Open| r.state == State::Idle && o.face.as_deref() == Some(face::PHONE);
+    if let Some(o) = r.open.as_ref().filter(|o| !let_go(o)) {
         let by = match o.face.as_deref() {
             Some(face::RUN) => "It is a run at work: it can be opened once the run has ended".to_string(),
             Some(face::SERVED) => "It is a task another agent gave: it can be opened once that has ended".into(),
@@ -649,6 +651,12 @@ mod tests {
         assert_eq!(may_open(&row(&Running::default())), Ok(()));
         let e = may_open(&row(&Running::of(vec![live(&id, live::State::Idle, face::TERMINAL)]))).expect_err("open");
         assert!(e.contains("terminal") && e.contains("42"), "{e}");
+        // A phone's lets go of it, but never in the middle of its work.
+        let phones = |state| may_open(&row(&Running::of(vec![live(&id, state, face::PHONE)])));
+        assert_eq!(phones(live::State::Idle), Ok(()));
+        for state in [live::State::Working, live::State::Waiting] {
+            assert!(phones(state).expect_err("at work").contains("A phone works in it"));
+        }
         drop(d);
         assert!(may_open(&row(&Running::default())).expect_err("gone").contains("not there any more"));
     }
