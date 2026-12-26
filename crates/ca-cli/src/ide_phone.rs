@@ -210,8 +210,8 @@ impl Phones {
     pub fn asker(&self, name: &str) -> Option<u64> {
         const TO_EVERYONE: &[&str] =
             &["agent_task", "agent_task_stop", "agent_task_new", "job_stop", "loop_stop", "goal_pause", "goal_cancel"];
-        let seen = self.seen();
-        TO_EVERYONE.contains(&name).then(|| seen.asked.iter().find(|(_, of, _)| *of == name).map(|(l, ..)| *l))?
+        let first = || self.seen().asked.iter().find(|(_, of, _)| *of == name).map(|(l, ..)| *l);
+        TO_EVERYONE.contains(&name).then(first)?
     }
 
     /// Words that were taken came to nothing after all: sent again they are new.

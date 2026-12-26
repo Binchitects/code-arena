@@ -636,6 +636,10 @@ fn a_line_that_follows_no_session_here_asks_for_a_question_and_answers_it() {
     p.asked().says("Made.");
     d.until(|v| v["type"] == "lend_session" && v["state"] == "done");
     assert!(exists(p.folder.path(), "one.txt"));
+    // What the session says to everybody is that line's too, though nobody follows.
+    d.phone_of(4, &["look"], &json!({"type": "agent_task", "id": "none", "n": 9}));
+    let v = d.until(|v| v["type"] == "lend" && v["m"]["type"] == "agent_task");
+    assert_eq!((&v["to"], &v["m"]["n"]), (&json!(4), &json!(9)), "{v}");
     d.ends();
 }
 

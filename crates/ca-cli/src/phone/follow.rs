@@ -488,6 +488,12 @@ impl Follow {
         let l = self.lines.get(&line).ok_or_else(not_followed)?;
         let session = m["session"].as_str().unwrap_or("");
         let Some(f) = l.follows.as_ref().filter(|f| f.session == session) else {
+            // A task has a row of its own in the list: what it did is read there, its session not followed.
+            if m["type"] == "agent_task"
+                && let Some(lender) = self.lender_of(session)
+            {
+                return self.passes_on(lender, line, right, m);
+            }
             return Err(match &l.reads {
                 Some((s, why)) if s == session => no("read_only", why),
                 _ => not_followed(),
@@ -1019,6 +1025,26 @@ mod tests {
 
     fn told(f: &mut Follow) -> Vec<Value> {
         f.does().into_iter().filter_map(|d| if let Do::To(_, m) = d { Some(m) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_task_is_read_by_a_line_that_does_not_follow_its_session() {
+        let mut f = Follow::default();
+        let n = begun(&mut f);
+        has(&mut f, n, "idle");
+        f.comes(2, Who::default());
+        f.does();
+        let asks = |f: &mut Follow, what: &str, session: &str| {
+            f.said(2, Right::Look, &json!({"type": what, "session": session, "id": "yours-1", "n": 7}))
+        };
+        assert!(asks(&mut f, "agent_task", "s1").is_ok());
+        assert!(asks(&mut f, "agent_task", "s2").is_err(), "nobody has that session open");
+        assert!(asks(&mut f, "agent_task_stop", "s1").is_err(), "to stop one, its chat is opened");
+        f.heard(
+            n,
+            &json!({"type": "lend", "session": "s1", "to": 2, "m": {"type": "agent_task", "id": "yours-1", "n": 7}}),
+        );
+        assert!(told(&mut f).iter().any(|m| m["type"] == "agent_task" && m["n"] == 7));
     }
 
     #[test]

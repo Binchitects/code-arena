@@ -619,6 +619,8 @@ const parts = {
       await page.until("[...__shown().querySelectorAll('.ph-row')].some((e) => e.innerText.includes('Please edit the greeting') && e.dataset.state === 'done')", 60_000);
       await shot("task-done");
       await row("Please edit the greeting", undefined, "task");
+      // All it was asked and did, though its session is not followed: not the row's line alone.
+      await page.until("__shown().querySelector('.ph-thread .user')?.innerText.includes('Please edit the greeting') && __shown().querySelector('.ph-work')");
       await has("Done.");
       await shot("task-report");
     });
