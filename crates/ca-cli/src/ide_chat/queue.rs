@@ -340,6 +340,25 @@ pub fn in_yolo(sh: &Shared) {
     }
 }
 
+/// Phones were switched off: who did that expects nothing more of a phone. What one sent for the running turn, and that
+/// did not read yet, goes back to the queue, and a queue with a phone's words in it is held until the person at the
+/// computer continues it, changes them or removes them. Called from the thread that saw the settings change.
+pub fn phones_off(sh: &Shared) {
+    let queue = sh.kept.of::<Queue>();
+    let any = {
+        let l = queue.list();
+        l.waiting.iter().any(|w| w.phone.is_some()) || l.line.items().iter().any(|i| i.phone.is_some())
+    };
+    if !any {
+        return;
+    }
+    let after = sh.store.lock().map(|s| left::last_seq(&s, &sh.session)).unwrap_or(-1);
+    queue.out_of_the_run(&sh.inbox, after);
+    queue.list().line.hold_for(Held::PhonesOff);
+    keep(sh);
+    said(sh, None);
+}
+
 /// Why no message can be sent now.
 pub enum Hinders {
     /// The models are being asked for.

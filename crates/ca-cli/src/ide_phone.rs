@@ -10,11 +10,12 @@
 //! between the look and the act, and no phone's message has a way of its own through the session.
 //!
 //! - `phone_send{text, key, when}` becomes `send`. Refused in a yolo session, and words that begin with `/` or `!`.
-//! - `phone_stop{turn}` becomes `stop` for that turn alone.
+//! - `phone_stop{turn}` becomes `stop` for that turn alone. One that comes when no turn runs holds what waits.
 //! - `phone_answer{id, yes, of, by}` settles the question that is open under that id when its string is the one the
 //!   phone was told (`question.rs`): once, never for always. `answered{id, answer, by, job?}` says so to every face.
 //! - `phone_question{id}`, `phone_changes`, `phone_change{path, from?}` are answered to the line that asked.
-//! - `question_answer` picks among the agent's choices; with words of the phone's own it is refused in yolo.
+//! - `question_answer` picks among the agent's choices; words of the phone's own with it need the right to write, and
+//!   are refused in yolo.
 //! - Everything else a phone may say is a message the driver has already; what would begin work is refused in yolo.
 //!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver. Its list of messages is empty, as what stands
@@ -103,6 +104,7 @@ pub(crate) fn set(sh: &Shared, settings: &ca_settings::Settings, now: bool) {
     if on {
         lend::line::lends(sh, now);
     } else if was {
+        crate::ide_chat::queue::phones_off(sh);
         lend::line::off(&sh.paths);
     }
 }
@@ -433,14 +435,28 @@ fn read(sh: &Shared, asks: &Asks, said: &Value, from: &From<'_>, running: bool) 
             if running && now.is_some() && now == m["turn"].as_u64() {
                 Ok(Some(json!({"type": "stop"})))
             } else {
+                // Pressed as its turn ended: what waits does not go on against it, as after the person's own Stop. A
+                // turn that runs by now is another's, and is left alone.
+                if !running {
+                    crate::ide_chat::queue::stop(sh);
+                }
                 Err(Refused::new("gone", "That turn is over."))
             }
         }
         "question_answer" => {
-            // Words of the phone's own beside a choice are words for the session, whatever right they came with: the
-            // model reads them, and in yolo mode it asks nobody before it acts on them.
+            // Words of the phone's own beside a choice are words written into the session: the model reads them. So
+            // they need the right to write, as `phone_send` does (in auto-edit mode what they lead to changes files
+            // unasked), and in yolo mode, where nobody is asked before anything, they are never taken.
             let own = |a: &Value| a["text"].as_str().is_some_and(|t| !t.trim().is_empty());
-            if yolo(sh) && m["answers"].as_array().is_some_and(|all| all.iter().any(own)) {
+            let words = m["answers"].as_array().is_some_and(|all| all.iter().any(own));
+            if words && from.right < Right::Work {
+                return Err(Refused::new(
+                    "rights",
+                    "This phone may pick one of the choices, and add no words of its own: its rights are given on the \
+                     computer.",
+                ));
+            }
+            if words && yolo(sh) {
                 return Err(Refused::new(
                     "read_only",
                     "This session runs in yolo mode: a phone picks one of the choices there, and adds no words of its own.",

@@ -137,8 +137,22 @@ impl Teller {
         self.followed.as_deref().map(|s| lent(s, None, json!({"type": "behind"})))
     }
 
+    /// Words a phone named by a key came to nothing after all (the session refused them, a task was not begun): they
+    /// are not remembered as taken, so that the same words sent again under that key are new. Looked at before the
+    /// phone is told, and read no further than the name unless it is one of the two.
+    fn not_taken(&self, text: &str) {
+        if !matches!(first(text), Some("refused" | "agent_task_new")) {
+            return;
+        }
+        let Ok(m) = serde_json::from_str::<Value>(text) else { return };
+        if m["type"] == "refused" || !m["error"].is_null() {
+            self.phones.forget(&m["key"]);
+        }
+    }
+
     /// What of a message of the driver's goes to the phones, as lines of this kind.
     pub fn lines(&mut self, text: &str) -> Vec<Value> {
+        self.not_taken(text);
         let Some(to) = addressed(text) else { return vec![] };
         if to.is_none() && self.followed.is_none() {
             return vec![];
