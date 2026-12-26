@@ -32,6 +32,7 @@ pub const NOT_WHOLE: &str = "This question cannot be shown whole here, so it can
 pub const HIDDEN: &str = "There are signs in this that nobody sees or that turn the order of what is read. They are \
      written out below the row that has them.";
 pub const WRITTEN_OUT: &str = "The same, with its hidden signs written out";
+pub const THIS_TOOL: &str = "this tool";
 pub const ALSO: &str = "The computer also says";
 pub const BY_A_JOB: &str = "Work in the background asks this.";
 pub const BY_A_RUN: &str = "A schedule's run asks this.";

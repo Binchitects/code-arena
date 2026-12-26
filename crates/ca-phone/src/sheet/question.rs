@@ -115,10 +115,15 @@ impl Words {
             .fits();
         };
         let cut = cut || b.cut == Some(true);
-        let computer = words::named(&b.computer);
         let mut rows = Vec::new();
-        // Over the sheet stands only what is read as it is written: a title with a sign nobody sees is a row, where
-        // such signs are written out and warned of.
+        // Over the sheet stands only what is read as it is written. Whatever of it has a sign nobody sees is a row,
+        // where such signs are written out and warned of: the computer's name, the question's words, the tool's name.
+        let computer = if hides(&b.computer) {
+            rows.push(row(Some("Computer"), &b.computer, false));
+            words::named("")
+        } else {
+            words::named(&b.computer)
+        };
         let short = b.title.as_deref().filter(|t| !t.trim().is_empty() && !t.contains('\n') && !hides(t));
         let title = short.map(|t| words::asks_title(&computer, t)).filter(|t| t.len() <= TITLE);
         if title.is_none()
@@ -166,7 +171,9 @@ impl Words {
         let hidden = hidden.then(|| words::HIDDEN.to_string());
         let warning: Vec<String> = [risk, hidden].into_iter().flatten().collect();
         Words {
-            title: title.unwrap_or_else(|| words::asks_tool(&computer, &b.tool)),
+            title: title.unwrap_or_else(|| {
+                words::asks_tool(&computer, if hides(&b.tool) { words::THIS_TOOL } else { &b.tool })
+            }),
             rows,
             warning: (!warning.is_empty()).then(|| warning.join("\n")),
             never: cut.then_some(words::CUT),
@@ -461,6 +468,15 @@ mod tests {
         let w = words(json!({"title": "Edit \u{202e}txt.hs?"}));
         assert_eq!((w.title.as_str(), w.warning.as_deref()), ("SHOP-PC asks: may run_shell run?", Some(words::HIDDEN)));
         assert!(texts(&w).contains(&"Edit [U+202E]txt.hs?"), "{:?}", w.rows);
+        // And in the computer's name and the tool's, which stand there too.
+        let w = words(json!({"computer": "SHOP\u{202e}CP-", "tool": "run\u{200b}_shell", "title": null}));
+        assert_eq!(
+            (w.title.as_str(), w.warning.as_deref()),
+            ("The computer asks: may this tool run?", Some(words::HIDDEN))
+        );
+        assert_eq!((labelled(&w, "Computer"), labelled(&w, "Tool")), ("SHOP\u{202e}CP-", "run\u{200b}_shell"));
+        assert!(texts(&w).contains(&"SHOP[U+202E]CP-") && texts(&w).contains(&"run[U+200B]_shell"), "{:?}", w.rows);
+        assert!(!hides(&words(json!({"computer": "SHOP\u{202e}CP-"})).title));
     }
 
     #[test]
