@@ -144,6 +144,8 @@ pub async fn shell(core: &Arc<Core>, m: &Value, secret: Option<Zeroizing<Vec<u8>
         match ended {
             Ok(text) => {
                 show(&own, "done", text);
+                // Who is signed in stands in the settings too.
+                crate::page::settings(&own).await;
                 chats::load(&own).await;
                 look::after(&own);
             }
@@ -518,6 +520,7 @@ pub async fn forget(core: &Arc<Core>) {
             Revoked::No => words::not_revoked(account.key_name.as_deref()),
         };
         show(&own, if off { "ready" } else { "failed" }, Some(if off { &text } else { crate::words::NOT_KEPT }));
+        crate::page::settings(&own).await;
     });
 }
 

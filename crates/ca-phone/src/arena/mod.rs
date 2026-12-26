@@ -191,13 +191,15 @@ pub fn wrong(core: &Core) -> Option<&'static str> {
     core.arena.state().refused.then_some(words::arena::KEY_REFUSED)
 }
 
-/// What [`standing`], [`wrong`] or [`signin::settings`] say is another thing now. Who tells the page how things stand is
-/// called from here.
-fn stands_anew(_core: &Core) {}
+/// What [`standing`] or [`wrong`] say is another thing now: the page is told how things stand. Never called with
+/// Arena's own lock held, as the page's line asks for it.
+fn stands_anew(core: &Core) {
+    crate::page::state(core);
+}
 
 /// The page shows no chat of Arena's any more (`phone_leave`, or a session of the computer's is followed).
-pub fn left(core: &Core) {
-    core.arena.state().followed = None;
+pub fn left(core: &Core) -> Option<String> {
+    core.arena.state().followed.take()
 }
 
 /// The clients, the key opened for them if it is not: what every request begins with. A locked app opens no key; one

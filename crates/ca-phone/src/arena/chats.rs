@@ -187,8 +187,8 @@ pub(super) async fn forget(core: &Arc<Core>) {
     for row in core.keep.queues().await.unwrap_or_default() {
         let _ = core.keep.set_queue(&row, Queue::default()).await;
     }
-    // The list, the threads and what was written for them.
-    let _ = core.keep.forget(Some("arena")).await;
+    // The list, the threads and what was written for them, off the disk and off the screen.
+    crate::list::forget(core, Some("arena")).await;
     let _ = core.keep.set_fact(HOLDS, "{}").await;
     let _ = core.keep.set_fact(MODEL, "").await;
 }
@@ -663,6 +663,8 @@ async fn say(core: &Arc<Core>, chat: &str) {
     let read = read_of(core, chat);
     let r = read.lock().await;
     let page = page_of(&r, None);
+    // The last turns of a chat that is only followed are kept, as those of one asked for as a thread are.
+    crate::thread::told_through_arena(core, chat, &page).await;
     let row = core.list.row_of(chat);
     {
         // What came of an answer is put to it, and told, while no more of it can be told.
