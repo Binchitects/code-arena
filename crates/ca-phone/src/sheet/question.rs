@@ -117,7 +117,9 @@ impl Words {
         let cut = cut || b.cut == Some(true);
         let computer = words::named(&b.computer);
         let mut rows = Vec::new();
-        let short = b.title.as_deref().filter(|t| !t.trim().is_empty() && !t.contains('\n'));
+        // Over the sheet stands only what is read as it is written: a title with a sign nobody sees is a row, where
+        // such signs are written out and warned of.
+        let short = b.title.as_deref().filter(|t| !t.trim().is_empty() && !t.contains('\n') && !hides(t));
         let title = short.map(|t| words::asks_title(&computer, t)).filter(|t| t.len() <= TITLE);
         if title.is_none()
             && let Some(t) = &b.title
@@ -455,6 +457,10 @@ mod tests {
         }
         assert!(words(json!({"arguments": {"command": "r\u{200c}m"}})).warning.is_some());
         assert!(words(json!({"folder": "/shop\u{a0}"})).warning.is_some());
+        // In the question's own words too: they do not stand over the sheet then, but in a row as every other.
+        let w = words(json!({"title": "Edit \u{202e}txt.hs?"}));
+        assert_eq!((w.title.as_str(), w.warning.as_deref()), ("SHOP-PC asks: may run_shell run?", Some(words::HIDDEN)));
+        assert!(texts(&w).contains(&"Edit [U+202E]txt.hs?"), "{:?}", w.rows);
     }
 
     #[test]
