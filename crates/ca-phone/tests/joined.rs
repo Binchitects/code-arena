@@ -540,3 +540,24 @@ fn the_shells_lines_said_by_the_page_do_nothing_with_arena_and_a_computer_there(
     assert_eq!(c.connections(), 1);
     assert!(holds(&p.files(), b"The chat a1"));
 }
+
+// ---- what failed and was looked at ----
+
+/// A row that failed and was looked at is told as seen, so that the page can take it from under "Needs you".
+#[test]
+fn a_failure_that_was_looked_at_is_told_as_seen() {
+    let c = Computer::start();
+    let p = Phone::new();
+    p.pairs(&c, 1);
+    p.page(json!({"type": "page_ready"}));
+    c.heard(is("phone_list"));
+    let mut list = list_of("a1", &Value::Null);
+    list["rows"][0]["state"] = json!("failed");
+    c.say(list);
+    let told = p.lists("s:a1");
+    assert_eq!(told["rows"][0].get("seen"), None, "{told}");
+    p.shell.forget();
+    p.page(json!({"type": "page_seen", "row": "s:a1"}));
+    let told = p.lists("s:a1");
+    assert_eq!(told["rows"][0]["seen"], true, "{told}");
+}
