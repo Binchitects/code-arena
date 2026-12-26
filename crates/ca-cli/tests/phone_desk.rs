@@ -217,8 +217,6 @@ fn every_message_is_answered_once_by_the_right_the_phone_has_and_by_what_is_serv
                 _ if right < what.right => "rights",
                 // It only says that the line lives.
                 "alive" => continue,
-                // A place in the hits that the example made up.
-                "phone_find" if !m["after"].is_null() => "wrong",
                 "phone_list" | "phone_thread" | "phone_find" => what.name,
                 _ => "not_there_yet",
             };

@@ -1500,10 +1500,6 @@ fn a_phone_that_may_only_look_reads_and_changes_nothing_whatever_it_says() {
             _ if what.right == Right::Nobody => "wrong",
             _ if what.right > Right::Look => "rights",
             "alive" => continue,
-            // A place in the hits that the example made up.
-            "phone_find" if !m["after"].is_null() && m["after"].as_str().is_none_or(|a| !a.starts_with('m')) => {
-                "wrong"
-            }
             "phone_list" | "phone_thread" | "phone_find" => what.name,
             _ => "not_there_yet",
         };

@@ -5,8 +5,9 @@ what both sides are built against. The lists at the end are written from the cod
 by a test, and each message has examples in `crates/ca-cli/tests/fixtures/phone/NAME.jsonl`, one a line, with the way it
 goes: `{"way": "phone>computer", "m": {...}}`. The program's, the engine's and the page's tests read them.
 
-**Where this stands.** In this version nothing of it is served: the computer opens no port for a phone, and
-`code-arena phone` says so.
+**Where this stands.** With `phone.enabled` on, the computer serves signing in and pairing, the list, a session's
+thread and the search (`can` holds `find`). Every other message of a signed-in phone is answered `phone_refused` with
+`not_there_yet`, and its word is not in `can`. With `phone.enabled` off, which is the default, nothing listens.
 
 ## Words
 
@@ -323,6 +324,12 @@ the object given at the start. Text goes as bytes of UTF-8, lines of JSON as abo
 only the person can read), one JSON object a line. The first line of a connection is
 `{"key", "verb": "words"}`, answered `{"ok": true, "version"}`; then the messages below, both ways, until one side ends it. No phone's line and no page can
 say them. A program that lends its session says `lend_hello` instead, whose number is its own (1).
+
+Two words are said on a connection of their own, one line and one answer: `{"key", "verb": "ping"}` makes the process
+look at the settings and at the computer's addresses at once and answers `{"ok", "version", "pid", "addresses", "port",
+"text", "phones", "here"}` (`text`: what is wrong with the addresses, `phones`: how many are paired, `here`: how many
+lines are up), or `{"ok", "version", "over": true}` when it ends instead; `{"key", "verb": "stop"}` ends it, answered
+`{"ok", "version"}`.
 
 A lender tells the process the state of its session always (`lend_session`), and its messages only between `lend_follow` and `lend_leave`.
 Two of a phone's messages reach it whether its session is followed or not: `phone_question`, which the process passes on
