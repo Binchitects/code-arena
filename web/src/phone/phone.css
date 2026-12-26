@@ -738,6 +738,7 @@ select.ph-pc {
 }
 
 .ph .question-own {
+  text-overflow: ellipsis;
   min-height: 44px;
   border-radius: var(--r-md);
   border-color: var(--edge);
