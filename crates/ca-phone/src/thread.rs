@@ -197,11 +197,14 @@ async fn keep_turns(core: &Core, session: &str, before: Option<i64>, m: &Value) 
     let _ = core.keep.set_turns(&row_of_session(session), before, page).await;
 }
 
-/// The computer told the state of the session that is followed (`state`), with the last page of its thread: that is
-/// kept, as a thread that was opened is.
-pub async fn told(core: &Arc<Core>, session: &str, m: &Value) {
+/// The computer `of` told the state of the session that is followed (`state`), with the last page of its thread: that
+/// is kept, as a thread that was opened is.
+pub async fn told(core: &Arc<Core>, of: &str, session: &str, m: &Value) {
     list::begin(core).await;
-    keep_turns(core, session, None, m).await;
+    // Told by the computer `of`: when another one is shown by now, it is not that one's to keep.
+    if core.list.shown().as_deref() == Some(of) {
+        keep_turns(core, session, None, m).await;
+    }
 }
 
 /// What was added to the session's chat in Arena since the computer looked there last: after the message `upto`. Arena's
@@ -584,13 +587,13 @@ mod tests {
             }
         };
         // Two more turns: what is kept goes on.
-        told(&p.core, "1", &of_session(27, &json!({}))).await;
+        told(&p.core, PC, "1", &of_session(27, &json!({}))).await;
         assert_eq!(all(&p).await, (16..=27).collect());
         // Many more: what was kept has a hole after it, and goes.
-        told(&p.core, "1", &of_session(60, &json!({}))).await;
+        told(&p.core, PC, "1", &of_session(60, &json!({}))).await;
         assert_eq!(all(&p).await, (51..=60).collect());
         // Taken back to an earlier question on the computer: what came after is not there any more.
-        told(&p.core, "1", &of_session(55, &json!({}))).await;
+        told(&p.core, PC, "1", &of_session(55, &json!({}))).await;
         assert_eq!(all(&p).await, (46..=55).collect());
         // A part in the middle whose end nothing kept meets is only shown.
         let middle = Turns { first: Some(1), messages: vec![q(1, "x")], source: PC.into(), ..Turns::default() };

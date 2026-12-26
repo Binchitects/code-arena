@@ -15,7 +15,7 @@ use tokio::sync::oneshot;
 use crate::line::{self, As, Given};
 use crate::wire::code::{ADDRESSES, Code, CodeError};
 use crate::wire::{keys, texts};
-use crate::{Core, page, sheet, words};
+use crate::{Core, list, page, sheet, words};
 
 /// The phone's two public keys as the shell made them.
 #[derive(Clone)]
@@ -192,6 +192,8 @@ async fn again(core: &Arc<Core>, code: Code, name: &str) {
     if !line::show(core, &id).await {
         return;
     }
+    // The rows shown are those of the computer the line goes to.
+    list::show(core, &id).await;
     let kept = save(core).await;
     let text = if kept { words::line::addresses(name) } else { words::NOT_KEPT.into() };
     core.calls.shell(&json!({"type": "show_pairing", "state": "paired", "computer": name, "text": text}));
@@ -250,6 +252,7 @@ async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys, mut s
         paired.shown = Some(id.clone());
     }
     let kept = save(core).await;
+    list::show(core, &id).await;
     let text = if kept { words::line::paired(&name) } else { words::NOT_KEPT.into() };
     core.calls.shell(&json!({"type": "show_pairing", "state": "paired", "computer": name, "text": text}));
     page::settings(core).await;
@@ -284,8 +287,12 @@ pub async fn forget(core: &Arc<Core>, id: Option<&str>) {
     line::anew(core);
     line::over(core, &gone.iter().map(|c| c.id.as_str()).collect::<Vec<_>>()).await;
     for c in &gone {
-        // What was kept of its rows and threads.
-        let _ = core.keep.forget(Some(&c.id)).await;
+        // What was kept of its rows and threads, off the disk and off the screen.
+        list::forget(core, Some(&c.id)).await;
+    }
+    // The list shows the one the line goes to from now on, not one of its own choosing.
+    if let Some(id) = line::shown(core) {
+        list::show(core, &id).await;
     }
     page::state(core);
     page::settings(core).await;

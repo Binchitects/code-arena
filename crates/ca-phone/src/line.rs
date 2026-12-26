@@ -28,7 +28,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::pair::{Computer, Keys, Paired};
 use crate::wire::names::{self, About, Field, Kind, PAGE_PASSES, TO_PAGE_PASSES, Way};
 use crate::wire::{keys, limits, shape, texts};
-use crate::{Core, Key, No, held, list, newer, page, pair, sheet, words};
+use crate::{Core, Key, No, held, list, newer, page, pair, sheet, thread, words};
 
 /// What of the page's this part answers beside [`PAGE_PASSES`].
 pub const PAGE: &[&str] = &["page_watch"];
@@ -830,7 +830,7 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
                     }
                     lost = Instant::now() + limits::LOST;
                     if let Some((name, m)) = read(&line)
-                        && let Some(ended) = heard(core, name, m, &rows)
+                        && let Some(ended) = heard(core, &id, name, m, &rows)
                     {
                         return ended;
                     }
@@ -923,8 +923,13 @@ fn unanswered(core: &Core, m: &Value, why: &LineError) {
 }
 
 /// One message on a line that is in. Some: the line is over.
-fn heard(core: &Arc<Core>, name: &str, m: Value, rows: &mpsc::UnboundedSender<Value>) -> Option<Ended> {
+fn heard(core: &Arc<Core>, id: &str, name: &str, m: Value, rows: &mpsc::UnboundedSender<Value>) -> Option<Ended> {
     let waits = answers(core, &m);
+    if let Some(key) = m["key"].as_str() {
+        // Whatever the computer says of words by their key (`took`, `user`, `queued`, `deferred`, a refusal), it has
+        // heard them: they are not on their way any more.
+        settled(core, key);
+    }
     match (name, waits) {
         (_, Some(Waits::Engine(tx))) => {
             let _ = tx.send(if name == "phone_refused" { Err(refusal(&m)) } else { Ok(m) });
@@ -959,6 +964,14 @@ fn heard(core: &Arc<Core>, name: &str, m: Value, rows: &mpsc::UnboundedSender<Va
         (name, waits) if TO_PAGE_PASSES.contains(&name) => {
             if name == "turn_end" {
                 stopped(core, &m);
+            }
+            if name == "state"
+                && let Some(session) = m["session"].as_str()
+            {
+                // The last turns of the session that is followed are kept, as those of one that was opened are:
+                // beside the line, which does not wait for the disk.
+                let (own, id, session, m) = (core.clone(), id.to_string(), session.to_string(), m.clone());
+                core.run(async move { thread::told(&own, &id, &session, &m).await });
             }
             let row = |session: &str| Some(list::row_of_session(session));
             if let Some(mut told) = turned(Way::ComputerToPhone, name, m, "session", "row", &row) {
@@ -1007,9 +1020,31 @@ pub async fn page(core: &Arc<Core>, m: &Value) {
         return core.note(m, words::NOT_YET);
     }
     pair::known(core);
+    // Words for a session are written down with their key before they go: a phone killed after this has them in the
+    // box at its next start. Words that cannot be written down go all the same.
+    let words = (m["type"] == "phone_send").then(|| (m["row"].as_str(), m["key"].as_str(), m["text"].as_str()));
+    let key = match words {
+        Some((Some(row), Some(key), Some(text))) => {
+            let _ = core.keep.set_sending(row, key, text).await;
+            Some(key)
+        }
+        _ => None,
+    };
     if let Err(e) = pass(core, m) {
+        // They never went.
+        if let Some(key) = key {
+            let _ = core.keep.drop_sending(key).await;
+        }
         core.note(m, &words::line::not_sent(&e, &core.line.name()));
     }
+}
+
+/// The computer has said what became of the words with this key: they are not kept as on their way any more.
+fn settled(core: &Arc<Core>, key: &str) {
+    let (own, key) = (core.clone(), key.to_string());
+    core.run(async move {
+        let _ = own.keep.drop_sending(&key).await;
+    });
 }
 
 fn pass(core: &Core, m: &Value) -> Result<(), LineError> {

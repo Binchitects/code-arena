@@ -689,7 +689,12 @@ async fn load(core: &Core) {
     }
     let keep = &core.keep;
     // What cannot be read is not there: the sources tell it anew.
-    let chosen = keep.fact(CHOSEN).await.ok().flatten().filter(|c| !c.is_empty());
+    // The computer the line goes to is the one shown: `paired.json` says which, and what was noted here counts only
+    // where that file names none.
+    let chosen = match crate::line::shown(core) {
+        Some(id) => Some(id),
+        None => keep.fact(CHOSEN).await.ok().flatten().filter(|c| !c.is_empty()),
+    };
     let mut sources = Vec::new();
     for (id, read) in keep.sources().await.unwrap_or_default() {
         let rows = keep.rows(&id).await.unwrap_or_default();
@@ -1724,10 +1729,10 @@ mod tests {
         let mut messages = vec![json!({"role": "user", "text": "The coupon was taken off twice.", "turn": 4})];
         messages.push(json!({"role": "assistant", "text": "I look.", "turn": 4}));
         let m = json!({"messages": messages, "earlier": 3, "first_turn": 4, "title": "Session 1"});
-        thread::told(&p.core, "1", &m).await;
+        thread::told(&p.core, PC, "1", &m).await;
         let more: Vec<Value> =
             (0..130).map(|n| json!({"role": "user", "text": format!("shop {n}"), "turn": n})).collect();
-        thread::told(&p.core, "2", &json!({"messages": more, "earlier": 0, "first_turn": 0})).await;
+        thread::told(&p.core, PC, "2", &json!({"messages": more, "earlier": 0, "first_turn": 0})).await;
         computer_gone(&p.core, PC).await;
         let found = asked(&p, json!({"type": "phone_find", "n": 1, "words": "Coupon"})).await;
         assert_eq!((&found["way"], &found["error"]), (&json!("kept"), &json!(words_of::ONLY_KEPT)));
