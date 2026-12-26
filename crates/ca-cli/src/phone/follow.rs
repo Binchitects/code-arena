@@ -259,6 +259,12 @@ impl Follow {
         Some(self.lines.get(&line)?.follows.as_ref()?.session.as_str())
     }
 
+    /// The session a line has open: followed, or read alone.
+    pub fn asked_for(&self, line: u64) -> Option<&str> {
+        let l = self.lines.get(&line)?;
+        l.follows.as_ref().map(|f| f.session.as_str()).or(l.reads.as_ref().map(|r| r.0.as_str()))
+    }
+
     /// The sessions lent, for their rows.
     pub fn lent(&self) -> HashMap<String, Lent> {
         let all = self.lenders.values().filter_map(|l| l.has.as_ref());
@@ -699,8 +705,11 @@ impl Follow {
 
     fn answers_want(&mut self, lender: u64, session: &str, free: bool) {
         let Some(l) = self.lenders.get(&lender) else { return };
-        let text = (!free).then_some(BUSY);
-        (l.tells)(&json!({"type": "lend_have", "session": session, "free": free, "text": text}));
+        let mut m = json!({"type": "lend_have", "session": session, "free": free});
+        if !free {
+            m["text"] = json!(BUSY);
+        }
+        (l.tells)(&m);
         if free && self.lines.values().any(|l| l.follows.as_ref().is_some_and(|f| f.session == session)) {
             self.joins.insert(session.into(), Instant::now() + JOINS_WITHIN);
         }
@@ -820,7 +829,7 @@ impl Follow {
         let name = self.name_of(line, m);
         self.news.insert(name.clone(), Newly::Begins(vec![(line, m["n"].clone())]));
         let words = if m["kind"] == "task" {
-            json!({"type": "agent_task_new", "prompt": m["text"], "edits": m["edits"], "key": m["key"]})
+            json!({"type": "agent_task_new", "prompt": m["text"], "edits": m["edits"] == true, "key": m["key"]})
         } else {
             json!({"type": "phone_send", "text": m["text"], "key": m["key"], "when": "now"})
         };

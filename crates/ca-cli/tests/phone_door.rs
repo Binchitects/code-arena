@@ -435,6 +435,8 @@ impl Phone {
 }
 
 const ALL: [&str; 3] = ["look", "answer", "work"];
+/// What the desk behind the door serves.
+const CAN: [&str; 10] = ["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"];
 
 fn listens(port: u16) -> bool {
     TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), LONG).is_ok()
@@ -551,7 +553,7 @@ fn a_phone_is_let_in_by_the_persons_allow_and_nothing_is_kept_before() {
     assert_eq!(phones["phones"][0]["rights"], json!(["look", "answer"]));
     let welcome = line.next("phone_welcome");
     assert_eq!((&welcome["id"], &welcome["rights"]), (&json!(phone.id()), &json!(["look", "answer"])));
-    assert_eq!((&welcome["can"], &welcome["port"]), (&json!(["find"]), &json!(code.port)));
+    assert_eq!((&welcome["can"], &welcome["port"]), (&json!(CAN), &json!(code.port)));
     assert_eq!(welcome["addresses"], json!(["127.0.0.1"]));
     assert!(!welcome["name"].as_str().expect("the computer's name").is_empty());
     assert_eq!(home.kept().len(), 1);
@@ -562,13 +564,13 @@ fn a_phone_is_let_in_by_the_persons_allow_and_nothing_is_kept_before() {
         assert_eq!(mode & 0o077, 0, "{file} is the person's alone");
     }
 
-    // The desk behind the door answers what it serves; what it does not is answered so, and the line stays.
+    // The desk behind the door answers what it serves; what is refused is answered so, and the line stays.
     line.say(&json!({"type": "phone_list", "n": 6}));
     let list = line.next("phone_list");
     assert_eq!((&list["n"], &list["rows"]), (&json!(6), &json!([])));
     line.say(&json!({"type": "phone_flows", "n": 7}));
-    let no = line.next("phone_refused");
-    assert_eq!((&no["why"], &no["of"], &no["n"]), (&json!("not_there_yet"), &json!("phone_flows"), &json!(7)));
+    let flows = line.next("phone_flows");
+    assert_eq!((&flows["n"], &flows["flows"]), (&json!(7), &json!([])));
     for (said, why) in [
         (json!({"type": "terminal_open", "n": 8}), "unknown"),
         (json!({"type": "phone_allow", "number": 1, "rights": ["work"]}), "unknown"),
@@ -898,7 +900,7 @@ fn a_right_that_is_taken_back_holds_for_the_next_word() {
     let phone = home.paired("Pixel 8", &ALL);
     let (mut line, _) = phone.comes(port);
     line.say(&json!({"type": "phone_folders"}));
-    assert_eq!(line.next("phone_refused")["why"], "not_there_yet", "it may ask");
+    assert_eq!(line.next("phone_folders")["folders"], json!([]), "it may ask");
     let mut local = Local::new(&home);
     local.say(json!({"type": "phone_rights", "id": phone.id(), "rights": ["look"]}));
     assert_eq!(local.next("phones")["phones"][0]["rights"], json!(["look"]));
@@ -1540,7 +1542,7 @@ fn a_phone_that_may_only_look_reads_and_changes_nothing_whatever_it_says() {
     let id = session(&home, "Look at the basket", "It is fine.");
     let phone = home.paired("Pixel 8", &["look"]);
     let (mut line, welcome) = phone.comes(port);
-    assert_eq!((&welcome["rights"], &welcome["can"]), (&json!(["look"]), &json!(["find"])));
+    assert_eq!((&welcome["rights"], &welcome["can"]), (&json!(["look"]), &json!(CAN)));
 
     // Every message the protocol has, as its examples say it: each is answered once, and by the right alone.
     let mut wanted = std::collections::HashMap::new();
@@ -1555,8 +1557,11 @@ fn a_phone_that_may_only_look_reads_and_changes_nothing_whatever_it_says() {
             _ if what.right == Right::Nobody => "wrong",
             _ if what.right > Right::Look => "rights",
             "alive" => continue,
-            "phone_list" | "phone_thread" | "phone_find" => what.name,
-            _ => "not_there_yet",
+            // The session's folder is not one the person trusts: it is read, and followed by nobody.
+            _ if what.about == names::About::Driver => "nobody's",
+            "phone_question" => "gone",
+            "phone_leave" => what.name,
+            _ => what.name,
         };
         wanted.insert(n as u64, (want, what.name));
     }
@@ -1567,7 +1572,9 @@ fn a_phone_that_may_only_look_reads_and_changes_nothing_whatever_it_says() {
         let Some(n) = a["n"].as_u64() else { continue };
         let (want, of) = wanted.remove(&n).unwrap_or_else(|| panic!("answered twice: {a}"));
         if a["type"] == "phone_refused" {
-            assert_eq!((&a["why"], &a["of"]), (&json!(want), &json!(of)), "{a}");
+            let read = want == "nobody's" && (a["why"] == "not_followed" || a["why"] == "read_only");
+            assert!(read || a["why"] == want, "{want}: {a}");
+            assert_eq!(a["of"], json!(of), "{a}");
         } else {
             assert_eq!(a["type"], want, "{a}");
         }

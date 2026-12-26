@@ -40,6 +40,44 @@ impl Home {
         Store::open(&self.data().join("sessions.db")).expect("store")
     }
 
+    /// A folder the person trusts.
+    fn trusted(&self, name: &str) -> String {
+        let at = self.0.path().join(name);
+        std::fs::create_dir_all(&at).expect("folder");
+        let at = std::fs::canonicalize(at).expect("real").display().to_string();
+        let file = self.data().join("trust.json");
+        let mut kept: Value = std::fs::read(&file).map(|t| serde_json::from_slice(&t).expect("json")).unwrap_or_default();
+        kept["folders"][&at] = json!(true);
+        std::fs::write(file, kept.to_string()).expect("trust");
+        at
+    }
+
+    /// Drivers of the process' own are this file's [`bare_driver`].
+    fn bare_drivers(&self) {
+        let me = std::env::current_exe().expect("this program").display().to_string();
+        let args = ["bare_driver", "--exact", "--ignored", "--nocapture", "--test-threads=1", "--"];
+        let all: Vec<String> = std::iter::once(me).chain(args.map(str::to_string)).collect();
+        std::fs::write(self.data().join("phone/bare"), json!({"driver": all}).to_string()).expect("bare");
+        std::fs::create_dir_all(self.drivers()).expect("drivers");
+    }
+
+    fn drivers(&self) -> PathBuf {
+        self.0.path().join("own/drivers")
+    }
+
+    /// What each bare driver was begun with and told, by its process: its last line is `"end"` once its input ended.
+    fn driven(&self) -> Vec<Vec<Value>> {
+        let files = std::fs::read_dir(self.drivers()).into_iter().flatten().flatten().map(|e| e.path());
+        let mut files: Vec<PathBuf> = files.collect();
+        files.sort_by_key(|f| std::fs::metadata(f).and_then(|m| m.created().or_else(|_| m.modified())).ok());
+        let lines = |f: &PathBuf| {
+            let text = std::fs::read_to_string(f).unwrap_or_default();
+            // The last line may be on its way.
+            text.split_inclusive('\n').filter_map(|l| serde_json::from_str(l).ok()).collect()
+        };
+        files.iter().map(lines).collect()
+    }
+
     /// What another program that runs says it has open. It runs for as long as this test does, however long that is: its
     /// lock is held.
     fn open_in(&self, face: &str, session: &str, state: &str) -> PathBuf {
@@ -64,8 +102,11 @@ impl Home {
 /// The program with its bare phones.
 struct Desk {
     child: Child,
-    to: ChildStdin,
+    /// Closed, no phone can come any more, and the process ends.
+    to: Option<ChildStdin>,
     from: Receiver<(u64, Value)>,
+    /// What the bare programs that lend a session are told, and the word `gone` once one is let go.
+    lender: Receiver<(u64, Value)>,
     /// What came for another line than the one listened to.
     kept: Vec<(u64, Value)>,
     /// Every line as it came.
@@ -81,15 +122,21 @@ impl Drop for Desk {
 
 impl Desk {
     fn of(home: &Home) -> Desk {
+        Desk::with(home, &[])
+    }
+
+    fn with(home: &Home, vars: &[(&str, &str)]) -> Desk {
         let mut child = Command::new(env!("CARGO_BIN_EXE_code-arena"))
             .args(["phone", "serve"])
             .current_dir(home.0.path())
             .env("CODE_ARENA_HOME", home.0.path().join("own"))
+            .envs(vars.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .expect("runs");
         let (said, from) = channel();
+        let (to_lender, lender) = channel();
         let out = BufReader::new(child.stdout.take().expect("out"));
         let raw = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let kept = raw.clone();
@@ -98,17 +145,23 @@ impl Desk {
                 let Ok(line) = line else { return };
                 kept.lock().expect("raw").push_str(&line);
                 let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
-                if said.send((v["line"].as_u64().expect("whose"), v["m"].clone())).is_err() {
+                let sent = match v["lender"].as_u64() {
+                    Some(n) if v["gone"] == true => to_lender.send((n, json!("gone"))).is_ok(),
+                    Some(n) => to_lender.send((n, v["m"].clone())).is_ok(),
+                    None => said.send((v["line"].as_u64().expect("whose"), v["m"].clone())).is_ok(),
+                };
+                if !sent {
                     return;
                 }
             }
         });
-        let to = child.stdin.take().expect("in");
-        Desk { child, to, from, kept: Vec::new(), raw }
+        let to = child.stdin.take();
+        Desk { child, to, from, lender, kept: Vec::new(), raw }
     }
 
     fn put(&mut self, v: &Value) {
-        writeln!(self.to, "{v}").and_then(|()| self.to.flush()).expect("the program takes it");
+        let to = self.to.as_mut().expect("open");
+        writeln!(to, "{v}").and_then(|()| to.flush()).expect("the program takes it");
     }
 
     /// A phone's line is up, or its rights are others now.
@@ -153,6 +206,47 @@ impl Desk {
                 return a;
             }
         }
+    }
+
+    /// The next message for `line` of that name; what else comes is passed over.
+    fn next(&mut self, line: u64, name: &str) -> Value {
+        loop {
+            let m = self.hear(line);
+            if m["type"] == name {
+                return m;
+            }
+        }
+    }
+
+    /// Whether a message of that name lies there for `line`, once everything said to it before is answered.
+    fn heard(&mut self, line: u64, name: &str) -> bool {
+        self.ask(line, json!({"type": "phone_thread", "session": "nobody's"}));
+        self.kept.iter().any(|(l, m)| *l == line && m["type"] == name)
+    }
+
+    /// A program that has a session open says something of it.
+    fn lends(&mut self, lender: u64, m: Value) {
+        let (_, read) = shape::read(Way::LenderToComputer, &m).unwrap_or_else(|e| panic!("{e}: {m}"));
+        assert_eq!(read, m);
+        self.put(&json!({"lender": lender, "m": m}));
+    }
+
+    fn has(&mut self, lender: u64, session: &str, state: &str) {
+        self.lends(
+            lender,
+            json!({"type": "lend_session", "session": session, "folder": "/w", "title": "t", "mode": "ask", "state": state}),
+        );
+    }
+
+    /// What a lender is told next.
+    fn told(&mut self, lender: u64) -> Value {
+        let (n, m) = self.lender.recv_timeout(NEVER).unwrap_or_else(|e| panic!("{lender} was told nothing: {e}"));
+        assert_eq!(n, lender, "{m}");
+        if m != "gone" {
+            let (_, read) = shape::read(Way::ComputerToLender, &m).unwrap_or_else(|e| panic!("{e}: {m}"));
+            assert_eq!(read, m, "a field that is in no list");
+        }
+        m
     }
 
     fn raw(&self) -> String {
@@ -217,12 +311,15 @@ fn every_message_is_answered_once_by_the_right_the_phone_has_and_by_what_is_serv
                 _ if right < what.right => "rights",
                 // It only says that the line lives.
                 "alive" => continue,
-                "phone_list" | "phone_thread" | "phone_find" => what.name,
-                _ => "not_there_yet",
+                "phone_question" => "gone",
+                "phone_answer" if m["id"].as_str().is_some_and(|id| id.starts_with("run:")) => "gone",
+                // The session of the examples is followed by nobody, as there is none.
+                _ if what.about == names::About::Driver => "not_followed",
+                "phone_leave" => "not_followed",
+                _ => what.name,
             };
             wanted.insert(n as u64, (want, what.name));
         }
-        // What is asked last is answered last, but for a search, which holds up nothing.
         while !wanted.is_empty() {
             let a = desk.hear(line);
             let Some(n) = a["n"].as_u64() else { continue };
@@ -378,11 +475,13 @@ fn a_session_open_where_it_cannot_be_joined_is_only_read_and_says_why() {
         assert!(row["why"].as_str().is_some_and(|w| w.contains(why)), "{face}: {row}");
     }
     // It asks before nothing: what a phone wrote would run with nobody asked.
-    let yolo = s.create("/w", "m", "yolo").expect("create");
+    let folder = home.trusted("shop");
+    let yolo = s.create(&folder, "m", "yolo").expect("create");
     user(&s, &yolo, "anything goes");
     let list = desk.ask(1, json!({"type": "phone_list"}));
     let row = list["rows"].as_array().and_then(|r| r.iter().find(|r| r["id"] == json!(yolo))).expect("it").clone();
     assert!(row["write"] == false && row["why"].as_str().is_some_and(|w| w.contains("yolo")), "{row}");
+    assert_eq!(row["follow"], true, "it can be watched and stopped");
 }
 
 #[test]
@@ -765,6 +864,68 @@ fn a_search_gives_all_its_hits_over_its_pages() {
     assert_eq!(got, want);
 }
 
+/// A driver of the phone process' own as far as it lends its session (docs/phone-protocol.md, "On the computer"): a
+/// process of its own, begun by the desk in the place of `ide --stdio --client phone`. Words that hold `work` begin a
+/// turn that goes on, `rest` ends it, `die` ends the process.
+#[test]
+#[ignore = "no test: a program the tests here begin"]
+fn bare_driver() {
+    let args: Vec<String> = std::env::args().skip_while(|a| a != "--").skip(1).collect();
+    let of = |name: &str| args.iter().position(|a| a == name).and_then(|at| args.get(at + 1)).cloned();
+    let home = PathBuf::from(std::env::var("CODE_ARENA_HOME").expect("home"));
+    let mut kept = std::fs::File::create(home.join(format!("drivers/{}", std::process::id()))).expect("kept");
+    let mut keeps = |v: &Value| kept.write_all(format!("{v}\n").as_bytes()).expect("kept");
+    keeps(&json!(args));
+    // The test's own words may stand on this line.
+    println!();
+    let says = |v: &Value| {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{v}").and_then(|()| out.flush()).expect("said");
+    };
+    says(&json!({"type": "remote_hello", "protocol": 2, "version": env!("CARGO_PKG_VERSION"), "client": "phone"}));
+    let session = of("--resume").unwrap_or_else(|| format!("new-{}", std::process::id()));
+    let has = |state: &str| {
+        let (folder, mode) = (of("-C"), of("--mode").unwrap_or("ask".into()));
+        json!({"type": "lend_session", "session": session, "folder": folder, "mode": mode, "state": state})
+    };
+    let lend = |m: Value, to: Value| json!({"type": "lend", "session": session, "m": m, "to": to});
+    for line in std::io::stdin().lock().lines() {
+        let Ok(m) = line.map(|l| serde_json::from_str::<Value>(&l).expect("json")) else { break };
+        keeps(&m);
+        match m["type"].as_str().expect("type") {
+            "remote_hello" if args.iter().any(|a| a.contains("refuses")) => {
+                says(&json!({"type": "remote_refused", "error": "It does not begin here."}));
+            }
+            "remote_hello" => says(&has("idle")),
+            "lend_follow" => {
+                says(&lend(json!({"type": "state", "mode": "ask", "running": false, "messages": []}), m["to"].clone()));
+            }
+            "lend" => {
+                let (it, to) = (&m["m"], &m["from"]["line"]);
+                let words = it["text"].as_str().or(it["prompt"].as_str()).unwrap_or("");
+                if words.contains("die") {
+                    std::process::exit(3);
+                }
+                if it["type"] == "agent_task_new" {
+                    says(&lend(json!({"type": "agent_task_new", "key": it["key"], "id": "sub-agent:1"}), to.clone()));
+                } else if words.contains("refuse") {
+                    let no = json!({"type": "refused", "of": "send", "key": it["key"], "reason": "Not now."});
+                    says(&lend(no, to.clone()));
+                } else {
+                    says(&lend(json!({"type": "took", "key": it["key"]}), Value::Null));
+                }
+                if words.contains("work") {
+                    says(&has("working"));
+                } else if words.contains("rest") {
+                    says(&has("idle"));
+                }
+            }
+            _ => {}
+        }
+    }
+    keeps(&json!("end"));
+}
+
 /// How long the desk takes with ten thousand sessions, one of them of 10,000 messages. It proves nothing and passes
 /// always: it says the numbers of the machine it runs on, from the question on the line to its answer read.
 /// `cargo test -p ca-cli --test phone_desk -- --ignored --nocapture`
@@ -838,3 +999,12 @@ fn how_long_it_takes_with_thousands_of_sessions() {
     times.sort_by(f64::total_cmp);
     println!("the first page after something changed {:16.1} ms (the slowest {:.1})", times[7], times[14]);
 }
+
+#[path = "phone_desk/follow.rs"]
+mod follow;
+
+#[path = "phone_desk/flows.rs"]
+mod flows;
+
+#[path = "phone_desk/process.rs"]
+mod process;

@@ -75,6 +75,7 @@ pub fn number() -> u64 {
 pub fn run() -> i32 {
     #[cfg(debug_assertions)]
     if let Some(code) = bare::run(&crate::app::paths()) {
+        flows::over();
         return code;
     }
     let began = Instant::now();
@@ -479,7 +480,13 @@ impl Desk {
             }
             "phone_leave" => {
                 (p.behind, p.missed) = (Behind::No, HashSet::new());
-                self.follow.leaves(number);
+                match self.follow.asked_for(number).map(str::to_string) {
+                    Some(session) => {
+                        self.follow.leaves(number);
+                        self.answer(number, &m, Some(json!({"type": "phone_leave", "session": session})));
+                    }
+                    None => self.refuse(number, &m, "not_followed", "No session is followed."),
+                }
             }
             "phone_question" => self.question(number, m).await,
             "phone_answer" => self.answers(number, m),
