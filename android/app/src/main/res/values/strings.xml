@@ -3,4 +3,28 @@
     <string name="app_name">Code Arena</string>
     <string name="not_yet">This is not there yet in this version of the app.</string>
     <string name="no_engine">Code Arena could not start. Install the app again.</string>
+    <string name="old_web_view">The part of Android that draws this app is too old. Update \"Android System WebView\" or \"Chrome\" in your phone\'s app store, then open Code Arena again.</string>
+    <string name="start_again">Start again</string>
+    <string name="close">Close</string>
+    <string name="done">Done</string>
+    <string name="go_on">Go on</string>
+    <string name="try_again">Try again</string>
+
+    <string name="pair_title">Connect a computer</string>
+    <string name="pair_how">On the computer, open Phones in Code Arena\'s settings and add a phone. It shows a code for two minutes.</string>
+    <string name="pair_camera">Read the code with the camera</string>
+    <string name="pair_paste">Or paste the code\'s text here:</string>
+    <string name="camera_title">Point the phone at the code on the computer\'s screen</string>
+    <string name="no_camera">The camera cannot be used. Allow it for Code Arena in Android\'s settings, or paste the code\'s text.</string>
+    <string name="no_code">That is not a code of Code Arena.</string>
+    <string name="pair">Pair</string>
+    <string name="not_now">Not now</string>
+    <string name="covered">Another app is drawn over this screen. Close it, then press again.</string>
+    <string name="pair_dialling">Reaching the computer…</string>
+    <string name="pair_waits">Compare the digits</string>
+    <string name="pair_done">Paired</string>
+    <string name="pair_failed">Not paired</string>
+
+    <string name="allow_once">Allow once</string>
+    <string name="runs">While something runs</string>
 </resources>

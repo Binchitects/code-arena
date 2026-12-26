@@ -1,0 +1,119 @@
+package codearena.shell;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.Locale;
+
+/**
+ * One line of the shell's for the engine (docs/phone-protocol.md, "From shell to engine"), as JSON in UTF-8. Written by
+ * hand: Android's own JSON classes are not there in a unit test, and the lines are flat.
+ */
+final class Line {
+    /** The most the engine takes of a code, of a link and of the phone's name, in bytes. */
+    private static final int CODE = 1024;
+
+    private static final int LINK = 512;
+    private static final int NAME = 64;
+
+    /** Where Android keeps the system's certificates: the first from Android 14 on, the second before it. */
+    private static final String[] CERTS = {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"};
+
+    private final StringBuilder text = new StringBuilder("{");
+
+    private Line() {}
+
+    static Line of(String type) {
+        return new Line().put("type", type);
+    }
+
+    Line put(String name, String value) {
+        name(name);
+        quote(value);
+        return this;
+    }
+
+    Line put(String name, boolean value) {
+        name(name).append(value);
+        return this;
+    }
+
+    Line put(String name, long value) {
+        name(name).append(value);
+        return this;
+    }
+
+    byte[] bytes() {
+        return (text + "}").getBytes(StandardCharsets.UTF_8);
+    }
+
+    private StringBuilder name(String name) {
+        if (text.length() > 1) text.append(',');
+        quote(name);
+        return text.append(':');
+    }
+
+    private void quote(String value) {
+        text.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '"' || c == '\\') {
+                text.append('\\').append(c);
+            } else if (c < ' ') {
+                text.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+            } else {
+                text.append(c);
+            }
+        }
+        text.append('"');
+    }
+
+    /** What Engine.start is given. */
+    static byte[] setup(String folder, String name, String app, String android) {
+        Line line = new Line().put("folder", folder);
+        line.name("certs").append('[');
+        for (int i = 0; i < CERTS.length; i++) {
+            if (i > 0) line.text.append(',');
+            line.quote(CERTS[i]);
+        }
+        line.text.append(']');
+        return line.put("name", cut(name)).put("app", app).put("android", android).bytes();
+    }
+
+    /** The phone's two public keys (SPKI); yes: null on a phone with no screen lock. */
+    static byte[] keys(byte[] who, byte[] yes) {
+        Line line = of("shell_keys").put("who", Base64.getEncoder().encodeToString(who));
+        if (yes != null) line.put("yes", Base64.getEncoder().encodeToString(yes));
+        return line.bytes();
+    }
+
+    /** A code read or pasted; null for what is none by its length. What it says is the engine's to judge. */
+    static byte[] code(String text) {
+        String code = text.trim();
+        if (code.isEmpty() || size(code) > CODE) return null;
+        return of("shell_code").put("text", code).bytes();
+    }
+
+    /** A link that opened the app; null for one that is not ours. */
+    static byte[] link(String url) {
+        if (url == null || !url.startsWith("codearena://") || size(url) > LINK) return null;
+        return of("shell_link").put("url", url).bytes();
+    }
+
+    private static int size(String text) {
+        return text.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    /** As much of a name as the computer takes, not cut within a sign. */
+    private static String cut(String name) {
+        int end = 0;
+        int bytes = 0;
+        while (end < name.length()) {
+            int sign = name.codePointAt(end);
+            int next = end + Character.charCount(sign);
+            bytes += size(name.substring(end, next));
+            if (bytes > NAME) break;
+            end = next;
+        }
+        return name.substring(0, end);
+    }
+}

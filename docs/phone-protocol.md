@@ -307,9 +307,14 @@ the object given at the start. Text goes as bytes of UTF-8, lines of JSON as abo
 - **The shell holds a check of its own.** It asks for the fingerprint for the key `yes` only when the person pressed Allow on its open sheet N
   since the last such signature and `sign` names N; else it gives a no.
 - **The keys.** The shell makes both keys in the keystore and says their public halves with `shell_keys`, as its first
-  line after every `start`; the engine keeps them in memory alone. They are this phone's, the same for every computer it is
+  line after every `start`; the engine keeps them in memory alone. Its parts hold none when they began anew by
+  themselves: after each `show_fault` without `down`, and after `shell_again`, the shell says `shell_keys` once more,
+  and `shell_front` after it. They are this phone's, the same for every computer it is
   paired with. When `give` says `gone` for one, the shell makes it anew and says `shell_keys` again; a computer paired
   with the old one then refuses the phone (`not_paired`, or `wrong` for a yes) until it is paired anew.
+- **Back** goes through the shell's own screens first, then through the page's own history, then puts the app behind.
+  The page adds an entry for each screen it opens, with an address behind `#` or with `pushState` on its one address
+  (`phone.html`), and draws the screen before when it is gone back to; the shell tells it nothing of a Back.
 - `show_settings` is said before each `show_screen` with `settings` or `about`, and again whenever something in it
   changes.
 - `app_draft` is said for a row when the page first asks for it after `page_ready` (`phone_thread` or `phone_follow`),
