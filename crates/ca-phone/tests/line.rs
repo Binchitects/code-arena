@@ -782,22 +782,72 @@ fn it_goes_on_to_the_next_address_past_an_empty_one_and_past_another_machine() {
     assert_eq!(wrong.connections(), 1);
 }
 
+/// Refused at the door as a phone nobody knows, it stops dialling and says so, and takes nothing off the phone: only the
+/// computer's own word on a line that is in does ([`a_phone_told_that_it_is_removed_keeps_nothing_of_that_computer`]).
 #[test]
 fn a_phone_the_computer_does_not_know_any_more_stops_dialling_and_says_so() {
     let c = Computer::start();
     let p = Phone::paired(&c);
     p.shell.forget();
     c.forget_phone();
-    c.say(json!({"type": "phone_bye", "why": "removed"}));
-    let state = p.shell.page(|m| m["type"] == "app_state" && m["computer"]["away"] == true);
-    assert!(state["top"].as_str().unwrap().contains("Pair"), "{state}");
+    c.cut();
+    let state = p.shell.page(|m| {
+        m["type"] == "app_state" && m["top"].as_str().is_some_and(|t| t.contains("does not know this phone any more"))
+    });
+    assert_eq!((&state["computer"]["known"], &state["computer"]["away"]), (&json!(true), &json!(true)));
+    c.ended(2);
     // In front again it looks once more, and is told no.
     p.shell.front(&p.engine, true);
-    c.came(2);
-    c.ended(2);
+    c.came(3);
+    c.ended(3);
     // By itself it would have dialled within a second.
     std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(c.connections(), 2);
+    assert_eq!(c.connections(), 3);
+    assert!(holds(&p.files(), c.id().as_bytes()));
+}
+
+/// The computer says on the line that is in that this phone is removed: nothing of it is on the phone any more, it is
+/// said in words, and the phone does not dial.
+#[test]
+fn a_phone_told_that_it_is_removed_keeps_nothing_of_that_computer() {
+    let c = Computer::start();
+    let p = Phone::paired(&c);
+    p.page(json!({"type": "page_ready"}));
+    let row = json!({"id": "a1", "session": "a1", "kind": "chat", "state": "idle", "title": "The till's code",
+        "updated": 5, "follow": true, "write": true});
+    c.say(json!({"type": "phone_list", "part": "first", "rows": [row], "at": 5}));
+    p.shell.page(|m| m["type"] == "phone_list" && m.to_string().contains("s:a1"));
+    p.page(json!({"type": "page_draft", "row": "s:a1", "text": "A word for the till"}));
+    p.page(json!({"type": "phone_follow", "row": "s:a1"}));
+    p.page(json!({"type": "phone_send", "row": "s:a1", "key": "k1", "text": "Words on their way", "when": "now"}));
+    c.heard(is("phone_send"));
+    c.say(json!({"type": "state", "session": "a1", "mode": "ask", "running": false, "title": "The till's code",
+        "messages": [{"role": "user", "text": "What is it?", "turn": 1, "q": 1}, {"role": "assistant", "text": "It is on the note.", "turn": 1}],
+        "earlier": 0, "first_turn": 1}));
+    p.shell.page(is("state"));
+    let marks: [&[u8]; 4] = [b"The till's code", b"A word for the till", b"Words on their way", b"It is on the note."];
+    let until = Instant::now() + shell::WAIT;
+    while !marks.iter().all(|m| holds(&p.files(), m)) {
+        assert!(Instant::now() < until, "it was not kept to begin with");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    p.shell.forget();
+    // The phone would be let in still: that it does not dial is its own doing.
+    c.say(json!({"type": "phone_bye", "why": "removed"}));
+    let note = p.shell.page(|m| m["type"] == "app_note" && m["text"].as_str().is_some_and(|t| t.contains("removed")));
+    assert!(note["text"].as_str().unwrap().contains("SHOP-PC"), "{note}");
+    let state = p.shell.page(|m| m["type"] == "app_state" && m["computer"]["known"] == false);
+    assert_eq!(state["computers"], json!([]));
+    p.shell.shell(|m| m["type"] == "show_settings" && m["computers"] == json!([]));
+    let files = p.files();
+    for mark in marks.into_iter().chain([c.id().as_bytes()]) {
+        assert!(!holds(&files, mark), "{} is still there", String::from_utf8_lossy(mark));
+    }
+    p.page(json!({"type": "phone_list", "n": 5}));
+    assert_eq!(p.shell.page(|m| m["n"] == 5)["rows"], json!([]));
+    p.shell.front(&p.engine, true);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(c.connections(), 1);
 }
 
 /// A newer program takes over there: it is dialled again at once.

@@ -6,7 +6,7 @@
 //!
 //! **Nothing waits to be sent.** What is said with no line up is refused at once, and what was said and not answered
 //! when a line broke is told to who said it: neither goes off by itself later. A yes does not go through [`Line::say`]
-//! at all.
+//! at all, but through [`State::answer`], on the line it was signed for.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -26,6 +26,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::pair::{Computer, Keys, Paired};
+use crate::sheet::Question;
 use crate::wire::names::{self, About, Field, Kind, PAGE_PASSES, TO_PAGE_PASSES, Way};
 use crate::wire::{keys, limits, shape, texts};
 use crate::{Core, Key, No, held, list, newer, page, pair, sheet, thread, words};
@@ -38,7 +39,7 @@ pub const BEHIND: Duration = Duration::from_secs(30);
 /// How long one address is waited for before the next is tried.
 const CONNECT: Duration = Duration::from_secs(3);
 /// How long an answer is waited for on a line that lives.
-const ANSWER: Duration = Duration::from_secs(30);
+pub(crate) const ANSWER: Duration = Duration::from_secs(30);
 /// After the network changed: the computer says `alive` within 5 s, so a line with nothing for this long went with the
 /// old network.
 const PROBE: Duration = Duration::from_secs(8);
@@ -62,6 +63,8 @@ pub struct Line {
     pub(crate) saving: tokio::sync::Mutex<()>,
     /// One look for a newer version at a time.
     pub(crate) looking: tokio::sync::Mutex<()>,
+    /// Held by whoever writes down what a session told: a computer is forgotten once none does any more.
+    pub(crate) telling: Arc<tokio::sync::RwLock<()>>,
 }
 
 #[derive(Default)]
@@ -83,6 +86,15 @@ pub(crate) struct State {
     /// Dropped: the pairing under way ends.
     pub pairing: Option<watch::Sender<()>>,
     pub open: Option<(u64, sheet::Open)>,
+    /// The questions that came last, for their sheets.
+    pub asked: Vec<Arc<Question>>,
+    /// How often a sheet was asked for: of two that are fetched the later one opens.
+    pub opens: u64,
+    /// The app locked itself.
+    pub locked: bool,
+    /// The session the page shows: followed again on every new line.
+    follows: Option<Follows>,
+    watch: Option<Watch>,
     /// The newer version of the app that is out.
     pub newer: Option<String>,
     /// The rows whose draft the page was told since it is there.
@@ -90,6 +102,27 @@ pub(crate) struct State {
     /// What the page was told of all this last.
     pub said: Option<Value>,
     next: u64,
+    /// How many lines were in: the number of the last.
+    lines: u64,
+}
+
+/// A session of a computer's that the page follows.
+#[derive(Debug, Clone, PartialEq)]
+struct Follows {
+    of: String,
+    session: String,
+}
+
+/// A run that is watched ("Keep watching"): the line stays up behind until it ends.
+#[derive(Debug)]
+struct Watch {
+    of: String,
+    row: String,
+    /// The page's message, until the computer named the run as one that works: if it does not, that is said.
+    asked: Option<Value>,
+    /// By both clocks: the one of the system may stand still while the phone sleeps, the phone's own may be set anew.
+    since: i64,
+    until: Instant,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -116,15 +149,19 @@ pub(crate) enum Stands {
 }
 
 /// The line that is signed in.
-struct Up {
+pub(crate) struct Up {
     /// Its computer's id.
-    of: String,
-    can: Vec<String>,
-    rights: Vec<String>,
+    pub of: String,
+    /// Its own number: what was asked on another one is not answered on it.
+    pub line: u64,
+    /// The computer's random bytes of its beginning: a yes is signed for them.
+    pub nonce: [u8; 32],
+    pub can: Vec<String>,
+    pub rights: Vec<String>,
     out: mpsc::Sender<Vec<u8>>,
     waits: HashMap<u64, Waits>,
-    /// The page follows a session on it.
-    follows: bool,
+    /// `state` was asked for after `behind`, and did not come yet.
+    behind: bool,
 }
 
 /// Who said something that is not answered yet.
@@ -139,6 +176,7 @@ enum Waits {
 pub(crate) struct Given {
     pub id: String,
     pub wire: Wire,
+    pub nonce: [u8; 32],
     pub welcome: Value,
 }
 
@@ -254,12 +292,42 @@ impl Line {
 
 impl State {
     /// The line that is up, if it is the shown computer's.
-    fn way(&self) -> Option<&Up> {
+    pub fn way(&self) -> Option<&Up> {
         self.up.as_ref().filter(|u| self.is_shown(&u.of))
     }
 
-    fn is_shown(&self, id: &str) -> bool {
+    pub fn is_shown(&self, id: &str) -> bool {
         self.paired.as_ref().is_some_and(|p| p.shown.as_deref() == Some(id))
+    }
+
+    pub fn shown_id(&self) -> Option<String> {
+        self.paired.as_ref().and_then(|p| p.shown.clone())
+    }
+
+    /// The name of a paired computer, for a sentence.
+    pub fn name_of(&self, id: &str) -> String {
+        let found = self.paired.as_ref().and_then(|p| p.computers.iter().find(|c| c.id == id));
+        words::line::named(found.map_or("", |c| &c.name))
+    }
+
+    /// The answer to a question (`phone_answer`), said on the line it was asked on and no other: with a signature a yes,
+    /// without one a no. The number it has there.
+    pub fn answer(&mut self, q: &Question, sign: Option<&[u8]>) -> Result<u64, LineError> {
+        self.next += 1;
+        let n = self.next;
+        let up = self.way().filter(|u| u.of == q.of && u.line == q.line).ok_or(LineError::Away)?;
+        let mut m = json!({"type": "phone_answer", "n": n, "session": q.session, "id": q.id, "answer": "no"});
+        if let Some(sign) = sign {
+            (m["answer"], m["sign"]) = (json!("yes"), json!(STANDARD.encode(sign)));
+        }
+        let (_, m) = shape::read(Way::PhoneToComputer, &m).map_err(|_| LineError::Refused("wrong".into(), None))?;
+        up.out.try_send(line_of(&m)).map_err(|_| LineError::Away)?;
+        Ok(n)
+    }
+
+    /// Whether a run of this computer's is watched still.
+    fn watches(&self, id: &str) -> bool {
+        self.watch.as_ref().is_some_and(|w| w.of == id && Instant::now() < w.until)
     }
 
     /// How the computer stands, as `app_state` has it.
@@ -316,10 +384,28 @@ pub async fn shell(core: &Arc<Core>, m: &Value) {
                 state.front = Front::Behind(Instant::now());
             }
             Some("shell_network") if m["up"] == true => state.moved = true,
+            // The notice is gone with it: the shell, or the person, ended it.
+            Some("shell_watch_ended") => state.watch = None,
             _ => return,
         }
     }
+    if m["type"] == "shell_front" {
+        in_front(core);
+    }
     line.wake.notify_one();
+}
+
+/// The computer is told whether the person looks at the session that is followed: one who does is not told by a notice
+/// too.
+fn in_front(core: &Core) {
+    let said = {
+        let state = core.line.held();
+        let follows = state.follows.as_ref().filter(|f| state.way().is_some_and(|u| u.of == f.of));
+        follows.map(|f| json!({"type": "in_front", "session": f.session, "front": state.front == Front::Yes}))
+    };
+    if let Some(m) = said {
+        let _ = core.line.say(&m);
+    }
 }
 
 /// The task that has the line, begun once there is something it can do.
@@ -351,12 +437,27 @@ pub(crate) fn paired(core: &Core) -> Option<Vec<String>> {
     core.line.held().paired.as_ref().map(|p| p.computers.iter().map(|c| c.id.clone()).collect())
 }
 
-/// Comes back once no line to one of these computers stands: from then on nothing it said is still taken in.
+/// What the line's part holds in memory of a computer that is taken off, or of all: the session that is followed and
+/// the run that is watched.
+pub(crate) fn let_go(core: &Core, id: Option<&str>) {
+    let watched = {
+        let mut state = core.line.held();
+        state.follows.take_if(|f| id.is_none_or(|id| id == f.of));
+        state.watch.take_if(|w| id.is_none_or(|id| id == w.of))
+    };
+    if watched.is_some() {
+        notice(core);
+    }
+}
+
+/// Comes back once no line to one of these computers stands: from then on nothing it said is still taken in, and what a
+/// session told until then is written down.
 pub(crate) async fn over(core: &Core, ids: &[&str]) {
     loop {
         let mut ended = std::pin::pin!(core.line.ended.notified());
         ended.as_mut().enable();
         if core.line.held().up.as_ref().is_none_or(|u| !ids.contains(&u.of.as_str())) {
+            drop(core.line.telling.write().await);
             return;
         }
         ended.await;
@@ -399,15 +500,20 @@ enum Ended {
     /// It is dialled again at once.
     Anew,
     Lost(LineError),
+    /// The computer said that this phone is not one of its any more.
+    Removed,
 }
 
 async fn keep(core: Arc<Core>) {
     pair::known(&core);
+    pair::finish(&core).await;
     let mut tries = 0;
     loop {
         let began = Instant::now();
         let ended = match next(&core) {
             Next::Rest => {
+                // One that was watched for its longest.
+                watched_long(&core);
                 core.line.wake.notified().await;
                 tries = 0;
                 continue;
@@ -439,7 +545,7 @@ async fn keep(core: Arc<Core>) {
             }
         };
         match ended {
-            Ended::LetGo => {}
+            Ended::LetGo | Ended::Removed => {}
             // A computer that ends each line with "dial again" does not keep the phone busy.
             Ended::Anew => sleep_until(began + AT_ONCE).await,
             Ended::Lost(_) => {
@@ -479,12 +585,12 @@ fn next(core: &Core) -> Next {
     }
 }
 
-/// Whether somebody looks, or did a moment ago.
+/// Whether somebody looks, or did a moment ago, or has a run watched.
 fn wanted(state: &State) -> bool {
     match state.front {
         Front::Never => false,
         Front::Yes => true,
-        Front::Behind(since) => since.elapsed() < BEHIND,
+        Front::Behind(since) => since.elapsed() < BEHIND || state.shown_id().is_some_and(|id| state.watches(&id)),
     }
 }
 
@@ -704,7 +810,8 @@ pub(crate) async fn enter(
     port: u16,
     phone: As<'_>,
     mut asks: impl FnMut(),
-) -> Result<(Wire, Value, IpAddr), LineError> {
+) -> Result<(Given, IpAddr), LineError> {
+    let id = pair::id_of(&computer);
     let (mut wire, address) = dial(computer, addresses, port).await?;
     let app = shape::cut(&core.setup.app, 32);
     wire.say(json!({"type": "phone_hello", "low": limits::LOWEST, "high": limits::PROTOCOL, "app": app})).await?;
@@ -750,7 +857,7 @@ pub(crate) async fn enter(
         };
         lost = Instant::now() + limits::LOST;
         match read(&line) {
-            Some(("phone_welcome", m)) => return Ok((wire, m, address)),
+            Some(("phone_welcome", welcome)) => return Ok((Given { id, wire, nonce, welcome }, address)),
             Some(("phone_refused", m)) => return Err(refusal(&m)),
             Some(("phone_waits", _)) if !waits => {
                 waits = true;
@@ -791,7 +898,7 @@ async fn sign_in(core: &Arc<Core>, c: &Computer, own: &Keys) -> Result<Given, Li
         },
         None => None,
     };
-    let (port, (wire, welcome, address)) = match by_code {
+    let (port, (given, address)) = match by_code {
         Some(entered) => entered,
         None => (c.port, enter(core, pin, &c.addresses, c.port, As::Known(own), &asks).await?),
     };
@@ -804,38 +911,43 @@ async fn sign_in(core: &Arc<Core>, c: &Computer, own: &Keys) -> Result<Given, Li
             .map(|k| {
                 k.said = None;
                 k.port = port;
-                k.learns(&welcome, address, core.clock.now());
+                k.learns(&given.welcome, address, core.clock.now());
             })
             .is_some()
     };
     if there {
         pair::save(core).await;
     }
-    Ok(Given { id: c.id.clone(), wire, welcome })
+    Ok(given)
 }
 
 // ---- the line that is in ----
 
 async fn serve(core: &Arc<Core>, given: Given) -> Ended {
-    let Given { id, wire, welcome } = given;
+    let Given { id, wire, nonce, welcome } = given;
     let Wire { mut hears, mut says } = wire;
     let strings = |k: &str| -> Vec<String> {
         welcome[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
     };
     let (out, mut said) = mpsc::channel(WAITING);
-    {
+    let number = {
         let mut state = core.line.held();
         if !stays(&state, &id) {
             return Ended::LetGo;
         }
         let (can, rights) = (strings("can"), strings("rights"));
-        state.up = Some(Up { of: id.clone(), can, rights, out, waits: HashMap::new(), follows: false });
+        state.lines += 1;
+        let line = state.lines;
+        state.up = Some(Up { of: id.clone(), line, nonce, can, rights, out, waits: HashMap::new(), behind: false });
         state.stands = Stands::Up;
-    }
+        line
+    };
     page::state(core);
     newer::said(core, welcome["version"].as_str().unwrap_or("")).await;
     // The list anew; what changes in it the computer says by itself.
     let _ = core.line.say(&json!({"type": "phone_list"}));
+    follow_again(core);
+    sheet::line_is_up(core, &id);
 
     let (rows, mut told) = mpsc::unbounded_channel::<Value>();
     let writes = async {
@@ -854,9 +966,13 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
     let reads = async {
         let mut lost = Instant::now() + limits::LOST;
         loop {
-            let gone = match core.line.held().front {
-                Front::Behind(since) => since + BEHIND,
-                _ => lost,
+            let gone = {
+                let state = core.line.held();
+                match (state.front, &state.watch) {
+                    (Front::Behind(_), Some(w)) if state.watches(&id) => w.until,
+                    (Front::Behind(since), _) => since + BEHIND,
+                    _ => lost,
+                }
             };
             tokio::select! {
                 line = hears.next() => {
@@ -866,11 +982,12 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
                     }
                     lost = Instant::now() + limits::LOST;
                     if let Some((name, m)) = read(&line)
-                        && let Some(ended) = heard(core, &id, name, m, &rows).await
+                        && let Some(ended) = heard(core, &id, number, name, m, &rows).await
                     {
                         return ended;
                     }
                     late(core);
+                    watched_long(core);
                 }
                 _ = core.line.wake.notified() => {
                     let mut state = core.line.held();
@@ -907,7 +1024,9 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
     let up = {
         let mut state = core.line.held();
         state.stands = Stands::Unknown;
-        state.up.take()
+        let up = state.up.take();
+        sheet::line_is_gone(core, &mut state);
+        up
     };
     core.line.ended.notify_waiters();
     for waits in up.into_iter().flat_map(|u| u.waits.into_values()) {
@@ -917,6 +1036,11 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
         }
     }
     list::computer_gone(core, &id).await;
+    if let Ended::Removed = ended {
+        // Said on a line that was signed in to by the computer's own key: only this takes away what is kept of it.
+        pair::removed(core, &id).await;
+        return Ended::LetGo;
+    }
     match &ended {
         Ended::Lost(why) => away(core, &id, why.clone()),
         _ => page::state(core),
@@ -929,9 +1053,10 @@ fn stays(state: &State, id: &str) -> bool {
     state.given.is_none() && state.is_shown(id) && wanted(state)
 }
 
-/// What the page asked and nobody answered, though the line lives. Words sent to a session are answered by what the
-/// session says; for them the number is let go without a word.
-fn late(core: &Core) {
+/// What was said and not answered, though the line lives. A line that lives is read every few seconds, so this is looked
+/// at then. Whoever said something with a number, a key or a Stop hears of it: what became of it is not known. Words for
+/// a session stay written down with their key (`keep`), as the computer may have them.
+fn late(core: &Arc<Core>) {
     let mut over = Vec::new();
     if let Some(up) = core.line.held().up.as_mut() {
         let now = Instant::now();
@@ -944,11 +1069,13 @@ fn late(core: &Core) {
         });
     }
     for m in over {
-        let answered = m["type"].as_str().is_some_and(|t| names::find(Way::ComputerToPhone, t).is_some());
-        if answered && !m["n"].is_null() {
+        if m["type"] == "phone_send" {
+            core.note(&m, &words::line::no_word(&core.line.name()));
+        } else {
             unanswered(core, &m, &LineError::Late);
         }
     }
+    sheet::late(core);
 }
 
 /// The page is told what became of something it said, if it could tell by itself what the sentence is about.
@@ -959,8 +1086,17 @@ fn unanswered(core: &Core, m: &Value, why: &LineError) {
 }
 
 /// One message on a line that is in. Some: the line is over.
-async fn heard(core: &Arc<Core>, id: &str, name: &str, m: Value, rows: &mpsc::UnboundedSender<Value>) -> Option<Ended> {
+async fn heard(
+    core: &Arc<Core>,
+    id: &str,
+    line: u64,
+    name: &str,
+    m: Value,
+    rows: &mpsc::UnboundedSender<Value>,
+) -> Option<Ended> {
     let waits = answers(core, &m);
+    // Before who asked for it goes on: the question is there then.
+    let asked = if name == "phone_ask" { sheet::came(core, id, line, &m) } else { None };
     if let Some(key) = m["key"].as_str() {
         // Whatever the computer says of words by their key (`took`, `user`, `queued`, `deferred`, a refusal), it has
         // heard them: they are not on their way any more. Before the page is told, so that a start after it finds none.
@@ -973,7 +1109,20 @@ async fn heard(core: &Arc<Core>, id: &str, name: &str, m: Value, rows: &mpsc::Un
         ("phone_refused", Some(Waits::Page(said, _))) => {
             core.note(&said, &words::line::not_done(&refusal(&m), &core.line.name()));
         }
+        ("phone_refused", None) if m["of"] == "phone_answer" => {
+            let why = refusal(&m);
+            // With its sheet closed the page says it, at the row.
+            if !sheet::refused(core, &m, &why)
+                && let Some(session) = m["session"].as_str()
+            {
+                let said = json!({"type": "page_open", "row": list::row_of_session(session)});
+                core.note(&said, &words::line::refused_answer(&why, &core.line.name()));
+            }
+        }
         ("phone_refused", None) => {
+            if m["of"] == "phone_follow" {
+                forget_follow(core, m["session"].as_str());
+            }
             if let Some(of) = m["of"].as_str().filter(|of| PAGE_PASSES.contains(of)) {
                 let row = m["session"].as_str().map(list::row_of_session);
                 let said = json!({"type": of, "row": row, "key": m["key"]});
@@ -983,7 +1132,7 @@ async fn heard(core: &Arc<Core>, id: &str, name: &str, m: Value, rows: &mpsc::Un
         ("phone_bye", _) => {
             return Some(match m["why"].as_str() {
                 Some("newer") => Ended::Anew,
-                Some("removed") => Ended::Lost(LineError::Refused("not_paired".into(), None)),
+                Some("removed") => Ended::Removed,
                 Some("off") => Ended::Lost(LineError::Refused("off".into(), None)),
                 _ => Ended::Lost(LineError::Away),
             });
@@ -996,18 +1145,40 @@ async fn heard(core: &Arc<Core>, id: &str, name: &str, m: Value, rows: &mpsc::Un
             }
             page::state(core);
         }
-        ("phone_list", _) => drop(rows.send(m)),
+        ("phone_ask", None) => {
+            if let Some(q) = asked {
+                core.calls.page(&sheet::to_page(&q, &sheet::row(&q)));
+            }
+        }
+        ("phone_list", _) => {
+            watched(core, id, &m);
+            drop(rows.send(m));
+        }
         (name, waits) if TO_PAGE_PASSES.contains(&name) => {
-            if name == "turn_end" {
-                stopped(core, &m);
+            answered_by(core, name, &m);
+            match name {
+                "answered" => sheet::answered(core, id, &m),
+                // Closed there, or not to be followed: not asked for again on the next line.
+                "phone_leave" => forget_follow(core, m["session"].as_str()),
+                "phone_follow" if !m["error"].is_null() => forget_follow(core, m["session"].as_str()),
+                "behind" => behind(core, &m),
+                _ => {}
             }
             if name == "state"
                 && let Some(session) = m["session"].as_str()
+                // Being forgotten just now: nothing of it is written down any more.
+                && let Ok(telling) = core.line.telling.clone().try_read_owned()
             {
+                if let Some(up) = core.line.held().up.as_mut() {
+                    up.behind = false;
+                }
                 // The last turns of the session that is followed are kept, as those of one that was opened are:
                 // beside the line, which does not wait for the disk.
                 let (own, id, session, m) = (core.clone(), id.to_string(), session.to_string(), m.clone());
-                core.run(async move { thread::told(&own, &id, &session, &m).await });
+                core.run(async move {
+                    thread::told(&own, &id, &session, &m).await;
+                    drop(telling);
+                });
             }
             let row = |session: &str| Some(list::row_of_session(session));
             if let Some(mut told) = turned(Way::ComputerToPhone, name, m, "session", "row", &row) {
@@ -1019,7 +1190,7 @@ async fn heard(core: &Arc<Core>, id: &str, name: &str, m: Value, rows: &mpsc::Un
                 core.calls.page(&told);
             }
         }
-        // Signing in is over, a thread nobody waits for any more, a question: its sheet is not there yet.
+        // Signing in is over, a thread nobody waits for any more.
         _ => {}
     }
     None
@@ -1038,13 +1209,122 @@ fn answers(core: &Core, m: &Value) -> Option<Waits> {
     waits.remove(&n)
 }
 
-/// A turn is over, and with it every Stop that was said to it: nothing else answers one.
-fn stopped(core: &Core, m: &Value) {
+/// What a session tells answers some words of the page's though it has not their number: the end of a turn every Stop
+/// said to it, the queue as it stands every word about it, a question closed what was picked for it.
+fn answered_by(core: &Core, name: &str, m: &Value) {
+    let is = |said: &str| match name {
+        "turn_end" => said == "phone_stop",
+        "queue" | "queue_error" => said.starts_with("queue_"),
+        "question_closed" => said == "question_answer",
+        "state" => said == "state",
+        _ => false,
+    };
     let row = m["session"].as_str().map(list::row_of_session);
     if let Some(up) = core.line.held().up.as_mut() {
-        let of = |said: &Value| said["type"] == "phone_stop" && said["row"].as_str() == row.as_deref();
+        let of = |said: &Value| said["type"].as_str().is_some_and(is) && said["row"].as_str() == row.as_deref();
         up.waits.retain(|_, w| !matches!(w, Waits::Page(said, _) if of(said)));
     }
+}
+
+// ---- a session followed ----
+
+/// The session the page shows is followed on the line that is new: its `state` comes, and the turn so far as if it
+/// were new. The page did not ask, so nothing of it has a number.
+fn follow_again(core: &Core) {
+    let follows = {
+        let state = core.line.held();
+        state.follows.as_ref().filter(|f| state.way().is_some_and(|u| u.of == f.of)).map(|f| f.session.clone())
+    };
+    if let Some(session) = follows {
+        let _ = core.line.say(&json!({"type": "phone_follow", "session": session}));
+        in_front(core);
+    }
+}
+
+/// Messages of the followed session were left out: its state is asked for, once until it comes.
+fn behind(core: &Core, m: &Value) {
+    let first = core.line.held().up.as_mut().is_some_and(|up| !std::mem::replace(&mut up.behind, true));
+    if first {
+        let _ = core.line.say(&json!({"type": "state", "session": m["session"]}));
+    }
+}
+
+fn forget_follow(core: &Core, session: Option<&str>) {
+    core.line.held().follows.take_if(|f| session == Some(&f.session));
+}
+
+// ---- "Keep watching" ----
+
+/// How long a run is watched at most: Android lets such a notice stand no longer.
+const WATCH: Duration = Duration::from_secs(6 * 3600);
+
+/// Whether a row's state is one of work that goes on: a run that waits for a yes is not over.
+fn works(state: &Value) -> bool {
+    matches!(state.as_str(), Some("working" | "waiting"))
+}
+
+/// `page_watch`. The computer's list says whether the run works: it is asked for anew.
+fn watch(core: &Arc<Core>, m: &Value) {
+    let row = m["row"].as_str().unwrap_or("").to_string();
+    if m["on"] == true {
+        let mut state = core.line.held();
+        let Some(of) = state.way().map(|u| u.of.clone()) else {
+            drop(state);
+            return core.note(m, &words::line::not_sent(&LineError::Away, &core.line.name()));
+        };
+        let (since, until) = (core.clock.now(), Instant::now() + WATCH);
+        state.watch = Some(Watch { of, row, asked: Some(m.clone()), since, until });
+        drop(state);
+        let _ = core.line.say(&json!({"type": "phone_list"}));
+    } else if core.line.held().watch.take_if(|w| w.row == row).is_none() {
+        return;
+    }
+    notice(core);
+    core.line.wake.notify_one();
+}
+
+/// The list says how the watched run stands: once it does not work any more it is not watched. The list's first part
+/// begins with all that works, so one that is not in it does not.
+fn watched(core: &Core, id: &str, m: &Value) {
+    let over = {
+        let mut state = core.line.held();
+        let Some(w) = state.watch.as_mut().filter(|w| w.of == id) else { return };
+        let mut rows = m["rows"].as_array().into_iter().flatten();
+        let works = rows.find(|r| list::name_of(id, r) == w.row).map(|r| works(&r["state"]));
+        let mut gone = m["gone"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let gone = gone.any(|g| w.row.split_once(':').is_some_and(|(_, own)| own == g));
+        if works == Some(true) {
+            w.asked = None;
+            return;
+        }
+        if works.is_none() && !gone && m["part"] != "first" {
+            return;
+        }
+        state.watch.take()
+    };
+    if let Some(m) = over.and_then(|w| w.asked) {
+        core.note(&m, words::line::NOTHING_TO_WATCH);
+    }
+    notice(core);
+    core.line.wake.notify_one();
+}
+
+/// Six hours by either clock.
+fn watched_long(core: &Core) {
+    let now = core.clock.now();
+    let over = |w: &mut Watch| Instant::now() >= w.until || now.saturating_sub(w.since) >= WATCH.as_millis() as i64;
+    if core.line.held().watch.take_if(over).is_some() {
+        notice(core);
+        core.line.wake.notify_one();
+    }
+}
+
+/// The shell's lasting notice while a run is watched. None: it ends.
+///
+/// There is one notice, and Arena's part says it too while an answer comes (`arena::answer`).
+fn notice(core: &Core) {
+    let text = core.line.held().watch.is_some().then_some(words::line::WATCHING);
+    core.calls.shell(&json!({"type": "show_notice", "text": text}));
 }
 
 // ---- what the page says ----
@@ -1052,10 +1332,10 @@ fn stopped(core: &Core, m: &Value) {
 /// [`PAGE`], and all of [`PAGE_PASSES`] that does not go through Arena.
 pub async fn page(core: &Arc<Core>, m: &Value) {
     debug_assert!(m["type"].as_str().is_some_and(|t| PAGE.contains(&t) || PAGE_PASSES.contains(&t)));
-    if m["type"] == "page_watch" {
-        return core.note(m, words::NOT_YET);
-    }
     pair::known(core);
+    if m["type"] == "page_watch" {
+        return watch(core, m);
+    }
     // Words for a session are written down with their key before they go: a phone killed after this has them in the
     // box at its next start. Words that cannot be written down go all the same.
     let words = (m["type"] == "phone_send").then(|| (m["row"].as_str(), m["key"].as_str(), m["text"].as_str()));
@@ -1081,28 +1361,38 @@ fn pass(core: &Core, m: &Value) -> Result<(), LineError> {
     if !PAGE_PASSES.contains(&name) {
         return Err(LineError::NotYet);
     }
-    let session = |row: &str| match core.list.goes(row) {
+    let session = |row: &str| session_of(core, row);
+    let turned =
+        turned(Way::PhoneToComputer, name, m.clone(), "row", "session", &session).ok_or(LineError::NotThere)?;
+    if name == "phone_follow" || name == "phone_leave" {
+        // Though there is no line now: what the page shows is followed once there is one.
+        let mut state = core.line.held();
+        let session = turned["session"].as_str().map(str::to_string);
+        state.follows = state.shown_id().zip(session).map(|(of, session)| Follows { of, session });
+    }
+    core.line.put(&turned, Some(Waits::Page(m.clone(), Instant::now() + ANSWER)))?;
+    if name == "phone_follow" {
+        in_front(core);
+    }
+    Ok(())
+}
+
+/// The session of the shown computer that a row is, or runs in. None: it is no session's, or a chat goes through Arena
+/// now.
+pub(crate) fn session_of(core: &Core, row: &str) -> Option<String> {
+    match core.list.goes(row) {
         Some(list::Goes::Computer { session }) => Some(session),
         Some(list::Goes::Arena { .. }) => None,
         // A row the list does not hold, such as a hit of a search, says itself which session it is.
         Some(list::Goes::Kept) | None => row.strip_prefix("s:").map(str::to_string),
-    };
-    let turned =
-        turned(Way::PhoneToComputer, name, m.clone(), "row", "session", &session).ok_or(LineError::NotThere)?;
-    core.line.put(&turned, Some(Waits::Page(m.clone(), Instant::now() + ANSWER)))?;
-    if (name == "phone_follow" || name == "phone_leave")
-        && let Some(up) = core.line.held().up.as_mut()
-    {
-        up.follows = name == "phone_follow";
     }
-    Ok(())
 }
 
 /// The page follows something that is not the computer's from now on: a session followed there is let go. With none
 /// followed nothing is said, and with no line there is nothing to end.
 pub(crate) fn leaves(core: &Core) {
-    let follows = core.line.held().up.as_mut().is_some_and(|up| std::mem::take(&mut up.follows));
-    if follows {
+    let follows = core.line.held().follows.take();
+    if follows.is_some() {
         let _ = core.line.say(&json!({"type": "phone_leave"}));
     }
 }

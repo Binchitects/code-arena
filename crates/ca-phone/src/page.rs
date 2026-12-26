@@ -136,6 +136,8 @@ pub(crate) fn state(core: &Core) {
         core.calls.page(&m);
         line.said = Some(m);
     }
+    // The open question's sheet stands with the line: away, back, a right taken, another computer shown.
+    sheet::stands(core, &mut line);
 }
 
 /// What stood in a row's box when the page was here last: told when the page first asks for the row, before the answer.
@@ -222,7 +224,10 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
                 newer::front(core).await;
             }
         }
-        "shell_locked" => arena::shell(core, &m).await,
+        "shell_locked" => {
+            sheet::lock(core, m["locked"] == true);
+            arena::shell(core, &m).await;
+        }
         "shell_network" => {
             line::shell(core, &m).await;
             arena::shell(core, &m).await;
