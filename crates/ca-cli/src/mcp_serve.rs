@@ -473,8 +473,8 @@ fn hold(p: &mut Prepared, mode: Mode) {
     // A model that is away is waited for as long as `agent.outageWait` says, not without end: a caller that gave up
     // without a word would hold the one place for good.
     p.agent.persist = Some(false);
-    // The person named a folder to the caller, not the chats they had in it.
-    let theirs = |t: &Arc<dyn ca_tools::Tool>| t.def().name != "search_sessions";
+    // The person named a folder to the caller, not the chats they had in it, nor what is on their screen.
+    let theirs = |t: &Arc<dyn ca_tools::Tool>| !["search_sessions", ca_tools::screen::NAME].contains(&&*t.def().name);
     p.agent.tools.retain(theirs);
     p.agent.deferred.retain(theirs);
     // A provider's app that is the chat's source may have this server among its own.

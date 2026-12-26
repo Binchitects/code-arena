@@ -343,6 +343,8 @@ const SESSION_TOOLS: &[&str] = &[
     "project_goal",
     "project_task",
     "load_tools",
+    // Where there is a screen.
+    ca_tools::screen::NAME,
 ];
 
 /// The folder's set-up, checked as a session started in `folder` would read it.

@@ -195,6 +195,7 @@ const VERBS: Record<string, [string, string, string]> = {
   session_search: ["Searched", "Searching", "Search"],
   list_dir: ["Listed", "Listing", "List"],
   ask_person: ["Asked", "Asking", "Ask"],
+  screenshot: ["Took a picture of", "Taking a picture of", "Take a picture of"],
 };
 
 /** A call's verb and main argument (`form`: 0 done, 1 doing, 2 to do). */

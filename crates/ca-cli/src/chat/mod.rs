@@ -484,6 +484,7 @@ fn help() -> &'static str {
 /output-style [NAME]  how the agent talks: default, explanatory, learning, or one of yours\n\
 /fork [N]             carry on in a copy of this session (of before question N); this one stays as it was\n\
 /image [PATH | clear] a picture for your next message (@picture.png in it does the same); alone, what waits\n\
+/screenshot [window] [SECONDS] [full] a picture of your screen, or of one window, for your next message\n\
 /jobs [stop N]        commands run with no time limit or in the background; stop N stops one (stop-left: those from before)\n\
 /tools [on|off NAME]  the tools, by group; turn a tool or a server's tools on or off for this session\n\
 /index [off|on|rebuild] the code index: what it holds; off or on for this session, or read again whole\n\
@@ -887,6 +888,19 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 pictures.command(trimmed, &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees))
         {
             ui.say(&said);
+            continue;
+        }
+        if !carry_on && let Some(rest) = crate::screen::is_ours(trimmed, &p.sources) {
+            let line = match rest {
+                "clear" => {
+                    pictures.command("/image clear", &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees))
+                }
+                _ => Some(match crate::screen::in_terminal(rest, &p.agent.ctx.workspace, ui, &mut keys).await {
+                    Ok(shot) => pictures.taken(&shot, &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees)),
+                    Err(why) => why,
+                }),
+            };
+            ui.say(&line.unwrap_or_default());
             continue;
         }
         // The whole test suite: the keys are read beside it, so that it can be stopped.

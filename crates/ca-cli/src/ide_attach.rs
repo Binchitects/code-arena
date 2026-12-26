@@ -116,6 +116,8 @@ impl Area for Here {
     }
 
     fn shape(sh: &Shared, sent: &mut Sent) {
+        // What `/screenshot` took goes with it as the files the person attached do.
+        crate::screen::shape(sh, sent);
         // An answer asked again of another model is that one's to see.
         let once = crate::ide_chat::rewind::for_once(&sent.msg).0;
         let model = once.as_ref().unwrap_or(&sh.was.model);
@@ -440,6 +442,30 @@ async fn upload(sh: Shared, m: Value) {
     }
     files.keep(kept);
     send(&out, reply);
+}
+
+/// A picture `/screenshot` took, kept as an attached one is (sent up to Arena where there is one): its id.
+pub(crate) async fn taken(sh: &Shared, file: &std::path::Path) -> Result<String, String> {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "screen.png".into());
+    let bytes = tokio::fs::read(file).await.map_err(|e| format!("{name} could not be read: {e}"))?;
+    let kept = match &sh.arena {
+        None => tokio::task::spawn_blocking(move || kept_here(&name, &bytes)).await,
+        Some(arena) => {
+            let mime = "image/png";
+            let up = arena.upload(&name, mime, &bytes, |_, _| ()).await.map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || {
+                let small = bytes.len() as u64 <= MOST_PICTURE_BYTES;
+                let url = || format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+                let thumb = thumb(&bytes).unwrap_or_default();
+                Ok(Kept { up, thumb, text: None, picture: small.then(url) })
+            })
+            .await
+        }
+    };
+    let kept = kept.map_err(|_| "The picture could not be read.".to_string())??;
+    let id = kept.up.id.clone();
+    sh.kept.of::<Files>().keep(kept);
+    Ok(id)
 }
 
 /// The system's own dialog for choosing files: the paths chosen (none when it was cancelled).

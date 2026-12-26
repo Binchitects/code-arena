@@ -2291,7 +2291,9 @@ mod tests {
         fake.answer("Page.getFrameTree", framed("about:blank"));
         assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
         let media = dir.path().join(".code-arena/media");
-        let kept = || std::fs::read_dir(&media).map(|d| d.count()).unwrap_or(0);
+        let pictures =
+            |d: std::fs::ReadDir| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "png")).count();
+        let kept = || std::fs::read_dir(&media).map(pictures).unwrap_or(0);
         assert!(!call(&b, &ctx, "browser_screenshot", json!({})).await.is_error);
         assert_eq!(kept(), 1);
         // A frame a script puts in while the picture is taken, and takes out again: the picture is not kept.

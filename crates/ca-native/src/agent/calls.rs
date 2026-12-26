@@ -131,6 +131,7 @@ pub fn icon_of(name: &str) -> &'static str {
         "restore_passing" => "discard",
         "profile" => "dashboard",
         "stop_command" => "debug-stop",
+        "screenshot" => "device-camera",
         "git" | "propose_commits" => "git-commit",
         "plan" | "goal_check" => "checklist",
         "task" => "hubot",
@@ -333,6 +334,7 @@ fn verbs(name: &str) -> Option<[&'static str; 3]> {
         "write_file" => ["Wrote", "Writing", "Write"],
         "grep" | "glob" | "code_search" | "search_sessions" | "session_search" => ["Searched", "Searching", "Search"],
         "list_dir" => ["Listed", "Listing", "List"],
+        "screenshot" => ["Took a picture of", "Taking a picture of", "Take a picture of"],
         _ => return None,
     })
 }
@@ -363,6 +365,7 @@ pub fn title(name: &str) -> String {
         "task" => "Sub-agent",
         super::ask_person::TOOL => "Asked",
         "vm_run" => "Run in VM",
+        "screenshot" => "Picture of the screen",
         _ => "",
     };
     if !known.is_empty() {

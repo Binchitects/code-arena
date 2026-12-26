@@ -138,6 +138,7 @@ mod resident;
 mod review_run;
 mod run;
 mod schedules;
+mod screen;
 mod servers;
 mod session;
 mod session_hosts;

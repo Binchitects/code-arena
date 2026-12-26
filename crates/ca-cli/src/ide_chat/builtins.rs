@@ -16,6 +16,7 @@
 //! | `/pr [BASE] …`, `/pr yes\|no` | `ide_pr`'s `pr_start`, `pr_answer` (a command or skill of one's own named `pr` goes before it) |
 //! | `/pr watch [N]`, `/pr stop` | `ide_pr_watch`'s `pr_watch_start`, and both areas' stop |
 //! | `/plugin [WORDS]` | `ide_catalogue`'s `plugin_line` (a command or skill of one's own named `plugin` goes before it) |
+//! | `/screenshot [window] [SECONDS] [full]` | a picture of the person's screen, which goes with their next message; while a turn runs too (a command or skill of one's own of that name goes before it) |
 //! | `/clear`, `/new` | `ide_sessions`'s |
 //! | `/review [WHAT]` | a turn: the model reviews the changes not committed yet; `security` first: for security faults |
 //! | `/resolve [PATH]` | a turn: the files in conflict (`ide_resolve`; one of one's own named `resolve` goes before it) |
@@ -67,6 +68,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/recap", "A few lines on where this session stands, not kept in the conversation"),
     b("/continue", "Go on with a turn that was cut off because Code Arena closed during it"),
     b("/queued", "The messages queued for when the work is over: send, hold or discard them, or now, drop, up, down N"),
+    b("/screenshot", "Take a picture of your screen for your next message: window, a delay in seconds, full, clear"),
     b("/clear", "Start a new session (the last stays saved)"),
     b("/new", "Start a new session (the last stays saved)"),
     b("/resume", "Show the folder's sessions, or switch to one"),
@@ -164,6 +166,8 @@ pub enum Route {
     Review(String),
     /// A turn with the conflicts under way to resolve (of this path; empty: all).
     Resolve(String),
+    /// A picture of the screen for the next message (`crate::screen`).
+    Screenshot(String),
     /// The queue's own (`super::queue`).
     Queued(String),
     Exit,
@@ -228,6 +232,7 @@ pub fn route(line: &str) -> Route {
             Ok(m) => Route::Post(m),
             Err(how) => Route::Say(how),
         },
+        "/screenshot" => Route::Screenshot(rest.to_string()),
         "/queued" => Route::Queued(rest.to_string()),
         "/exit" | "/quit" => Route::Exit,
         _ if BUILTINS.iter().any(|c| c.name == name) => Route::Text,
@@ -327,6 +332,8 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
         || matches!(route, Route::Queued(_)) && ca_agent::library::load(&ctx.p.sources).slash("/queued").is_some();
     let theirs =
         theirs || line.split_whitespace().next() == Some("/trust") && !crate::ide_trust::is_ours(&ctx.p.sources);
+    let theirs =
+        theirs || matches!(route, Route::Screenshot(_)) && crate::screen::is_ours(&line, &ctx.p.sources).is_none();
     let theirs = theirs || matches!(route, Route::Open("backlog", _)) && !crate::ide_backlog::is_ours(&ctx.p.sources);
     if route == Route::Leave || theirs {
         return;
@@ -373,6 +380,7 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
                 sent.done = false;
             }
         }
+        Route::Screenshot(rest) => crate::screen::in_driver(ctx.sh, &rest),
         Route::Queued(rest) => super::queue::typed(ctx.sh, &rest),
         Route::Exit => {
             say(&out, "To leave, close the window (File > Exit). This session is kept: /resume brings it back.")

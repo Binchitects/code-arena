@@ -1876,6 +1876,9 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             if connect && (app.connection.url.is_none() || app.connection.api_key.is_none()) {
                 anyhow::bail!("Code Studio is Arena's: sign in first, code-arena login --url https://YOUR-ARENA");
             }
+            if connect {
+                crate::screen::in_studio();
+            }
             let s = ca_server::start(port, ca_server::built_page()).await?;
             (s.from_page, s.to_pages, Some((s.url, open)), connect.then_some(s.local), Some(s.writers))
         }
@@ -2291,6 +2294,12 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
             }
             // So is `/queued`, which is about what waits now.
             if crate::ide_chat::queue::command(sh, &text) {
+                ide_ext::took(out, m);
+                return false;
+            }
+            // And a picture of the screen, which may be of what the turn does.
+            if let Some(rest) = crate::screen::is_ours(&text, &sh.sources) {
+                crate::screen::in_driver(sh, rest);
                 ide_ext::took(out, m);
                 return false;
             }

@@ -2866,6 +2866,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let browser_note = ca_tools::browser::listed_note(&browser);
     agent.deferred.extend(browser);
     defer_vm_tools(&mut agent);
+    // Where the person has a screen here: sent whole, since it is asked for in so few words.
+    agent.tools.extend(crate::screen::tool());
     // Listed too: the language servers' answers about code and the changes they work out (the window's servers, or the
     // session's own), else the code index's.
     agent.deferred.push(Arc::new(ca_tools::code_nav::CodeNav));
@@ -3129,6 +3131,7 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
         ca_tools::code_change::NAME,
         ca_tools::notebook::NAME,
         ca_tools::profile::NAME,
+        ca_tools::screen::NAME,
     ];
     // Kept for its own only where it is offered: a server of that name is skipped otherwise.
     let web = ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &[])

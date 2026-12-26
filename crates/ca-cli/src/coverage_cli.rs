@@ -171,7 +171,8 @@ async fn until_stopped(
     }
 }
 
-fn stops(ev: &crossterm::event::Event) -> bool {
+/// Whether a key is one that stops what is waited for: Esc or Ctrl+C.
+pub fn stops(ev: &crossterm::event::Event) -> bool {
     use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
     let Event::Key(k) = ev else { return false };
     k.kind != KeyEventKind::Release
