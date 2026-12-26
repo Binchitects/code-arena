@@ -1868,8 +1868,10 @@ impl Policy {
             if self.approvals.get(tool) == Some(&crate::tool_settings::Approval::Ask) {
                 return Ruling::ask(Ground::SetToAsk);
             }
-            if let Some(rule) = self.said_before(tool, kind, subject, None, false) {
-                return Ruling::run(rule);
+            // One that names it: whoever wrote `*` need not have thought of their screen.
+            let named = |r: &&Rule| r.tool == tool && r.matches_all(tool, subject);
+            if let Some(rule) = self.rules.allow.iter().find(named) {
+                return Ruling::run(Ground::AllowRule(rule.written()));
             }
             return if mode == Mode::Yolo { Ruling::run(Ground::Mode(mode)) } else { Ruling::ask(Ground::EachTime) };
         }
@@ -2295,7 +2297,7 @@ mod tests {
         let ruled = |mode, rules| Policy::new(mode, Rules::from_setting(&rules));
         // Every mode asks but yolo, and plan too: it changes nothing.
         for mode in [Mode::Ask, Mode::AutoEdit, Mode::Plan] {
-            let mut p = ruled(mode, json!({"allow": ["run_shell", "browser_*"]}));
+            let mut p = ruled(mode, json!({"allow": ["run_shell", "browser_*", "*", "screen*"]}));
             assert_eq!(decide(&p, "the whole screen"), Decision::Ask, "{mode:?}");
             // Neither an "always", nor the tool set to Allow, nor a hook spares the question.
             assert_eq!(p.always_text(TOOL, Kind::Shell, "the whole screen"), None);

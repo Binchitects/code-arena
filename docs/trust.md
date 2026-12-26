@@ -176,7 +176,8 @@ screen", "one window, in 5 s"), in `ask`, in `auto-edit`, in `plan` and for a su
 it, a hook's "allow" does not spare the question, and Configure Tools cannot let it run unasked.
 
 - Two things spare the question: `yolo` mode, and a rule in your own settings, `"permissions": {"allow": ["screenshot"]}`,
-  or `screenshot(one window*)` for windows alone. A project's settings can refuse it and never allow it.
+  or `screenshot(one window*)` for windows alone. The rule must name it: `*` does not. A project's settings can refuse it
+  and never allow it.
 - A run with nobody at it (`-p`, a schedule) takes a picture only by such a rule, in `yolo` too. `--allow-once` is your word
   for one.
 - While it is taken, the call's row says so, and counts the seconds of a delay. Stop ends it, and nothing is taken later.
