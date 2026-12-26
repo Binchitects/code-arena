@@ -1341,9 +1341,9 @@ mod tests {
     /// The list's rows are known by what they are: one that is there twice makes it draw others in their place.
     #[test]
     fn no_row_is_there_twice_whatever_is_searched() {
-        let of = |s: &&ca_settings::schema::Setting| json!({"key": s.key, "section": s.section, "description": s.description});
+        let of = |s: &ca_settings::schema::Setting| json!({"key": s.key, "section": s.section, "description": s.description});
         let all: Vec<Value> =
-            ca_settings::ide_schema::ALL.iter().chain(ca_settings::schema::ALL).map(|s| of(&s)).collect();
+            ca_settings::ide_schema::ALL.iter().chain(ca_settings::schema::ALL).copied().map(of).collect();
         let s = Schema::from_json(&json!({"type": "settings_schema", "entries": all}));
         for q in ["", "p", "ph", "phone", "pet", "e", "enabled", "code arena"] {
             for section in [COMMON, AGENT] {
