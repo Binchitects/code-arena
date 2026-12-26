@@ -29,7 +29,7 @@ PIN = "1234"
 TITLE = "Count the shelves"
 # What a wait for something that must come gives up after: never what is measured.
 LONG = 60
-PAIR = re.compile(os.environ.get("PAIR_WORDS") or r"connect a computer|pair a computer|add a computer", re.IGNORECASE)
+PAIR = re.compile(os.environ.get("PAIR_WORDS") or r"connect a computer|pair a computer|add a computer|^read the code$", re.IGNORECASE)
 
 
 class Wrong(Exception):
