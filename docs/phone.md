@@ -42,7 +42,7 @@ phone and press the file; Android asks once whether the browser may install apps
 - Every version is signed with one key, and Android refuses an update signed with another. To look before the first
   installation, compare the file's SHA-256 with its line in the release's `SHA256SUMS`.
 - Once a day, when you open it, the app asks github.com which version is the latest, and tells you when there is a newer
-  one. It sends its own version and nothing of yours, and it never installs anything. The switch is "Look for new versions".
+  one. It sends its own version and nothing of yours, and it never installs anything. In the app's settings it can be switched off.
 
 ## Switching it on, and pairing
 
@@ -167,7 +167,7 @@ models alone, but Arena has no key that can do less. That is why it has a limit 
 encrypted by the phone's keystore. The computer never gives the phone its own key.
 
 **The connection to Arena** is https only, and no redirect is followed. A private Arena's name is often known to its own
-computer alone; then give the number of that computer under "Network address". The certificate is still checked for Arena's
+computer alone; then give the number of that computer as its network address. The certificate is still checked for Arena's
 name, for `DOMAIN` and for `gateway.DOMAIN`, so another machine at that address is refused.
 
 If nobody on the phone knows who made Arena's certificate, the app shows the SHA-256 of its CA and waits. Nothing was sent
@@ -208,8 +208,8 @@ battery savings in Android's settings.
 - What you wrote and did not send, and answers of Arena's that are not in Arena yet.
 - Arena's key, encrypted, and the two keys of the pairing, which cannot be read out of the phone's keystore.
 
-With **Keep nothing on this phone** the copies go at once and none is written any more. What you wrote and nobody else has
-stays until it is sent.
+The app's settings have a switch for the copies. Off, they go at once and none is written any more. What you wrote and nobody
+else has stays until it is sent. **Forget everything** there takes all of it off the phone, with the computers and Arena's key.
 
 All of it is in the app's own folder, which other apps cannot read, and is left out of Android's backup and of a move to a
 new phone: pair the new one, and sign in there. The app sends nothing to us, and no log leaves the phone by itself.
@@ -232,7 +232,7 @@ What somebody with the phone can do until then:
 | The phone | |
 |---|---|
 | locked | nothing: the keys are in its keystore, and notices on the locked screen hold no words |
-| unlocked, in their hand | read what is open. The app locks itself after 5 minutes away and wants the screen lock then. With Work: write into chats, in which commands still ask (in `auto-edit` files are changed without asking). Write through Arena, up to the key's limit. No yes, which wants the fingerprint or screen lock |
+| unlocked, in their hand | read what is open. The app locks itself after 5 minutes away, and when it is started again, and wants the screen lock then. With Work: write into chats, in which commands still ask (in `auto-edit` files are changed without asking). Write through Arena, up to the key's limit. No yes, which wants the fingerprint or screen lock |
 | unlocked, and they know the screen lock | everything you can: to the app they are you. Only the two steps above end it |
 | taken over whole (rooted, or an app that may operate the screen) | the same. Nothing in our app can hold against that; what holds is the rights you gave the phone and the mode of each session |
 
