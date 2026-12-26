@@ -319,6 +319,8 @@ impl Inner {
 /// The lines that come, each after the one before was taken. A part answers a line quickly and does what takes long as
 /// work of its own ([`Core::run`]).
 async fn take(core: Arc<Core>, mut came: UnboundedReceiver<Came>) {
+    // The kept list first: which way a row goes is asked from the first line on, and by Arena's part as it begins.
+    list::begin(&core).await;
     let own = core.clone();
     core.run(async move { arena::begin(&own).await });
     while let Some(line) = came.recv().await {

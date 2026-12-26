@@ -3,6 +3,7 @@
 //! `examples/phone-bridge.rs` take this file in by its path.
 #![allow(dead_code, clippy::unwrap_used)]
 
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,8 @@ struct Seen {
     shell: Vec<Value>,
     /// The sheet the person pressed Allow on, until a yes was signed for it.
     pressed: Option<u64>,
+    /// Every signature that was asked for, given or not: the key and the sheet.
+    signs: Vec<(Key, u64)>,
 }
 
 pub struct StandIn {
@@ -30,21 +33,37 @@ pub struct StandIn {
     yes: EcdsaKeyPair,
 }
 
-fn pair() -> EcdsaKeyPair {
-    let random = SystemRandom::new();
-    let bytes = EcdsaKeyPair::generate_pkcs8(&P256, &random).unwrap();
-    EcdsaKeyPair::from_pkcs8(&P256, bytes.as_ref(), &random).unwrap()
+fn pkcs8() -> Vec<u8> {
+    EcdsaKeyPair::generate_pkcs8(&P256, &SystemRandom::new()).unwrap().as_ref().to_vec()
+}
+
+fn read(pkcs8: &[u8]) -> EcdsaKeyPair {
+    EcdsaKeyPair::from_pkcs8(&P256, pkcs8, &SystemRandom::new()).unwrap()
+}
+
+/// The key kept in `file`, made the first time.
+fn kept(file: &Path) -> EcdsaKeyPair {
+    if let Ok(bytes) = std::fs::read(file) {
+        return read(&bytes);
+    }
+    let bytes = pkcs8();
+    ca_core::durable::write_private(file, &bytes).unwrap();
+    read(&bytes)
 }
 
 impl StandIn {
     pub fn new() -> Arc<StandIn> {
-        Arc::new(StandIn {
-            seen: Mutex::default(),
-            came: Condvar::new(),
-            engine: OnceLock::new(),
-            who: pair(),
-            yes: pair(),
-        })
+        StandIn::with(read(&pkcs8()), read(&pkcs8()))
+    }
+
+    /// One whose two keys are kept in `folder` (`who.pk8`, `yes.pk8`), so that a phone stays the same one when the
+    /// program is started again. They are keys for trying out: a phone's never leave its keystore.
+    pub fn kept(folder: &Path) -> Arc<StandIn> {
+        StandIn::with(kept(&folder.join("who.pk8")), kept(&folder.join("yes.pk8")))
+    }
+
+    fn with(who: EcdsaKeyPair, yes: EcdsaKeyPair) -> Arc<StandIn> {
+        Arc::new(StandIn { seen: Mutex::default(), came: Condvar::new(), engine: OnceLock::new(), who, yes })
     }
 
     /// Whom the answers to `sign` and `wrap` go to.
@@ -64,6 +83,11 @@ impl StandIn {
         let of = |key| base64::engine::general_purpose::STANDARD.encode(self.spki(key));
         let m = serde_json::json!({"type": "shell_keys", "who": of(Key::Who), "yes": of(Key::Yes)});
         engine.shell(m.to_string().as_bytes(), None);
+    }
+
+    /// The app comes to the front, or goes behind.
+    pub fn front(&self, engine: &Engine, front: bool) {
+        engine.shell(serde_json::json!({"type": "shell_front", "front": front}).to_string().as_bytes(), None);
     }
 
     fn of(&self, key: Key) -> &EcdsaKeyPair {
@@ -92,6 +116,16 @@ impl StandIn {
     /// Every line for the page until now.
     pub fn pages(&self) -> Vec<Value> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner).page.clone()
+    }
+
+    /// Every line for the shell until now.
+    pub fn shells(&self) -> Vec<Value> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner).shell.clone()
+    }
+
+    /// Every signature that was asked for until now.
+    pub fn signs(&self) -> Vec<(Key, u64)> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner).signs.clone()
     }
 
     pub fn forget(&self) {
@@ -135,6 +169,7 @@ impl Shell for StandIn {
     }
 
     fn sign(&self, ask: u64, key: Key, sheet: u64, text: &[u8]) {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner).signs.push((key, sheet));
         if key == Key::Yes {
             let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
             if sheet == 0 || seen.pressed.take_if(|p| *p == sheet).is_none() {

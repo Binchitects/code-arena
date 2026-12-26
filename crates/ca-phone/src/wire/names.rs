@@ -242,6 +242,7 @@ const PAGE_ROW: &[Field] = &[
     must("write", Yes),
     may("why", Text(LINE)),
     may("ask", Text(ID)),
+    note(may("seen", Yes), "it failed, and was looked at or is older than 7 days: not under Needs you"),
 ];
 
 const WAYS: Kind = Word(&["computer", "arena", "kept"]);

@@ -35,15 +35,36 @@ pub(crate) async fn heard(core: &Arc<Core>, bytes: &[u8]) {
         core.dropped.fetch_add(1, Ordering::Relaxed);
         return;
     };
+    if what.name == "phone_thread" || what.name == "phone_follow" {
+        draft(core, &m).await;
+    }
     match what.name {
-        "page_ready" => ready(core),
+        "page_ready" => ready(core).await,
         "page_open" => open(core, &m).await,
+        "phone_leave" => leave(core, &m).await,
+        "page_computer" => {
+            // The line goes to that computer; the list then shows its rows.
+            if line::show(core, m["id"].as_str().unwrap_or("")).await {
+                list::page(core, &m).await;
+            } else {
+                core.note(&m, words::line::NOT_THAT_ONE);
+            }
+        }
         n if list::PAGE.contains(&n) => list::page(core, &m).await,
         n if thread::PAGE.contains(&n) => thread::page(core, &m).await,
         n if arena::PAGE.contains(&n) => arena::page(core, &m).await,
-        n if ARENA_TOO.contains(&n) && through_arena(core, &m) => arena::page(core, &m).await,
+        n if ARENA_TOO.contains(&n) && through_arena(core, &m) => {
+            if n == "phone_follow" {
+                // One at a time: a session the computer told of until now is not followed any more.
+                line::leaves(core);
+            }
+            arena::page(core, &m).await;
+        }
         n => {
             debug_assert!(line::PAGE.contains(&n) || PAGE_PASSES.contains(&n), "{n}");
+            if n == "phone_follow" {
+                arena::left(core);
+            }
             line::page(core, &m).await;
         }
     }
@@ -53,10 +74,96 @@ fn through_arena(core: &Core, m: &Value) -> bool {
     m["row"].as_str().is_some_and(|r| matches!(core.list.goes(r), Some(Goes::Arena { .. })))
 }
 
-fn ready(core: &Core) {
-    core.calls.page(&json!({
-        "type": "app_state", "computer": {"known": false}, "arena": {"known": false}, "can": [], "rights": [],
-        "version": core.setup.app,
+/// Nothing is followed any more (`phone_leave`, which names no row): a chat of Arena's is let go here, and the
+/// computer is told when there is a line to it. Only with neither is there something to say.
+async fn leave(core: &Arc<Core>, m: &Value) {
+    let chat = arena::left(core);
+    match chat {
+        Some(chat) if !core.line.up() => {
+            core.calls.page(&json!({"type": "phone_leave", "n": m["n"], "row": core.list.row_of(&chat)}));
+        }
+        _ => line::page(core, m).await,
+    }
+}
+
+async fn ready(core: &Arc<Core>) {
+    pair::known(core);
+    {
+        let mut line = core.line.held();
+        line.told.clear();
+        // The page knows nothing yet: how things stand is said even if it is as it was.
+        line.said = None;
+    }
+    state(core);
+    list::page(core, &json!({"type": "phone_list"})).await;
+}
+
+/// How things stand, told to the page when it is not what it was told last.
+pub(crate) fn state(core: &Core) {
+    // Arena's own lock is let go before the line's is taken.
+    let (arena, wrong) = (arena::standing(core), arena::wrong(core));
+    // One look at all of it, held until it is told: of two who tell it at once none tells the older one last.
+    let mut line = core.line.held();
+    let mut m = json!({
+        "type": "app_state", "arena": arena, "can": [], "rights": [], "version": core.setup.app, "newer": line.newer,
+    });
+    line.tells(&mut m, core.clock.now());
+    // The computer's trouble is said first: its line at the top stands until it is over.
+    if m["top"].is_null()
+        && let Some(wrong) = wrong
+    {
+        m["top"] = json!(wrong);
+    }
+    if line.said.as_ref() != Some(&m) {
+        core.calls.page(&m);
+        line.said = Some(m);
+    }
+}
+
+/// What stood in a row's box when the page was here last: told when the page first asks for the row, before the answer.
+async fn draft(core: &Core, m: &Value) {
+    let row = m["row"].as_str().unwrap_or("");
+    if !core.line.held().told.insert(row.to_string()) {
+        return;
+    }
+    let draft = core.keep.draft(row).await.ok().flatten();
+    // Words that were on their way to the computer when the app ended, and of which it said nothing: they are
+    // the draft from now on, back in the box. They never go off by themselves. Those that are on the
+    // line just now are left: the computer may still say that it has them.
+    let mut left = core.keep.sending(row).await.unwrap_or_default();
+    left.retain(|(key, _)| !core.line.on_its_way(key));
+    let text = if left.is_empty() {
+        draft
+    } else {
+        // After what the person wrote since, so that nothing of either is lost.
+        let all = draft.iter().map(String::as_str).chain(left.iter().map(|(_, text)| text.as_str()));
+        let text = all.collect::<Vec<_>>().join("\n\n");
+        let _ = core.keep.set_draft(row, &text).await;
+        Some(text)
+    };
+    for (key, _) in &left {
+        let _ = core.keep.drop_sending(key).await;
+    }
+    if let Some(text) = text {
+        core.calls.page(&json!({"type": "app_draft", "row": row, "text": text}));
+    }
+}
+
+/// What the shell's settings and About show.
+pub(crate) async fn settings(core: &Arc<Core>) {
+    pair::known(core);
+    let on = async |name| !matches!(core.keep.fact(name).await, Ok(Some(v)) if v == "off");
+    let (newer, keep) = (on(newer::SWITCH).await, on("keep").await);
+    let fault = std::fs::read_to_string(core.folder.last_fault()).ok();
+    let computers: Vec<Value> = {
+        let line = core.line.held();
+        let all = line.paired.as_ref().map(|p| p.computers.as_slice()).unwrap_or_default();
+        all.iter().map(|c| json!({"id": c.id, "name": words::line::named(&c.name), "seen": c.seen})).collect()
+    };
+    let arena = arena::signin::settings(core).await;
+    core.calls.shell(&json!({
+        "type": "show_settings", "version": core.setup.app, "newer": newer, "keep": keep, "computers": computers,
+        "arena": arena, "fault": fault.as_deref().map(str::trim),
     }));
 }
 
@@ -65,7 +172,16 @@ async fn open(core: &Arc<Core>, m: &Value) {
     if m["what"] == "ask" {
         return sheet::open(core, m).await;
     }
+    if m["what"] == "settings" || m["what"] == "about" {
+        settings(core).await;
+    }
     core.calls.shell(&json!({"type": "show_screen", "what": m["what"]}));
+    if m["what"] == "arena" {
+        // What the paired computer knows of its Arena, for the form: asked beside the lines that come, as it may
+        // take its time.
+        let own = core.clone();
+        core.run(async move { arena::signin::form(&own).await });
+    }
 }
 
 pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizing<Vec<u8>>>) {
@@ -101,6 +217,10 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
             if core.keep.set_fact(name, on).await.is_err() {
                 core.note(&m, words::NOT_KEPT);
             }
+            if name == newer::SWITCH {
+                newer::switched(core, m["on"] == true).await;
+            }
+            settings(core).await;
         }
         "shell_forget" => {
             let id = m["id"].as_str();
@@ -110,6 +230,7 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
                 _ => {
                     pair::forget(core, None).await;
                     arena::signin::forget(core).await;
+                    list::forget(core, None).await;
                 }
             }
         }
