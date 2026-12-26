@@ -118,6 +118,14 @@ impl Here {
         Here { system: System::OWN, env, bus, limits: LIMITS }
     }
 
+    /// A place with these variables and no others, on this system: for the tests of the crates that use this one.
+    #[doc(hidden)]
+    pub fn with(vars: &[(&'static str, &str)]) -> Here {
+        let bus = vars.iter().find(|(name, _)| *name == "DBUS_SESSION_BUS_ADDRESS").map(|(_, at)| (*at).to_string());
+        let env = vars.iter().map(|(name, value)| (*name, OsString::from(value))).collect();
+        Here { system: System::OWN, env, bus, limits: LIMITS }
+    }
+
     fn var(&self, name: &str) -> Option<&OsStr> {
         self.env.get(name).map(OsString::as_os_str).filter(|v| !v.is_empty())
     }
@@ -352,11 +360,13 @@ fn find(name: &str, path: Option<&OsStr>, project: &Path) -> Option<PathBuf> {
         return Some(whole.to_path_buf());
     }
     let project = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());
-    let theirs = |p: &Path| p.canonicalize().is_ok_and(|real| real.starts_with(&project));
+    // The whole disk as the project would leave no program at all.
+    let inside = |p: &Path| project.parent().is_some() && p.starts_with(&project);
+    let theirs = |p: &Path| inside(p) || p.canonicalize().is_ok_and(|real| inside(&real));
     std::env::split_paths(path?)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(name))
-        .find(|p| runs(p) && !p.starts_with(&project) && !theirs(p))
+        .find(|p| runs(p) && !theirs(p))
 }
 
 #[cfg(unix)]
