@@ -630,6 +630,14 @@ impl Follow {
             now: text("now"),
         });
         let Some(l) = self.lenders.get_mut(&lender) else { return };
+        // One of its own that comes with another session than the one it was begun for is of no use to who waits for
+        // that one, and would wait with them for ever.
+        if let Some(h) = has.as_ref().filter(|_| l.has.is_none())
+            && l.own.as_ref().is_some_and(|own| own.new.is_none() && own.of.as_ref().is_some_and(|of| *of != h.session))
+        {
+            crate::log::line("a phone's session was not the one its driver opened: the driver is let go");
+            return self.fails(lender, NOT_OPENED);
+        }
         let was = std::mem::replace(&mut l.has, has.clone()).map(|h| h.session);
         let is = has.map(|h| h.session);
         if was == is {
@@ -1130,6 +1138,26 @@ mod tests {
         );
         f.heard(99, &json!({"type": "lend_want", "session": "new1"}));
         assert!(f.lenders.contains_key(&n));
+    }
+
+    #[test]
+    fn one_that_opens_another_session_than_it_was_begun_for_is_let_go_and_the_phone_is_told() {
+        let mut f = Follow::default();
+        let n = begun(&mut f);
+        f.heard(
+            n,
+            &json!({"type": "lend_session", "session": "another", "folder": "/w", "mode": "ask", "state": "idle"}),
+        );
+        let said = told(&mut f);
+        assert_eq!(
+            (&said[0]["type"], &said[0]["session"], &said[0]["error"]),
+            (&json!("phone_follow"), &json!("s1"), &json!(NOT_OPENED))
+        );
+        assert!(f.lenders.is_empty() && f.ending.contains_key(&n) && f.followed(1).is_none());
+        // Asked for again once it has ended, the session is looked at anew.
+        f.gone(n);
+        f.follows(1, &json!({"type": "phone_follow", "session": "s1"}));
+        assert!(matches!(&f.does()[..], [Do::Open(s)] if s == "s1"));
     }
 
     #[test]
