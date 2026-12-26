@@ -86,6 +86,30 @@ fn certificates(file: &Path) -> Option<String> {
     (!out.is_empty() && out.len() <= PEM).then_some(out)
 }
 
+/// The numbers of the CA this computer trusts for its Arena beside the system's, as the app shows the one of a CA it does
+/// not know and as openssl writes them: the SHA-256 of each certificate of its file. None where it has no such CA.
+pub fn ca_numbers(paths: &Paths) -> Vec<String> {
+    let Ok(c) = Connection::load(&paths.credentials_file(), &Env::from_process()) else { return Vec::new() };
+    if c.ca_source == Some(CaSource::SslCertFile) {
+        // The system's own, which a phone has of its own.
+        return Vec::new();
+    }
+    c.ca.as_deref().and_then(certificates).map_or_else(Vec::new, |pem| numbers(&pem))
+}
+
+fn numbers(pem: &str) -> Vec<String> {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let bodies = pem.split("-----BEGIN CERTIFICATE-----").skip(1).filter_map(|c| c.split("-----END").next());
+    let der = bodies.filter_map(|b| {
+        let body: String = b.split_whitespace().collect();
+        base64::engine::general_purpose::STANDARD.decode(body).ok()
+    });
+    let number =
+        |der: Vec<u8>| sha2::Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
+    der.map(number).collect()
+}
+
 /// The address a phone reaches the Arena's names at, when they lead to this computer itself: here `127.0.0.1` stands in
 /// its list of names, which a phone has not.
 fn own_address(host: &str, port: u16, paths: &Paths) -> Option<IpAddr> {
@@ -113,6 +137,19 @@ mod tests {
     use super::*;
 
     const CERT: &str = "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----\n";
+
+    /// The number is the one openssl says of the file, and of each certificate in it.
+    #[test]
+    fn a_cas_number_is_written_as_the_app_shows_it() {
+        let ca = concat!(env!("CARGO_MANIFEST_DIR"), "/../ca-net/tests/certs/ca.pem");
+        let pem = certificates(Path::new(ca)).expect("a certificate");
+        assert_eq!(
+            numbers(&pem),
+            ["D9:83:12:54:87:5F:51:15:61:21:64:7C:C0:03:75:94:50:D1:83:4F:54:AD:99:BC:AF:B8:22:70:BA:FA:32:98"]
+        );
+        assert_eq!(numbers(&format!("{pem}{CERT}")).len(), 2);
+        assert!(numbers("").is_empty());
+    }
 
     /// Every field of the connection holds a mark; one that is added to it does not compile here until it has one too.
     #[test]

@@ -9,7 +9,8 @@
 //!   waits at the door. A search runs beside that, one for each phone: the next one ends it.
 //! - What waits for Arena, or for a schedule's run, is asked beside the desk ([`Later`]): the desk goes on meanwhile.
 //! - The sessions' drivers speak to phones through `follow.rs`. What a followed session says is left out for a line that
-//!   is too slow for it, and `behind` is told in its place ([`Behind`]).
+//!   is too slow for it, and `behind` is told in its place ([`Behind`]). Neither it nor a change of the list takes the
+//!   room that answers have ([`Out::beside`]): a line is ended only when the phone takes not even those.
 //! - The store is open only while a phone is here, and the list is looked at every [`LOOKS`] only while one has it.
 
 use std::collections::{HashMap, HashSet};
@@ -40,6 +41,8 @@ mod arena;
 #[cfg(debug_assertions)]
 mod bare;
 mod folders;
+
+pub use arena::ca_numbers;
 
 /// What this computer serves beside the list and the threads, as `phone_welcome.can` says it.
 const CAN: &[&str] = &["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"];
@@ -253,6 +256,14 @@ impl Out for door::Line {
         !matches!(self.put(&line), Sent::Full | Sent::Gone)
     }
 
+    fn beside(&self, line: Arc<str>) -> bool {
+        !matches!(self.put_beside(&line), Sent::Full | Sent::Gone)
+    }
+
+    fn room(&self) -> bool {
+        door::Line::room(self)
+    }
+
     fn end(&self, why: &'static str) {
         door::Line::end(self, why);
     }
@@ -266,6 +277,14 @@ impl Out for door::Line {
 pub trait Out: Send + 'static {
     /// Puts a line (without its end) on its way. False: there is no room, as the phone takes them too slowly.
     fn say(&self, line: Arc<str>) -> bool;
+    /// The same for what the phone did not ask for: false already where only the room kept for answers is left.
+    fn beside(&self, line: Arc<str>) -> bool {
+        self.say(line)
+    }
+    /// Whether [`Out::beside`] would take whatever comes now.
+    fn room(&self) -> bool {
+        true
+    }
     /// Ends the line, `phone_bye` with this `why` the last on it.
     fn end(&self, why: &'static str);
     /// What the phone may do at this moment, where the line itself knows: nothing once it has ended, or the phone was
@@ -755,7 +774,7 @@ impl Desk {
         let Some(p) = self.phones.get_mut(&number) else { return };
         let Some(told) = passes::to_phone(p.may(), m) else { return };
         if p.behind == Behind::No {
-            if p.out.say(told.to_string().into()) {
+            if p.out.beside(told.to_string().into()) {
                 if m["type"] == "phone_ask" {
                     self.follow.asked(number, &told);
                 }
@@ -826,9 +845,9 @@ impl Desk {
     }
 
     /// The changes of the list told to those that have it. One whose line is full of what its session says is told them
-    /// with the next look: they are not left out.
+    /// with a later look: they are not left out.
     async fn changes(&mut self) {
-        let room = self.phones.iter_mut().filter(|(_, p)| p.behind != Behind::Full);
+        let room = self.phones.iter_mut().filter(|(_, p)| p.behind != Behind::Full && p.out.room());
         let all: Vec<(u64, Told)> = room.filter_map(|(n, p)| Some((*n, p.list.take()?))).collect();
         let numbers: Vec<u64> = all.iter().map(|(n, _)| *n).collect();
         let (paths, lent) = (self.paths.clone(), self.follow.lent());
@@ -849,9 +868,28 @@ impl Desk {
                 p.list = Some(told);
             }
             for m in said {
-                self.tell(number, &m);
+                if !self.tells_change(number, &m) {
+                    break;
+                }
             }
         }
+    }
+
+    /// A change of the list, for a line that has room for it beside its answers. One that has none is told the first
+    /// page's rows with a later look: nobody asked for this, so nothing is ended for it.
+    fn tells_change(&mut self, number: u64, m: &Value) -> bool {
+        let Some(p) = self.phones.get_mut(&number) else { return false };
+        let Some(told) = passes::to_phone(p.may(), m) else { return false };
+        let line = told.to_string();
+        if line.len() >= limits::LINE_TO_PHONE {
+            crate::log::line(&format!("A change of the list was too long for a phone: {} bytes", line.len()));
+            return false;
+        }
+        let said = p.out.beside(line.into());
+        if !said {
+            p.list = Some(Told::default());
+        }
+        said
     }
 
     /// A search begun, on a connection of its own: what stops it stops nothing else.
@@ -1057,6 +1095,47 @@ mod tests {
         assert_eq!(next(&mut slow).await["n"], 0);
         assert_eq!(next(&mut slow).await, "full");
         assert!(slow.recv().await.is_none(), "nothing is said to it any more");
+    }
+
+    /// A line that has room for answers alone: what it is told beside them goes nowhere until there is room.
+    struct Slow(Line, Arc<AtomicBool>);
+
+    impl Out for Slow {
+        fn say(&self, line: Arc<str>) -> bool {
+            self.0.say(line)
+        }
+
+        fn beside(&self, line: Arc<str>) -> bool {
+            self.room() && self.0.say(line)
+        }
+
+        fn room(&self) -> bool {
+            self.1.load(Ordering::SeqCst)
+        }
+
+        fn end(&self, why: &'static str) {
+            self.0.end(why);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_change_of_the_list_ends_no_line_and_is_told_once_there_is_room() {
+        let t = tried();
+        let (to, mut phone) = mpsc::channel(16);
+        let room = Arc::new(AtomicBool::new(false));
+        t.tell(Event::In(1, Who::default(), Right::Look, Box::new(Slow(Line(to), room.clone())))).await;
+        t.said(1, json!({"type": "phone_list", "n": 1})).await;
+        assert_eq!(next(&mut phone).await["n"], 1);
+        let id = t.store.create("/w", "m", "ask").expect("create");
+        t.store.append(&id, &Words::user("the lexer"), true).expect("append");
+        // It has looked at the list since: two answers with a look between them at least.
+        tokio::time::sleep(2 * LOOKS).await;
+        t.said(1, json!({"type": "phone_find", "words": "lexer", "n": 2})).await;
+        assert_eq!(next(&mut phone).await["n"], 2, "the line is up, and nothing came beside");
+        room.store(true, Ordering::SeqCst);
+        let change = next(&mut phone).await;
+        assert_eq!(change["part"], "change");
+        assert!(change["rows"].as_array().is_some_and(|r| r.iter().any(|r| r["id"] == json!(id))), "{change}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
