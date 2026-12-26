@@ -473,7 +473,7 @@ check "nor with a secret that is no key" refused "not a private key openssl read
 check "nor with another key than the certificate's" refused "not the key of the certificate" other
 ANOTHER_TOO=00ff
 export ANOTHER_TOO
-check "nor when somebody else's signature is on it too" refused "is signed by 00ff"
+check "nor when somebody else's signature is on it too" refused "the APK is signed by "
 unset ANOTHER_TOO
 apk "$app/un.apk" 2.13.0 .debug
 check "a try-out build's id is refused" refused "the app's id is not $app_id"
@@ -494,6 +494,68 @@ no_cert() { fails certifies && because "$1"; }
 check "with none in the version there is no app" no_cert "the app has no key yet"
 openssl req -new -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj "/C=US/O=Android/CN=Android Debug" -out "$cert" 2>/dev/null
 check "and a debug key's is none" no_cert "never given out with one"
+
+# ---- what the workflows hold to ----
+flows=$root/.github/workflows
+# A job of a workflow, without its comments: from its name to the next one's.
+job() { awk -v j="  $2:" '/^  [a-z]/ { inside = ($0 == j) } inside && !/^ *#/' "$flows/$1.yml"; }
+# What of the jobs' lines on standard input fits, counted.
+count() { grep -c -- "$1" || :; }
+# The line of $1 in the job $2 of release.yml.
+at() { job release "$2" | grep -n -- "$1" | head -n 1 | cut -d: -f1; }
+check "the app's private key is in one workflow, once" is "$(cat "$flows"/*.yml | grep -v '^ *#' | count 'secrets.CODE_ARENA_ANDROID_KEY')" 1
+check "  in the job that has the environment \"release\"" is \
+  "$(job release release | count 'secrets.CODE_ARENA_ANDROID_KEY\|^    environment: release$')" 2
+check "the job that builds the app has no key, no environment and only reads" is \
+  "$(job release android | count 'secrets\.\|environment:\|: write')$(job release android | count 'contents: read')" 01
+check "the release waits for the app's job" is "$(job release release | sed -n 's/^    needs: //p')" "[build, vsix, packages, android]"
+check "  signs before the checksums are made" [ "$(at 'android-sign.sh sign' release)" -lt "$(at 'name: Checksums' release)" ]
+check "  from a folder that is not dist/" is "$(job release release | grep -A 1 'name: android-unsigned' | count 'path: ${{ runner.temp }}/android$')" 1
+check "  into dist/, under its name" is "$(job release release | count 'unsigned.apk" "$version" "dist/$apk"$')" 1
+apart() {
+  for pattern in $(job release release | sed -n 's/^ *pattern: //p'); do
+    # shellcheck disable=SC2254 # a pattern, as the download takes it
+    case android-unsigned in $pattern) return 1 ;; esac
+  done
+}
+check "  and no other download brings the unsigned one" apart
+check "nothing of a try-out reaches a release" is "$(grep -v '^ *#' "$flows/release.yml" | count 'android-debug\|assembleDebug\|app-debug')" 0
+check "  nor has the try-out a secret or leave to write" is "$(grep -v '^ *#' "$flows/android.yml" | count 'secrets\.\|: write\|environment:')" 0
+for j in elsewhere emulator; do
+  check "the job \"$j\" is for the branch android alone, or by hand" \
+    sh -c 'printf "%s\n" "$1" | grep -q "^    if: github.ref == .refs/heads/android.\( || github.event_name == .workflow_dispatch.\)\{0,1\}$"' - "$(job android "$j")"
+done
+check "  and gives the script the APK and the program" is "$(job android emulator | \
+  count 'android-emulator.sh "$RUNNER_TEMP/code-arena-android-debug.apk" "$PWD/target/debug/code-arena"$')" 1
+# A change to one of the app's own crates, or to a script of its build, is one android.yml builds for on main.
+touched=$(sed -n "s/^ *'\(\^(android.*)\)' ||\$/\1/p" "$flows/android.yml")
+builds_for() { printf '%s\n' "$1" | grep -qE "$touched"; }
+own() {
+  seen=" "
+  todo="ca-phone-jni"
+  while [ -n "$todo" ]; do
+    c=${todo%% *}
+    todo=${todo#"$c"}
+    todo=${todo# }
+    case $seen in *" $c "*) continue ;; esac
+    seen="$seen$c "
+    # Without its tests' own packages, which are not in the app.
+    todo="$todo $(sed '/^\[.*dev-dependencies/,/^\[[^d]/d' "$root/crates/$c/Cargo.toml" | sed -n 's/^\(ca-[a-z-]*\)[. ].*/\1/p' | tr '\n' ' ')"
+    todo=$(echo $todo)
+  done
+  echo $seen
+}
+app_crates=$(own)
+check "the app's own crates are found" is "$(printf '%s\n' $app_crates | count '^ca-phone$\|^ca-net$\|^ca-core$')" 3
+for f in $(printf 'crates/%s/src/lib.rs\n' $app_crates) android/app/build.gradle web/src/main.ts Cargo.lock \
+  scripts/android-engine.sh scripts/android-sign.sh scripts/android-key.sh scripts/android-gradle.sh scripts/phone-tree.sh; do
+  check "a change to $f builds the app" builds_for "$f"
+done
+for f in crates/ca-cli/src/main.rs crates/ca-agent/src/lib.rs docs/phone.md README.md scripts/install.sh keys/android-cert.pem; do
+  check "a change to $f does not" fails builds_for "$f"
+done
+check "CI's tests on Windows and macOS are the whole workspace's, the app's engine with it" is \
+  "$(job ci test | count 'name: osx-\|name: win-')$(job ci test | count 'run: cargo test --workspace ')$(count '^members = \["crates/\*"\]' <"$root/Cargo.toml")" 411
 
 [ "$failed" -eq 0 ] || { printf '%s checks failed\n' "$failed" >&2; exit 1; }
 echo "All checks passed."

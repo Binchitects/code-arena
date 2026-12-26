@@ -195,9 +195,72 @@ jobs:
           # An attempt before this one may have left its own.
           overwrite: true
 
+  # The Android app, unsigned: this job has no key and no environment, so the APK it leaves can be installed by nobody.
+  # The job "release" signs it. The file and its artifact do not begin with code-arena- or with a name the other
+  # downloads look for: an unsigned APK is never among the files of a release. Whether this version has the app at all is
+  # said in one place, scripts/release-complete.sh.
+  android:
+    name: Android app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      wanted: ${{ steps.app.outputs.wanted }}
+    steps:
+      - uses: actions/checkout@v7
+      # Before the long part: a certificate that is not in the tagged commit cannot be added to it later.
+      - name: Does this version have the app, and is its certificate there
+        id: app
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          files=$(sh scripts/release-complete.sh "$version" --list)
+          if printf '%s\n' "$files" | grep -qxF "code-arena-android-$version.apk"; then
+            echo "wanted=true" >> "$GITHUB_OUTPUT"
+            sh scripts/android-sign.sh cert
+          else
+            echo "wanted=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$version goes out without the Android app (scripts/release-complete.sh)."
+          fi
+      - uses: actions/setup-node@v7
+        if: steps.app.outputs.wanted == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: The app's page
+        if: steps.app.outputs.wanted == 'true'
+        working-directory: web
+        run: npm ci && npx vite build --mode android
+      - name: Toolchain and target
+        if: steps.app.outputs.wanted == 'true'
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --target aarch64-linux-android --no-self-update
+          rustup default "$toolchain"
+      - uses: Swatinem/rust-cache@v2
+        if: steps.app.outputs.wanted == 'true'
+        with:
+          key: release-android
+      - name: The engine, for phones alone
+        if: steps.app.outputs.wanted == 'true'
+        run: sh scripts/phone-tree.sh && sh scripts/android-engine.sh arm64
+      - name: The APK, unsigned
+        if: steps.app.outputs.wanted == 'true'
+        run: |
+          sh scripts/android-gradle.sh :app:assembleRelease
+          sh scripts/android-sign.sh check android/app/build/outputs/apk/release/app-release-unsigned.apk "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v7
+        if: steps.app.outputs.wanted == 'true'
+        with:
+          name: android-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          overwrite: true
+
   release:
     name: GitHub release
-    needs: [build, vsix, packages]
+    needs: [build, vsix, packages, android]
     # Also when a job before it failed: what was built goes to the draft, which stays one.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -237,6 +300,27 @@ jobs:
           pattern: packages-*
           path: dist
           merge-multiple: true
+      # The Android app, signed here with the owner's key and put among the files only once every signature on it is by the
+      # certificate in keys/android-cert.pem: so before the checksums, which list it like the rest. It goes nowhere near
+      # dist/ before that. Where it cannot be signed (no secret, another key, no APK) the other files still go to the
+      # draft, and the last step names the APK as missing: the release does not become public.
+      - uses: actions/download-artifact@v8
+        if: needs.android.outputs.wanted == 'true'
+        continue-on-error: true
+        with:
+          name: android-unsigned
+          path: ${{ runner.temp }}/android
+      - name: The Android app's signature
+        continue-on-error: true
+        env:
+          CODE_ARENA_ANDROID_KEY: ${{ secrets.CODE_ARENA_ANDROID_KEY }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          apk="code-arena-android-$version.apk"
+          files=$(sh scripts/release-complete.sh "$version" --list)
+          if printf '%s\n' "$files" | grep -qxF "$apk"; then
+            sh scripts/android-sign.sh sign "$RUNNER_TEMP/android/app-release-unsigned.apk" "$version" "dist/$apk"
+          fi
       # The one-line installers, from the tagged commit: their own lines in SHA256SUMS do not change how a
       # package's line is found (by its file name).
       - name: Install scripts
@@ -269,7 +353,7 @@ jobs:
   # reads what the step "The package repositories" came to, and scripts/release-again.sh whether the attempt is the last.
   after:
     name: What follows a later attempt
-    needs: [build, vsix, packages, release]
+    needs: [build, vsix, packages, android, release]
     if: ${{ !cancelled() && github.run_attempt > 1 }}
     # The release stands without it. Where it fails, packages.yml does the work if GitHub tells it of this attempt.
     continue-on-error: true
