@@ -168,8 +168,9 @@ jobs:
     timeout-minutes: 60
     env:
       # Fetched each time, as the runner has neither: Android's emulator (350 MB) and a plain Android 16 without Google's
-      # services (844 MB; the smaller one made for tests has no SystemUI, which asks for the screen lock). Sizes of the packed files, as the Nix project's copy of Google's package index had them in
-      # December 2026; the step below prints what they take on the disk.
+      # services (844 MB; the smaller one made for tests has no SystemUI, which asks for the screen lock). Sizes of the
+      # packed files, as the Nix project's copy of Google's package index had them in December 2026; the step below prints
+      # what they take on the disk.
       IMAGE: system-images;android-36;default;x86_64
       OUT: ${{ github.workspace }}/emulator-out
       # Said outright: left to themselves, the tool that makes the phone and the emulator look in different folders here.
