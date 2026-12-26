@@ -43,6 +43,8 @@ export function BoxView() {
   const words = () => box().text.trim() !== "";
   const arena = () => (open()!.way === "arena" ? open()!.arena : undefined);
   const running = () => session.running && open()!.lost === undefined;
+  /** Words of before stand where none can be written now: they are not hidden with the box. */
+  const left = () => !may().there && words();
   const on_ = () => box().sent !== undefined;
   const ready = () => may().goes && words() && !on_() && !tooLong(box().text);
   const queues = () => may().queue && running();
@@ -56,7 +58,9 @@ export function BoxView() {
   return (
     <div class="ph-box">
       <Show when={may().queue}><Waits /></Show>
-      <Show when={may().says}><p class="ph-says" classList={{ strong: !!arena()?.again || !!arena()?.keep }} role="status">{may().says}</p></Show>
+      <Show when={may().says ?? (left() ? "This cannot be sent from here. What you wrote is kept." : undefined)}>
+        {(says) => <p class="ph-says" classList={{ strong: !!arena()?.again || !!arena()?.keep }} role="status">{says()}</p>}
+      </Show>
       <Show when={arena()?.again || arena()?.keep}>
         <div class="buttons ph-again">
           <Show when={arena()?.keep}><button type="button" onClick={() => send({ type: "arena_keep", row: row() })}>Keep this part</button></Show>
@@ -64,10 +68,10 @@ export function BoxView() {
         </div>
       </Show>
       <Show when={box().said}><p class="ph-says danger" role="alert">{box().said}</p></Show>
-      <Show when={may().there || (may().stop && running())}>
+      <Show when={may().there || left() || (may().stop && running())}>
         <div class="ph-write" classList={{ sent: on_() }}>
-          <Show when={may().there}>
-            <Words value={box().text} label="Message" hint={hint()} locked={on_()} onInput={(t) => write(row(), t)} />
+          <Show when={may().there || left()}>
+            <Words value={box().text} label="Message" hint={hint()} locked={on_() || left()} onInput={(t) => write(row(), t)} />
           </Show>
           <div class="ph-ways">
             <Show when={arena()}>

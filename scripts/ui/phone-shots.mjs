@@ -50,8 +50,8 @@ const APP = {
   type: "app_state", computer: { known: true, away: false, name: "SHOP-PC" }, arena: { known: true, away: false, name: "llm.example" },
   computers: [{ id: "a", name: "SHOP-PC", shown: true }], can: ["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"], rights: ["look", "answer", "work"], while_working: "queue", version: "2.13.0",
 };
-const AWAY = { ...APP, top: "SHOP-PC is away since 14:02. Chats go through Arena.", computer: { known: true, away: true, since: today(14, 2), name: "SHOP-PC" }, can: [], rights: [] };
-const BOTH = { ...AWAY, top: "SHOP-PC and Arena are away. What you see is from 14:02.", arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } };
+const AWAY = { ...APP, top: "SHOP-PC is away since 14:02.", computer: { known: true, away: true, since: today(14, 2), name: "SHOP-PC" }, can: [], rights: [] };
+const BOTH = { ...AWAY, top: "SHOP-PC is away since 14:02.", arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } };
 
 const user = (text, q, more = {}) => ({ role: "user", text, turn: q, q, ...more });
 const says = (text, turn, more = {}) => ({ role: "assistant", text, turn, ...more });
@@ -131,6 +131,18 @@ const TASKS = { type: "tasks", row: "s:move", plan: { title: "Move the pictures"
 const chat = (row) => `#chat/${encodeURIComponent(row)}`;
 const arena = (more) => (row) => [state(row, [user("Give me five names for the summer sale.", 1), says("1. Sun Days\n2. The Long Evening\n3. Light Things\n4. Half the Heat\n5. Barefoot Week", 1, { ended: "done" }), ...(more.messages ?? [])], { title: "Names for the summer sale", folder: undefined, mode: "chat", model: "qwen3", ...more.state }), { type: "arena_state", row, state: "idle", model: "qwen3", write: true, ...more.arena }];
 
+/** What a file or a page the model read may have told it to write. */
+const HOSTILE = `<script>window.__bad = 4</script>
+<img src=x onerror="window.__bad = 5"><iframe srcdoc="<script>parent.__bad = 6</script>"></iframe>
+
+[a link](javascript:window.__bad=7) [another](data:text/html,<script>window.__bad=8</script>) ![a picture](https://example.org/x.png)
+
+<svg onload="window.__bad = 9"><a href="javascript:window.__bad=10">x</a></svg>
+
+$\\href{javascript:window.__bad=11}{x}$
+
+the end of it`;
+
 // ---- the screens ----
 
 const type = (words, box = ".ph-write textarea") => async (p) => {
@@ -160,6 +172,7 @@ export const SCREENS = {
   "chat-up": { w: { rest: true }, at: chat("s:basket"), do: async (p) => { await p.until("document.querySelector('.tools-line')"); await p.evaluate("document.querySelector('.ph-thread').scrollTop = 0"); await p.until(has("Where is the total")); await p.evaluate("document.querySelector('.tools-line').scrollIntoView()"); await p.tap(".tools-line"); await p.until("document.querySelector('.ph-call')"); await p.evaluate("document.querySelector('.tools-line').scrollIntoView()"); } },
   "chat-link": { w: { rest: true }, at: chat("s:basket"), do: async (p) => { await p.until("document.querySelector('.prose a')"); await p.evaluate("document.querySelector('.prose a').click()"); await p.until("document.querySelector('.ph-leads')"); } },
   "chat-persian": { at: chat("s:fa"), until: has("کوپن"), do: type("آزمون‌ها را هم اجرا کن") },
+  "chat-hostile": { at: chat("s:basket"), w: { rest: true, follow: (row) => [state(row, [user(`<script>window.__bad = 1</script><img src=x onerror="window.__bad = 2">`, 1), says(HOSTILE, 1, { ended: "done", tool_calls: [call("<b>x</b>", "run_shell", "<img src=x onerror=window.__bad=3>")] })])] }, until: has("the end of it"), do: async (p) => { await p.evaluate("document.querySelectorAll('.prose a').forEach((a) => a.click())"); if (await p.evaluate("window.__bad !== undefined || !!document.querySelector('.ph :is(script, img, iframe, object, embed, form[action], svg a)') || [...document.querySelectorAll('.ph a')].some((a) => !/^(https?|mailto):/.test(a.href))")) throw new Error("a chat's text became more than text"); } },
   "chat-running": { at: chat("s:move"), w: { follow: (row) => [running(row, half), { type: "text", row, delta: "There are 1 204 pictures. I copy them first, and compare each with the old one before any address is changed." }, { type: "tool_start", row, id: "t1", name: "run_shell", subject: "node tools/move.mjs --dry-run" }] }, until: has("Running node") },
   "chat-running-words": { at: chat("s:move"), w: { follow: (row) => [running(row, half), { type: "text", row, delta: "There are 1 204 pictures." }] }, do: type("Leave the ones of 2019 where they are") },
   "chat-queue": { at: chat("s:move"), w: { follow: (row) => [running(row, half, { queued: waits, queue: { waits: "goal", says: "Waits for the goal's end" } })] }, do: async (p) => { await p.tap(".ph-queue-open"); await p.tap(".ph-wait", 1); } },

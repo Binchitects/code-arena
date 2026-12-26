@@ -294,6 +294,7 @@ try {
     await page.tap(".ph-row-open", await page.evaluate("[...document.querySelectorAll('.ph-row-open')].findIndex((e) => e.innerText.includes('hello there'))"));
     await page.until("document.querySelector('.ph-thread .user')");
     await page.until("document.querySelector('.ph-screen:not([hidden]) .ph-says')");
+    must((await page.evaluate("document.querySelector('.ph-screen:not([hidden]) .ph-write textarea')?.value")) === "And later this.", "the words that waited are gone");
     await shot("16-back");
   });
 

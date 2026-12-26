@@ -86,7 +86,7 @@ export function boxOf(app: App, row: Row | undefined, open: Open | undefined, mo
     const where = row?.folder ? `This chat is on ${pcName(app)} only` : "Arena is away";
     return { ...NO, there: true, says: `${where}. What you write is kept here until it is back.` };
   }
-  if (!app.can.includes("send")) return { ...NO, stop: false };
+  if (!app.can.includes("send")) return { ...NO, says: row?.write ? undefined : row?.why };
   const stop = has(app, "answer") && open.how === "followed";
   if (mode === "yolo") return { ...NO, stop, says: `This chat does everything without asking, so it is written in on ${pcName(app)} only.` };
   if (!has(app, "work")) return { ...NO, stop, says: `This phone may not write here. It can be changed on ${pcName(app)}, in Settings, Phones.` };
@@ -110,4 +110,11 @@ export function stateLine(row: Row | undefined, open: Open, at: { running: boole
   if (row?.state === "waiting") return "Waits for you";
   if (row?.state === "done") return "Done";
   return "";
+}
+
+/** The line at the top: what the engine says is wrong, and what of Arena follows from it. */
+export function topLine(app: App): string | undefined {
+  if (!app.top || !app.computer.known || !app.computer.away || /Arena/.test(app.top)) return app.top;
+  if (!app.arena.known || app.arena.refused) return app.top;
+  return `${app.top} ${app.arena.away ? "Arena does not answer either." : "Chats go through Arena."}`;
 }

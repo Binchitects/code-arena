@@ -1,13 +1,14 @@
 // The Android app's screens. Its own way in, apart from src/main.tsx, so that nothing of the browser's page (Monaco, the
 // terminal, the panels) is in the app. `phone.ts` holds what is known, `views/` draws it, and nothing is kept in the
 // browser's own storage: it is off in the app.
-import { For, type JSX, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, type JSX, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { render } from "solid-js/web";
 import { Codicon } from "../icon";
 import { UNTOLD, cssVars } from "../themes";
 import { NOTHING_ASKED } from "../window-colors";
 import { app, goTab, keepDrafts, list, note, notes, open, openShell, opened, refresh, screen, start, there, unnote } from "./phone";
 import type { Tab } from "./nav";
+import { topLine } from "./may";
 import { groups } from "./rows";
 import { About, Task } from "./views/about";
 import { Change, Changes } from "./views/changes";
@@ -91,10 +92,10 @@ function Bar() {
 function Top() {
   const arena = () => app.arena.refused === true;
   return (
-    <Show when={app.top}>
+    <Show when={topLine(app)}>
       <div class="ph-top" role="status">
         <Codicon name="warning" />
-        <span>{app.top}</span>
+        <span>{topLine(app)}</span>
         <Show when={arena()} fallback={<button type="button" class="link" onClick={() => void refresh()}>Try now</button>}>
           <button type="button" class="link" onClick={() => openShell("arena")}>Sign in</button>
         </Show>
@@ -123,6 +124,7 @@ function Link() {
   };
   onMount(() => document.addEventListener("click", press));
   onCleanup(() => document.removeEventListener("click", press));
+  createEffect(on(screen, () => setTo(undefined), { defer: true }));
   let words!: HTMLSpanElement;
   const copy = () => {
     getSelection()?.selectAllChildren(words);

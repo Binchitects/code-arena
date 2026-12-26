@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type App, type Open, boxOf, follows, has, stateLine } from "./may.ts";
+import { type App, type Open, boxOf, follows, has, stateLine, topLine } from "./may.ts";
 import type { Row } from "./rows.ts";
 
 const app = (more: Partial<App> = {}): App => ({
@@ -25,6 +25,7 @@ test("the box is drawn by what the computer serves and the phone may do", () => 
   assert.deepEqual(boxOf(app(), row(), open(), "ask"), { there: true, goes: true, queue: true, stop: true });
   assert.equal(boxOf(app({ can: ["find", "follow", "send"] }), row(), open(), "ask").queue, false);
   assert.equal(boxOf(app({ can: ["find", "follow"] }), row(), open(), "ask").there, false);
+  assert.equal(boxOf(app({ can: ["find"] }), row({ follow: false, write: false, why: "It is open in a terminal." }), open({ how: "read" }), "ask").says, "It is open in a terminal.");
   const may = boxOf(app({ rights: ["look", "answer"] }), row(), open(), "ask");
   assert.deepEqual([may.there, may.stop], [false, true]);
   assert.match(may.says!, /may not write here/);
@@ -57,4 +58,13 @@ test("a run whose computer went away goes on there, and says so", () => {
   assert.equal(stateLine(row(), open({ lost: since }), { running: true, words: "3 min", waits: false }), "No line since 14:02; it goes on there");
   assert.equal(boxOf(app({ computer: { known: true, away: true, name: "SHOP-PC" } }), row(), open({ lost: since }), "ask").goes, false);
   assert.equal(stateLine(row(), open(), { running: true, words: "12 min", waits: false }), "Working 12 min");
+});
+
+test("the line at the top says what is wrong, and which way chats go then", () => {
+  const away = { computer: { known: true, away: true, name: "SHOP-PC" }, top: "SHOP-PC is away since 14:02." };
+  assert.equal(topLine(app()), undefined);
+  assert.equal(topLine(app(away)), "SHOP-PC is away since 14:02. Chats go through Arena.");
+  assert.equal(topLine(app({ ...away, arena: { known: true, away: true } })), "SHOP-PC is away since 14:02. Arena does not answer either.");
+  assert.equal(topLine(app({ ...away, arena: { known: false } })), "SHOP-PC is away since 14:02.");
+  assert.equal(topLine(app({ top: "Arena does not take this phone's key any more. Sign in again.", arena: { known: true, refused: true } })), "Arena does not take this phone's key any more. Sign in again.");
 });
