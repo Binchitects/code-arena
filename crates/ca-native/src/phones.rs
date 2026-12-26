@@ -395,9 +395,8 @@ pub struct Phones {
     ticking: RwSignal<bool>,
     /// It was there once: the program may hold its line of then, and refuse the first word after it went.
     known: RwSignal<bool>,
-    /// The numbers whose end the process said on the dialog's own line, while that line stands: the other way may
-    /// still tell of one of them, late.
-    ended: RwSignal<Vec<u64>>,
+    /// The numbers that were answered here and are over: the other way may still tell of one of them, late.
+    settled: RwSignal<Vec<u64>>,
     /// The notice in the window: the phone it is about, and the toast.
     notice: RwSignal<Option<(u64, u64)>>,
     /// The number of the last word said.
@@ -428,7 +427,7 @@ impl crate::ext::State for Phones {
             clock: c.create_rw_signal(0),
             ticking: c.create_rw_signal(false),
             known: c.create_rw_signal(false),
-            ended: c.create_rw_signal(Vec::new()),
+            settled: c.create_rw_signal(Vec::new()),
             notice: c.create_rw_signal(None),
             last: c.create_rw_signal(0),
             view: c.create_rw_signal(None),
@@ -667,7 +666,7 @@ fn link_gone(ui: Ui, send: &Send, why: String) {
     put(s.note, None);
     // Another process counts from the beginning: nothing said of a number holds for its phones.
     no_wants(s);
-    put(s.ended, Vec::new());
+    put(s.settled, Vec::new());
     if s.code.with_untracked(Option::is_some) {
         let over = "What answers phones has ended, and this code with it. Show a new one.";
         put(s.code, is_on.then(|| Code::Over(over.into())));
@@ -712,7 +711,7 @@ fn notice_words(w: &Want) -> String {
 /// A phone asks. A window hears it on one way or on two, under the same number.
 fn want_came(ui: Ui, w: Want) {
     let s = me(ui);
-    if crate::remote::is_on_host(ui) || s.ended.with_untracked(|all| all.contains(&w.number)) {
+    if crate::remote::is_on_host(ui) || s.settled.with_untracked(|all| all.contains(&w.number)) {
         return;
     }
     let known = s.wants.with_untracked(|all| all.iter().find(|x| x.same(&w)).cloned());
@@ -744,12 +743,13 @@ fn want_came(ui: Ui, w: Want) {
 /// It does not ask any more.
 fn want_over(ui: Ui, number: u64) {
     let s = me(ui);
-    // Its line tells of everything the other way does, and no number twice.
-    if s.link.get_untracked() == Link::Up && s.ended.with_untracked(|all| !all.contains(&number)) {
-        s.ended.update(|all| all.push(number));
-    }
     let Some(w) = s.wants.with_untracked(|all| all.iter().find(|w| w.number == number).cloned()) else { return };
     let mine = s.answered.get_untracked().filter(|a| a.number == number);
+    // Without an answer from here it may only be the session's own line that broke: on the next one the same phone, under
+    // the same number, is told of anew.
+    if mine.is_some() {
+        s.settled.update(|all| all.push(number));
+    }
     s.wants.update(|all| all.retain(|w| w.number != number));
     put(s.answered, s.answered.get_untracked().filter(|a| a.number != number));
     put(s.sure, s.sure.get_untracked().filter(|n| *n != number));
@@ -2127,6 +2127,16 @@ mod tests {
         assert_eq!((w.page(), w.note()), (Page::List, note.clone()));
         w.hears(&end);
         assert_eq!((w.page(), w.note()), (Page::List, note));
+        // Not answered, and the session's own line broke: the phone asks still, and is told of on the next one.
+        let mut tablet = lent.clone();
+        tablet["number"] = json!(7);
+        let broke = json!({"type": "phone_wants_end", "number": 7});
+        w.hears(&tablet);
+        w.hears(&broke);
+        assert_eq!(w.page(), Page::List);
+        w.hears(&tablet);
+        assert!(matches!(w.page(), Page::Ask(_)), "{:?}", w.page());
+        w.hears(&broke);
         // Another process counts from the beginning: its first phone asks, told on the other way alone at first.
         close(w.ui, &w.send);
         let before = toast::count(w.ui);
