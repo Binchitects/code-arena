@@ -94,8 +94,10 @@ function FlowCard(props: { flow: Flow }) {
             {(r) => (
               <div class="ph-item-row run">
                 <div class="ph-item-words"><span>{RUN[r.state] ?? r.state}</span><Show when={r.started}><span class="muted ph-small">{moment(r.started!, minute())}</span></Show></div>
+                <span class="ph-go">
                 <Show when={r.row}><button type="button" class="quiet" onClick={() => goTo({ at: "chat", row: r.row! })}>Chat</button></Show>
                 <Show when={f().kind === "schedule"}><button type="button" class="quiet" onClick={() => goTo({ at: "log", id: f().id, run: r.run })}>Output</button></Show>
+                </span>
               </div>
             )}
           </For>

@@ -34,13 +34,15 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
   const waiting = new Map();
   const said = [];
   const loads = [];
+  let paused = () => {};
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.id) {
       const [ok, no] = waiting.get(m.id) ?? [() => {}, () => {}];
       waiting.delete(m.id);
       m.error ? no(new Error(m.error.message)) : ok(m.result);
-    } else if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
+    } else if (m.method === "Debugger.paused") paused(m.params.callFrames);
+    else if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
     else if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push(m.params.args.map((a) => a.value ?? a.description).join(" "));
     else if (m.method === "Log.entryAdded" && m.params.entry.level === "error") said.push(`${m.params.entry.text} ${m.params.entry.url ?? ""}`);
     else if (m.method === "Network.responseReceived") loads.push(m.params.response.url);
@@ -59,8 +61,20 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
   for (const name of Object.keys(hears)) await cdp("Runtime.addBinding", { name });
   if (before) await cdp("Page.addScriptToEvaluateOnNewDocument", { source: before });
   await cdp("Page.navigate", { url });
+  // A page that is caught in its own script answers nothing: it says where, instead of a run that never ends.
+  await cdp("Debugger.enable");
+  const caught = async () => {
+    const at = new Promise((ok) => (paused = ok));
+    void cdp("Debugger.pause").catch(() => {});
+    const frames = await Promise.race([at, sleep(5000).then(() => [])]);
+    void cdp("Debugger.resume").catch(() => {});
+    if (!frames.length) return "the page does not answer: what it was asked for does not come";
+    return `the page does not answer; its script is at ${frames.slice(0, 12).map((f) => `${f.functionName || "?"}:${f.location.lineNumber + 1}:${f.location.columnNumber}`).join(" < ")}`;
+  };
   const evaluate = async (expression) => {
-    const r = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    let late;
+    const stuck = new Promise((_, no) => (late = setTimeout(() => void caught().then((where) => no(new Error(where))), 45_000)));
+    const r = await Promise.race([cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }), stuck]).finally(() => clearTimeout(late));
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
     return r.result.value;
   };
@@ -73,7 +87,10 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
     resize: sized,
     async until(expression, most = 20_000) {
       for (let t = 0; t < most; t += 50) {
-        if (await evaluate(`!!(${expression})`).catch(() => false)) return;
+        if (await evaluate(`!!(${expression})`).catch((e) => {
+          if (e.message.startsWith("the page does not answer")) throw e;
+          return false;
+        })) return;
         await sleep(50);
       }
       throw new Error(`not so after ${most} ms: ${expression}\n${said.join("\n")}`);
@@ -115,9 +132,9 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
       await cdp("Input.dispatchKeyEvent", { type: key === "Enter" ? "keyDown" : "rawKeyDown", ...(key === "Enter" ? { text: "\r" } : {}), ...more });
       await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...more });
     },
-    /** A picture once what moves in has arrived, the fonts are there and two frames were drawn. */
+    /** A picture once what moves in has arrived (what is far from the screen never does), the fonts are there and two frames were drawn. */
     async shot(file) {
-      await evaluate("Promise.all(document.getAnimations().filter((a) => a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => 0))).then(() => document.fonts.ready).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1)))))");
+      await evaluate("Promise.race([new Promise((r) => setTimeout(r, 2000)), Promise.all(document.getAnimations().filter((a) => a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => 0)))]).then(() => document.fonts.ready).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1)))))");
       const { data } = await cdp("Page.captureScreenshot", { format: "png" });
       writeFileSync(file, Buffer.from(data, "base64"));
     },

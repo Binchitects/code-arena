@@ -6,7 +6,7 @@ import { render } from "solid-js/web";
 import { Codicon } from "../icon";
 import { UNTOLD, cssVars } from "../themes";
 import { NOTHING_ASKED } from "../window-colors";
-import { app, goTab, keepDrafts, list, note, notes, open, openShell, refresh, screen, start, there, unnote } from "./phone";
+import { app, goTab, keepDrafts, list, note, notes, open, openShell, opened, refresh, screen, start, there, unnote } from "./phone";
 import type { Tab } from "./nav";
 import { groups } from "./rows";
 import { About, Task } from "./views/about";
@@ -29,6 +29,8 @@ const [dark, contrast] = [matchMedia("(prefers-color-scheme: dark)"), matchMedia
 function wear(): void {
   const theme = dark.matches ? UNTOLD.dark : UNTOLD.light;
   for (const [k, v] of Object.entries(cssVars(theme, { ...NOTHING_ASKED, contrast: contrast.matches }))) root.style.setProperty(k, v);
+  // Green and amber words on white: darker than the window's, which a phone in the sun would lose.
+  if (theme.type === "light") for (const k of ["--ok", "--warning"]) root.style.setProperty(k, `color-mix(in srgb, ${root.style.getPropertyValue(k)} 78%, black)`);
   root.style.colorScheme = theme.type;
   root.dataset.themeKind = theme.type;
 }
@@ -184,7 +186,7 @@ function Phone() {
             <Keep when={at() === "history"}><History /></Keep>
             <Keep when={at() === "new"}><New /></Keep>
             <Keep when={at() === "search"}><Search /></Keep>
-            <Show when={open()?.row} keyed>
+            <Show when={open() && opened()} keyed>
               {(_row) => (
                 <>
                   <Keep when={at() === "chat"}><Chat /></Keep>

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type List, NONE, type Row, days, folderName, groups, nameOf, taken } from "./rows.ts";
+import { type List, NONE, type Row, days, firstWords, folderName, groups, nameOf, taken } from "./rows.ts";
 
 const NOW = new Date(2026, 11, 26, 15, 0).getTime();
 const DAY = 86_400_000;
@@ -57,4 +57,10 @@ test("History is by day, the newest first, whatever a row's state", () => {
 
 test("a folder is called by its last name, on Windows too", () => {
   assert.deepEqual(["/home/sara/shop", "C:\\work\\shop\\", undefined, "/"].map(folderName), ["shop", "shop", "Arena", "/"]);
+});
+
+test("an answer's first line stands on the list without its Markdown", () => {
+  assert.equal(firstWords("## What I found"), "What I found");
+  assert.equal(firstWords("The **total** is in `src/basket.ts`, see [the rules](https://x.example/a)."), "The total is in src/basket.ts, see the rules.");
+  assert.equal(firstWords("2 * 3 is 6, and a_b stays"), "2 * 3 is 6, and a_b stays");
 });

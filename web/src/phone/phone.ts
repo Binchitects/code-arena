@@ -85,6 +85,8 @@ export const openRow = (): Row | undefined => findRow(open()?.row);
 
 /** What was asked for the open row last, so that it is asked anew when another way is open, and only then. */
 let asked = "";
+/** Counts the rows that were opened: a row that only gets another name is the same one still, with what is written in it. */
+export const [opened, setOpened] = createSignal(0);
 /** Counts what makes everything asked before worth nothing: the engine began anew, the computer is back. */
 let epoch = 0;
 /** The page of the thread a hit of the search is on. */
@@ -112,6 +114,7 @@ function show(row: string | undefined, before?: string): void {
   asked = "";
   at_ = before;
   clear();
+  if (row) setOpened((n) => n + 1);
   setOpen(row ? { row, how: "asked", write: false } : undefined);
   if (!row) return;
   const r = findRow(row);

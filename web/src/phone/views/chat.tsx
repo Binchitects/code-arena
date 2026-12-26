@@ -20,7 +20,8 @@ import { BackHead, Counts, Nothing, Waits, minute } from "./parts";
 /** Seconds, while something on the screen counts them. */
 const [second, setSecond] = createSignal(Date.now());
 
-export const title = () => open()?.title ?? openRow()?.title ?? "Chat";
+/** The list hears of a new name first. */
+export const title = () => openRow()?.title || open()?.title || "Chat";
 
 export function Chat() {
   const waits = () => items.some((x) => (x.kind === "ask" && !x.answer) || (x.kind === "question" && !x.closed));
@@ -58,9 +59,13 @@ function Thread() {
   let box!: HTMLDivElement;
   let inner!: HTMLDivElement;
   let [follow, put] = [true, 0];
+  // A finger is on the thread, or moved it since it was last at its end: then only where it stands counts. What comes
+  // near the screen gets its height then, and that must not pass for words that came.
+  let [down, moved] = [false, false];
   const [below, setBelow] = createSignal(false);
   const toEnd = () => {
     follow = true;
+    moved = false;
     setBelow(false);
     box.scrollTop = put = box.scrollHeight;
   };
@@ -77,7 +82,6 @@ function Thread() {
     size.observe(box);
     onCleanup(() => size.disconnect());
   });
-  createEffect(on(() => open()?.row, () => ((follow = true), setBelow(false))));
   /** What stands last, and how much of it: other words under what is read, not older ones above it. */
   const last = createMemo(
     () => {
@@ -121,9 +125,16 @@ function Thread() {
       <div
         ref={box}
         class="ph-scroll ph-thread"
+        onTouchStart={() => (down = true)}
+        onTouchMove={() => (moved = true)}
+        onTouchEnd={() => (down = false)}
+        onTouchCancel={() => (down = false)}
+        onWheel={() => (moved = true)}
         onScroll={() => {
           if (!box.offsetParent) return;
-          follow = follows(follow, box.scrollHeight - box.scrollTop - box.clientHeight, put, box.scrollHeight);
+          const left = box.scrollHeight - box.scrollTop - box.clientHeight;
+          follow = follows(follow && !moved, left, put, box.scrollHeight);
+          if (follow && !down) moved = false;
           if (follow) setBelow(false);
           // Read upwards, what was before comes by itself.
           else if (box.scrollTop < 300) older();

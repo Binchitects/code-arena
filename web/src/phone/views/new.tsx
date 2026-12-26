@@ -78,10 +78,10 @@ export function New() {
               <span class="ph-item-words"><span>It may change files</span><span class="muted ph-small">Else it only reads. It asks before each command either way.</span></span>
             </label>
           </Show>
+          <Show when={box().said}><p class="ph-says danger" role="alert">{box().said}</p></Show>
           <div class="ph-write" classList={{ sent: !!box().sent }}>
             <Words value={box().text} label={task() ? "The task" : "The first message"} hint={task() ? "What is to be done?" : "What is it about?"} rows={5} locked={!!box().sent} onInput={(t) => write(NEW, t)} />
           </div>
-          <Show when={box().said}><p class="ph-says danger" role="alert">{box().said}</p></Show>
           <Show when={!can()}><p class="ph-hint">{why()}</p></Show>
           <button type="button" class="primary ph-wide" disabled={!ready()} onClick={() => begin(throughArena())}>
             {box().sent ? "Starting" : task() ? "Start the task" : "Start the chat"}

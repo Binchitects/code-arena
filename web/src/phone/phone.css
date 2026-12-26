@@ -137,8 +137,14 @@
   font-size: 13px;
 }
 
-.ph-gap {
-  flex: 1;
+/* Buttons that stay together at the line's end, also on a line of their own. */
+.ph-go {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
 }
 
 .ph-wide {
@@ -226,6 +232,8 @@
 }
 
 .ph-head.back h1 {
+  /* Beside the way back, whichever way its words run. */
+  text-align: left;
   font-size: 17px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -332,6 +340,13 @@ select.ph-pc {
 .ph-bar button[aria-current] {
   color: var(--accent);
   font-weight: 600;
+}
+
+/* Written with the keyboard up, the words need the place. */
+@media (max-height: 460px) {
+  .ph:has(textarea:focus) .ph-bar {
+    display: none;
+  }
 }
 
 .ph-bar-icon {
@@ -555,6 +570,11 @@ select.ph-pc {
   contain-intrinsic-size: auto 160px;
 }
 
+/* A long thread is laid out as one scrolls: what is come upon there was there before, and does not move in. */
+.ph :is(.user, .assistant, .card, .notice, .error) {
+  animation: none;
+}
+
 .ph .user {
   max-width: 92%;
   margin: 14px 0 10px auto;
@@ -771,11 +791,16 @@ select.ph-pc {
   border-top: 1px solid var(--edge);
   background: var(--panel);
   padding: 8px 12px;
-  max-height: 70%;
+  max-height: 80%;
   overflow: hidden auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* With the keyboard up it is the list that gets less room, never the words. */
+.ph-box > :not(.ph-queue) {
+  flex: none;
 }
 
 .ph-box:empty {
@@ -827,7 +852,9 @@ select.ph-pc {
   outline: 0;
   background: none;
   color: var(--text);
-  font: 16px/1.45 var(--font);
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.45;
   padding: 10px 14px 6px;
 }
 
@@ -879,7 +906,11 @@ select.ph-pc {
 }
 
 .ph .ph-stop.alone {
-  order: 1;
+  margin-inline-start: auto;
+}
+
+.ph-go:empty {
+  display: none;
 }
 
 .ph-square {
@@ -890,6 +921,10 @@ select.ph-pc {
 }
 
 .ph-queue {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 64px;
   border: 1px solid var(--edge);
   border-radius: 12px;
   background: var(--bg);
@@ -931,6 +966,7 @@ select.ph-pc {
   margin: 0;
   padding: 0;
   max-height: 34vh;
+  min-height: 0;
   overflow: hidden auto;
 }
 
@@ -974,6 +1010,7 @@ select.ph-pc {
 
 .ph-tools {
   display: flex;
+  margin-inline-start: auto;
 }
 
 .ph-queue-foot {
@@ -1254,7 +1291,8 @@ select.ph-pc {
 .ph-search input {
   width: 100%;
   height: 44px;
-  font: 16px var(--font);
+  font-family: var(--font);
+  font-size: 16px;
   color: var(--text);
   background: var(--input);
   border: 1px solid var(--edge);

@@ -3,7 +3,7 @@ import { For, Index, type JSX, Show, createEffect, createMemo, createSignal, on,
 import { Codicon } from "../../icon";
 import { costWords } from "../../answer";
 import { app, goBack, goTo, list, openQuestion, refresh } from "../phone";
-import { type Row, folderName, kindWords, openWords, stateWords } from "../rows";
+import { type Row, firstWords, folderName, kindWords, openWords, stateWords } from "../rows";
 import { clock, lasts } from "../when";
 import { has, serves } from "../may";
 
@@ -79,7 +79,7 @@ export function RowView(props: { row: Row; time: "lasts" | "clock"; ask?: boolea
           <span class="ph-row-title" dir="auto">{r().title || "Chat without a title"}</span>
           <span class="ph-row-about">{about(r(), props.cost === true)}</span>
           <Show when={r().first && r().state !== "working" && r().state !== "waiting"}>
-            <span class="ph-row-first" dir="auto">{r().first}</span>
+            <span class="ph-row-first" dir="auto">{firstWords(r().first!)}</span>
           </Show>
           <Show when={files()}>
             {(f) => <span class="ph-row-about">{f().count === 1 ? "1 file" : `${f().count} files`} <Counts of={f()} /></span>}

@@ -166,3 +166,7 @@ const OPEN: Partial<Record<NonNullable<Row["open"]>, string>> = {
 };
 /** Where it is open, when that is why it can only be read here. */
 export const openWords = (r: Row): string => (r.open && !r.write ? (OPEN[r.open] ?? "") : "");
+
+/** An answer's first line for the list: without the signs of its Markdown. */
+export const firstWords = (line: string): string =>
+  line.replace(/^\s*(#{1,6}\s+|>\s+|[-*+]\s+|\d+[.)]\s+)+/, "").replace(/\*\*|__|`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();

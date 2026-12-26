@@ -72,7 +72,7 @@ export function BoxView() {
           <div class="ph-ways">
             <Show when={arena()}>
               <button type="button" class="quiet ph-model" disabled={running()} onClick={() => goTo({ at: "models", of: row() })}>
-                <span>{arena()!.model ?? "Choose a model"}</span> <Codicon name="chevron-down" />
+                <span>{arena()!.model ?? session.model ?? "Model"}</span> <Codicon name="chevron-down" />
               </button>
             </Show>
             <Show when={running() && may().stop}>
@@ -80,7 +80,7 @@ export function BoxView() {
                 <span class="ph-square" aria-hidden="true" /> {stopping() !== undefined && stopping() === turn() ? "Stopping" : "Stop"}
               </button>
             </Show>
-            <span class="ph-gap" />
+            <span class="ph-go">
             <Show when={on_()}><span class="muted ph-small" role="status">Sending</span></Show>
             <Show when={may().there && running() && words()}>
               <Show when={open()!.way !== "arena"} fallback={way("Queue", "after", true)}>
@@ -92,6 +92,7 @@ export function BoxView() {
               </Show>
             </Show>
             <Show when={may().there && !running()}>{way("Send", "now", true)}</Show>
+            </span>
           </div>
         </div>
       </Show>
@@ -185,16 +186,16 @@ function OneWaits(props: { row: Waiting; rows: Waiting[]; chosen: boolean; choos
           <Words value={text()!} label="The waiting message" hint="" onInput={setText} focus />
           <Show when={tooLong(text()!)}>{(s) => <p class="ph-says danger" role="alert">{s()}</p>}</Show>
           <div class="ph-ways">
-            <span class="ph-gap" />
-            <button type="button" onClick={() => setText(undefined)}>Cancel</button>
-            <button type="button" class="primary" disabled={!text()!.trim() || !!tooLong(text()!)} onClick={save}>Save</button>
+            <span class="ph-go">
+              <button type="button" onClick={() => setText(undefined)}>Cancel</button>
+              <button type="button" class="primary" disabled={!text()!.trim() || !!tooLong(text()!)} onClick={save}>Save</button>
+            </span>
           </div>
         </div>
       </Show>
       <Show when={props.chosen && text() === undefined}>
         <div class="ph-wait-tools">
           <button type="button" onClick={() => props.say({ type: "queue_now", id: id() })}>{session.running ? (open()?.way === "arena" ? "Next" : "Into this run") : "Send now"}</button>
-          <span class="ph-gap" />
           <span class="ph-tools">
           <IconButton icon="edit" label="Change" onClick={() => setText(props.row.text)} />
           <IconButton icon="chevron-up" label="Up" disabled={!moveOf(props.rows, id(), true)} onClick={() => move(true)} />
