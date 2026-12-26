@@ -599,8 +599,9 @@ public final class App extends Application implements Engine.Calls {
         leavesCertificate();
         if (question) leavesDigits();
         sheet = m;
-        // The rows are what is asked. An answer on its way changes the rest of the sheet at most.
-        shown.sheet(m.optLong("sheet"), question, String.valueOf(m.opt("rows")), at.over);
+        // Title, rows and warning are what is asked, and what the person read. An answer on its way changes the state
+        // and the line under the buttons at most.
+        shown.sheet(m.optLong("sheet"), question, Sheet.words(m), at.over);
         if (asked != null && at != Answer.OPEN && at != Answer.SIGNING) {
             // Answered elsewhere, or not to be answered any more, while the finger was asked for.
             asked.cancel();

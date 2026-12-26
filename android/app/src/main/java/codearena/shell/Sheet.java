@@ -92,7 +92,8 @@ final class Sheet extends Parts {
         return m.optLong("sheet") == number && words(m).equals(words);
     }
 
-    private static String words(JSONObject m) {
+    /** What a sheet asks: for as long as these stay, it is the same question (Shown.sheet). */
+    static String words(JSONObject m) {
         return App.word(m, "title") + "\n" + App.word(m, "warning") + "\n" + m.opt("rows");
     }
 

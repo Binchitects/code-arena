@@ -155,6 +155,30 @@ fn the_fingerprint_is_asked_for_behind_the_rule_alone() {
     assert!(sign.find("away.locked()").unwrap() < asked, "{sign}");
 }
 
+/// A press on Allow counts for the sheet as the person read it: its title and its warning too, not its rows alone. And
+/// the buttons that say yes to something take no touch that came through another app's window.
+#[test]
+fn a_yes_is_for_what_was_read_and_is_pressed_under_no_other_window() {
+    let files = java();
+    let text = |name: &str| -> &str { &files.iter().find(|(n, _)| n == name).unwrap().1 };
+    let sheet = method(text("App.java"), "private void sheet(");
+    assert!(sheet.contains("shown.sheet(m.optLong(\"sheet\"), question, Sheet.words(m), at.over)"), "{sheet}");
+    let words = method(text("Sheet.java"), "static String words(JSONObject m)");
+    for part in ["\"title\"", "\"warning\"", "\"rows\""] {
+        assert!(words.contains(part), "{part}: {words}");
+    }
+    let covered = method(text("Parts.java"), "final void uncovered(");
+    for flag in ["FLAG_WINDOW_IS_OBSCURED", "FLAG_WINDOW_IS_PARTIALLY_OBSCURED"] {
+        assert!(covered.contains(flag), "{flag}");
+    }
+    for (name, button) in
+        [("Sheet.java", "uncovered(allow)"), ("Front.java", "uncovered(allow)"), ("Forms.java", "uncovered(yes)")]
+    {
+        assert!(text(name).contains(button), "{name}: {button}");
+    }
+    assert!(method(text("Main.java"), "private void guard(").contains("setHideOverlayWindows(alone)"));
+}
+
 /// Pairing's and sign-in's screens are in no picture; the notice a locked screen may show has words of its own alone;
 /// and where a password goes through nothing is written down.
 #[test]
