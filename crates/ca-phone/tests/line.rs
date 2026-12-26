@@ -889,6 +889,17 @@ fn nobody_but_the_paired_computer_makes_a_phone_forget() {
     }
 }
 
+/// The person comes to the app until `is` is so. Once would not do: the computer is through with a line a moment before
+/// the phone has read its no, and who came just then is told that no and has to come again.
+fn comes(p: &Phone, is: &dyn Fn() -> bool) {
+    let until = Instant::now() + computer::WAIT;
+    while !is() {
+        assert!(Instant::now() < until, "the computer was not asked again");
+        p.shell.front(&p.engine, true);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Every other no of the computer's own, one said before the phone proved anything, and a line that is cut there: none of
 /// them takes a thing off the phone. Known again, it is let in as it was.
 #[test]
@@ -913,7 +924,7 @@ fn no_other_refusal_and_no_cut_makes_a_phone_forget() {
         let state = p.shell.page(|m| m["type"] == "app_state" && m["computer"]["away"] == true);
         assert_eq!(state["computer"]["known"], true, "{no:?}");
         // The person is back: it is asked once more, and has all it had.
-        p.shell.front(&p.engine, true);
+        comes(&p, &|| c.all().iter().any(|(line, _)| *line >= 3));
         c.ended(3);
         let files = p.files();
         for mark in OF_IT.into_iter().chain([c.id().as_str()]) {
@@ -921,8 +932,7 @@ fn no_other_refusal_and_no_cut_makes_a_phone_forget() {
         }
         p.shell.forget();
         c.lets(Lets::In);
-        p.shell.front(&p.engine, true);
-        c.signed_in(2);
+        comes(&p, &|| c.is_in(2));
         p.up();
         assert!(!p.shell.pages().iter().any(|m| m["computer"]["known"] == false), "{no:?}");
     }

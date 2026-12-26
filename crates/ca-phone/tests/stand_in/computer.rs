@@ -298,6 +298,11 @@ impl Computer {
         self.wait(&format!("sign-in number {n}"), |s| (s.signed_in >= n).then_some(()));
     }
 
+    /// Whether `n` phones were let in until now, all together.
+    pub fn is_in(&self, n: usize) -> bool {
+        self.shared.seen().signed_in >= n
+    }
+
     /// Waits until `n` connections were made, all together.
     pub fn came(&self, n: usize) {
         self.wait(&format!("connection number {n}"), |s| (s.came >= n).then_some(()));
