@@ -1285,7 +1285,7 @@ impl Gateway {
                     }
                     Ok(false) => {}
                     // The pictures refused, however the server names the failure.
-                    Err(LlmError::Away(m)) if !shown && about_pictures(&m, body) => {
+                    Err(LlmError::Away(m)) if !shown && no_pictures_taken(&m, body) => {
                         return Err(Attempt::Fail(LlmError::Refused(m)));
                     }
                     // An overload or a server's failure said in the stream, or an event garbled, before any of the
@@ -1311,7 +1311,7 @@ impl Gateway {
                 None => answer.take(&data, sink),
             }
             .map_err(|e| match e {
-                LlmError::Away(m) if !shown && about_pictures(&m, body) => Attempt::Fail(LlmError::Refused(m)),
+                LlmError::Away(m) if !shown && no_pictures_taken(&m, body) => Attempt::Fail(LlmError::Refused(m)),
                 LlmError::Away(m) if !shown => Attempt::retry(m),
                 e => Attempt::Fail(e),
             })?;
@@ -1347,9 +1347,10 @@ fn has_pictures(body: &Value) -> bool {
     parts.any(|p| p["type"] == "image_url" || p["type"] == "image")
 }
 
-/// Whether a failure the stream sent is a refusal of the request's pictures, whatever kind of failure it is called.
-fn about_pictures(words: &str, body: &Value) -> bool {
-    crate::pictures::refused(words) && has_pictures(body)
+/// Whether a failure the stream sent says that the model takes none of the request's pictures, whatever kind of failure
+/// it is called. An outage whose words only name an image is one all the same.
+fn no_pictures_taken(words: &str, body: &Value) -> bool {
+    crate::pictures::takes_none(words) && has_pictures(body)
 }
 
 fn local_engine(p: &Provider) -> bool {
@@ -2155,6 +2156,26 @@ mod tests {
             assert_eq!(seen.lock().expect("lock").len(), 1);
             assert_eq!(g.sees_pictures("m"), Sight::Refused);
         }
+    }
+
+    #[tokio::test]
+    async fn an_outage_said_in_the_stream_that_names_an_image_is_waited_out_with_the_pictures() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let (server, seen) = sighted(move |_, _| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0 {
+                return fine();
+            }
+            let error = serde_json::json!({"error": {"code": 503, "type": "server_error",
+                "message": "The server is overloaded. Received Model Group=qwen-image"}});
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse(&[&error.to_string()]))
+        })
+        .await;
+        let g = gateway(&server);
+        g.complete(&with_picture("m"), &mut Quiet).await.expect("answers after it");
+        assert_eq!(*seen.lock().expect("lock"), [("m".to_string(), true), ("m".to_string(), true)]);
+        assert_eq!(g.sees_pictures("m"), Sight::Sees);
     }
 
     #[tokio::test]
