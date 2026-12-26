@@ -7,8 +7,9 @@
 //!
 //! - nothing is said before the dialog is opened, nothing while `phone.enabled` is off, and nothing in a window on
 //!   another computer, where nobody takes the words off;
-//! - once said, `phones` holds for the window's life: each change and each phone that asks is told from then on, with
-//!   the dialog open or closed;
+//! - once the dialog was opened in a window, that window is told of each change and of each phone that asks for its
+//!   life, with the dialog open or closed: `phones` is said again when phones went off and on, and once when the
+//!   process went (a newer program takes its place);
 //! - `phone.enabled` is a setting like others: `set_setting`, and what counts is what `settings` says then.
 //!
 //! Letting a phone in takes two acts, so that haste lets nobody in: the person says that the digits are those the phone
@@ -16,8 +17,9 @@
 //! takes another's place on the screen begins anew. Nothing has the keys when the question comes: Enter does nothing.
 
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use floem::action::exec_after;
 use floem::context::PaintCx;
 use floem::event::{Event, EventListener};
 use floem::keyboard::{Key, NamedKey};
@@ -357,8 +359,18 @@ pub struct Phones {
     deferred: RwSignal<bool>,
     /// What was done, or could not be, and whether it is bad.
     note: RwSignal<Option<(String, bool)>>,
-    /// The process was looked for once more by itself since the dialog was opened.
+    /// The dialog was opened in this window: from then on the window is told of phones, with the dialog closed too.
+    opened: RwSignal<bool>,
+    /// The process was looked for once more by itself since the dialog was opened or phones were switched on.
     retried: RwSignal<bool>,
+    /// Phones were on when the settings were said last.
+    was_on: RwSignal<bool>,
+    /// When phones went off with nobody to tell this window that what listened has ended.
+    off_at: RwSignal<Option<i64>>,
+    /// The time the dialog's words are written for; it goes on while the dialog is open.
+    clock: RwSignal<i64>,
+    /// The timer that moves the clock is set.
+    ticking: RwSignal<bool>,
     /// It was there once: the program may hold its line of then, and refuse the first word after it went.
     known: RwSignal<bool>,
     /// The notice in the window: the phone it is about, and the toast.
@@ -384,7 +396,12 @@ impl crate::ext::State for Phones {
             switching: c.create_rw_signal(None),
             deferred: c.create_rw_signal(false),
             note: c.create_rw_signal(None),
+            opened: c.create_rw_signal(false),
             retried: c.create_rw_signal(false),
+            was_on: c.create_rw_signal(false),
+            off_at: c.create_rw_signal(None),
+            clock: c.create_rw_signal(0),
+            ticking: c.create_rw_signal(false),
             known: c.create_rw_signal(false),
             notice: c.create_rw_signal(None),
             last: c.create_rw_signal(0),
@@ -439,10 +456,37 @@ pub fn open(ui: Ui, send: &Send) {
         popup::close(ui);
         put(s.note, None);
         put(s.retried, false);
+        put(s.opened, true);
+        s.clock.set(now());
         s.open.set(true);
         notice(ui);
+        clock_goes(ui);
     }
     begin(ui, send);
+}
+
+/// How often the dialog's clock goes on while it is open: "5 min ago" is then never far from true.
+const TICK: Duration = Duration::from_secs(15);
+/// How long what listens for phones may go on after they were switched off: it looks at the settings by itself.
+const ENDS_WITHIN: i64 = 60_000;
+
+/// The clock's timer, one at a time, and none once the dialog is closed.
+fn clock_goes(ui: Ui) {
+    let s = me(ui);
+    if s.ticking.get_untracked() {
+        return;
+    }
+    s.ticking.set(true);
+    exec_after(TICK, move |_| ticked(ui));
+}
+
+fn ticked(ui: Ui) {
+    let s = me(ui);
+    s.ticking.set(false);
+    if s.open.get_untracked() {
+        s.clock.set(now());
+        clock_goes(ui);
+    }
 }
 
 /// The code on the screen ends with the dialog, and on the way back from it.
@@ -546,13 +590,27 @@ fn settings_came(ui: Ui, send: &Send) {
         if s.switching.get_untracked() == Some(false) && !s.deferred.get_untracked() && up {
             s.switching.set(None);
         }
-        if s.open.get_untracked() {
+        put(s.was_on, true);
+        put(s.off_at, None);
+        // A window that was told of phones is told again once they are on again, with the dialog closed too.
+        let anew = s.opened.get_untracked() && s.link.get_untracked() == Link::None;
+        if anew {
+            put(s.retried, false);
+        }
+        if s.open.get_untracked() || anew {
             begin(ui, send);
         }
-    } else if s.switching.get_untracked() != Some(true) {
-        put(s.deferred, false);
-        // What listens looks at the settings by itself, and ends then: until it did, that is what is said.
-        put(s.switching, up.then_some(false));
+    } else {
+        // Off, and no line whose end would tell this window that nothing listens any more: a minute is given.
+        if s.was_on.get_untracked() && s.link.get_untracked() == Link::None {
+            s.off_at.set(Some(now()));
+        }
+        put(s.was_on, false);
+        if s.switching.get_untracked() != Some(true) {
+            put(s.deferred, false);
+            // What listens looks at the settings by itself, and ends then: until it did, that is what is said.
+            put(s.switching, up.then_some(false));
+        }
     }
 }
 
@@ -575,8 +633,10 @@ fn link_gone(ui: Ui, send: &Send, why: String) {
         put(s.code, is_on.then(|| Code::Over(over.into())));
     }
     notice(ui);
-    // It may have made room for a newer version of itself: looked for once, then only when it is asked for.
-    if is_on && was_up && s.open.get_untracked() && !s.retried.get_untracked() {
+    put(s.off_at, None);
+    // It may have made room for a newer version of itself: looked for once, with the dialog closed too, so that the
+    // window goes on being told of phones; then only when it is asked for.
+    if is_on && was_up && !s.retried.get_untracked() {
         s.retried.set(true);
         begin(ui, send);
     }
@@ -766,11 +826,15 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
 }
 
 /// How phones stand on this computer: the line under the switch.
-fn stands(is_on: bool, switching: Option<bool>, deferred: bool, link: &Link, said: &Said) -> String {
+/// `may_listen`: phones went off less than a minute ago, and nobody tells this window when what listened has ended.
+fn stands(is_on: bool, switching: Option<bool>, deferred: bool, link: &Link, said: &Said, may_listen: bool) -> String {
     match (switching, is_on, link) {
         (Some(_), ..) if deferred => "The agent works now: this is done when its turn ends.".into(),
         (Some(true), ..) => "Switching on…".into(),
         (Some(false), ..) => "Switching off… What listens for phones ends within a minute.".into(),
+        (None, false, _) if may_listen => {
+            "Phones are switched off. What listened for them ends within a minute of that.".into()
+        }
         (None, false, _) if !said.phones.is_empty() => {
             "Phones cannot connect. Nothing listens for one. Those that are paired stay so for when it is on again."
                 .into()
@@ -784,6 +848,11 @@ fn stands(is_on: bool, switching: Option<bool>, deferred: bool, link: &Link, sai
         (None, true, Link::Down(why)) => why.clone(),
         (None, true, _) => "Looking at where phones are answered…".into(),
     }
+}
+
+/// Whether what listened for phones may still do so at `at`, though they are off.
+fn may_listen(off_at: Option<i64>, at: i64) -> bool {
+    off_at.is_some_and(|off| at.saturating_sub(off) < ENDS_WITHIN)
 }
 
 // The views.
@@ -995,14 +1064,15 @@ fn ask_from(ui: Ui, ask: dialog::Dialog, yes: impl FnOnce() + 'static) {
 fn phone_row(ui: Ui, send: Send, p: Phone) -> AnyView {
     let t = ui.colors;
     let here = p.here;
-    let (name, seen) = (p.name.clone(), p.seen_words(now()));
+    let clock = me(ui).clock;
+    let (name, seen) = (p.name.clone(), p.clone());
     let mark = icon("device-mobile", 16.0).style(move |s| {
         let c = t.get();
         s.flex_shrink(0.0_f32).color(if here { c.ok } else { c.icon })
     });
     let who = v_stack((
         label(move || name.clone()).style(|s| s.font_weight(*SEMIBOLD).text_ellipsis().min_width(0.0).max_width_full()),
-        label(move || seen.clone()).style(move |s| {
+        label(move || seen.seen_words(clock.get())).style(move |s| {
             let c = t.get();
             s.font_size(look::TEXT_SM).color(if here { c.ok } else { c.desc })
         }),
@@ -1057,7 +1127,8 @@ fn list_page(ui: Ui, send: Send) -> AnyView {
     let is_on = crate::settings::memo(ui, "phone.enabled", || None);
     let state = create_memo(move |_| {
         let link = s.link.get();
-        s.said.with(|said| stands(is_on.get() == true, s.switching.get(), s.deferred.get(), &link, said))
+        let still = may_listen(s.off_at.get(), s.clock.get());
+        s.said.with(|said| stands(is_on.get() == true, s.switching.get(), s.deferred.get(), &link, said, still))
     });
     let up = create_memo(move |_| is_on.get() == true && s.switching.get().is_none() && s.link.get() == Link::Up);
     let down = create_memo(move |_| {
@@ -1647,6 +1718,7 @@ mod tests {
                 s.deferred.get_untracked(),
                 &s.link.get_untracked(),
                 &s.said.get_untracked(),
+                may_listen(s.off_at.get_untracked(), s.clock.get_untracked()),
             )
         }
     }
@@ -1814,7 +1886,41 @@ mod tests {
         w.hears(away);
         w.hears(&json!({"type": "phone_error", "n": null, "of": "phones", "text": "Phones are answered no more."}));
         assert_eq!(toast::count(w.ui), before);
-        assert_eq!(w.words(), Vec::<Value>::new(), "closed: it is not looked for");
+    }
+
+    #[test]
+    fn a_window_that_was_told_of_phones_is_told_again_after_the_process_changed_or_phones_went_off_and_on() {
+        let w = Window::up();
+        close(w.ui, &w.send);
+        let gone = json!({"type": "phone_error", "n": null, "of": "phones", "text": "Phones are answered no more."});
+        let away = &examples("phone_wants", TOLD)[1];
+        let before = toast::count(w.ui);
+        // A newer program took the place of the process while the dialog was closed: it is found again, and a phone
+        // that comes back then is told of.
+        w.hears(&gone);
+        w.answers_phones();
+        w.set(true);
+        assert_eq!((w.words(), w.state().link.get_untracked()), (Vec::new(), Link::Up), "asked once");
+        w.hears(away);
+        assert_eq!(toast::count(w.ui), before + 1);
+        // Gone once more, at once: not looked for a second time by itself.
+        w.hears(&gone);
+        assert_eq!((toast::count(w.ui), w.words()), (before, Vec::new()));
+        // Phones switched off and on again in the Settings page or a terminal.
+        let w = Window::up();
+        close(w.ui, &w.send);
+        w.set(false);
+        w.hears(&gone);
+        assert_eq!(w.words(), Vec::<Value>::new());
+        w.set(true);
+        assert_eq!(w.plain_words(), examples("phones", SAID));
+        // A window whose dialog was never opened says nothing, whatever happens.
+        let w = Window::new();
+        w.set(true);
+        w.hears(&gone);
+        w.set(false);
+        w.set(true);
+        assert_eq!(w.words(), Vec::<Value>::new());
     }
 
     #[test]
@@ -1824,6 +1930,62 @@ mod tests {
         assert!(!work.contains("What it begins asks before each command and change"), "{work}");
         assert!(work.contains("A new chat or task asks before each command and change"), "{work}");
         assert!(work.contains("a schedule runs as you set it up"), "{work}");
+    }
+
+    #[test]
+    fn off_in_a_window_that_was_not_told_of_phones_does_not_say_that_nothing_listens_at_once() {
+        // Never on in this window's time: nothing listens.
+        let w = Window::new();
+        open(w.ui, &w.send);
+        assert_eq!(w.stands(), "Phones cannot connect. Nothing listens for one.");
+        // On, the dialog never opened, then off in the Settings page: what listens may do so for a minute more, and
+        // nobody tells this window when it ended.
+        let w = Window::new();
+        w.set(true);
+        w.set(false);
+        open(w.ui, &w.send);
+        assert!(w.stands().starts_with("Phones are switched off. What listened"), "{}", w.stands());
+        // Other settings said meanwhile change nothing of it.
+        w.set(false);
+        assert!(w.stands().starts_with("Phones are switched off. What listened"), "{}", w.stands());
+        // The minute is counted from when they went off, by the dialog's clock.
+        let off = w.state().off_at.get_untracked().expect("off");
+        assert!(may_listen(Some(off), off + ENDS_WITHIN - 1));
+        assert!(!may_listen(Some(off), off + ENDS_WITHIN) && !may_listen(None, off));
+        w.state().clock.set(off + ENDS_WITHIN);
+        assert_eq!(w.stands(), "Phones cannot connect. Nothing listens for one.");
+        // A window that was told: its line's end says it, and no minute is waited for.
+        let w = Window::up();
+        w.set(false);
+        assert_eq!(w.state().off_at.get_untracked(), None);
+    }
+
+    #[test]
+    fn the_dialogs_clock_goes_on_while_it_is_open_and_no_longer() {
+        use floem::action::timers_armed;
+        let w = Window::new();
+        let s = w.state();
+        w.set(true);
+        w.set(false);
+        assert!(!s.ticking.get_untracked(), "no timer of its own before the dialog is opened, on or off");
+        let start = timers_armed();
+        open(w.ui, &w.send);
+        open(w.ui, &w.send);
+        assert!(s.clock.get_untracked() > 0);
+        assert_eq!(timers_armed(), start + 1);
+        // A tick: the words of the list are written for the new time, and the next tick is set.
+        s.clock.set(1);
+        ticked(w.ui);
+        assert!(s.clock.get_untracked() > 1);
+        assert_eq!(timers_armed(), start + 2);
+        // Closed and opened again before the tick: still one timer. Closed at the tick: none after it.
+        close(w.ui, &w.send);
+        open(w.ui, &w.send);
+        assert_eq!(timers_armed(), start + 2);
+        close(w.ui, &w.send);
+        s.clock.set(1);
+        ticked(w.ui);
+        assert_eq!((s.clock.get_untracked(), timers_armed()), (1, start + 2));
     }
 
     #[test]
