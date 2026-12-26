@@ -191,8 +191,8 @@ computer alone; then give the number of that computer as its network address. Th
 name, for `DOMAIN` and for `gateway.DOMAIN`, so another machine at that address is refused.
 
 If nobody on the phone knows who made Arena's certificate, the app shows the SHA-256 of its CA and waits. Nothing was sent
-until then, not your name either. Trust it only when the number is the same as the one behind "Arena's CA" in
-`code-arena phone status`, on a computer whose Code Arena uses this Arena, or as that of the CA file where you have it:
+until then, not your name either. Trust it only when the number is the same as that of your Arena's CA file, on the machine
+where you have it:
 
     openssl x509 -in CA-FILE -outform DER | openssl dgst -sha256
 
