@@ -18,25 +18,32 @@ pub fn in_studio() {
     IN_STUDIO.store(true, Ordering::Relaxed);
 }
 
+/// Whose screen it would be where the person may not sit at this computer.
+fn elsewhere(phone: bool, window: bool, studio: bool) -> Option<&'static str> {
+    if phone {
+        return Some(
+            "This session is spoken to from a phone: the screen would be the computer's, not the one in front of \
+                     you, so no picture is taken.",
+        );
+    }
+    if window {
+        return Some(
+            "This window works on another computer: the screen would be that computer's, not the one in front of \
+                     you, so no picture is taken.",
+        );
+    }
+    studio.then_some(
+        "This folder is open in Arena's Code Studio too, where you may sit at another computer: no picture is taken of \
+         this one's screen.",
+    )
+}
+
 /// Where the person sits at this computer: its screen. Else whose screen it would be, in words.
 pub fn here() -> Result<Here, &'static str> {
-    if crate::remote_face::phone() {
-        return Err(
-            "This session is spoken to from a phone: the screen would be the computer's, not the one in front of \
-                    you, so no picture is taken.",
-        );
-    }
-    if crate::remote_face::serving() && !crate::remote_face::editor() && !crate::remote_face::quiet() {
-        return Err(
-            "This window works on another computer: the screen would be that computer's, not the one in front of \
-                    you, so no picture is taken.",
-        );
-    }
-    if IN_STUDIO.load(Ordering::Relaxed) {
-        return Err(
-            "This folder is open in Arena's Code Studio too, where you may sit at another computer: no picture is \
-                    taken of this one's screen.",
-        );
+    use crate::remote_face::{editor, phone, quiet, serving};
+    let window = serving() && !editor() && !quiet() && !phone();
+    if let Some(why) = elsewhere(phone(), window, IN_STUDIO.load(Ordering::Relaxed)) {
+        return Err(why);
     }
     let here = Here::own();
     here.screen().map(|()| here)
@@ -205,6 +212,14 @@ mod tests {
         }
         assert_eq!(is_ours("/screenshot window", &[]), Some("window"));
         assert_eq!((is_ours("/screenshots", &[]), is_ours("take a /screenshot", &[])), (None, None));
+    }
+
+    #[test]
+    fn no_picture_is_taken_for_somebody_who_may_sit_elsewhere() {
+        assert_eq!(elsewhere(false, false, false), None);
+        assert!(elsewhere(true, false, false).is_some_and(|w| w.contains("from a phone")));
+        assert!(elsewhere(false, true, false).is_some_and(|w| w.contains("that computer's")));
+        assert!(elsewhere(false, false, true).is_some_and(|w| w.contains("Code Studio")));
     }
 
     #[test]
