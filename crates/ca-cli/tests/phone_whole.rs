@@ -4,6 +4,8 @@
 //! played by the test. What each part does alone is held elsewhere (`phone_door.rs`, `phone_desk.rs`,
 //! `phone_session.rs`, `phone_engine.rs`); here nothing stands in between them.
 
+use std::time::{Duration, SystemTime};
+
 use serde_json::{Value, json};
 
 #[path = "phone_whole/place.rs"]
@@ -429,6 +431,51 @@ fn the_browsers_page_lends_its_session_to_the_phone() {
     app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
 }
 
+/// Started from the phone, it asks as it does with nobody at it: it waits with its question, which the phone allows by a
+/// signature or not, and then its call is made in the same session.
+#[test]
+fn a_schedule_is_run_from_the_phone_and_its_question_answered_there() {
+    let p = Place::on();
+    let add = ["schedule", "add", "notes", "--every", "2h", "--mode", "ask", "-C", &p.root(), "write the notes"];
+    let out = p.command().args(add).output().expect("runs");
+    assert!(out.status.success(), "{out:?}");
+    let app = App::paired(&p, &ALL, None);
+    let runs = |state: &str| {
+        wait(state, || {
+            let all = app.asks(json!({"type": "phone_flows"}));
+            let flow = all["flows"].as_array()?.iter().find(|f| f["id"] == "schedule:notes")?.clone();
+            Some(flow["runs"][0].clone()).filter(|r| r["state"] == state)
+        })
+    };
+    for (press, ends) in [("deny", "failed"), ("allow", "done")] {
+        let began = app.asks(json!({"type": "phone_flow_run", "id": "schedule:notes"}));
+        assert!(began["run"].is_string(), "{began}");
+        let asked = p.asked();
+        assert!(asked.words().contains("write the notes"));
+        asked.runs("echo made > notes.txt");
+        p.asked().says("I may not.");
+        let waits = runs("waiting");
+        assert_eq!(waits["run"], began["run"]);
+        // Its row in the list has the question too, and opens the same sheet.
+        let at = format!("j:schedule:notes:{}", began["run"].as_str().expect("its run"));
+        app.listed(&at, |r| r["state"] == "waiting" && r["ask"] == waits["ask"]);
+        let sheet = app.opens(&at, &waits["ask"]);
+        assert!(app.sheet(sheet, "open").to_string().contains("echo made > notes.txt"));
+        assert!(!p.made("notes.txt"));
+        app.press(sheet, press);
+        if press == "allow" {
+            // Allowed, the run goes on with its call.
+            p.asked().runs("echo made > notes.txt");
+            p.asked().says("Written.");
+            app.sheet(sheet, "taken");
+        }
+        runs(ends);
+        assert_eq!(p.made("notes.txt"), press == "allow");
+    }
+    p.not_asked();
+    assert_eq!(app.shell.yeses().len(), 1);
+}
+
 // ---- the process ----
 
 #[test]
@@ -458,6 +505,53 @@ fn the_process_stopped_and_started_again_in_a_turn_cuts_no_ides_and_the_phone_is
     editor.until(|v| v["type"] == "turn_end" && v["ok"] == true);
     assert!(p.made("made.txt"));
     editor.ends();
+}
+
+/// An update: another program lies where the one that runs was. What a phone has at work in a session of the process' own
+/// ends first; then the newer one takes over, and the phone is back in the session with no word of its own.
+#[test]
+fn a_replaced_program_takes_over_once_the_phones_turn_is_over() {
+    let mut p = Place::off();
+    p.program = p.copied(if cfg!(windows) { "own.exe" } else { "own" });
+    p.phone(&["on"]);
+    let at = row(&p.session("The basket", "It is well."));
+    let app = App::paired(&p, &ALL, None);
+    app.follows(&at);
+    app.sends(&at, "work", "k1", "now");
+    let asked = p.asked();
+    app.listed(&at, |r| r["state"] == "working");
+    let was = p.pid();
+    let newer = p.copied("newer");
+    let file = std::fs::File::options().read(true).append(cfg!(windows)).open(&newer).expect("opened");
+    file.set_modified(SystemTime::now() + Duration::from_secs(3600)).expect("another time");
+    drop(file);
+    if cfg!(windows) {
+        std::fs::rename(&p.program, p.home.path().join("old.exe")).expect("moved away");
+    }
+    std::fs::rename(&newer, &p.program).expect("in its place");
+    // Spoken to it looks at its program: it stays for the turn, which goes on to its end.
+    p.status();
+    asked.runs("echo made > made.txt");
+    let ask = app.named("phone_ask");
+    let sheet = app.opens(&at, &ask["id"]);
+    app.press(sheet, "allow");
+    app.sheet(sheet, "taken");
+    let asked = p.asked();
+    assert!(p.made("made.txt"));
+    p.status();
+    assert_eq!(p.pid(), was);
+    app.shell.forget();
+    asked.says("Made.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+    wait("the newer one is there", || {
+        let _ = p.command().args(["phone", "status"]).output();
+        p.pid().filter(|pid| Some(*pid) != was)
+    });
+    app.shell.forget();
+    app.shell.front(&app.engine, true);
+    app.told(|m| m["type"] == "state" && m["row"] == at);
+    app.sends(&at, "and on", "k2", "now");
+    assert_eq!(p.asked().words(), "and on");
 }
 
 /// The word `stop`, as an update or a newer program says it, with phones still on: what a phone has at work goes on, and
@@ -498,7 +592,7 @@ fn phones_switched_off_in_the_settings_file_alone_end_it_at_once() {
     let off = std::time::Instant::now();
     assert!(app.away()["top"].as_str().is_some_and(|t| t.contains("Phones are switched off")));
     // It looked once a minute before; half of that is more than any machine takes for a look every two seconds.
-    assert!(off.elapsed() < std::time::Duration::from_secs(30));
+    assert!(off.elapsed() < Duration::from_secs(30));
     wait("nothing listens", || p.instance().is_none().then_some(()));
 }
 

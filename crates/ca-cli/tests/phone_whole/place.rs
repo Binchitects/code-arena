@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -24,7 +24,6 @@ use shell::StandIn;
 /// What a wait for something that must come gives up after: never what a test measures. A session's program may take a
 /// minute and a half to begin, by the protocol.
 pub const LONG: Duration = Duration::from_secs(120);
-pub const LOOK: [&str; 1] = ["look"];
 pub const ALL: [&str; 3] = ["look", "answer", "work"];
 
 #[track_caller]
@@ -171,6 +170,8 @@ fn ended(pid: u64) -> std::io::Result<Output> {
 pub struct Place {
     pub home: tempfile::TempDir,
     pub folder: tempfile::TempDir,
+    /// The program: as it was built, or a copy that a test replaces.
+    pub program: PathBuf,
     gateway: String,
     model: Receiver<Asked>,
 }
@@ -210,7 +211,7 @@ impl Place {
         let trust = json!({"folders": {root.display().to_string(): true}}).to_string();
         std::fs::write(data.join("trust.json"), trust).expect("trust");
         let (gateway, model) = model();
-        Place { home, folder, gateway, model }
+        Place { home, folder, program: env!("CARGO_BIN_EXE_code-arena").into(), gateway, model }
     }
 
     /// The program with the model of this test. What it starts has the same: the process that answers phones is given it
@@ -229,7 +230,7 @@ impl Place {
     }
 
     pub fn command(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+        let mut c = Command::new(&self.program);
         c.current_dir(self.folder.path()).env_remove("ARENA_MCP_URL").env_remove("CODE_ARENA_MODE").envs(self.env());
         c
     }
@@ -240,6 +241,18 @@ impl Place {
         let out = self.command().arg("phone").args(args).stdin(Stdio::null()).output().expect("runs");
         assert!(out.status.success(), "{args:?}: {out:?}\n{}", self.log());
         String::from_utf8(out.stdout).expect("words")
+    }
+
+    /// The program copied there. On Linux by `cp`: a test beside this one that starts a program meanwhile would hold a
+    /// file this process wrote open for a moment, and one held open for writing cannot be started.
+    pub fn copied(&self, name: &str) -> PathBuf {
+        let (built, to) = (env!("CARGO_BIN_EXE_code-arena"), self.home.path().join(name));
+        if cfg!(windows) {
+            std::fs::copy(built, &to).expect("copied");
+        } else {
+            assert!(Command::new("cp").arg(built).arg(&to).status().expect("cp runs").success());
+        }
+        to
     }
 
     pub fn status(&self) -> Value {
@@ -479,7 +492,7 @@ impl Person {
 
 // ---- the way between them ----
 
-/// A way to the computer that the test has in its hand: it counts who comes, and cuts the line.
+/// A way to the computer that the test has in its hand: it loses what is said on it, and cuts the line.
 pub struct Way {
     pub port: u16,
     seen: Arc<Mutex<Seen>>,
@@ -493,7 +506,6 @@ pub enum Lost {
 
 #[derive(Default)]
 struct Seen {
-    came: usize,
     /// New lines do not get through.
     shut: bool,
     /// What the phone says is lost on the way, or what the computer says: neither side knows.
@@ -513,7 +525,6 @@ impl Way {
         std::thread::spawn(move || {
             for phone in listener.incoming().map_while(Result::ok) {
                 let mut seen = held(&all);
-                seen.came += 1;
                 if seen.shut {
                     continue;
                 }
@@ -527,10 +538,6 @@ impl Way {
             }
         });
         way
-    }
-
-    pub fn came(&self) -> usize {
-        held(&self.seen).came
     }
 
     /// What one side says from now on is lost, until the line is cut.
@@ -568,11 +575,13 @@ fn carry(mut from: TcpStream, mut to: TcpStream, lost: impl Fn() -> bool) {
 pub struct App {
     pub engine: Arc<Engine>,
     pub shell: Arc<StandIn>,
-    folder: Arc<tempfile::TempDir>,
+    /// What the phone keeps, there as long as it is.
+    _folder: tempfile::TempDir,
 }
 
 impl App {
-    fn on(folder: Arc<tempfile::TempDir>) -> App {
+    fn new() -> App {
+        let folder = tempfile::tempdir().expect("folder");
         let shell = StandIn::kept(folder.path());
         let setup =
             json!({"folder": folder.path().join("engine"), "name": "Pixel 8", "app": "2.13.0", "android": "16"});
@@ -580,14 +589,14 @@ impl App {
         shell.give_to(&engine);
         shell.say_keys(&engine);
         shell.front(&engine, true);
-        let app = App { engine, shell, folder };
+        let app = App { engine, shell, _folder: folder };
         app.page(&json!({"type": "page_ready"}));
         app
     }
 
     /// Paired by a code's text and allowed as people do it, and connected. `port`: another way to the computer.
     pub fn paired(p: &Place, rights: &[&str], port: Option<u16>) -> App {
-        let (app, mut person) = (App::on(Arc::new(tempfile::tempdir().expect("folder"))), Person::at(p));
+        let (app, mut person) = (App::new(), Person::at(p));
         let mut code = Code::read(&person.code()).expect("a code");
         code.port = port.unwrap_or(code.port);
         app.shell.forget();
@@ -599,13 +608,6 @@ impl App {
         person.says(&json!({"type": "phone_allow", "number": wants["number"], "rights": rights}));
         app.up();
         app
-    }
-
-    /// The app closed and opened again: the same phone.
-    pub fn again(self) -> App {
-        let App { engine, shell, folder } = self;
-        drop((engine, shell));
-        App::on(folder)
     }
 
     pub fn page(&self, m: &Value) {
