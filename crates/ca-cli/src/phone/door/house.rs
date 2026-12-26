@@ -93,6 +93,18 @@ pub struct House {
     pub changed: Arc<Notify>,
     /// Says on the desktop that a phone waits for an answer, when nobody listens here.
     notice: fn(&str),
+    /// A key nobody has the other half of (SPKI): what the signature of a phone nobody knows is held against.
+    nobody: Vec<u8>,
+}
+
+/// The key a proof is held against: the phone's own, and for one that nobody knows (or whose key was spoilt in the
+/// file) a key of nobody's. So the same work is done for each, and how long the answer takes does not tell a paired
+/// phone's id from one made up.
+fn held_against<'a>(known: Option<Vec<u8>>, nobody: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+    match known.filter(|who| keys::point(who).is_ok()) {
+        Some(who) => who.into(),
+        None => nobody.into(),
+    }
 }
 
 /// A phone that waits for a word whether it is in; until this is dropped the process does not end.
@@ -155,7 +167,8 @@ impl House {
         };
         let name = shape::cut(name, ca_phone::wire::code::NAME);
         let (state, owed, changed) = (Mutex::new(state), Arc::default(), Arc::default());
-        Ok(House { folder, name, desk, state, owed, changed, notice })
+        let nobody = Key::made()?.public();
+        Ok(House { folder, name, desk, state, owed, changed, notice, nobody })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -176,7 +189,7 @@ impl House {
     pub fn proved(&self, m: &Value, nonce: &[u8; 32], own: &Own) -> Result<Known, Out> {
         let id = m["id"].as_str().unwrap_or_default();
         let known = self.state().kept.find(id).cloned();
-        let who = known.as_ref().map(Phone::who).unwrap_or_default();
+        let who = held_against(known.as_ref().map(Phone::who), &self.nobody);
         keys::check(&who, &texts::who(&own.hash, nonce, id), &bytes(m, "sign")).map_err(|_| not_paired())?;
         let known = known.ok_or_else(not_paired)?;
         let away = milliseconds().saturating_sub(known.last()) > limits::AWAY.as_millis() as i64;
@@ -703,6 +716,18 @@ mod tests {
         house.local(me, &json!({"type": "phone_remove", "id": "b".repeat(32)}).to_string());
         assert_eq!(hear()["phones"], json!([]));
         assert_eq!(Kept::read(&folder).expect("read").expect("there").phones.len(), 0);
+    }
+
+    #[test]
+    fn a_phone_nobody_knows_has_its_proof_held_against_a_key_as_a_known_one_has() {
+        let (nobody, phone) = (Key::made().expect("a key").public(), Key::made().expect("a key").public());
+        assert_eq!(held_against(Some(phone.clone()), &nobody), phone);
+        // The same check is made, against a key whose other half nobody has: never against nothing.
+        for unknown in [None, Some(Vec::new()), Some(b"spoilt".to_vec())] {
+            let held = held_against(unknown, &nobody);
+            assert_eq!(held, nobody);
+            assert!(on_the_curve(&held));
+        }
     }
 
     #[test]

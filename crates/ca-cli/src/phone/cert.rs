@@ -73,6 +73,11 @@ impl Key {
         keys::hash(&self.spki)
     }
 
+    /// The public half: SPKI in DER.
+    pub fn public(&self) -> Vec<u8> {
+        self.spki.clone()
+    }
+
     pub fn private(&self) -> PrivatePkcs8KeyDer<'static> {
         self.pkcs8.clone().into()
     }
