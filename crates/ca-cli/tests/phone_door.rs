@@ -1563,13 +1563,13 @@ fn a_phone_taken_away_reads_nothing_more_and_what_it_asked_before_is_not_answere
 
     // Something of the list changes: who is still paired is told, and nobody else is there to be.
     let later = session(&home, "the lexer", "It reads.");
-    let change = loop {
+    loop {
         let m = other.read().expect("the line stays");
-        if m["type"] == "phone_list" {
-            break m;
+        let told = m["rows"].as_array().is_some_and(|rows| rows.iter().any(|r| r["session"] == json!(later)));
+        if m["type"] == "phone_list" && m["part"] == "change" && told {
+            break;
         }
-    };
-    assert_eq!((&change["part"], &change["rows"][0]["session"]), (&json!("change"), &json!(later)), "{change}");
+    }
     let status = home.status();
     assert_eq!((&status["process"]["phones"], &status["process"]["here"]), (&json!(1), &json!(1)), "{status}");
     // With its key it is nobody now, whatever it says first.

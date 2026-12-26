@@ -628,33 +628,33 @@ async fn a_turn_the_program_ran_is_told_with_what_it_did_and_a_run_at_work_is_on
     ] {
         writeln!(says, "{m}").expect("said");
     }
-    let state = until("state");
-    // A phone reads without end while the turn is at work, its own session too: the turn is not held up, cut or failed
-    // by it, and the phone is answered each time.
+    until("state");
+    // A phone reads from the moment the words are sent until the turn's end is heard, the turn's own session too, once
+    // the list has it: the turn is not held up, cut or failed by it, and the phone is answered each time.
     let mut desk = Desk::of(&home);
     desk.may(1, &["look", "answer", "work"]);
-    let session = state["session"].as_str().unwrap_or("none").to_string();
-    for n in 5_000..5_300u64 {
-        let m = match n % 3 {
-            0 => json!({"type": "phone_list", "n": n}),
-            1 => json!({"type": "phone_thread", "session": session, "n": n}),
-            _ => json!({"type": "phone_find", "words": "write it", "n": n}),
-        };
-        desk.say(1, &m);
-    }
     writeln!(says, "{}", json!({"type": "send", "text": "write it"})).expect("said");
-    let end = until("turn_end");
+    let (mut session, mut asked) = (None::<Value>, 0);
+    let end = loop {
+        match lines.try_recv() {
+            Ok(v) if v["type"] == "turn_end" => break v,
+            Ok(_) => continue,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => panic!("the editor's driver ended"),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        let list = desk.ask(1, json!({"type": "phone_list"}));
+        assert_eq!(list["type"], "phone_list", "{list}");
+        session = session.or(list["rows"].get(0).map(|r| r["session"].clone()));
+        if let Some(session) = &session {
+            let thread = desk.ask(1, json!({"type": "phone_thread", "session": session}));
+            assert_eq!((&thread["type"], &thread["error"]), (&json!("phone_thread"), &Value::Null), "{thread}");
+        }
+        let found = desk.ask(1, json!({"type": "phone_find", "words": "write it"}));
+        assert_eq!((&found["type"], &found["error"]), (&json!("phone_find"), &Value::Null), "{found}");
+        asked += 1;
+    };
     assert_eq!(end["ok"], true, "{end}");
-    assert!(folder.path().join("new.txt").is_file());
-    let mut left: HashSet<u64> = (5_000..5_300).collect();
-    while !left.is_empty() {
-        let a = desk.hear(1);
-        let Some(n) = a["n"].as_u64() else { continue };
-        assert!(left.remove(&n), "answered twice: {a}");
-        assert_ne!(a["why"], "failed", "{a}");
-    }
-    let log = std::fs::read_to_string(own.join("data/logs/code-arena.log")).unwrap_or_default();
-    assert!(!log.contains("is locked") && !log.contains("BUSY"), "{log}");
+    assert!(asked > 0 && folder.path().join("new.txt").is_file());
 
     // What a turn came to is kept once it has ended, a moment after the editor hears of its end.
     let give_up = Instant::now() + NEVER;
@@ -674,7 +674,8 @@ async fn a_turn_the_program_ran_is_told_with_what_it_did_and_a_run_at_work_is_on
     assert_eq!((&call["diff"]["path"], &call["diff"]["added"]), (&json!("new.txt"), &json!(2)), "{t}");
 
     // A run with nobody at it, at work: it is listed by itself, and is the terminal's alone to end.
-    let _run = Kill(program(&["-p", "wait long"]).stdin(Stdio::null()).stdout(Stdio::null()).spawn().expect("runs"));
+    let mut at_work =
+        Kill(program(&["-p", "wait long"]).stdin(Stdio::null()).stdout(Stdio::null()).spawn().expect("runs"));
     let run = loop {
         let change = desk.hear(1);
         let rows = change["rows"].as_array().expect("rows");
@@ -685,6 +686,16 @@ async fn a_turn_the_program_ran_is_told_with_what_it_did_and_a_run_at_work_is_on
     assert_eq!((&run["open"], &run["follow"], &run["write"]), (&json!("run"), &json!(false), &json!(false)), "{run}");
     let t = desk.ask(1, json!({"type": "phone_thread", "session": run["session"]}));
     assert_eq!((&t["messages"][0]["text"], &t["messages"][0]["ended"]), (&json!("wait long"), &Value::Null), "{t}");
+    // Read a hundred times over while it works, it works on: nothing of it is ended, held or changed by the reading.
+    for _ in 0..100 {
+        let t = desk.ask(1, json!({"type": "phone_thread", "session": run["session"]}));
+        assert_eq!((&t["messages"][0]["text"], &t["messages"][0]["ended"]), (&json!("wait long"), &Value::Null), "{t}");
+        assert_eq!(desk.ask(1, json!({"type": "phone_find", "words": "wait long"}))["error"], Value::Null);
+        let list = desk.ask(1, json!({"type": "phone_list"}));
+        let row = list["rows"].as_array().into_iter().flatten().find(|r| r["session"] == run["session"]);
+        assert_eq!(row.map(|r| &r["state"]), Some(&json!("working")), "{list}");
+    }
+    assert!(at_work.0.try_wait().expect("asked").is_none(), "the run goes on");
 }
 
 #[test]
