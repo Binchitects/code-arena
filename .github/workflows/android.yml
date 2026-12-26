@@ -223,7 +223,7 @@ jobs:
         run: |
           mkdir -p "$OUT"
           nohup "$ANDROID_HOME/emulator/emulator" -avd try -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect >"$OUT/emulator.txt" 2>&1 &
+            -cores 4 -memory 4096 -gpu swiftshader_indirect >"$OUT/emulator.txt" 2>&1 &
           emulator=$!
           # An emulator that ended is not waited for.
           for _ in $(seq 300); do
