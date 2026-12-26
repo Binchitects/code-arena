@@ -32,7 +32,7 @@ use tokio::time::Instant;
 
 use crate::line::{ANSWER, LineError, State};
 use crate::wire::code::Code;
-use crate::wire::{shape, texts};
+use crate::wire::texts;
 use crate::{Core, Key, No, line, list, pair, words};
 
 mod question;
@@ -436,12 +436,12 @@ fn is_ours(core: &Core, by: &str) -> bool {
     same_name(&core.setup.name, by)
 }
 
-/// Whether `by` is the name this phone said when it was paired (`phone_pair.name`: the phone's own, as long as a
-/// name may be), with or without the spaces round it. The computer may keep a shorter one.
+/// Whether `by` is this phone's name as a computer keeps it: without the spaces round it, and maybe shorter (the
+/// program keeps 60 characters of it, the last of them `…`). One that keeps it otherwise, such as with a hidden sign
+/// written out, is not known by it: its yes then reads "allowed on ...", never "Taken".
 fn same_name(name: &str, by: &str) -> bool {
-    let (said, by) = (shape::cut(name, 64), by.trim());
-    let said = said.trim();
-    !by.is_empty() && (by == said || (by.len() >= 50 && said.starts_with(by.trim_end_matches('…'))))
+    let (name, by) = (name.trim(), by.trim());
+    !by.is_empty() && (by == name || (by.len() >= 50 && name.starts_with(by.trim_end_matches('…'))))
 }
 
 /// A question is settled there (`answered`), here or elsewhere.
@@ -593,18 +593,22 @@ pub(crate) fn row(q: &Question) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::shape;
 
-    /// "Taken" is said for this phone's name alone: as it was said at the pairing, spaces and all, or cut as a
-    /// computer may keep it, and for no other.
+    /// "Taken" is said for this phone's name alone: with or without the spaces round it, or cut as a computer keeps
+    /// it (by bytes or by characters), and for no other.
     #[test]
     fn the_phone_the_computer_names_is_this_one_by_the_name_it_was_paired_with() {
         let long = "Sara's telephone for the shop, the one with the cracked glass, in the drawer by the till";
+        let persian = "فروشگاه ".repeat(12);
+        let kept: String = persian.chars().take(59).chain(['…']).collect();
         for (name, by) in [
             ("Pixel 8", "Pixel 8"),
             (" Pixel 8 ", " Pixel 8 "),
             (" Pixel 8 ", "Pixel 8"),
             (long, shape::cut(long, 64).as_str()),
             (long, &long[..50]),
+            (persian.as_str(), kept.as_str()),
         ] {
             assert!(same_name(name, by), "{name:?} {by:?}");
         }
