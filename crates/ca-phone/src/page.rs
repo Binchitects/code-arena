@@ -195,6 +195,7 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
         "shell_sheet" => {
             sheet::pressed(core, m["sheet"].as_u64().unwrap_or(0), m["press"].as_str().unwrap_or("")).await;
         }
+        "shell_pairing_end" => pair::end(core),
         "shell_signin" | "shell_signin_code" | "shell_key" | "shell_ca" => arena::signin::shell(core, &m, secret).await,
         "shell_front" => {
             line::shell(core, &m).await;

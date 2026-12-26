@@ -76,7 +76,6 @@ fn what_the_page_may_not_say_does_nothing() {
         say(&e, m);
     }
     e.page(b"not json");
-    e.page(&vec![b' '; ca_phone::wire::limits::LINE_TO_ENGINE + 1]);
     say(&e, json!({"type": "page_ready"}));
     // `page_ready` is answered with how things stand and with the list, and nothing else was said.
     s.page(is("phone_list"));

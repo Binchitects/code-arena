@@ -22,7 +22,7 @@ use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::pair::{Computer, Keys, Paired};
@@ -81,7 +81,7 @@ pub(crate) struct State {
     /// The network changed since the line was looked at.
     moved: bool,
     /// Dropped: the pairing under way ends.
-    pub pairing: Option<oneshot::Sender<()>>,
+    pub pairing: Option<watch::Sender<()>>,
     pub open: Option<(u64, sheet::Open)>,
     /// The newer version of the app that is out.
     pub newer: Option<String>,

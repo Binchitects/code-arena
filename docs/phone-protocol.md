@@ -34,6 +34,7 @@ thread and the search (`can` holds `find`). Every other message of a signed-in p
 |---|---|
 | A line before the phone is known | 4 KB |
 | A line from a known phone | 512 KB |
+| A line of the app's own page, or of its shell, to its engine | 508 KB: one of the page's always fits the line to the computer once the engine put its own number and the session's name in. A longer one is not read, and the page is told so |
 | A line from the computer | 1 MB |
 | A message of the person's | 64 KB |
 | A question's string | 256 KB; a longer one is sent cut, with `cut`, and can only be denied on the phone |
@@ -313,6 +314,9 @@ the object given at the start. Text goes as bytes of UTF-8, lines of JSON as abo
   and `shell_front` after it. They are this phone's, the same for every computer it is
   paired with. When `give` says `gone` for one, the shell makes it anew and says `shell_keys` again; a computer paired
   with the old one then refuses the phone (`not_paired`, or `wrong` for a yes) until it is paired anew.
+- **The six digits closed.** `shell_pairing_end` ends the pairing under way: the engine closes that line and keeps
+  nothing. A `show_pairing` that was on its way to the shell when it said so is passed over there, until the next
+  Allow on pairing's sheet.
 - **Back** goes through the shell's own screens first, then through the page's own history, then puts the app behind.
   The page adds an entry for each screen it opens, with an address behind `#` or with `pushState` on its one address
   (`phone.html`), and draws the screen before when it is gone back to; the shell tells it nothing of a Back.
@@ -498,7 +502,7 @@ As from phone to computer, with `row` for `session`: `phone_folders`, `phone_flo
 
 | name | right | about | what | fields |
 |---|---|---|---|---|
-| `app_state` |  |  | How things stand. Said at `page_ready` and at each change. | **top**? text 512 (the line at the top; none: nothing is wrong)<br>**computer** {**known** yes/no (it was set up); **away**? yes/no (it does not answer); **since**? number (since when, by this phone's clock); **name**? text 512}<br>**arena** {**known** yes/no (it was set up); **away**? yes/no (it does not answer); **since**? number (since when, by this phone's clock); **name**? text 512}<br>**computers**? list of up to 20: {**id** text 64; **name** text 512; **shown**? yes/no} (the paired ones)<br>**can** list of up to 32: `find` `follow` `send` `queue` `answer` `changes` `tasks` `new` `flows` `arena` (what the computer shown serves)<br>**rights** list of up to 3: `look` `answer` `work`<br>**while_working**? `steer` `queue`<br>**newer**? text 32 (a newer version of the app is out)<br>**version** text 32 |
+| `app_state` |  |  | How things stand. Said at `page_ready` and at each change. | **top**? text 512 (the line at the top; none: nothing is wrong)<br>**computer** {**known** yes/no (it was set up); **away**? yes/no (it does not answer); **since**? number (since when, by this phone's clock); **name**? text 512}<br>**arena** {**known** yes/no (the phone is signed in to it); **away**? yes/no (it does not answer); **since**? number (since when, by this phone's clock); **refused**? yes/no (it answers, but does not take this phone's key any more); **name**? text 512}<br>**computers**? list of up to 20: {**id** text 64; **name** text 512; **shown**? yes/no} (the paired ones)<br>**can** list of up to 32: `find` `follow` `send` `queue` `answer` `changes` `tasks` `new` `flows` `arena` (what the computer shown serves)<br>**rights** list of up to 3: `look` `answer` `work`<br>**while_working**? `steer` `queue`<br>**newer**? text 32 (a newer version of the app is out)<br>**version** text 32 |
 | `app_note` |  |  | A sentence for the person: something they asked for was not done, or is done. | **text** text 4 KB<br>**of**? text 128 (the message it is about)<br>**row**? text 128<br>**key**? text 128 |
 | `app_draft` |  |  | What stood in a row's box when the page was here last. | **row** text 128 (a row of the one list)<br>**text** text 64 KB |
 | `app_words` |  |  | Words shared into the app from another one, for the box. | **text** text 64 KB |
@@ -517,9 +521,10 @@ As from computer to phone, with `row` for `session`: `phone_folders`, `phone_flo
 
 | name | right | about | what | fields |
 |---|---|---|---|---|
-| `shell_keys` |  |  | The phone's two public keys, made by the shell in the keystore. Said after every `start`, before any other line of the shell's, and again when one was made anew: the engine is given no key and has no other way to them. | **who** 91 bytes (SPKI, DER)<br>**yes**? 91 bytes (SPKI, DER; none: no such key can be made, as the phone has no screen lock. It cannot be paired until it has) |
+| `shell_keys` |  |  | The phone's two public keys, made by the shell in the keystore. Said after every `start`, before any other line of the shell's, again when one was made anew, and after each `show_fault` without `down` and each `shell_again`, followed by `shell_front`: the engine is given no key and has no other way to them. | **who** 91 bytes (SPKI, DER)<br>**yes**? 91 bytes (SPKI, DER; none: no such key can be made, as the phone has no screen lock. It cannot be paired until it has) |
 | `shell_code` |  |  | A code read by the camera, or pasted: of a new computer, or new addresses of a paired one. | **text** text 1 KB |
 | `shell_sheet` |  |  | The person pressed on the open sheet `sheet`. `allow` on a question asks for the signature; on pairing's sheet it begins the pairing. | **sheet** number<br>**press** `allow` `deny` `close` |
+| `shell_pairing_end` |  |  | "Close" on the six digits, or that screen left: the pairing under way ends, the line to that computer is closed, nothing of it is kept, and no `show_pairing` tells of it any more. One that was gone through with already stays. |  |
 | `shell_signin` |  |  | Signing in to Arena. The password comes beside the line (`secret`), never in it. | **url** text 512<br>**address**? text 64 (the network address the names are at)<br>**user** text 512<br>**budget**? amount (dollars a month for the phone's key; 10 unless changed) |
 | `shell_signin_code` |  |  | The second factor's code (`secret`). |  |
 | `shell_key` |  |  | A key made in Arena and pasted (`secret`). | **url** text 512<br>**address**? text 64 |

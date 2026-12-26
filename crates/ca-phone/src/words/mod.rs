@@ -9,4 +9,5 @@ pub mod lists;
 pub const NOT_YET: &str = "This is not there yet in this version of the app.";
 pub const FAULT: &str = "The app had a fault and started once more. What you wrote is kept.";
 pub const DOWN: &str = "The app had a fault again and stopped. Press Start again; what you wrote is kept.";
+pub const TOO_LONG: &str = "That was too long for the app, and nothing of it was sent.";
 pub const NOT_KEPT: &str = "This phone could not write to its storage. Is it full?";

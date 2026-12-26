@@ -304,11 +304,14 @@ fn the_page_and_the_settings_are_told_how_arena_stands() {
     // Arena does not take the key any more.
     arena.world().keys[0].revoked = true;
     p.page(json!({"type": "phone_list"}));
-    p.shell.page(|m| m["type"] == "app_state" && m["top"] == arena_words::KEY_REFUSED);
+    let state = p.shell.page(|m| m["type"] == "app_state" && m["top"] == arena_words::KEY_REFUSED);
+    assert_eq!((&state["arena"]["known"], &state["arena"]["refused"]), (&json!(true), &json!(true)));
+    assert_eq!(state["arena"]["away"], Value::Null);
 
     p.shell.forget();
     p.says(json!({"type": "shell_forget", "what": "arena"}), None);
-    p.shell.page(|m| m["type"] == "app_state" && m["arena"]["known"] == false);
+    let state = p.shell.page(|m| m["type"] == "app_state" && m["arena"]["known"] == false);
+    assert_eq!(state["arena"]["refused"], Value::Null);
 }
 
 /// The form of the sign-in is told what the paired computer knows of its Arena, so that only the password is typed.

@@ -183,6 +183,9 @@ pub fn standing(core: &Core) -> Value {
     if let Some(since) = state.away {
         (m["away"], m["since"]) = (json!(true), json!(since));
     }
+    if state.refused {
+        m["refused"] = json!(true);
+    }
     m
 }
 

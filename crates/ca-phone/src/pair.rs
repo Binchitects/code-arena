@@ -10,7 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 use crate::line::{self, As, Given};
 use crate::wire::code::{ADDRESSES, Code, CodeError};
@@ -204,31 +204,45 @@ async fn again(core: &Arc<Core>, code: Code, name: &str) {
 /// The person pressed Allow on pairing's sheet: the computer is dialled. A pairing before it ends.
 pub(crate) fn begin(core: &Arc<Core>, code: Code) {
     let (Some(secret), Some(own)) = (code.secret, core.line.held().keys.clone()) else { return };
-    let (stop, stopped) = oneshot::channel();
+    let (stop, stopped) = watch::channel(());
     core.line.held().pairing = Some(stop);
     let own_core = core.clone();
     core.run(async move { paired(&own_core, code, secret, own, stopped).await });
 }
 
-/// `stopped`: another code was read, or everything was taken off this phone. Once the computer is among those of this
-/// phone it is gone through with.
-async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys, mut stopped: oneshot::Receiver<()>) {
+/// The person closed the six digits (`shell_pairing_end`): the pairing under way ends, and its line with it.
+pub(crate) fn end(core: &Core) {
+    core.line.held().pairing = None;
+}
+
+/// `stopped`: another code was read, the person closed the digits, or everything was taken off this phone. Once the
+/// computer is among those of this phone it is gone through with.
+async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys, stopped: watch::Receiver<()>) {
     let name = words::line::named(&code.name);
     let yes = own.yes.as_deref().unwrap_or_default();
     let digits = texts::spaced(&texts::digits(&code.computer, &secret, &own.who, yes));
-    let show = |state: &str, text: &str| {
-        core.calls
-            .shell(&json!({"type": "show_pairing", "state": state, "digits": digits, "computer": name, "text": text}));
+    // Its other end is dropped under the line's lock, and it is looked at and told under it: once the pairing was ended
+    // nothing of it is said, which would bring the screen back that the person closed.
+    let over = || stopped.has_changed().is_err();
+    let show = |state: &str, digits: Option<&str>, text: &str| {
+        let _held = core.line.held();
+        if !over() {
+            core.calls.shell(
+                &json!({"type": "show_pairing", "state": state, "digits": digits, "computer": name, "text": text}),
+            );
+        }
     };
-    show("dialling", &words::line::dialling(&name));
-    let asks = || show("waits", &words::line::compare(&name));
+    show("dialling", Some(&digits), &words::line::dialling(&name));
+    let asks = || show("waits", Some(&digits), &words::line::compare(&name));
+    let mut ended = stopped.clone();
     let entered = tokio::select! {
+        biased;
+        _ = ended.changed() => return,
         entered = line::enter(core, code.computer, &code.addresses, code.port, As::New(&own, &secret), asks) => entered,
-        _ = &mut stopped => return,
     };
     let (wire, welcome, worked) = match entered {
         Ok(in_) => in_,
-        Err(e) => return failed(core, &words::line::not_paired(&e, &name)),
+        Err(e) => return show("failed", None, &words::line::not_paired(&e, &name)),
     };
     let (id, now) = (id_of(&code.computer), core.clock.now());
     let mut computer = Computer {
@@ -244,8 +258,8 @@ async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys, mut s
     let name = words::line::named(&computer.name);
     {
         let mut state = core.line.held();
-        // Looked at under the lock its other end is dropped under: after "everything" no computer comes back.
-        if stopped.try_recv() == Err(oneshot::error::TryRecvError::Closed) {
+        // Looked at under the lock too: after "everything" no computer comes back.
+        if over() {
             return;
         }
         let paired = state.paired.get_or_insert_default();
