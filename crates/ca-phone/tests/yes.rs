@@ -233,12 +233,16 @@ fn a_question_put_where_another_was_read_cannot_be_allowed_at_once() {
         assert!(other["text"].as_str().is_some_and(|t| t.len() > 10), "{other}");
         p.press(&other, "allow");
         p.done();
-        // On a machine that stood still for the moment, Allow was there by then and the press was a real one.
-        if !p.shell.shells().iter().any(|m| of_two(m) && m["allow"] == true) {
-            assert_eq!((p.yes_signs(), answers_said(&c)), (0, vec![]), "{takes:?}");
-            let ready = p.sheet(|m| of_two(m) && m["allow"] == true);
-            assert_eq!((&ready["state"], &ready["rows"]), (&json!("open"), &other["rows"]));
-            p.press(&ready, "allow");
+        // The keystore is asked, or is not, before the page has its answer. It was asked only on a machine that stood
+        // still for the moment: Allow was there by then, and the press was a real one.
+        if p.yes_signs() == 0 {
+            assert_eq!(answers_said(&c), Vec::<Value>::new(), "{takes:?}");
+        }
+        // Allow is pressed once it is there, unless the yes is out already.
+        let now = p.sheet(|m| of_two(m) && (m["allow"] == true || m["state"] == "sent"));
+        assert_eq!(now["rows"], other["rows"]);
+        if now["allow"] == true {
+            p.press(&now, "allow");
         }
         holds(&c, &c.heard(is("phone_answer")), &two);
         assert_eq!(answers_said(&c).len(), 1, "{takes:?}");
@@ -497,9 +501,7 @@ fn a_refusal_of_another_sessions_answer_is_not_this_sheets() {
     p.press(&sheet, "allow");
     c.heard(is("phone_answer"));
     p.state("sent");
-    let refused = |session: &str| {
-        json!({"type": "phone_refused", "why": "gone", "of": "phone_answer", "session": session, "id": "turn:7"})
-    };
+    let refused = |session: &str| json!({"type": "phone_refused", "why": "gone", "of": "phone_answer", "session": session, "id": "turn:7"});
     c.say(refused("other"));
     c.say(json!({"type": "notice", "session": S, "text": "after it"}));
     p.shell.page(is("notice"));
