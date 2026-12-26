@@ -113,6 +113,14 @@ secret is right, `gh run rerun RUN --failed` is enough; a certificate that was n
 The app's id, `io.github.binchitects.codearena`, stands in `android/app/build.gradle` (`applicationId`) and nowhere else in the code.
 It cannot be changed after the first release either: Android would take it for another app.
 
+**To try the app before a release** there is `android.yml`, which runs for every push to the branch `android`, for a push to
+`main` that touches the app, and by hand. Its file `android-debug-apk` (kept 14 days) is an APK under the id that ends in
+`.debug`, signed with a key of that runner's: it stands beside the real app on a phone, cannot be updated into it, and is never
+put on a release. The same run signs the release's APK once with a key it makes and throws away, to show that the release's
+way works, and on the branch `android` and by hand it starts the app in Android's emulator (`scripts/android-emulator.sh`,
+which is given the APK and the program; the job is passed over while that script is not there). The emulator and its Android
+are fetched each time, about 1.1 GB.
+
 ## Versions to bump (all the same number, before the tag)
 
 - `Cargo.toml` (`[workspace.package] version`) and `Cargo.lock` (the workspace's crates)

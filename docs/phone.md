@@ -51,7 +51,7 @@ On the computer, in the window: Settings, **Phones**. Or in a terminal, on any c
     code-arena phone on          # paired phones can connect from now on
     code-arena phone add         # shows a code, and asks you about the phone that reads it
     code-arena phone list        # the phones, what each may do, when it was last here
-    code-arena phone status      # whether it is on, on which addresses and port, who is connected
+    code-arena phone status      # whether it is on, on which addresses and port, how many are connected
     code-arena phone remove NAME # that phone cannot connect any more
     code-arena phone off         # none can, and nothing listens; the pairings are kept
 
