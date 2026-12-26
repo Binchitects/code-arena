@@ -151,6 +151,8 @@ async fn of_computer(core: &Arc<Core>, session: &str, before: Option<i64>) -> To
         q["before"] = json!(t);
     }
     let now = core.clock.now();
+    // Whose answer it is: when another computer is shown by the time it came, it is not kept as that one's.
+    let of = core.list.shown();
     let m = match ask(core, q).await {
         Ok(m) => m,
         Err(LineError::Refused(why, _)) if why == "gone" => return Told::nothing("computer", now, words::GONE),
@@ -173,7 +175,9 @@ async fn of_computer(core: &Arc<Core>, session: &str, before: Option<i64>) -> To
             .then(|| m["first_turn"].as_i64().map(|t| t.to_string()))
             .flatten(),
     };
-    keep_turns(core, session, before, &m).await;
+    if core.list.shown() == of {
+        keep_turns(core, session, before, &m).await;
+    }
     if before.is_none() && m["error"].is_null() {
         added(core, &row, m["upto"].as_str(), &mut page.messages).await;
     }
@@ -430,7 +434,10 @@ async fn fill_once(core: &Arc<Core>) {
         if not_given || kept.is_some_and(|k| k.facts["updated"] == updated) {
             continue;
         }
+        let of = core.list.shown();
         match ask(core, json!({"type": "phone_thread", "session": session})).await {
+            // Another computer is shown by now: the rest is that one's to ask for.
+            Ok(_) if core.list.shown() != of => return,
             Ok(m) if m["error"].is_null() => keep_turns(core, &session, None, &m).await,
             Ok(_) | Err(LineError::Refused(..)) => {
                 held(&core.list.filling).not_given.insert(session, updated);
