@@ -1,9 +1,10 @@
 //! The person's screen, on the program as people run it: offered where there is one, taken on their word or their own
-//! rule alone, and `/screenshot` for the next message. The desktop is a stand-in: a display's name, and a `grim` of the
-//! test's own that gives a file; no real screen is ever looked at.
+//! rule alone, and `/screenshot` for the next message. And what becomes of a picture, a tool's or a person's, by the way
+//! it came: with an Arena whose list says that the model does not see, and with an engine that takes none. The desktop
+//! is a stand-in: a display's name, and a `grim` of the test's own that gives a file; no real screen is ever looked at.
 #![cfg(target_os = "linux")]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -47,9 +48,29 @@ fn event(delta: &Value, finish: &str) -> ResponseTemplate {
         .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
 }
 
+/// What llama.cpp without a projector says of a picture, as Arena's gateway hands it on.
+const NO_PROJECTOR: &str = "litellm.InternalServerError: InternalServerError: OpenAIException - image input is not supported - hint: if this is unexpected, you may need to provide the mmproj. Received Model Group=m\nAvailable Model Group Fallbacks=None";
+
+/// The call a message asks the stand-in's model for, while it has no result: a picture of the screen, or a file read.
+fn asked_for(messages: &[Value]) -> Option<(&'static str, Value)> {
+    let calls =
+        [("take a screenshot", "screenshot", json!({})), ("read shot.png", "read_file", json!({"path": "shot.png"}))];
+    let (at, name, args) = calls.into_iter().find_map(|(words, name, args)| {
+        let at = messages.iter().rposition(|m| m["role"] == "user" && m["content"].to_string().contains(words))?;
+        Some((at, name, args))
+    })?;
+    (!messages[at..].iter().any(|m| m["role"] == "tool")).then_some((name, args))
+}
+
 impl Place {
-    /// A model that takes a picture of the screen when it is asked to, and says "Seen." once it has the result.
+    /// A model that takes a picture of the screen, or reads one, when it is asked to, and says "Seen." once it has the
+    /// result.
     async fn new(settings: Value) -> Place {
+        Place::with(settings, false).await
+    }
+
+    /// The same; `blind`: its engine takes no pictures.
+    async fn with(settings: Value, blind: bool) -> Place {
         use std::os::unix::fs::PermissionsExt;
         let server = MockServer::start().await;
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -58,12 +79,15 @@ impl Place {
             .respond_with(move |r: &Request| {
                 let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
                 to.lock().expect("seen").push(body.clone());
-                let messages = body["messages"].as_array().cloned().unwrap_or_default();
-                let done = messages.iter().any(|m| m["role"] == "tool");
-                if done || !messages.iter().any(|m| m["content"].to_string().contains("take a screenshot")) {
-                    return event(&json!({"content": "Seen."}), "stop");
+                if blind && pictures(&body) > 0 {
+                    let refusal =
+                        json!({"error": {"message": NO_PROJECTOR, "type": null, "param": null, "code": "500"}});
+                    return ResponseTemplate::new(500).set_body_json(refusal);
                 }
-                let call = json!({"index": 0, "id": "c1", "function": {"name": "screenshot", "arguments": "{}"}});
+                let Some((name, args)) = asked_for(body["messages"].as_array().map_or(&[], Vec::as_slice)) else {
+                    return event(&json!({"content": "Seen."}), "stop");
+                };
+                let call = json!({"index": 0, "id": "c1", "function": {"name": name, "arguments": args.to_string()}});
                 event(&json!({"tool_calls": [call]}), "tool_calls")
             })
             .mount(&server)
@@ -90,6 +114,39 @@ impl Place {
             .expect("written");
         std::fs::set_permissions(&grim, std::fs::Permissions::from_mode(0o755)).expect("made to run");
         Place { home, folder: tempfile::tempdir().expect("folder"), desk, server, seen }
+    }
+
+    /// The same signed in to an Arena, whose gateway's list says this of the model.
+    async fn in_arena(says: Value, blind: bool) -> Place {
+        let p =
+            Place::with(json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}), blind)
+                .await;
+        let info = json!({"data": [{"model_name": "m", "model_info": says}]});
+        let file = json!({"id": "0b6f0a9e-1c1d-4d39-9f0e-2a4b6f1c9d11", "fileName": "shot.png", "size": PNG.len(),
+            "kind": "image", "contentType": "image/png"});
+        for (at, answer) in [("/v1/model/info", info), ("/api/chat/attachments", file)] {
+            Mock::given(wiremock::matchers::path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&p.server)
+                .await;
+        }
+        Mock::given(wiremock::matchers::path_regex("^/api/chat/attachments/.+/content$"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG))
+            .mount(&p.server)
+            .await;
+        std::fs::write(p.folder.path().join("shot.png"), PNG).expect("written");
+        p
+    }
+
+    /// What the environment names of that Arena.
+    fn arena(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("ARENA_URL", self.server.uri()),
+            ("ARENA_GATEWAY_URL", self.server.uri()),
+            ("ARENA_API_KEY", "sk-test-only".into()),
+            ("ARENA_PROJECT", "p-test".into()),
+            ("ARENA_MODEL", "m".into()),
+        ]
     }
 
     /// The program with this home on the stand-in's desktop, whose bus is nobody's: no portal is ever asked.
@@ -244,6 +301,61 @@ fn notice(part: &'static str) -> impl Fn(&Value) -> bool {
     move |v| v["type"] == "notice" && v["text"].as_str().is_some_and(|t| t.contains(part))
 }
 
+/// A window's driver in that Arena, once the model's list is read: `m` is sent pictures though nothing says that it
+/// sees them (`doubted`: its list says that it does not).
+async fn in_arena(p: &Place, doubted: bool) -> (Kill, Page) {
+    let arena = p.arena();
+    let env: Vec<(&str, &str)> = arena.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let (child, mut page) = ide(p, &[], &env).await;
+    let read = async {
+        loop {
+            page.send(Message::text(json!({"type": "state"}).to_string())).await.expect("send");
+            let state = until(&mut page, |v| v["model_info"].is_array()).await;
+            let row = state["model_info"].as_array().into_iter().flatten().find(|m| m["id"] == "m").cloned();
+            if let Some(m) = row {
+                assert_eq!((&m["vision"], &m["vision_unsaid"]), (&json!(false), &json!(true)), "{m}");
+                assert_eq!(m["vision_listed"] == false, doubted, "{m}");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), read).await.expect("the list is read");
+    (child, page)
+}
+
+/// A message sent and its turn to the end, each question answered with a yes: all that was said meanwhile.
+async fn turn(page: &mut Page, message: Value) -> Vec<Value> {
+    page.send(Message::text(message.to_string())).await.expect("send");
+    let mut said = Vec::new();
+    loop {
+        let v = until(page, |_| true).await;
+        if v["type"] == "ask" {
+            let yes = json!({"type": "answer", "id": v["id"], "answer": "yes"});
+            page.send(Message::text(yes.to_string())).await.expect("send");
+        }
+        let ended = v["type"] == "turn_end";
+        said.push(v);
+        if ended {
+            assert_eq!(said.last().expect("the end")["ok"], true, "{said:?}");
+            return said;
+        }
+    }
+}
+
+fn asks(text: &str) -> Value {
+    json!({"type": "send", "text": text})
+}
+
+/// How many of the notices hold these words.
+fn notices(said: &[Value], part: &'static str) -> usize {
+    said.iter().filter(|v| notice(part)(v)).count()
+}
+
+const DOUBTED: &str = "m's list says it does not see images. They are sent to find out.";
+const REFUSED: &str = "m refused the pictures";
+const BLIND: &str = "m cannot see images: it gets their names only";
+
 fn media(folder: &Path) -> Vec<String> {
     let all = std::fs::read_dir(folder.join(".code-arena/media")).expect("the folder").flatten();
     all.map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".png")).collect()
@@ -316,49 +428,74 @@ async fn a_folder_open_in_code_studio_too_gives_no_picture() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_in_the_terminal_adds_one_to_their_next_message() {
-    use std::io::{Read, Write};
     let p = Place::new(json!({})).await;
-    let command = p.command();
-    let own = |(k, v): (&std::ffi::OsStr, Option<&std::ffi::OsStr>)| {
-        Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))
-    };
-    let env: Vec<(String, String)> = command.get_envs().filter_map(own).collect();
-    let gone: Vec<&str> = command.get_envs().filter(|(_, v)| v.is_none()).filter_map(|(k, _)| k.to_str()).collect();
-    let args: Vec<String> = vec!["chat".into(), "-C".into(), p.folder.path().display().to_string()];
-    let program = Path::new(env!("CARGO_BIN_EXE_code-arena"));
-    let mut pty = ca_pty::Pty::spawn_without(program, &args, p.folder.path(), &env, &gone, 160, 40).expect("pty");
-    let mut reader = pty.reader().expect("reader");
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 4096];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
-                break;
-            }
-        }
-    });
-    let mut keys = pty.writer().expect("writer");
-    let mut shown = String::new();
-    let mut until = |part: &str| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(90);
-        while !shown.contains(part) {
-            assert!(std::time::Instant::now() < deadline, "{part}: {shown}");
-            if let Ok(more) = rx.recv_timeout(Duration::from_millis(100)) {
-                shown.push_str(&more);
-            }
-        }
-        shown.clear();
-    };
-    let mut press = |text: &str| keys.write_all(text.as_bytes()).and_then(|()| keys.flush()).expect("typed");
-    until("/help");
-    press("/screenshot\r");
-    until("With your next message: ");
-    press("/image\r");
-    until("screen-");
-    press("What is wrong here?\r");
-    until("Seen.");
+    let mut t = Terminal::new(&p, &[]);
+    t.until("/help");
+    t.press("/screenshot\r");
+    t.until("With your next message: ");
+    t.press("/image\r");
+    t.until("screen-");
+    t.press("What is wrong here?\r");
+    t.until("Seen.");
     assert_eq!((p.taken(), pictures(&p.requests()[0])), (1, 1));
-    pty.stop();
+}
+
+/// The chat in a terminal, as a person has it.
+struct Terminal {
+    pty: ca_pty::Pty,
+    keys: Box<dyn std::io::Write + Send>,
+    said: std::sync::mpsc::Receiver<String>,
+    /// All it showed, and how much of it was waited for.
+    all: String,
+    read: usize,
+}
+
+impl Terminal {
+    fn new(p: &Place, env: &[(&str, String)]) -> Terminal {
+        let mut command = p.command();
+        command.envs(env.iter().map(|(k, v)| (k, v)));
+        let own = |(k, v): (&std::ffi::OsStr, Option<&std::ffi::OsStr>)| {
+            Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))
+        };
+        let env: Vec<(String, String)> = command.get_envs().filter_map(own).collect();
+        let gone: Vec<&str> = command.get_envs().filter(|(_, v)| v.is_none()).filter_map(|(k, _)| k.to_str()).collect();
+        let args: Vec<String> = vec!["chat".into(), "-C".into(), p.folder.path().display().to_string()];
+        let program = Path::new(env!("CARGO_BIN_EXE_code-arena"));
+        let pty = ca_pty::Pty::spawn_without(program, &args, p.folder.path(), &env, &gone, 160, 40).expect("pty");
+        let mut reader = pty.reader().expect("reader");
+        let (tx, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+                    break;
+                }
+            }
+        });
+        let keys = pty.writer().expect("writer");
+        Terminal { pty, keys, said, all: String::new(), read: 0 }
+    }
+
+    fn until(&mut self, part: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        while !self.all[self.read..].contains(part) {
+            assert!(std::time::Instant::now() < deadline, "{part}: {}", self.all);
+            if let Ok(more) = self.said.recv_timeout(Duration::from_millis(100)) {
+                self.all.push_str(&more);
+            }
+        }
+        self.read = self.all.len();
+    }
+
+    fn press(&mut self, text: &str) {
+        self.keys.write_all(text.as_bytes()).and_then(|()| self.keys.flush()).expect("typed");
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.pty.stop();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -396,4 +533,102 @@ async fn signed_in_to_arena_it_is_sent_up_there_as_an_attached_picture_is() {
     let all = p.requests();
     let asked = all.iter().find(|b| !tools(b).is_empty()).expect("the turn's request");
     assert_eq!((p.taken(), pictures(asked)), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_an_arena_whose_list_is_wrong_or_silent_the_model_is_shown_the_screen_it_asked_for() {
+    for (says, doubted) in [(json!({"supports_vision": false}), true), (json!({"supports_vision": null}), false)] {
+        let p = Place::in_arena(says, false).await;
+        let (_ide, mut page) = in_arena(&p, doubted).await;
+        let said = turn(&mut page, asks("take a screenshot and say what you see")).await;
+        assert_eq!(said.iter().filter(|v| v["type"] == "ask").count(), 1, "the person is asked");
+        assert_eq!(p.taken(), 1);
+        let all = p.requests();
+        let last = all.iter().rfind(|b| !tools(b).is_empty()).expect("asked");
+        assert_eq!(pictures(last), 1, "the request after the result has it: {}", last["messages"]);
+        assert!(result(std::slice::from_ref(last)).contains("the picture is shown to you"), "{last}");
+        assert_eq!(notices(&said, DOUBTED), usize::from(doubted), "{said:?}");
+        assert_eq!(notices(&said, REFUSED) + notices(&said, BLIND), 0, "{said:?}");
+        // It took it: nothing more is said of it, and the next goes too.
+        let said = turn(&mut page, asks("Please take a screenshot again")).await;
+        assert_eq!(notices(&said, DOUBTED), 0, "{said:?}");
+        assert_eq!((p.taken(), pictures(p.requests().iter().rfind(|b| !tools(b).is_empty()).expect("asked"))), (2, 2));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_without_its_projector_behind_arena_is_asked_once_more_and_sent_no_picture_again() {
+    let p = Place::in_arena(json!({}), true).await;
+    let (_ide, mut page) = in_arena(&p, false).await;
+    let said = turn(&mut page, asks("take a screenshot and say what you see")).await;
+    let all: Vec<Value> = p.requests().into_iter().filter(|b| !tools(b).is_empty()).collect();
+    assert_eq!(all.iter().map(pictures).collect::<Vec<_>>(), [0, 1, 0], "one more request, without it");
+    let words = result(&all);
+    assert!(words.contains("this model cannot see pictures") && !words.contains("is shown to you"), "{words}");
+    assert_eq!((notices(&said, REFUSED), notices(&said, "without them")), (1, 1), "told once: {said:?}");
+    // The next, of a tool's or of the person's, is not sent: by then every way to the model knows.
+    let said = turn(&mut page, asks("Please take a screenshot again")).await;
+    assert_eq!((p.taken(), notices(&said, REFUSED)), (2, 0), "{said:?}");
+    let from = p.folder.path().join("shot.png");
+    page.send(Message::text(json!({"type": "attach", "key": "a", "name": "shot.png", "from": from}).to_string()))
+        .await
+        .expect("send");
+    let kept = until(&mut page, |v| v["type"] == "attached_file" && v["key"] == "a").await;
+    let said = turn(&mut page, json!({"type": "send", "text": "And this?", "attachments": [kept["id"]]})).await;
+    assert_eq!((notices(&said, BLIND), notices(&said, REFUSED)), (1, 0), "{said:?}");
+    let all = p.requests();
+    assert_eq!(all.iter().filter(|b| pictures(b) > 0).count(), 1, "of all that was asked, titles too");
+    let last = all.iter().rfind(|b| !tools(b).is_empty()).expect("asked")["messages"].to_string();
+    assert!(last.contains("And this?") && last.contains("shot.png"), "it has the name: {last}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_the_model_reads_is_shown_to_it_and_one_its_engine_refuses_costs_one_request() {
+    for (blind, want) in [(false, &[0, 1][..]), (true, &[0, 1, 0])] {
+        let p = Place::in_arena(json!({"supports_vision": false}), blind).await;
+        let mut c = p.command();
+        let out = c.envs(p.arena()).args(["-p", "read shot.png and say what it shows", "-C"]).arg(p.folder.path());
+        let out = out.output().expect("runs");
+        let told = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Seen."), "{told}");
+        let all: Vec<Value> = p.requests().into_iter().filter(|b| !tools(b).is_empty()).collect();
+        assert_eq!(all.iter().map(pictures).collect::<Vec<_>>(), want, "{told}");
+        let words = result(&all);
+        assert!(words.contains("shot.png is a picture (image/png)."), "{words}");
+        assert_eq!(words.contains("the picture is shown to you"), !blind, "{words}");
+        assert_eq!((told.matches(REFUSED).count(), p.taken()), (usize::from(blind), 0), "{told}");
+    }
+}
+
+/// The window gives a file by its path, the page by its bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attached_picture_reaches_a_model_arenas_list_is_wrong_of_in_the_windows_way_and_the_pages() {
+    use base64::Engine;
+    let p = Place::in_arena(json!({"supports_vision": false}), false).await;
+    let (_ide, mut page) = in_arena(&p, true).await;
+    let data = base64::engine::general_purpose::STANDARD.encode(PNG);
+    let ways = [("from", json!(p.folder.path().join("shot.png"))), ("data", json!(data))];
+    for (n, (way, given)) in ways.into_iter().enumerate() {
+        let mut m = json!({"type": "attach", "key": way, "name": "shot.png"});
+        m[way] = given;
+        page.send(Message::text(m.to_string())).await.expect("send");
+        let kept = until(&mut page, |v| v["type"] == "attached_file" && v["key"] == way).await;
+        let said = turn(&mut page, json!({"type": "send", "text": "What is it?", "attachments": [kept["id"]]})).await;
+        assert_eq!(notices(&said, DOUBTED), usize::from(n == 0), "{way}: {said:?}");
+        let all = p.requests();
+        assert_eq!(pictures(all.iter().rfind(|b| !tools(b).is_empty()).expect("asked")), n + 1, "{way}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_added_in_the_terminal_reaches_a_model_arenas_list_is_wrong_of_and_the_person_is_told_once() {
+    let p = Place::in_arena(json!({"supports_vision": false}), false).await;
+    let mut t = Terminal::new(&p, &p.arena());
+    t.until("/help");
+    t.press("/image shot.png\r");
+    t.until("With your next message: shot.png.");
+    t.press("What is it?\r");
+    t.until("Seen.");
+    assert_eq!(t.all.matches("They are sent to find out").count(), 1, "{}", t.all);
+    assert_eq!(pictures(&p.requests()[0]), 1);
 }
