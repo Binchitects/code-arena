@@ -50,6 +50,8 @@ const ALLOWED: &[(&str, &str)] = &[
     // app's engine itself is kept from the environment by crates/ca-phone/clippy.toml.
     ("ca-phone/tests/protocol.rs", "std::env::var_os(\"PHONE_DOC\")"),
     ("ca-phone/tests/engine.rs", "std::env::var_os(HERE)"),
+    // The folder the desk's tests give the stand-in driver they start, which is this same test program.
+    ("ca-cli/tests/phone_desk.rs", "std::env::var(\"CODE_ARENA_HOME\")"),
     // The file that names a real Arena for the engine's test against one, which is run by hand alone.
     ("ca-phone/tests/live_arena.rs", "std::env::var(\"LIVE_ARENA\")"),
     // Whether the safe-run tests must run (the builder with bubblewrap), in a test.
