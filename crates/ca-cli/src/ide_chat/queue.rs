@@ -640,7 +640,9 @@ fn said_as(sh: &Shared, id: Option<u64>, waits: Option<Waits>) {
         let queue = sh.kept.of::<Queue>();
         let mut l = queue.list();
         l.told = v["says"].as_str().unwrap_or("").to_string();
-        l.line.ready(waits)
+        // One that was taken out to begin is not in it any more, and its turn has not begun yet, or is not over yet:
+        // between two turns of the queue the session is at work.
+        l.line.ready(waits) || l.line.running().is_some()
     };
     sh.kept.of::<crate::ide_phone::Phones>().beside(crate::ide_phone::QUEUE, goes_on);
     v["type"] = json!("queue");

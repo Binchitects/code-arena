@@ -1128,6 +1128,61 @@ fn a_session_is_at_work_while_a_task_a_loop_or_what_waits_goes_on() {
     editor.ends();
 }
 
+/// How the session stood each time that was said, among what came and nobody waited for.
+fn stood(d: &mut Driver) -> Vec<String> {
+    while let Ok(v) = d.lines.try_recv() {
+        d.before.push_back(v);
+    }
+    let said = d.before.iter().filter(|v| v["type"] == "lend_session");
+    said.map(|v| v["state"].as_str().unwrap_or("").to_string()).collect()
+}
+
+/// Words that wait for the turn's end begin by themselves, and a goal goes on turn after turn: between two such turns the
+/// session is never said to be done, or the process would let its program go, and a newer one take over, in that moment.
+#[test]
+fn between_the_turns_of_what_waits_and_of_a_goal_the_session_is_at_work() {
+    let p = Place::new();
+    let mut d = p.phones(&[]);
+    d.follow();
+    d.phone(&json!({"type": "phone_send", "text": "one", "key": "k1", "when": "now"}));
+    let first = p.asked();
+    d.phone(&json!({"type": "phone_send", "text": "two", "key": "k2", "when": "after"}));
+    d.told(|m| m["type"] == "queued" && m["key"] == "k2");
+    d.until(|v| v["type"] == "lend_session" && v["state"] == "working");
+    d.past();
+    first.says("One.");
+    let second = p.asked();
+    assert_eq!(second.words(), "two");
+    d.told(|m| m["type"] == "turn_start");
+    let between = stood(&mut d);
+    assert!(between.iter().all(|s| s == "working"), "{between:?}");
+    second.says("Two.");
+    d.until(|v| v["type"] == "lend_session" && v["state"] != "working");
+    d.ends();
+
+    // A goal is the person's own to set: in an IDE, whose session is lent.
+    let p = Place::with(&on());
+    let desk = Desk::new(&p);
+    let mut editor = p.editor();
+    let mut line = desk.lent();
+    let check = json!({"kind": "command", "text": "exit 1"});
+    editor.say(&json!({"type": "goal_set", "text": "make it", "check": check}));
+    let first = p.asked();
+    line.until(|v| v["type"] == "lend_session" && v["state"] == "working");
+    line.past();
+    first.says("Tried.");
+    let second = p.asked();
+    editor.until(|v| v["type"] == "turn_start");
+    editor.until(|v| v["type"] == "turn_start");
+    let between = stood(&mut line);
+    assert!(between.iter().all(|s| s == "working"), "{between:?}");
+    // Paused, it ends with the turn it is in.
+    editor.say(&json!({"type": "goal_pause"}));
+    second.says("Tried again.");
+    line.until(|v| v["type"] == "lend_session" && v["state"] != "working");
+    editor.ends();
+}
+
 #[test]
 fn a_session_that_goes_into_yolo_during_the_turn_holds_what_a_phone_sent_for_it_on_every_face() {
     let p = Place::with(&on());
