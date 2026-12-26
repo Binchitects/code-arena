@@ -36,7 +36,7 @@ use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
 use crate::widgets::popup::{self, At};
-use crate::widgets::{MONO_FONT, SEMIBOLD, dialog, form, look, mix, pressable, tip, toast};
+use crate::widgets::{MONO_FONT, SEMIBOLD, dialog, look, mix, pressable, tip, toast};
 
 /// The command that opens the dialog.
 pub const PHONES: &str = "codeArena.phones";
@@ -359,6 +359,8 @@ pub struct Phones {
     note: RwSignal<Option<(String, bool)>>,
     /// The process was looked for once more by itself since the dialog was opened.
     retried: RwSignal<bool>,
+    /// It was there once: the program may hold its line of then, and refuse the first word after it went.
+    known: RwSignal<bool>,
     /// The notice in the window: the phone it is about, and the toast.
     notice: RwSignal<Option<(u64, u64)>>,
     /// The number of the last word said.
@@ -383,6 +385,7 @@ impl crate::ext::State for Phones {
             deferred: c.create_rw_signal(false),
             note: c.create_rw_signal(None),
             retried: c.create_rw_signal(false),
+            known: c.create_rw_signal(false),
             notice: c.create_rw_signal(None),
             last: c.create_rw_signal(0),
             view: c.create_rw_signal(None),
@@ -598,10 +601,11 @@ fn notice(ui: Ui) -> bool {
     asks.is_some()
 }
 
+/// The name last: one that is written from right to left would turn a sentence that begins with it.
 fn notice_words(w: &Want) -> String {
     match w.digits {
         Some(_) => format!("A phone asks to be let in: {}.", w.name),
-        None => format!("{} was away for a long time and asks to be let in again.", w.name),
+        None => format!("A phone that was away for a long time asks to be let in again: {}.", w.name),
     }
 }
 
@@ -637,9 +641,9 @@ fn want_over(ui: Ui, number: u64) {
     put(s.sure, s.sure.get_untracked().filter(|n| *n != number));
     if s.open.get_untracked() {
         s.note.set(Some(match mine {
-            Some(Answered { yes: true, .. }) => (format!("{} is let in.", w.name), false),
-            Some(_) => (format!("{} was not let in.", w.name), false),
-            None => (format!("{} does not ask any more. It was not let in here.", w.name), false),
+            Some(Answered { yes: true, .. }) => (format!("Let in: {}.", w.name), false),
+            Some(_) => (format!("Not let in: {}.", w.name), false),
+            None => (format!("Not let in here, and it does not ask any more: {}.", w.name), false),
         }));
     }
     notice(ui);
@@ -675,6 +679,11 @@ fn failed(ui: Ui, send: &Send, m: &Value) {
         "phones" => {
             if matches!(s.link.get_untracked(), Link::Asked(asked) if Some(asked) == n) {
                 link_gone(ui, send, text);
+                // Said on the line of a process that is gone: the next word starts one.
+                if s.known.get_untracked() {
+                    s.known.set(false);
+                    begin(ui, send);
+                }
             }
         }
         "phone_code" => {
@@ -718,6 +727,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         "phones" => {
             put(s.said, Rc::new(Said::of(m)));
             put(s.link, Link::Up);
+            put(s.known, true);
         }
         "phone_code" => {
             if let Some(Code::Asked { n, again }) = s.code.get_untracked()
@@ -790,6 +800,36 @@ fn title(text: impl Fn() -> String + 'static) -> impl IntoView {
     label(text).style(|s| s.font_size(look::TEXT_LG).font_weight(*SEMIBOLD).text_overflow(TextOverflow::Wrap))
 }
 
+/// A button whose words may change; given up (dimmed, and a press does nothing) while `able` says no.
+fn press(
+    ui: Ui,
+    words: impl Fn() -> String + 'static,
+    primary: bool,
+    able: impl Fn() -> bool + Copy + 'static,
+    on: impl Fn() + 'static,
+) -> impl IntoView {
+    let t = ui.colors;
+    let tone = if primary { dialog::Tone::Default } else { dialog::Tone::Other };
+    pressable(label(words), move || {
+        if able() {
+            on();
+        }
+    })
+    .style(move |s| {
+        let mut c = t.get();
+        if !able() {
+            for colour in
+                [&mut c.button_bg, &mut c.button_fg, &mut c.button2_bg, &mut c.button2_fg, &mut c.button_border]
+            {
+                *colour = mix(*colour, c.widget, 0.5);
+            }
+            (c.button_hover, c.button2_hover) = (c.button_bg, c.button2_bg);
+        }
+        let s = dialog::button_look(s, &c, tone, false).apply_if(!able(), |s| s.cursor(CursorStyle::Default));
+        if primary { look::focus_ring_on_accent(s, &c) } else { look::focus_ring(s, &c) }
+    })
+}
+
 fn filler() -> impl IntoView {
     empty().style(|s| s.flex_grow(1.0_f32))
 }
@@ -799,8 +839,9 @@ fn foot(s: Style) -> Style {
     s.width_full().gap(look::GAP).items_center().margin_top(look::GAP_SM)
 }
 
-/// The line that says what was done, or could not be.
-fn noted(ui: Ui) -> impl IntoView {
+/// The line that says what was done, or could not be. With `keeps` it has its room while there is nothing to say, so
+/// that no button moves away from under the pointer as it comes and goes.
+fn noted(ui: Ui, keeps: impl Fn() -> bool + 'static) -> impl IntoView {
     let (s, t) = (me(ui), ui.colors);
     label(move || s.note.get().map(|(text, _)| text).unwrap_or_default()).style(move |st| {
         let c = t.get();
@@ -810,7 +851,8 @@ fn noted(ui: Ui) -> impl IntoView {
             .line_height(1.45)
             .text_overflow(TextOverflow::Wrap)
             .color(if bad == Some(true) { c.error } else { c.ok })
-            .apply_if(bad.is_none(), |s| s.hide())
+            .min_height(look::TEXT_SM as f64 * 1.45)
+            .apply_if(bad.is_none() && !keeps(), |s| s.hide())
     })
 }
 
@@ -843,7 +885,12 @@ fn the_switch(ui: Ui, send: Send) -> impl IntoView {
             .items_center()
             .border(1.0)
             .border_radius(crate::PILL)
-            .border_color(dim(if lit.get() { c.button_bg } else { c.input_border }))
+            // A theme of high contrast has the accent in its border alone.
+            .border_color(dim(match lit.get() {
+                true if c.button_border.a > 0 => c.button_border,
+                true => c.button_bg,
+                false => c.input_border,
+            }))
             .background(dim(if lit.get() { c.button_bg } else { c.input_bg }))
             .flex_shrink(0.0_f32)
             .apply_if(lit.get(), |s| s.justify_end())
@@ -1024,7 +1071,7 @@ fn list_page(ui: Ui, send: Send) -> AnyView {
                 .style(move |s| s.apply_if(fixed(ui).is_none(), |s| s.hide())),
         ))
         .style(|s| s.gap(2.0).flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0)),
-        container(form::button(ui, || "Try Again".into(), false, always, {
+        container(press(ui, || "Try Again".into(), false, always, {
             let send = send.clone();
             move || begin(ui, &send)
         }))
@@ -1042,14 +1089,14 @@ fn list_page(ui: Ui, send: Send) -> AnyView {
     let (more, again, all, done) = (send.clone(), send.clone(), send.clone(), send);
     let hidden_until = |shown: Memo<bool>| move |s: Style| s.flex_shrink(0.0_f32).apply_if(!shown.get(), |s| s.hide());
     let foot = h_stack((
-        container(form::button(ui, || "Remove All…".into(), false, always, move || remove_all(ui, &all)))
+        container(press(ui, || "Remove All…".into(), false, always, move || remove_all(ui, &all)))
             .style(hidden_until(any)),
-        container(form::button(ui, || "Show the Code Again".into(), false, always, move || add(ui, &again, true)))
+        container(press(ui, || "Show the Code Again".into(), false, always, move || add(ui, &again, true)))
             .style(hidden_until(any)),
         filler(),
-        container(form::button(ui, || "Add a Phone…".into(), true, always, move || add(ui, &more, false)))
+        container(press(ui, || "Add a Phone…".into(), true, always, move || add(ui, &more, false)))
             .style(hidden_until(can_add)),
-        form::button(ui, || "Close".into(), false, always, move || close(ui, &done)),
+        press(ui, || "Close".into(), false, always, move || close(ui, &done)),
     ))
     .style(foot);
     v_stack((
@@ -1060,7 +1107,7 @@ fn list_page(ui: Ui, send: Send) -> AnyView {
         }),
         switch_row,
         phones,
-        noted(ui),
+        noted(ui, move || any.get()),
         foot,
     ))
     .style(|s| s.width_full().gap(look::GAP_LG))
@@ -1116,7 +1163,7 @@ fn code_text(ui: Ui, text: String) -> impl IntoView {
                 .background(c.input_bg)
                 .color(c.input_fg)
         }),
-        form::button(
+        press(
             ui,
             move || if copied.get() { "Copied".into() } else { "Copy".into() },
             false,
@@ -1165,11 +1212,11 @@ fn code_page(ui: Ui, send: Send) -> AnyView {
     .style(|s| s.width_full());
     let (new, back, done) = (send.clone(), send.clone(), send);
     let foot = h_stack((
-        form::button(ui, || "Back".into(), false, always, move || code_away(ui, &back)),
+        press(ui, || "Back".into(), false, always, move || code_away(ui, &back)),
         filler(),
-        container(form::button(ui, || "Show a New Code".into(), true, always, move || add(ui, &new, false)))
+        container(press(ui, || "Show a New Code".into(), true, always, move || add(ui, &new, false)))
             .style(move |s| s.apply_if(!is_over.get(), |s| s.hide())),
-        form::button(ui, || "Close".into(), false, always, move || close(ui, &done)),
+        press(ui, || "Close".into(), false, always, move || close(ui, &done)),
     ))
     .style(foot);
     v_stack((title(move || if again.get() { "The code again".into() } else { "Add a phone".into() }), body, foot))
@@ -1232,7 +1279,7 @@ fn tick(
     });
     let view = h_stack((mark, words_of));
     if !able {
-        return view.style(|s| s.width_full().gap(look::GAP).items_start().padding(look::GAP_SM)).into_any();
+        return view.style(|s| s.width_full().gap(look::GAP).items_start().padding_vert(look::GAP_SM)).into_any();
     }
     pressable(view, press)
         .style(move |s| {
@@ -1241,7 +1288,7 @@ fn tick(
                 .width_full()
                 .gap(look::GAP)
                 .items_start()
-                .padding(look::GAP_SM)
+                .padding_vert(look::GAP_SM)
                 .border_radius(look::R_SM)
                 .cursor(CursorStyle::Pointer)
                 .hover(move |s| s.background(c.list_hover));
@@ -1332,8 +1379,8 @@ fn ask_page(ui: Ui, send: Send, w: Want) -> AnyView {
             n => format!("{n} more phones ask after this one."),
         })
         .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0)),
-        form::button(ui, || "Deny".into(), false, free, move || answer(ui, &deny, number, false)),
-        form::button(
+        press(ui, || "Deny".into(), false, free, move || answer(ui, &deny, number, false)),
+        press(
             ui,
             move || match answered.get() {
                 Some(Answered { yes: true, .. }) => "Letting It In…".into(),
@@ -1353,7 +1400,7 @@ fn ask_page(ui: Ui, send: Send, w: Want) -> AnyView {
         label(|| "What it may do on this computer").style(|s| s.font_weight(*SEMIBOLD).margin_top(look::GAP_SM)),
         rights,
         words(ui, || NEVER.into()),
-        noted(ui),
+        noted(ui, || false),
         foot,
     ))
     .style(|s| s.width_full().gap(look::GAP_LG))
@@ -1364,8 +1411,7 @@ fn ask_page(ui: Ui, send: Send, w: Want) -> AnyView {
 fn host_page(ui: Ui, send: Send) -> AnyView {
     let host = crate::remote::host_now().unwrap_or_default();
     let there = host.clone();
-    let foot =
-        h_stack((filler(), form::button(ui, || "Close".into(), false, always, move || close(ui, &send)))).style(foot);
+    let foot = h_stack((filler(), press(ui, || "Close".into(), false, always, move || close(ui, &send)))).style(foot);
     v_stack((
         title(|| "Phones".into()),
         words(ui, move || format!("This window works on {host}. Phones are switched on, added and removed on the computer itself, not from another one.")),
@@ -1686,7 +1732,7 @@ mod tests {
         assert_eq!(w.words().len(), 1);
         w.hears(&json!({"type": "phone_wants_end", "number": 1}));
         w.hears(&json!({"type": "phone_code_end", "why": "used"}));
-        assert_eq!((w.page(), w.note()), (Page::List, Some(("Pixel 8 is let in.".into(), false))));
+        assert_eq!((w.page(), w.note()), (Page::List, Some(("Let in: Pixel 8.".into(), false))));
     }
 
     #[test]
@@ -1841,12 +1887,17 @@ mod tests {
         let w = Window::up();
         let gone = json!({"type": "phone_error", "n": null, "of": "phones", "text": "Phones are answered no more."});
         w.hears(&gone);
+        // The program says it on the line of before, and is refused: the next word is said at once, and starts one.
+        let n = w.words().pop().expect("asked")["n"].clone();
+        w.hears(&json!({"type": "phone_error", "n": n, "of": "phones", "text": "It has gone. Try again."}));
         w.answers_phones();
         assert_eq!(w.state().link.get_untracked(), Link::Up);
         w.hears(&gone);
         assert_eq!((w.words().len(), w.stands()), (0, "Phones are answered no more.".into()));
         begin(w.ui, &w.send);
         let n = w.words().pop().expect("asked")["n"].clone();
+        w.hears(&json!({"type": "phone_error", "n": n, "of": "phones", "text": "It has gone. Try again."}));
+        let n = w.words().pop().expect("asked again")["n"].clone();
         w.hears(&json!({"type": "phone_error", "n": n, "of": "phones", "text": "It did not come."}));
         assert_eq!((w.words().len(), w.stands()), (0, "It did not come.".into()));
     }
