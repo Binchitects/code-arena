@@ -1,6 +1,6 @@
 // One chat, or one run that is followed: its head with how it stands, the thread, and the box under it.
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
-import { produce } from "solid-js/store";
+import { produce, unwrap } from "solid-js/store";
 import { Codicon } from "../../icon";
 import { Glyph } from "../../glyph";
 import { Prose } from "../../markdown-view";
@@ -15,7 +15,7 @@ import { has, pcName, serves, stateLine } from "../may";
 import { folderName } from "../rows";
 import { clock, moment } from "../when";
 import { BoxView } from "./box";
-import { BackHead, Nothing, Waits, minute } from "./parts";
+import { BackHead, Counts, Nothing, Waits, minute } from "./parts";
 
 /** Seconds, while something on the screen counts them. */
 const [second, setSecond] = createSignal(Date.now());
@@ -57,7 +57,6 @@ export function Chat() {
 function Thread() {
   let box!: HTMLDivElement;
   let inner!: HTMLDivElement;
-  let top!: HTMLDivElement;
   let [follow, put] = [true, 0];
   const [below, setBelow] = createSignal(false);
   const toEnd = () => {
@@ -76,16 +75,18 @@ function Thread() {
     const size = new ResizeObserver(grew);
     size.observe(inner);
     size.observe(box);
-    const near = new IntersectionObserver(([e]) => e?.isIntersecting && box.scrollHeight > box.clientHeight && older(), { root: box, rootMargin: "300px 0px 0px 0px" });
-    near.observe(top);
-    onCleanup(() => (size.disconnect(), near.disconnect()));
+    onCleanup(() => size.disconnect());
   });
   createEffect(on(() => open()?.row, () => ((follow = true), setBelow(false))));
-  /** Words that came under what is read. */
-  const last = createMemo(() => {
-    const x = items[items.length - 1];
-    return `${items.length} ${x && "text" in x ? x.text.length : 0} ${x?.kind === "assistant" ? x.tools.length : 0}`;
-  });
+  /** What stands last, and how much of it: other words under what is read, not older ones above it. */
+  const last = createMemo(
+    () => {
+      const x = items[items.length - 1];
+      return [x && unwrap(x), x && "text" in x ? x.text.length : 0, x?.kind === "assistant" ? x.tools.length : 0] as const;
+    },
+    undefined,
+    { equals: (a, b) => a.every((x, i) => x === b[i]) },
+  );
   createEffect(on(last, () => queueMicrotask(() => !follow && setBelow(true)), { defer: true }));
 
   /** Older messages put above leave what is read where it is. */
@@ -110,6 +111,11 @@ function Thread() {
 
   const o = () => open()!;
   const files = () => openRow()?.files;
+  /** One that the thread has no card of: a sub-agent's, a job's. */
+  const other = () => {
+    const r = openRow();
+    return r?.state === "waiting" && !!r.ask && o().lost === undefined && serves(app, "answer") && !items.some((x) => (x.kind === "ask" && (!x.answer || (x.id as unknown) === r.ask)) || (x.kind === "question" && !x.closed));
+  };
   return (
     <div class="ph-thread-wrap">
       <div
@@ -119,10 +125,11 @@ function Thread() {
           if (!box.offsetParent) return;
           follow = follows(follow, box.scrollHeight - box.scrollTop - box.clientHeight, put, box.scrollHeight);
           if (follow) setBelow(false);
+          // Read upwards, what was before comes by itself.
+          else if (box.scrollTop < 300) older();
         }}
       >
         <div ref={inner} class="ph-thread-in" classList={{ "ph-grey": o().way === "kept" && o().how === "read" }}>
-          <div ref={top} />
           <Show when={earlier.before}>
             <div class="ph-center"><button type="button" class="quiet" disabled={earlier.loading} onClick={older}>{earlier.loading ? "Looking for earlier messages" : "Earlier messages"}</button></div>
           </Show>
@@ -139,8 +146,15 @@ function Thread() {
             <div class="card">
               <p>{first(pcName(app))} is away since {clock(o().lost!)}. The work goes on there, and what comes of it is shown here when it is back.</p>
               <Show when={openRow()?.way === "arena"}>
-                <button type="button" onClick={readOtherWay}>Show this chat through Arena</button>
+                <div class="buttons"><button type="button" onClick={readOtherWay}>Show this chat through Arena</button></div>
               </Show>
+            </div>
+          </Show>
+          <Show when={other()}>
+            <div class="card ask ph-ask" role="group" aria-label="A question waits for you">
+              <strong class="ask-title">A question waits for you</strong>
+              <p class="muted" dir="auto">{openRow()!.now}</p>
+              <div class="buttons"><button type="button" class="primary" onClick={() => openQuestion(o().row, openRow()!.ask)}>Open the question</button></div>
             </div>
           </Show>
           <Show when={session.running && o().lost === undefined && !speaks()}>
@@ -149,7 +163,7 @@ function Thread() {
           <Show when={!session.running && files()?.count && serves(app, "changes") && o().how === "followed" && o().way === "computer"}>
             <button type="button" class="ph-link-row card" onClick={() => goTo({ at: "changes", row: o().row })}>
               <Codicon name="diff" />
-              <span>{files()!.count === 1 ? "1 file changed" : `${files()!.count} files changed`} <span class="in">+{files()!.added}</span> <span class="out">−{files()!.removed}</span></span>
+              <span>{files()!.count === 1 ? "1 file changed" : `${files()!.count} files changed`} <Counts of={files()!} /></span>
               <Codicon name="chevron-right" />
             </button>
           </Show>
@@ -234,7 +248,7 @@ function Call(props: { tool: Tool; open: boolean }) {
           {(f) => (
             <button type="button" class="ph-file" disabled={!serves(app, "changes") || open()?.way !== "computer"} onClick={() => goTo({ at: "change", row: open()!.row, path: f.path })}>
               <span class="path">{f.path}</span>
-              <span><span class="in">+{f.added}</span> <span class="out">−{f.removed}</span></span>
+              <Counts of={f} />
             </button>
           )}
         </For>
@@ -276,7 +290,8 @@ function Answer(props: { item: Extract<Item, { kind: "assistant" }>; index: numb
   );
 }
 
-const ANSWERS: Record<string, string> = { yes: "Allowed", always: "Allowed", no: "Not allowed", mode: "Settled on the computer", gone: "Not asked any more" };
+/** How a question ended that its call does not say itself: one that was allowed goes on, one that was not says so. */
+const ANSWERS: Record<string, string> = { mode: "Settled on the computer", gone: "Not asked any more" };
 
 /** A call that waits for a yes. Here it is only said: its whole words and the two answers are on the app's own sheet. */
 function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
@@ -293,11 +308,15 @@ function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
       </div>
     }>
       {(answer) => (
-        <div class="answered ph-answered" classList={{ denied: answer() === "no" }}>
-          <Glyph c={answer() === "yes" || answer() === "always" ? "✓" : answer() === "no" ? "⊘" : "ℹ"} />
-          <span class="said">{ANSWERS[answer()] ?? "Settled"}</span>
-          <code class="subject">{a().subject || a().title}</code>
-        </div>
+        <Show when={ANSWERS[answer()]}>
+          {(said) => (
+            <div class="answered ph-answered">
+              <Glyph c="ℹ" />
+              <span class="said">{said()}</span>
+              <code class="subject">{a().subject || a().title}</code>
+            </div>
+          )}
+        </Show>
       )}
     </Show>
   );

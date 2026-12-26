@@ -193,12 +193,14 @@ function OneWaits(props: { row: Waiting; rows: Waiting[]; chosen: boolean; choos
       </Show>
       <Show when={props.chosen && text() === undefined}>
         <div class="ph-wait-tools">
-          <button type="button" onClick={() => props.say({ type: "queue_now", id: id() })}>{session.running ? (open()?.way === "arena" ? "Next" : "Into this run now") : "Send now"}</button>
+          <button type="button" onClick={() => props.say({ type: "queue_now", id: id() })}>{session.running ? (open()?.way === "arena" ? "Next" : "Into this run") : "Send now"}</button>
           <span class="ph-gap" />
+          <span class="ph-tools">
           <IconButton icon="edit" label="Change" onClick={() => setText(props.row.text)} />
           <IconButton icon="chevron-up" label="Up" disabled={!moveOf(props.rows, id(), true)} onClick={() => move(true)} />
           <IconButton icon="chevron-down" label="Down" disabled={!moveOf(props.rows, id(), false)} onClick={() => move(false)} />
           <IconButton icon="trash" label="Remove" onClick={() => props.say({ type: "queue_cancel", id: id() })} />
+          </span>
         </div>
       </Show>
     </li>

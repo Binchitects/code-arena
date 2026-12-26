@@ -86,7 +86,9 @@ export function New() {
           <button type="button" class="primary ph-wide" disabled={!ready()} onClick={() => begin(throughArena())}>
             {box().sent ? "Starting" : task() ? "Start the task" : "Start the chat"}
           </button>
-          <Show when={here() && !throughArena()}><p class="ph-hint">{folder()?.model ? `Works with ${folder()!.model}, and asks` : "It asks"} before it changes a file or runs a command.</p></Show>
+          <Show when={here() && !throughArena()}>
+            <p class="ph-hint">{task() ? (folder()?.model ? `Works with ${folder()!.model}.` : "") : `${folder()?.model ? `Works with ${folder()!.model}, and asks` : "It asks"} before it changes a file or runs a command.`}</p>
+          </Show>
           <Show when={serves(app, "flows")}>
             <button type="button" class="ph-link-row" onClick={() => goTo({ at: "schedules" })}>
               <Codicon name="play" /> <span>Run a schedule or an Arena agent now</span> <Codicon name="chevron-right" />
@@ -98,10 +100,10 @@ export function New() {
   );
 }
 
-function Pick(props: { on: boolean; name: string; sub?: string; onClick: () => void }) {
+function Pick(props: { on: boolean; name: string; sub?: string; words?: boolean; onClick: () => void }) {
   return (
     <button type="button" class="ph-option" role="radio" aria-checked={props.on} onClick={props.onClick}>
-      <span class="ph-item-words"><span dir="auto">{props.name}</span><Show when={props.sub}><span class="muted ph-small path">{props.sub}</span></Show></span>
+      <span class="ph-item-words"><span dir="auto">{props.name}</span><Show when={props.sub}><span class="muted ph-small" classList={{ path: !props.words }}>{props.sub}</span></Show></span>
       <Show when={props.on}><Codicon name="check" /></Show>
     </button>
   );
@@ -120,7 +122,7 @@ export function Folders() {
         <Show when={folders()} fallback={<Waits words="Looking for your folders" />}>
           <div role="radiogroup" aria-label="Folder">
             <For each={folders()}>{(f) => <Pick on={!throughArena() && f.path === fresh_.folder} name={f.name} sub={f.path} onClick={() => pick(f.path)} />}</For>
-            <Show when={byArena()}><Pick on={throughArena()} name="No folder" sub="A chat through Arena: no files, no commands" onClick={() => pick(undefined)} /></Show>
+            <Show when={byArena()}><Pick on={throughArena()} name="No folder" words sub="A chat through Arena: no files, no commands" onClick={() => pick(undefined)} /></Show>
           </div>
           <Show when={!folders()!.length}><Nothing title="No folder is trusted yet">Open one in Code Arena on {pcName(app)} first.</Nothing></Show>
         </Show>

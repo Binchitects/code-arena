@@ -22,8 +22,7 @@ function storedOf(m: Message): Stored {
   const s: Stored = { ...(m as object), role: String(m.role), text: typeof m.text === "string" ? m.text : "", tools: [] };
   if (Array.isArray(m.tool_calls)) s.tool_calls = m.tool_calls.filter((c) => c && typeof c === "object").map((c) => ({ ...c, done: over(c) }));
   s.usage = usedOf(m.usage);
-  if (m.ended === "beside") s.ended = undefined;
-  else if (m.ended === "interrupted" && typeof m.error === "string") s.ended = "failed";
+  if (m.ended === "beside" || (m.ended === "interrupted" && typeof m.error === "string")) s.ended = s.error = undefined;
   return s;
 }
 

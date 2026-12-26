@@ -30,9 +30,9 @@ test("in a turn that runs a call with no result still runs; in one that ended it
   assert.deepEqual([status(true), status(false)], [undefined, "skipped"]);
 });
 
-test("a part of an answer from Arena says why it broke off, and one that is not in Arena is an answer", () => {
+test("a part of an answer from Arena is an answer: why it broke off is said over the box, once", () => {
   const l = itemsOf([{ role: "assistant", text: "Because", ended: "interrupted", error: "The answer was cut off." }, { role: "mark", text: "x" }, { role: "assistant", text: "Whole", ended: "beside" }], false);
-  assert.deepEqual(l.map((x) => (x as any).text), ["Because", "The answer was cut off.", "x", "Whole"]);
+  assert.deepEqual(l.map((x) => (x as any).text), ["Because", "x", "Whole"]);
 });
 
 test("calls opened by hand stay open when the thread is read again", () => {

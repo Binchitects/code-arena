@@ -3,7 +3,7 @@ import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { Codicon } from "../../icon";
 import { app, ask, goTo, open, openRow, screen } from "../phone";
 import { serves } from "../may";
-import { BackHead, Nothing, Scroll, Waits } from "./parts";
+import { BackHead, Counts, Nothing, Scroll, Waits } from "./parts";
 import { title } from "./chat";
 
 type File = { path: string; added: number; removed: number; created?: boolean; from?: string };
@@ -33,8 +33,8 @@ export function Changes() {
                 {(f) => (
                   <li>
                     <button type="button" class="ph-file" onClick={() => goTo({ at: "change", row: open()!.row, path: f.path })}>
-                      <span class="path"><bdi>{name(f.path)}</bdi><span class="muted ph-small">{f.from ? `moved from ${f.from}` : folder(f.path)}{f.created ? " new file" : ""}</span></span>
-                      <span class="ph-counts"><span class="in">+{f.added}</span> <span class="out">−{f.removed}</span></span>
+                      <span class="path"><bdi>{name(f.path)}</bdi><span class="muted ph-small">{f.from ? `Moved from ${f.from}` : f.created ? `New, in ${folder(f.path) || "the folder itself"}` : folder(f.path)}</span></span>
+                      <Counts of={f} />
                       <Codicon name="chevron-right" />
                     </button>
                   </li>
@@ -73,7 +73,7 @@ export function Change() {
   return (
     <Show when={open() && path() !== undefined}>
       <BackHead title={name(path()!)} sub={<bdi>{folder(path()!) || "In the folder itself"}</bdi>}>
-        <Show when={said()?.added !== undefined}><span class="ph-counts ph-small"><span class="in">+{said()!.added}</span> <span class="out">−{said()!.removed}</span></span></Show>
+        <Show when={said()?.added !== undefined}><Counts of={said()!} /></Show>
       </BackHead>
       <Scroll>
         <Show when={lines().length} fallback={

@@ -85,6 +85,18 @@
   font-weight: 500;
 }
 
+.ph button.primary:disabled {
+  opacity: 1;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--muted);
+}
+
+/* The box around the words shows where one writes. */
+.ph :is(textarea, .ph-search input):focus-visible {
+  outline: 0;
+  box-shadow: none;
+}
+
 .ph button.quiet,
 .ph button.link {
   background: none;
@@ -234,6 +246,19 @@
   white-space: nowrap;
 }
 
+.ph-head-words.whole h1,
+.ph-head-words .ph-head-sub {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.ph-head-words.whole h1 {
+  -webkit-line-clamp: 4;
+}
+
 .ph-dot {
   margin: 0 5px;
 }
@@ -280,10 +305,6 @@ select.ph-pc {
 
 .ph-head .ph-icon .icon {
   font-size: 20px;
-}
-
-[dir="rtl"] .icon {
-  transform: none;
 }
 
 .ph-bar {
@@ -599,6 +620,13 @@ select.ph-pc {
   max-width: 100%;
 }
 
+.ph .tools-line .chevron {
+  flex: none;
+  width: 18px;
+  margin: 0;
+  text-align: start;
+}
+
 .ph-calls {
   list-style: none;
   margin: 0 0 8px;
@@ -647,6 +675,10 @@ select.ph-pc {
 
 .ph .card {
   border-color: var(--edge);
+}
+
+.ph .card > p + .buttons {
+  margin-top: 10px;
 }
 
 .ph-ask {
@@ -940,6 +972,10 @@ select.ph-pc {
   padding: 0 6px 6px 12px;
 }
 
+.ph-tools {
+  display: flex;
+}
+
 .ph-queue-foot {
   border-top: 1px solid var(--edge);
   display: flex;
@@ -1121,7 +1157,8 @@ select.ph-pc {
   width: 5ch;
 }
 
-.ph-log {
+.ph .ph-log {
+  margin: 0;
   border: 0;
   border-radius: 0;
   background: none;
@@ -1135,6 +1172,11 @@ select.ph-pc {
   flex-direction: column;
   gap: 12px;
   padding: 16px;
+}
+
+.ph-new textarea {
+  min-height: 7em;
+  max-height: 45vh;
 }
 
 .ph-new .ph-link-row {

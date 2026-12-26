@@ -43,6 +43,8 @@ function served() {
   const server = createServer((q, a) => {
     const path = normalize(decodeURIComponent(new URL(q.url, "http://x").pathname));
     const file = join(PAGE, path);
+    // Chrome asks for a picture of its tab by itself; the app has none.
+    if (path === "/favicon.ico") return a.writeHead(204).end();
     if (!file.startsWith(PAGE) || !existsSync(file) || !extname(file)) return a.writeHead(404).end();
     a.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "content-security-policy": csp, "cache-control": "no-store" });
     a.end(readFileSync(file));

@@ -2,7 +2,7 @@
 import { For, Index, type JSX, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Codicon } from "../../icon";
 import { costWords } from "../../answer";
-import { app, goBack, goTo, openQuestion, refresh } from "../phone";
+import { app, goBack, goTo, list, openQuestion, refresh } from "../phone";
 import { type Row, folderName, kindWords, openWords, stateWords } from "../rows";
 import { clock, lasts } from "../when";
 import { has, serves } from "../may";
@@ -30,11 +30,11 @@ export function Head(props: { title: string; children?: JSX.Element }) {
 }
 
 /** The head of a screen that was opened from another: the way back, and what it is about. */
-export function BackHead(props: { title: string; sub?: JSX.Element; children?: JSX.Element }) {
+export function BackHead(props: { title: string; sub?: JSX.Element; whole?: boolean; children?: JSX.Element }) {
   return (
     <header class="ph-head back">
       <IconButton icon="arrow-left" label="Back" onClick={goBack} />
-      <div class="ph-head-words">
+      <div class="ph-head-words" classList={{ whole: props.whole }}>
         <h1 dir="auto">{props.title}</h1>
         <Show when={props.sub}><div class="ph-head-sub">{props.sub}</div></Show>
       </div>
@@ -43,13 +43,24 @@ export function BackHead(props: { title: string; sub?: JSX.Element; children?: J
   );
 }
 
+/** How many lines came and went; one that is none is not said. */
+export function Counts(props: { of: { added?: number; removed?: number } }) {
+  return (
+    <span class="ph-counts">
+      <Show when={props.of.added}><span class="in">+{props.of.added}</span></Show>
+      <Show when={props.of.added && props.of.removed}>{" "}</Show>
+      <Show when={props.of.removed}><span class="out">−{props.of.removed}</span></Show>
+    </span>
+  );
+}
+
 const MARKS: Record<Row["state"], string> = { waiting: "question", working: "", failed: "warning", interrupted: "warning", stopped: "circle-slash", done: "check", idle: "comment-discussion" };
 
 /** A row's line under its title: where it is, what it is, and what it does. */
-function about(r: Row): string {
+function about(r: Row, cost: boolean): string {
   const state = r.state === "idle" || r.state === "done" ? "" : stateWords(r.state);
   const now = r.state === "working" || r.state === "waiting" ? r.now || state : state;
-  return [folderName(r.folder), kindWords(r.kind), openWords(r), now].filter(Boolean).join(" · ");
+  return [folderName(r.folder), kindWords(r.kind), openWords(r), now, cost && r.cost ? costWords(r.cost, "$", r.cost_approx) : ""].filter(Boolean).join(" · ");
 }
 
 export function RowView(props: { row: Row; time: "lasts" | "clock"; ask?: boolean; cost?: boolean }) {
@@ -60,25 +71,18 @@ export function RowView(props: { row: Row; time: "lasts" | "clock"; ask?: boolea
     <div class="ph-row" data-state={r().state}>
       <button type="button" class="ph-row-open" onClick={() => goTo({ at: "chat", row: r().row })}>
         <span class="ph-mark">
-          <Show when={MARKS[r().state]} fallback={<span class="spinner" aria-hidden="true" />}>
+          <Show when={MARKS[r().state]} fallback={<span class="spinner" classList={{ still: list.old }} aria-hidden="true" />}>
             {(m) => <Codicon name={r().kind !== "chat" && r().state === "idle" ? "history" : m()} />}
           </Show>
         </span>
         <span class="ph-row-words">
           <span class="ph-row-title" dir="auto">{r().title || "Chat without a title"}</span>
-          <span class="ph-row-about">{about(r())}</span>
+          <span class="ph-row-about">{about(r(), props.cost === true)}</span>
           <Show when={r().first && r().state !== "working" && r().state !== "waiting"}>
             <span class="ph-row-first" dir="auto">{r().first}</span>
           </Show>
-          <Show when={files() || (props.cost && r().cost)}>
-            <span class="ph-row-about">
-              <Show when={files()}>
-                {(f) => <span>{f().count === 1 ? "1 file" : `${f().count} files`} <span class="in">+{f().added}</span> <span class="out">−{f().removed}</span></span>}
-              </Show>
-              <Show when={props.cost && r().cost}>
-                {(c) => <span>{files() ? " · " : ""}{costWords(c(), "$", r().cost_approx)}</span>}
-              </Show>
-            </span>
+          <Show when={files()}>
+            {(f) => <span class="ph-row-about">{f().count === 1 ? "1 file" : `${f().count} files`} <Counts of={f()} /></span>}
           </Show>
         </span>
         <span class="ph-row-time">{time()}</span>

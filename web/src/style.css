@@ -307,6 +307,9 @@ textarea:focus-visible {
 }
 
 code.inline {
+  /* In right-to-left words too, `total()` ends with its brackets. */
+  direction: ltr;
+  unicode-bidi: isolate;
   font: 0.9em var(--mono);
   background: var(--code);
   border: 1px solid var(--line);
@@ -2341,7 +2344,8 @@ button {
   line-height: 1.4;
 }
 
-button:hover:not(:disabled) {
+/* A finger leaves its last button hovered: on a phone nothing answers that. */
+:where(:root:not([data-host="phone"])) button:hover:not(:disabled) {
   background: color-mix(in srgb, var(--panel) 88%, var(--text));
 }
 
@@ -2349,7 +2353,7 @@ button:active:not(:disabled) {
   background: color-mix(in srgb, var(--panel) 80%, var(--text));
 }
 
-button.primary:hover:not(:disabled) {
+:where(:root:not([data-host="phone"])) button.primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--button) 86%, white);
   border-color: transparent;
 }

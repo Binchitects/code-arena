@@ -49,7 +49,7 @@ export function About() {
   const nothing = () => !tasks.plan && !tasks.goal && !agents().length && !jobs().length && !beside.loops.length;
   return (
     <Show when={open()}>
-      <BackHead title={title()} sub="About this chat" />
+      <BackHead title={title()} sub="About this chat" whole />
       <Scroll>
         <section class="ph-section">
           <Line name="Folder">{open()!.folder ?? r()?.folder ?? "None: a chat in Arena"}</Line>

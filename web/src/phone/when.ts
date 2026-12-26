@@ -20,6 +20,7 @@ export function dayWords(ms: number, now: number): string {
   const ago = dayOf(now) - dayOf(ms);
   if (ago === 0) return "Today";
   if (ago === 1) return "Yesterday";
+  if (ago === -1) return "Tomorrow";
   const d = new Date(ms);
   if (ago > 1 && ago < 7) return DAYS[d.getDay()]!;
   const year = d.getFullYear() === new Date(now).getFullYear() ? "" : ` ${d.getFullYear()}`;

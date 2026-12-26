@@ -1,19 +1,20 @@
 // The Android app's screens. Its own way in, apart from src/main.tsx, so that nothing of the browser's page (Monaco, the
 // terminal, the panels) is in the app. `phone.ts` holds what is known, `views/` draws it, and nothing is kept in the
 // browser's own storage: it is off in the app.
-import { For, type JSX, Match, Show, Switch, createSignal, onCleanup, onMount } from "solid-js";
+import { For, type JSX, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { render } from "solid-js/web";
 import { Codicon } from "../icon";
 import { UNTOLD, cssVars } from "../themes";
 import { NOTHING_ASKED } from "../window-colors";
 import { app, goTab, keepDrafts, list, note, notes, open, openShell, refresh, screen, start, there, unnote } from "./phone";
 import type { Tab } from "./nav";
+import { groups } from "./rows";
 import { About, Task } from "./views/about";
 import { Change, Changes } from "./views/changes";
 import { Chat } from "./views/chat";
 import { History } from "./views/history";
 import { Folders, Models, New } from "./views/new";
-import { Waits } from "./views/parts";
+import { Waits, minute } from "./views/parts";
 import { Log, Schedules } from "./views/schedules";
 import { Search } from "./views/search";
 import { Work } from "./views/work";
@@ -69,13 +70,13 @@ function Keep(props: { when: boolean; children: JSX.Element }) {
 const TABS: [Tab, string, string][] = [["work", "Work", "checklist"], ["history", "History", "history"], ["new", "New", "add"]];
 
 function Bar() {
-  const waits = () => list.rows.filter((r) => r.state === "waiting").length;
+  const waits = createMemo(() => (list.old ? 0 : groups(list.rows, minute()).needs.length));
   return (
     <nav class="ph-bar" aria-label="Screens">
       <For each={TABS}>
         {([at, name, icon]) => (
           <button type="button" aria-current={screen().at === at ? "page" : undefined} onClick={() => goTab(at)}>
-            <span class="ph-bar-icon"><Codicon name={icon} /><Show when={at === "work" && waits()}><span class="ph-badge">{waits()}<span class="sr"> wait for you</span></span></Show></span>
+            <span class="ph-bar-icon"><Codicon name={icon} /><Show when={at === "work" && waits()}><span class="ph-badge">{waits()}<span class="sr"> need you</span></span></Show></span>
             {name}
           </button>
         )}

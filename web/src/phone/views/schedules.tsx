@@ -12,6 +12,11 @@ type Run = { run: string; state: string; started?: number; ended?: number; row?:
 type Flow = { id: string; kind: "schedule" | "arena"; name: string; folder?: string; when?: string; next?: number; on: boolean; running: boolean; runs?: Run[] };
 
 const RUN: Record<string, string> = { running: "Runs", working: "Runs", waiting: "Waits for you", ok: "Done", done: "Done", completed: "Done", failed: "Failed", stopped: "Stopped", interrupted: "Interrupted", skipped: "Left out", denied: "Not allowed" };
+function lastWords(r: Run): string {
+  const [state, at] = [RUN[r.state] ?? r.state, r.started ? moment(r.started, minute()) : ""];
+  if (state === "Runs") return at ? `Runs since ${at}` : "Runs now";
+  return `Last run: ${[at, state.toLowerCase()].filter(Boolean).join(", ")}`;
+}
 const said = (m: Record<string, unknown>, none: string) => String(m.error ?? m.said ?? (m.type === "app_note" ? m.text : "") ?? "") || none;
 
 const [flows, setFlows] = createSignal<{ flows: Flow[]; error?: string }>();
@@ -61,14 +66,15 @@ function FlowCard(props: { flow: Flow }) {
       void look();
     });
   };
-  const next = () => (!f().on ? "Switched off" : f().next ? `Next ${moment(f().next!, minute())}` : "");
+  const next = () => (!f().on ? "Switched off" : f().next ? `Next: ${moment(f().next!, minute()).replace("Tomorrow", "tomorrow")}` : "");
   return (
     <section class="ph-section ph-flow">
       <div class="ph-item-row">
         <div class="ph-item-words">
           <span dir="auto"><strong>{f().name}</strong></span>
           <span class="muted ph-small">{[f().kind === "arena" ? "Arena agent" : folderName(f().folder), f().when].filter(Boolean).join(" · ")}</span>
-          <span class="muted ph-small">{[next(), last() && `Last ${RUN[last()!.state] ?? last()!.state}${last()!.started ? `, ${moment(last()!.started!, minute())}` : ""}`].filter(Boolean).join(" · ")}</span>
+          <Show when={next()}><span class="muted ph-small">{next()}</span></Show>
+          <Show when={last()}>{(l) => <span class="muted ph-small">{lastWords(l())}</span>}</Show>
         </div>
         <Show when={f().running} fallback={
           <Show when={has(app, "work")}><button type="button" disabled={busy()} onClick={() => act({ type: "phone_flow_run", id: f().id }, `${f().name} runs now.`)}>Run now</button></Show>
