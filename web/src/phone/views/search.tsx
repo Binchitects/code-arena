@@ -47,7 +47,7 @@ export function Search() {
           </Show>
         }>
           {(s) => (
-            <div classList={{ "ph-stale": asks() }}>
+            <div class="ph-found" classList={{ "ph-stale": asks() }}>
               <Show when={s().error}><p class="ph-hint">{s().error}</p></Show>
               <For each={s().hits} fallback={<Show when={s().none}><Nothing title={`Nothing was found for "${s().words}"`} /></Show>}>
                 {(h) => (
