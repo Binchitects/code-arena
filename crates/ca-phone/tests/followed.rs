@@ -3,9 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use ca_phone::Engine;
+use ca_phone::{Clock, Engine};
 use serde_json::{Value, json};
 
 #[path = "stand_in/computer.rs"]
@@ -25,11 +26,28 @@ fn is(name: &'static str) -> impl Fn(&Value) -> bool {
     move |m| m["type"] == name
 }
 
+/// The phone's own clock, set by the test.
+struct Set(AtomicI64);
+
+impl Clock for Set {
+    fn now(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 impl Phone {
     fn paired(c: &Computer) -> Phone {
+        Phone::paired_at(c, None)
+    }
+
+    fn paired_at(c: &Computer, clock: Option<Arc<Set>>) -> Phone {
         let (folder, shell) = (tempfile::tempdir().unwrap(), StandIn::new());
-        let setup = json!({"folder": folder.path(), "name": "Pixel 8", "app": "2.13.0"}).to_string();
-        let engine = Arc::new(Engine::start(setup.as_bytes(), shell.clone()).unwrap());
+        let setup = json!({"folder": folder.path(), "name": "Pixel 8", "app": "2.13.0"});
+        let engine = match clock {
+            Some(clock) => Engine::start_with(serde_json::from_value(setup).unwrap(), shell.clone(), clock),
+            None => Engine::start(setup.to_string().as_bytes(), shell.clone()),
+        };
+        let engine = Arc::new(engine.unwrap());
         shell.give_to(&engine);
         shell.say_keys(&engine);
         shell.front(&engine, true);
@@ -220,6 +238,37 @@ fn a_run_that_is_watched_keeps_the_line_until_it_is_over() {
     c.ended(2);
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(c.connections(), 2);
+}
+
+/// Six hours by the phone's clock, and the run is not watched any more though it still works: the notice ends, and the
+/// line is let go as with nothing watched.
+#[test]
+fn a_run_is_watched_for_six_hours_and_no_longer() {
+    let c = Computer::start();
+    let clock = Arc::new(Set(AtomicI64::new(1_798_230_600_000)));
+    let p = Phone::paired_at(&c, Some(clock.clone()));
+    p.page(json!({"type": "page_watch", "row": "s:a1", "on": true, "n": 1}));
+    c.heard_so_many(2, is("phone_list"));
+    c.say(list("first", &[row("a1", "working")]));
+    p.shell.shell(|m| m["type"] == "show_notice" && !m["text"].is_null());
+    p.done(70);
+    let over = |m: &Value| m["type"] == "show_notice" && m["text"].is_null();
+    // It is looked at after each line of the computer's: after the second one came, it was for the first.
+    let said = |text: &str| {
+        for text in [text.to_string(), format!("{text}, once more")] {
+            c.say(json!({"type": "notice", "session": "a1", "text": text}));
+            p.shell.page(|m| m["type"] == "notice" && m["text"] == text.as_str());
+        }
+    };
+    clock.0.fetch_add(6 * 3600 * 1000 - 1, Ordering::SeqCst);
+    said("a moment before");
+    assert!(!p.shell.shells().iter().any(over), "{:?}", p.shell.shells());
+    clock.0.fetch_add(1, Ordering::SeqCst);
+    said("six hours");
+    p.shell.shell(over);
+    assert!(!p.shell.pages().iter().any(is("app_note")), "{:?}", p.shell.pages());
+    p.shell.front(&p.engine, false);
+    c.ended(1);
 }
 
 /// Nothing is watched that does not work, and what the person or Android ended is ended.
