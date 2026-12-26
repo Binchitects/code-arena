@@ -696,7 +696,13 @@ async fn load(core: &Core) {
         None => keep.fact(CHOSEN).await.ok().flatten().filter(|c| !c.is_empty()),
     };
     let mut sources = Vec::new();
+    let paired = crate::line::paired(core);
     for (id, read) in keep.sources().await.unwrap_or_default() {
+        // A computer that was taken off this phone, whose kept rows a kill left behind: they are not shown, and go.
+        if id != ARENA && paired.as_ref().is_some_and(|p| !p.contains(&id)) {
+            let _ = keep.forget(Some(&id)).await;
+            continue;
+        }
         let rows = keep.rows(&id).await.unwrap_or_default();
         let rows = rows.into_iter().filter_map(|r| Some((r["id"].as_str()?.to_string(), r))).collect();
         sources.push((id, Source { rows, read, ..Source::default() }));

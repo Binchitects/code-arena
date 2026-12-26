@@ -362,6 +362,12 @@ impl Place {
 /// Once at the engine's start: reads this phone's certificates and makes a client with them, so that a phone whose
 /// certificates cannot be read is told so before a password is typed. Then what a kill interrupted is looked at.
 pub(crate) async fn begin(core: &Arc<Core>) {
+    // Signed out, and killed before the chats were forgotten: they are nobody's here any more.
+    if signin::account(core).await.is_none()
+        && core.keep.sources().await.is_ok_and(|s| s.iter().any(|(id, _)| id == crate::keep::ARENA))
+    {
+        chats::forget(core).await;
+    }
     chats::load(core).await;
     if !core.setup.certs.is_empty() {
         let own = core.clone();

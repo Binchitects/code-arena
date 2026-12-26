@@ -561,3 +561,61 @@ fn a_failure_that_was_looked_at_is_told_as_seen() {
     let told = p.lists("s:a1");
     assert_eq!(told["rows"][0]["seen"], true, "{told}");
 }
+
+// ---- killed in the middle of forgetting ----
+
+/// The phone is killed after a computer was taken off it and before its kept rows were: at the next start they are
+/// not shown again, and they go.
+#[test]
+fn killed_while_a_computer_is_forgotten_its_rows_do_not_come_back() {
+    let c = Computer::start();
+    let p = Phone::new();
+    p.pairs(&c, 1);
+    p.page(json!({"type": "page_ready"}));
+    tells(&c, 1, "a1");
+    p.lists("s:a1");
+    c.away(true);
+    // As the kill leaves it: the file of the paired computers is written first.
+    let Phone { engine, folder, keystore, certs, .. } = p;
+    drop(engine);
+    std::fs::write(folder.path().join("paired.json"), "{\"shown\": null, \"computers\": []}").unwrap();
+    let p = Phone::on(folder, keystore, certs);
+    p.page(json!({"type": "page_ready"}));
+    let first = p.shell.page(|m| m["type"] == "phone_list" && m["part"] == "first");
+    assert_eq!(rows(&first), Vec::<String>::new(), "{first}");
+    // Asked for once more, so that the forgetting, which is in its order before this, is over.
+    p.page(json!({"type": "phone_list", "n": 9}));
+    p.shell.page(|m| m["type"] == "phone_list" && m["n"] == 9);
+    assert!(!holds(&p.files(), b"The chat a1"));
+}
+
+/// The phone is killed after it was signed out and before the chats were forgotten: at the next start nobody is
+/// signed in, and the chats of who was are not shown and not kept.
+#[test]
+fn killed_while_signing_out_the_chats_do_not_stay() {
+    let arena = Arena::new();
+    let p = Phone::new();
+    p.signs_in(&arena);
+    let chat = arena.give_chat("A shop's name", &[("user", "A name for a shop?"), ("assistant", "Three ideas.")]);
+    let row = format!("c:{chat}");
+    p.page(json!({"type": "page_ready"}));
+    p.lists(&row);
+    p.page(json!({"type": "phone_thread", "row": row, "n": 3}));
+    let read = p.shell.page(|m| m["type"] == "phone_thread" && m["n"] == 3);
+    assert_eq!(read["way"], "arena", "{read}");
+    // As the kill leaves it: the key's file goes first.
+    let Phone { engine, folder, keystore, certs, .. } = p;
+    drop(engine);
+    std::fs::remove_file(folder.path().join("arena.wrapped")).unwrap();
+    let p = Phone::on(folder, keystore, certs);
+    let until = Instant::now() + shell::WAIT;
+    for n in 1.. {
+        p.page(json!({"type": "phone_list", "n": n}));
+        let list = p.shell.page(move |m| m["type"] == "phone_list" && m["n"] == n);
+        if rows(&list).is_empty() && !holds(&p.files(), b"Three ideas.") {
+            break;
+        }
+        assert!(Instant::now() < until, "the chats stayed: {list}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}

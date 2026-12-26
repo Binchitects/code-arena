@@ -333,6 +333,15 @@ pub fn shown(core: &Core) -> Option<String> {
     core.line.held().paired.as_ref().and_then(|p| p.shown.clone())
 }
 
+/// The ids of the computers this phone is paired with. None: it never was with any, as there is no file of them.
+pub(crate) fn paired(core: &Core) -> Option<Vec<String>> {
+    if !core.folder.paired().exists() {
+        return None;
+    }
+    pair::known(core);
+    core.line.held().paired.as_ref().map(|p| p.computers.iter().map(|c| c.id.clone()).collect())
+}
+
 /// Comes back once no line to one of these computers stands: from then on nothing it said is still taken in.
 pub(crate) async fn over(core: &Core, ids: &[&str]) {
     loop {
