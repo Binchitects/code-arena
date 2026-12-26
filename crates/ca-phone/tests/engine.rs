@@ -44,12 +44,12 @@ fn it_says_how_things_stand_and_what_is_not_there_yet() {
     assert_eq!((&state["computer"]["known"], &state["arena"]["known"]), (&json!(false), &json!(false)));
     assert_eq!(state["version"], "2.13.0");
     say(&e, json!({"type": "phone_list", "n": 4}));
-    let list = s.page(is("phone_list"));
-    assert_eq!((&list["n"], &list["rows"]), (&json!(4), &json!([])));
+    let list = s.page(|m| m["type"] == "phone_list" && m["n"] == 4);
+    assert_eq!(list["rows"], json!([]));
     say(&e, json!({"type": "phone_send", "row": "s:1", "text": "hallo", "key": "k1", "when": "now"}));
     let note = s.page(is("app_note"));
     assert_eq!((&note["of"], &note["key"], &note["row"]), (&json!("phone_send"), &json!("k1"), &json!("s:1")));
-    assert!(note["text"].as_str().unwrap().contains("not there yet"));
+    assert!(note["text"].as_str().unwrap().contains("No computer is paired"));
     // The shell's screens are opened, and none of its buttons does more yet.
     say(&e, json!({"type": "page_open", "what": "pair"}));
     assert_eq!(s.shell(is("show_screen"))["what"], "pair");
@@ -78,8 +78,10 @@ fn what_the_page_may_not_say_does_nothing() {
     e.page(b"not json");
     e.page(&vec![b' '; ca_phone::wire::limits::LINE_TO_ENGINE + 1]);
     say(&e, json!({"type": "page_ready"}));
-    s.page(is("app_state"));
-    assert_eq!(s.pages().len(), 1, "{:?}", s.pages());
+    // `page_ready` is answered with how things stand and with the list, and nothing else was said.
+    s.page(is("phone_list"));
+    assert_eq!(s.pages().len(), 2, "{:?}", s.pages());
+    assert_eq!(s.pages()[0]["type"], "app_state");
 }
 
 /// A yes comes only for the sheet the person pressed Allow on, and once; a no and a fault come back as what they are.
