@@ -470,7 +470,8 @@ pub(crate) fn refused(core: &Arc<Core>, m: &Value, why: &LineError) -> bool {
     let Some(ask) = asks(&mut state) else { return false };
     let is = match m["n"].as_u64() {
         Some(n) => ask.n == n,
-        None => m["id"] == ask.of.id.as_str(),
+        // An id is its session's own: `turn:7` is asked in many.
+        None => m["id"] == ask.of.id.as_str() && m["session"] == ask.of.session.as_str(),
     };
     if !is || !matches!(ask.how, How::Sent { .. }) {
         return false;

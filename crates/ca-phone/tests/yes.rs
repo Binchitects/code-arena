@@ -487,6 +487,27 @@ fn a_yes_that_came_second_is_not_shown_as_taken() {
     assert_eq!(p.sheet(|_| true)["state"], "sent");
 }
 
+/// A question's id is its session's own: a refusal without a number that names another session's question of the same
+/// id says nothing of the one on the sheet.
+#[test]
+fn a_refusal_of_another_sessions_answer_is_not_this_sheets() {
+    let c = computer();
+    let p = Phone::paired(&c, Takes::EveryTime);
+    let sheet = p.asked(&c, "turn:7", &body("turn:7", "ls"));
+    p.press(&sheet, "allow");
+    c.heard(is("phone_answer"));
+    p.state("sent");
+    let refused = |session: &str| {
+        json!({"type": "phone_refused", "why": "gone", "of": "phone_answer", "session": session, "id": "turn:7"})
+    };
+    c.say(refused("other"));
+    c.say(json!({"type": "notice", "session": S, "text": "after it"}));
+    p.shell.page(is("notice"));
+    assert_eq!(p.sheet(|_| true)["state"], "sent");
+    c.say(refused(S));
+    assert_eq!(p.state("elsewhere")["sheet"], sheet["sheet"]);
+}
+
 /// Every reason a computer has not to take a yes is said, and none of them is "taken".
 #[test]
 fn a_yes_the_computer_refuses_is_said_to_be_so() {
