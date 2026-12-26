@@ -711,6 +711,9 @@ const MOST_NESTED: u8 = 8;
 pub const SCREEN_UNSEEN: &str =
     "This model cannot see pictures: none was taken of the screen. Say so. The person can choose a model that sees.";
 
+/// The same where its server takes a person's pictures and none from a tool: the person can add one themself.
+pub const SCREEN_UNTAKEN: &str = "This model's server takes no pictures from tools: none was taken of the screen. Say so. The person can type /screenshot, which adds one to their next message.";
+
 /// What the model is told where a picture of the screen would be asked about and nobody is there.
 pub const SCREEN_REFUSAL: &str = "This run cannot ask, and a picture of the screen is taken only on the person's word: none was taken. Go on without it, and say so. The person can allow it with screenshot under permissions.allow in their own settings.";
 

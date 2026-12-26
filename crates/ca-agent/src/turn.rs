@@ -1122,18 +1122,30 @@ impl Agent {
                     ));
                     continue;
                 }
-                // The model or its server takes no pictures, which the gateway has learned now: asked again once with
-                // their names (`Agent::request`), and the conversation keeps them for a model that sees. Or not these:
-                // each is named as refused where it stood. With none left, it is not come to again.
+                // The model or its server takes no pictures, or none of a tool's, which the gateway has learned now: asked
+                // again once with their names (`Agent::request`), and the conversation keeps them for a model that sees.
+                // Or not these: those its server has not taken before (the step's, or the person's new ones) are named
+                // as refused where they stood, and only if it refuses again the older ones too, so that a tool's
+                // picture does not cost the person's. With none left, it is not come to again.
                 Err(e)
                     if e.refuses_pictures()
                         && request.messages.iter().any(|m| !m.images.is_empty())
-                        && (!self.sees().sent() || ca_llm::pictures::leave_out(&mut self.history)) =>
+                        && (!self.sees().sent()
+                            || !self.shows_results() && request.messages.iter().any(shows_a_tools)
+                            || ca_llm::pictures::leave_out_new(&mut self.history)
+                            || ca_llm::pictures::leave_out(&mut self.history)) =>
                 {
-                    events.notice(&format!(
-                        "{} refused the pictures ({e}): asking again without them. It is given their names only.",
-                        request.model
-                    ));
+                    events.notice(&if self.sees().sent() && !self.shows_results() {
+                        format!(
+                            "{} takes no pictures from tools ({e}): asking again without them. Attach a picture, or type /screenshot, to show it one.",
+                            request.model
+                        )
+                    } else {
+                        format!(
+                            "{} refused the pictures ({e}): asking again without them. It is given their names only.",
+                            request.model
+                        )
+                    });
                     continue;
                 }
                 // llama.cpp's cache, shared by the requests it runs at once, was full (others filled it): asked
@@ -1820,6 +1832,8 @@ impl Agent {
         // A model that takes no pictures (chosen since they came) is sent their names; the conversation keeps them.
         if !self.sees().sent() {
             crate::pictures::unseen(&mut messages);
+        } else if !self.shows_results() {
+            crate::pictures::untaken(&mut messages);
         }
         Request {
             model: self.model.clone(),
@@ -2057,6 +2071,8 @@ impl Agent {
         // As the turn's own requests hold them.
         if !self.sees().sent() {
             crate::pictures::unseen(&mut request.messages);
+        } else if !self.shows_results() {
+            crate::pictures::untaken(&mut request.messages);
         }
         request.messages.push(Message::user(ask));
         match self.gateway.router.resolve(&mut request) {
@@ -3376,8 +3392,9 @@ impl Agent {
             return Err(Decided::refused(Ground::SkillLimit, why));
         }
         // Nobody's screen is taken, nor are they asked, for a model that is not shown it.
-        if said.name == ca_tools::screen::NAME && !self.sees().sent() {
-            return Err(Decided::refused(Ground::NotAsGiven, policy::SCREEN_UNSEEN));
+        if said.name == ca_tools::screen::NAME && !self.shows_results() {
+            let why = if self.sees().sent() { policy::SCREEN_UNTAKEN } else { policy::SCREEN_UNSEEN };
+            return Err(Decided::refused(Ground::NotAsGiven, why));
         }
         // Watched from before it is decided, so that no change of the mode is missed while it waits.
         let changes = self.policy.live().map(|l| l.watch());
@@ -4158,6 +4175,11 @@ impl Agent {
         result.images = shown.images;
         self.add(result, false);
     }
+}
+
+/// Whether a message is a tool's result that shows a picture.
+fn shows_a_tools(m: &Message) -> bool {
+    m.role == ca_llm::Role::Tool && !m.images.is_empty()
 }
 
 /// `messages` as the last request held them: where the same message (its place, its kind and the call it answers)

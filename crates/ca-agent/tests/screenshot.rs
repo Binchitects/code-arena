@@ -138,6 +138,38 @@ async fn none_is_taken_nor_asked_about_for_a_model_that_takes_no_pictures() {
     assert_eq!((desk.taken(), person.asked().len()), (0, 0));
 }
 
+/// Its server refused the message that carries a tool's pictures already: its chat template takes none after a result.
+#[tokio::test]
+async fn none_is_taken_for_a_model_whose_template_takes_no_pictures_from_tools_and_the_person_is_named_their_way() {
+    let d = tempfile::tempdir().expect("temp");
+    let (server, _seen) = model(vec![call(1, "screenshot", json!({})), say("I cannot.")], "").await;
+    let refusal = json!({"error": {"message": "Conversation roles must alternate user/assistant/user/assistant/..."}});
+    wiremock::Mock::given(wiremock::matchers::body_string_contains("the pictures of the calls above"))
+        .respond_with(wiremock::ResponseTemplate::new(500).set_body_json(refusal))
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (desk, person) = (Desk::new(), Person::new(Some(Answer::Yes)));
+    let mut tools = file_tools();
+    tools.push(desk.tool());
+    let window = Window::new(Some(131_000), Some(32_768), Some(80), 25);
+    let mut a = agent(&server, d.path(), tools, window, Mode::Ask, "You are a coding agent.");
+    a.approver = person.clone();
+    let mut asked = ca_llm::Message::assistant("");
+    asked.tool_calls = vec![ca_llm::ToolCall { id: "c0".into(), name: "read_file".into(), arguments: "{}".into() }];
+    let mut shown = ca_llm::Message::tool("c0", "x.png");
+    shown.images = vec![ca_llm::pictures::data_url("image/png", PNG)];
+    let messages = vec![ca_llm::Message::user("this?"), asked, shown];
+    let first = ca_llm::Request { model: a.model.clone(), messages, ..Default::default() };
+    a.gateway.complete(&first, &mut ca_llm::Quiet).await.expect_err("refused");
+    assert!(a.gateway.sees_pictures(&a.model).sent(), "a person's are sent on");
+    a.turn("Take a screenshot and tell me what you see.", &mut Quiet).await.expect("a turn");
+    let result = a.history.iter().find(|m| m.tool_call_id.is_some()).expect("a result").content.clone();
+    assert!(result.contains("takes no pictures from tools") && result.contains("/screenshot"), "{result}");
+    assert_eq!((desk.taken(), person.asked().len()), (0, 0));
+}
+
 #[tokio::test]
 async fn a_no_takes_nothing() {
     let (desk, person) = (Desk::new(), Person::new(Some(Answer::No)));

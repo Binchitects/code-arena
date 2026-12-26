@@ -193,6 +193,11 @@ pub(crate) fn unseen(messages: &mut [ca_llm::Message]) {
     }
 }
 
+/// A request's pictures of tools' results taken out for a model whose server takes none there. The person's stay.
+pub(crate) fn untaken(messages: &mut [ca_llm::Message]) {
+    ca_llm::pictures::leave_out_results(messages);
+}
+
 /// A message's words for a provider's app, which is not given its pictures.
 pub(crate) fn not_given(text: &str) -> String {
     text.replace(SHOWN, NOT_GIVEN)

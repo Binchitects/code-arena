@@ -52,6 +52,12 @@ impl Agent {
         self.gateway.sees_pictures(&self.model)
     }
 
+    /// Whether the pictures of tools' results are sent to the session's model
+    /// ([`ca_llm::Gateway::takes_tool_pictures`]): its server may take a person's and none after a tool's result.
+    pub(crate) fn shows_results(&self) -> bool {
+        self.sees().sent() && self.gateway.takes_tool_pictures(&self.model)
+    }
+
     /// The pictures a call made, as its result shows them, within what a message carries: the pictures of the step's
     /// earlier results count with them, since they are sent together.
     pub(crate) async fn shown(&mut self, files: &[PathBuf]) -> Shown {
@@ -60,8 +66,9 @@ impl Agent {
         let (mut count, mut bytes) = step.fold((0, 0), |(n, b), m| (n + m.images.len(), b + bytes_of(&m.images)));
         for file in files {
             let name = clean(&file.file_name().unwrap_or_default().to_string_lossy());
-            if !self.sees().sent() {
-                out.lines.push_str(&format!("\n({name}: {UNSEEN}"));
+            if !self.shows_results() {
+                let said = if self.sees().sent() { ca_llm::pictures::RESULT_UNTAKEN } else { UNSEEN };
+                out.lines.push_str(&format!("\n({name}: {said}"));
                 continue;
             }
             let (file, called) = (file.clone(), name.clone());
@@ -345,6 +352,20 @@ mod tests {
         assert!(gone.contains("0.png is a picture.") && gone.contains(GONE) && !gone.contains(SHOWN), "{gone}");
         let last = history.last().expect("a result");
         assert!(last.content.contains(SHOWN));
+    }
+
+    #[test]
+    fn screens_of_a_megabyte_leave_in_few_passes_too() {
+        // What a screen brought down to 1,568 points weighs, more or less: there the bytes count before the number.
+        let mut history = Vec::new();
+        let mut changed = 0;
+        for id in 0..60 {
+            let before = history.clone();
+            history.extend(step(id, 1, 1_400_000));
+            within_budget(&mut history);
+            changed += usize::from(history[..before.len()] != before[..]);
+        }
+        assert!(changed <= 12, "{changed} passes in 60 steps");
     }
 
     #[test]
