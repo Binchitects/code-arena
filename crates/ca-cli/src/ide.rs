@@ -2134,6 +2134,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                     }
                     if sent.done {
                         if !sent.took {
+                            crate::screen::back(&sh, &sent.msg);
                             ide_ext::took(&out, &msg);
                         }
                     } else {
@@ -2299,7 +2300,7 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
             }
             // And a picture of the screen, which may be of what the turn does.
             if let Some(rest) = crate::screen::is_ours(&text, &sh.sources) {
-                crate::screen::in_driver(sh, rest);
+                crate::screen::in_driver(sh, m, rest);
                 ide_ext::took(out, m);
                 return false;
             }
@@ -2360,6 +2361,7 @@ async fn turn(
         ide_ext::say(&out, &why);
         crate::ide_pr_watch::not_begun(sh, &sent.model, "Pick the project first.");
         sh.kept.of::<Phones>().forget(&sent.msg["key"]);
+        crate::screen::back(sh, &sent.msg);
         return Some(why);
     }
     // `/NAME words`: a command or a skill of the project's or yours (`/one /two words`: each of them).
@@ -2384,6 +2386,7 @@ async fn turn(
                 let why = format!("No command or skill {name}.");
                 ide_ext::say(&out, &why);
                 // What was sent with it went nowhere: a face that holds it may give it back.
+                crate::screen::back(sh, &sent.msg);
                 ide_ext::took(&out, &sent.msg);
                 return Some(why);
             }

@@ -380,7 +380,7 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
                 sent.done = false;
             }
         }
-        Route::Screenshot(rest) => crate::screen::in_driver(ctx.sh, &rest),
+        Route::Screenshot(rest) => crate::screen::in_driver(ctx.sh, &sent.msg, &rest),
         Route::Queued(rest) => super::queue::typed(ctx.sh, &rest),
         Route::Exit => {
             say(&out, "To leave, close the window (File > Exit). This session is kept: /resume brings it back.")

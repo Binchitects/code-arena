@@ -229,11 +229,10 @@ async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
     }
 }
 
-/// The session knows its model: a message before that is told there is none.
+/// The models are listed: a message before that may be told there is none, or that the model sees no pictures.
 async fn ready(page: &mut Page) {
     page.send(Message::text(json!({"type": "state"}).to_string())).await.expect("send");
-    let named = |v: &Value| v["type"] == "state" && v["model"].as_str().is_some_and(|m| !m.is_empty());
-    until(page, |v| named(v) || v["type"] == "settings_changed").await;
+    until(page, |v| v["model_info"].as_array().is_some_and(|all| !all.is_empty())).await;
 }
 
 async fn send(page: &mut Page, text: &str) {
@@ -270,6 +269,9 @@ async fn a_person_in_the_window_adds_one_to_their_next_message() {
     // A command of the chat's own is no message: it waits on.
     send(&mut page, "/mode").await;
     until(&mut page, |v| v["type"] == "status").await;
+    // Nor is a command nobody knows, which starts no turn.
+    send(&mut page, "/nosuch it").await;
+    until(&mut page, notice("No command or skill /nosuch")).await;
     send(&mut page, "What is wrong here?").await;
     let user = until(&mut page, |v| v["type"] == "user").await;
     assert!(user["attachments"][0]["name"].as_str().is_some_and(|n| n.starts_with("screen-")), "{user}");
@@ -357,4 +359,41 @@ async fn a_person_in_the_terminal_adds_one_to_their_next_message() {
     until("Seen.");
     assert_eq!((p.taken(), pictures(&p.requests()[0])), (1, 1));
     pty.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_in_to_arena_it_is_sent_up_there_as_an_attached_picture_is() {
+    let p = Place::new(json!({})).await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/api/chat/attachments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "0b6f0a9e-1c1d-4d39-9f0e-2a4b6f1c9d11",
+            "fileName": "screen-1.png", "size": PNG.len(), "kind": "image", "contentType": "image/png"})))
+        .expect(1)
+        .mount(&p.server)
+        .await;
+    let info = json!({"data": [{"model_name": "m", "model_info": {"supports_vision": true}}]});
+    Mock::given(wiremock::matchers::path("/v1/model/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(info))
+        .mount(&p.server)
+        .await;
+    let arena = p.server.uri();
+    let env = [
+        ("ARENA_URL", arena.as_str()),
+        ("ARENA_GATEWAY_URL", arena.as_str()),
+        ("ARENA_API_KEY", "sk-test-only"),
+        ("ARENA_PROJECT", "p-test"),
+        ("ARENA_MODEL", "m"),
+    ];
+    let (_ide, mut page) = ide(&p, &[], &env).await;
+    ready(&mut page).await;
+    send(&mut page, "/screenshot").await;
+    until(&mut page, notice("goes with your next message")).await;
+    send(&mut page, "What is wrong here?").await;
+    let user = until(&mut page, |v| v["type"] == "user").await;
+    assert_eq!(user["attachments"][0]["name"], "screen-1.png", "{user}");
+    let end = until(&mut page, |v| v["type"] == "turn_end").await;
+    assert_eq!(end["ok"], true, "{end}");
+    let all = p.requests();
+    let asked = all.iter().find(|b| !tools(b).is_empty()).expect("the turn's request");
+    assert_eq!((p.taken(), pictures(asked)), (1, 1));
 }

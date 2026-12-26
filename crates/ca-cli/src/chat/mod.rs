@@ -891,16 +891,19 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             continue;
         }
         if !carry_on && let Some(rest) = crate::screen::is_ours(trimmed, &p.sources) {
-            let line = match rest {
-                "clear" => {
-                    pictures.command("/image clear", &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees))
-                }
-                _ => Some(match crate::screen::in_terminal(rest, &p.agent.ctx.workspace, ui, &mut keys).await {
-                    Ok(shot) => pictures.taken(&shot, &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees)),
-                    Err(why) => why,
-                }),
+            // Then as `/image` adds one.
+            let (told, image) = match rest {
+                "clear" => (None, "/image clear".to_string()),
+                _ => match crate::screen::in_terminal(rest, &p.agent.ctx.workspace, ui, &mut keys).await {
+                    Ok(shot) => (Some(shot.text), format!("/image {}", shot.file.display())),
+                    Err(why) => {
+                        ui.say(&why);
+                        continue;
+                    }
+                },
             };
-            ui.say(&line.unwrap_or_default());
+            let said = pictures.command(&image, &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees));
+            ui.say(&[told, said].into_iter().flatten().collect::<Vec<_>>().join(" "));
             continue;
         }
         // The whole test suite: the keys are read beside it, so that it can be stopped.

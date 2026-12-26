@@ -52,6 +52,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-phone/tests/protocol.rs", "std::env::var_os(\"PHONE_DOC\")"),
     ("ca-phone/tests/engine.rs", "std::env::var_os(HERE)"),
     ("ca-tools/tests/vm_screen.rs", "std::env::var_os(INSIDE)"),
+    // A test that puts a stand-in of a program first on PATH.
+    ("ca-cli/tests/screenshot.rs", "std::env::var(\"PATH\")"),
     // The file that names a real Arena for the engine's test against one, which is run by hand alone.
     ("ca-phone/tests/live_arena.rs", "std::env::var(\"LIVE_ARENA\")"),
     // Whether the safe-run tests must run (the builder with bubblewrap), in a test.

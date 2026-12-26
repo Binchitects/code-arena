@@ -53,21 +53,6 @@ impl Waiting {
         })
     }
 
-    /// A picture of the screen, taken on the person's own word: what is said of it.
-    pub fn taken(
-        &mut self,
-        shot: &ca_tools::screen::Shot,
-        ws: &Workspace,
-        policy: &Policy,
-        model: (&str, Option<bool>),
-    ) -> String {
-        let path = shot.file.to_string_lossy();
-        match self.command(&format!("/image {path}"), ws, policy, model) {
-            Some(said) => format!("{} {said}", shot.text),
-            None => shot.text.clone(),
-        }
-    }
-
     fn add(&mut self, path: &str, ws: &Workspace, policy: &Policy) -> Result<(), String> {
         let there = |p: &String| ws.resolve(p).is_ok_and(|r| r.is_file());
         let path = forms(path).into_iter().find(there).unwrap_or_else(|| path.to_string());

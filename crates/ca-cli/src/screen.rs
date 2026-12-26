@@ -140,8 +140,12 @@ impl Drop for Taking {
 }
 
 /// `/screenshot` in the window, the page and the editor's extension: at once, whether a turn runs or not.
-pub fn in_driver(sh: &Shared, rest: &str) {
+pub fn in_driver(sh: &Shared, msg: &serde_json::Value, rest: &str) {
     let waits = sh.kept.of::<Waits>();
+    // Typed on a phone that is let into this session: whoever holds it does not sit before this screen.
+    if let Some(why) = elsewhere(from_phone(msg), false, false) {
+        return say(&sh.out, why);
+    }
     if rest == "clear" {
         waits.ids().clear();
         return say(&sh.out, "No picture of the screen goes with your next message.");
@@ -175,20 +179,42 @@ pub fn in_driver(sh: &Shared, rest: &str) {
 /// The pictures that wait go with a message the person sends here, beside those it has already. One that is a command
 /// of the chat's own is no message, and a phone's is written away from this screen.
 pub fn shape(sh: &Shared, sent: &mut Sent) {
-    let waits = sh.kept.of::<Waits>();
-    let from_phone = !sent.msg[crate::ide_phone::PHONE].is_null();
-    if waits.ids().is_empty() || from_phone || sent.msg["type"] != "send" || !is_message(&sent.model) {
-        return;
+    sh.kept.of::<Waits>().go_with(sent);
+}
+
+impl Waits {
+    fn go_with(&self, sent: &mut Sent) {
+        if self.ids().is_empty() || from_phone(&sent.msg) || sent.msg["type"] != "send" || !is_message(&sent.model) {
+            return;
+        }
+        // The running turn reads only words: it waits for its own, and the pictures with it.
+        if sent.meanwhile {
+            sent.later = true;
+            return;
+        }
+        let ids = std::mem::take(&mut *self.ids());
+        let mut all = sent.msg["attachments"].as_array().cloned().unwrap_or_default();
+        all.extend(ids.iter().map(|id| id.as_str().into()));
+        sent.msg["attachments"] = all.into();
+        sent.msg[TAKEN] = ids.into();
     }
-    // The running turn reads only words: it waits for its own, and the pictures with it.
-    if sent.meanwhile {
-        sent.later = true;
-        return;
+
+    fn come_back(&self, msg: &serde_json::Value) {
+        let ids = msg[TAKEN].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_string));
+        drop(self.ids().splice(0..0, ids));
     }
-    let ids = std::mem::take(&mut *waits.ids());
-    let mut all = sent.msg["attachments"].as_array().cloned().unwrap_or_default();
-    all.extend(ids.into_iter().map(serde_json::Value::from));
-    sent.msg["attachments"] = all.into();
+}
+
+/// The key on a message of the pictures [`shape`] gave it: the driver's own.
+const TAKEN: &str = "_screens";
+
+/// No turn came of a message (no such command, no model, no project yet): its pictures wait for the next one.
+pub fn back(sh: &Shared, msg: &serde_json::Value) {
+    sh.kept.of::<Waits>().come_back(msg);
+}
+
+fn from_phone(msg: &serde_json::Value) -> bool {
+    !msg[crate::ide_phone::PHONE].is_null()
 }
 
 /// Whether a line is words for the model, or a command or skill of the library's with some.
@@ -228,6 +254,34 @@ mod tests {
         for line in ["/model qwen", "/screenshot", "!ls"] {
             assert!(!is_message(line), "{line}");
         }
+    }
+
+    #[test]
+    fn what_waits_goes_once_with_words_from_here_and_comes_back_when_no_turn_came_of_them() {
+        use serde_json::json;
+        let waits = Waits::default();
+        waits.ids().push("s-1".into());
+        let give = |msg: serde_json::Value, meanwhile| {
+            let words = msg["text"].as_str().expect("words").to_string();
+            let mut sent = Sent::new(&msg, words, meanwhile);
+            waits.go_with(&mut sent);
+            sent
+        };
+        // A phone's words are written away from this screen, and a question asked again goes as it went.
+        for msg in [
+            json!({"type": "send", "text": "hi", crate::ide_phone::PHONE: "Pixel"}),
+            json!({"type": "again", "text": "hi"}),
+        ] {
+            assert!(give(msg, false).msg["attachments"].is_null());
+        }
+        // The running turn reads only words: they wait for its end, and take it then.
+        let later = give(json!({"type": "send", "text": "hi"}), true);
+        assert!(later.later && later.msg["attachments"].is_null());
+        let sent = give(json!({"type": "send", "text": "/nosuch", "attachments": ["f-1"]}), false);
+        assert_eq!(sent.msg["attachments"], json!(["f-1", "s-1"]));
+        assert!(give(json!({"type": "send", "text": "hi"}), false).msg["attachments"].is_null(), "once");
+        waits.come_back(&sent.msg);
+        assert_eq!(give(json!({"type": "send", "text": "hi"}), false).msg["attachments"], json!(["s-1"]));
     }
 
     #[test]

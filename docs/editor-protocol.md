@@ -389,6 +389,9 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
   key}`: a `refused` or a `took` with that `key` puts the pictures back over the box (`took`: the session answered by
   itself, a command of the chat's or one nobody knows, and no question went). The `attachments` of `user`, `queued` and
   `state.messages` are shown under the question; a `thumb` is drawn only when it is a `data:` picture.
+- `/screenshot` typed (a `send` like any other) takes a picture of the person's screen, says so in `notice`s, and gives it
+  to the next `send` of words from any face but a phone. So a `user` may carry an attachment that the face did not send.
+  Words sent while a turn runs wait for its end then (`queued{later}`), since a running turn reads only words.
 - Answer again sends `again{q}` with no text, so the question goes as it was sent, its files too. Edit puts words and files
   back in the box and names each file whole in `attachments` (`{id, name, size, kind}` in place of the `id`), for a session
   started since. A stored message shows its `typed` words where the model read others. `user{late, queued}` takes the place
