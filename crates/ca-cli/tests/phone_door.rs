@@ -1663,7 +1663,8 @@ fn how_long_a_phone_waits_at_the_door_with_thousands_of_sessions() {
         let ticks = || {
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("stat");
             let after = stat.rsplit_once(')').expect("its name").1;
-            let fields: Vec<u64> = after.split_whitespace().skip(11).take(2).map(|f| f.parse().expect("ticks")).collect();
+            let fields: Vec<u64> =
+                after.split_whitespace().skip(11).take(2).map(|f| f.parse().expect("ticks")).collect();
             fields[0] + fields[1]
         };
         let before = ticks();
