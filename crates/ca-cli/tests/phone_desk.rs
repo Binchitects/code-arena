@@ -882,7 +882,8 @@ fn a_search_gives_all_its_hits_over_its_pages() {
 
 /// A driver of the phone process' own as far as it lends its session (docs/phone-protocol.md, "On the computer"): a
 /// process of its own, begun by the desk in the place of `ide --stdio --client phone`. Words that hold `work` begin a
-/// turn that goes on, `rest` ends it, `die` ends the process.
+/// turn that goes on, `rest` ends it, `die` ends the process. In a folder whose name holds `refuses` it says that it
+/// does not begin, and in one with `ends-early` it ends before it says anything.
 #[test]
 #[ignore = "no test: a program the tests here begin"]
 fn bare_driver() {
@@ -892,6 +893,9 @@ fn bare_driver() {
     let mut kept = std::fs::File::create(home.join(format!("drivers/{}", std::process::id()))).expect("kept");
     let mut keeps = |v: &Value| kept.write_all(format!("{v}\n").as_bytes()).expect("kept");
     keeps(&json!(args));
+    if args.iter().any(|a| a.contains("ends-early")) {
+        return;
+    }
     // The test's own words may stand on this line.
     println!();
     let says = |v: &Value| {

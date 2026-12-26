@@ -359,6 +359,20 @@ fn a_driver_that_dies_is_said_and_the_session_is_opened_again() {
     let refuses = asked(&s, &home.trusted("refuses"), "one", "two");
     let f = desk.ask(1, follow(&refuses));
     assert_eq!((&f["write"], &f["error"]), (&json!(false), &json!("It does not begin here.")), "{f}");
+    // One that ends while it begins: the phone is told, and may ask again.
+    let early = asked(&s, &home.trusted("ends-early"), "one", "two");
+    for _ in 0..2 {
+        let f = desk.ask(1, follow(&early));
+        assert!(f["write"] == false && f["error"].as_str().is_some_and(|e| e.contains("could not be opened")), "{f}");
+    }
+    // One that dies with the first words of a new chat: they are not taken, and may be said again.
+    let new = json!({"type": "phone_new", "kind": "chat", "folder": folder, "text": "die", "key": "k9"});
+    for _ in 0..2 {
+        let no = desk.ask(1, new.clone());
+        assert!(no["session"].is_null() && no["error"].as_str().is_some_and(|e| e.contains("stopped")), "{no}");
+    }
+    let begun = home.driven().len();
+    assert_eq!(begun, 7, "one for each time it was asked for, and none beside");
 }
 
 /// A window opens a session the process has a driver for: it waits until that is gone, and the phone goes with it; a turn
