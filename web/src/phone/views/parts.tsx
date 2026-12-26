@@ -2,10 +2,13 @@
 import { For, Index, type JSX, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Codicon } from "../../icon";
 import { costWords } from "../../answer";
-import { app, goBack, goTo, list, openQuestion, refresh } from "../phone";
-import { type Row, firstWords, folderName, openWords, screenOfRow, stateWords, whatOf } from "../rows";
-import { clock, lasts } from "../when";
-import { has, serves } from "../may";
+import { send } from "../../stream";
+import { app, goBack, goTo, list, openQuestion, openShell, refresh } from "../phone";
+import { type Row, firstWords, folderName, openWords, saidOf, screenOfRow, stateWords, whatOf } from "../rows";
+import { clock, lasts, lastsLong } from "../when";
+import { has, serves, topWays } from "../may";
+import { REST, STATE } from "../signs";
+import { searchWords } from "../status";
 
 /** The time, told anew twice a minute: for "12 min". */
 export const [minute, setMinute] = createSignal(Date.now());
@@ -19,28 +22,85 @@ export function IconButton(props: { icon: string; label: string; onClick: () => 
   );
 }
 
-/** The head of one of the bar's screens. */
-export function Head(props: { title: string; children?: JSX.Element }) {
+/** The page's mark, as the window's. */
+export const Mark = () => <img class="ph-logo" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" />;
+
+/** A button of 36 in a place of 44: round with its sign, or a capsule with words. Its look is on the inside. */
+export function Round(props: { icon?: string; label: string; onClick: () => void; class?: string; disabled?: boolean }) {
   return (
-    <header class="ph-head">
-      <h1>{props.title}</h1>
-      {props.children}
-    </header>
+    <button type="button" class={`ph-round ${props.class ?? ""}`} aria-label={props.label} disabled={props.disabled} onClick={props.onClick}>
+      <span><Show when={props.icon} fallback={<span class="ph-square" aria-hidden="true" />}>{(i) => <Codicon name={i()} />}</Show></span>
+    </button>
   );
 }
 
-/** The head of a screen that was opened from another: the way back, and what it is about. */
-export function BackHead(props: { title: string; sub?: JSX.Element; whole?: boolean; onWords?: () => void; children?: JSX.Element }) {
+/** The line that is there only while something is wrong, as the engine says it, under a screen's head. */
+export function Trouble() {
+  const ways = createMemo(() => topWays(app));
   return (
-    <header class="ph-head back">
-      <IconButton icon="arrow-left" label="Back" onClick={goBack} />
-      <div class="ph-head-words" classList={{ whole: props.whole }} onClick={() => props.onWords?.()}>
-        <h1 dir="auto">{props.title}</h1>
-        <Show when={props.sub}><div class="ph-head-sub">{props.sub}</div></Show>
+    <Show when={app.top}>
+      <div class="ph-top" role="status">
+        <Codicon name="warning" />
+        <span>{app.top}</span>
+        <span class="ph-top-ways">
+          <Show when={ways().signIn}><button type="button" class="link" onClick={() => openShell("arena")}>Sign in</button></Show>
+          <Show when={ways().again}><button type="button" class="link" onClick={() => void refresh()}>Try now</button></Show>
+        </span>
       </div>
-      {props.children}
-    </header>
+    </Show>
   );
+}
+
+/** The title bar of the three screens of the bar below: the mark, the way to the search, the settings. `name` is said
+ * to a screen reader; `computers`: with several, the tabs that choose one. */
+export function TitleBar(props: { name: string; computers?: boolean }) {
+  return (
+    <>
+      <header class="ph-head">
+        <h1 class="sr">{props.name}</h1>
+        <Mark />
+        <button type="button" class="ph-pill" onClick={() => goTo({ at: "search" })}>
+          <span><Codicon name="search" /> <span class="ph-cut">{searchWords(app)}</span></span>
+        </button>
+        <IconButton icon="settings-gear" label="Settings" onClick={() => openShell("settings")} />
+      </header>
+      <Show when={props.computers && app.computers.length > 1}>
+        <div class="ph-computers" role="tablist" aria-label="Computer">
+          <For each={app.computers}>
+            {(c) => (
+              <button type="button" role="tab" aria-selected={c.shown === true} onClick={() => !c.shown && send({ type: "page_computer", id: c.id })}>
+                <Codicon name="vm" /> <span class="ph-cut">{c.name}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Trouble />
+    </>
+  );
+}
+
+/** The head of a screen that was opened from another: the way back, and what it is about. `bare`: what is wrong is
+ * said elsewhere. */
+export function BackHead(props: { title: string; sub?: JSX.Element; bare?: boolean; children?: JSX.Element }) {
+  return (
+    <>
+      <header class="ph-head back">
+        <IconButton icon="arrow-left" label="Back" onClick={goBack} />
+        <div class="ph-head-words">
+          <h1 dir="auto">{props.title}</h1>
+          <Show when={props.sub}><div class="ph-head-sub">{props.sub}</div></Show>
+        </div>
+        {props.children}
+      </header>
+      <Show when={!props.bare}><Trouble /></Show>
+    </>
+  );
+}
+
+/** The head of a part of a list. `own`: its words are the person's, not the app's. */
+export function Section(props: { title: string; count?: JSX.Element; own?: boolean }) {
+  return <h2 class="ph-sec" classList={{ own: props.own }} dir={props.own ? "auto" : undefined}>{props.title} <Show when={props.count}><span class="ph-count">{props.count}</span></Show></h2>;
 }
 
 /** How many lines came and went; one that is none is not said. */
@@ -54,40 +114,46 @@ export function Counts(props: { of: { added?: number; removed?: number } }) {
   );
 }
 
-const MARKS: Record<Row["state"], string> = { waiting: "question", working: "", failed: "warning", interrupted: "warning", stopped: "circle-slash", done: "check", idle: "comment-discussion" };
-
-/** A row's line under its title: where it is, what it is, and what it does. */
-function about(r: Row, cost: boolean): string {
-  const state = r.state === "idle" || r.state === "done" ? "" : stateWords(r.state);
-  const now = r.state === "working" || r.state === "waiting" ? r.now || state : state;
-  return [folderName(r.folder), whatOf(r), openWords(r), now, cost && r.cost ? costWords(r.cost, "$", r.cost_approx) : ""].filter(Boolean).join(" · ");
+/** The sign of a row: the ring while it works, a cloud where only Arena has it. */
+function Sign(props: { row: Row }) {
+  const sign = () => {
+    const { state, way, kind } = props.row;
+    if (state === "working") return undefined;
+    return state !== "idle" ? STATE[state] : kind !== "chat" ? REST.other : way === "arena" ? REST.arena : STATE.idle;
+  };
+  return (
+    <span class="ph-mark">
+      <Show when={sign()} fallback={<span class="spinner" classList={{ still: list.old }} aria-hidden="true" />}>{(s) => <Codicon name={s()} />}</Show>
+    </span>
+  );
 }
 
+/** A row's line under its title: where it is, what it is, and what it does. */
+function about(r: Row, cost: boolean, now: boolean): string {
+  const state = r.state === "idle" || r.state === "done" ? "" : stateWords(r.state);
+  const does = r.state === "working" || r.state === "waiting" ? r.now || state : state;
+  return [folderName(r.folder), whatOf(r), openWords(r), now ? does : "", cost && r.cost ? costWords(r.cost, "$", r.cost_approx) : ""].filter(Boolean).join(" · ");
+}
+
+/** One row of a list. `ask`: one that waits for the person is a card of its own, with the way to its question. */
 export function RowView(props: { row: Row; time: "lasts" | "clock"; ask?: boolean; cost?: boolean }) {
   const r = () => props.row;
-  const time = () => (props.time === "lasts" ? lasts(r().since ?? r().updated, minute()) : clock(r().updated));
-  const files = () => (r().files?.count ? r().files : undefined);
+  const since = () => r().since ?? r().updated;
+  const time = () => (props.time === "lasts" ? lasts(since(), minute()) : clock(r().updated));
+  const said = () => saidOf(r(), props.time === "lasts" ? lastsLong(since(), minute()) : clock(r().updated));
+  const card = () => props.ask === true && r().state === "waiting";
+  const first = () => (card() ? (r().now ?? "") : r().first && r().state !== "working" && r().state !== "waiting" ? firstWords(r().first!) : "");
   return (
-    <div class="ph-row" data-state={r().state}>
-      <button type="button" class="ph-row-open" onClick={() => goTo(screenOfRow(r()))}>
-        <span class="ph-mark">
-          <Show when={MARKS[r().state]} fallback={<span class="spinner" classList={{ still: list.old }} aria-hidden="true" />}>
-            {(m) => <Codicon name={r().kind !== "chat" && r().state === "idle" ? "history" : m()} />}
-          </Show>
-        </span>
-        <span class="ph-row-words">
-          <span class="ph-row-title" dir="auto">{r().title || "Chat without a title"}</span>
-          <span class="ph-row-about">{about(r(), props.cost === true)}</span>
-          <Show when={r().first && r().state !== "working" && r().state !== "waiting"}>
-            <span class="ph-row-first" dir="auto">{firstWords(r().first!)}</span>
-          </Show>
-          <Show when={files()}>
-            {(f) => <span class="ph-row-about">{f().count === 1 ? "1 file" : `${f().count} files`} <Counts of={f()} /></span>}
-          </Show>
-        </span>
+    <div class="ph-row" classList={{ card: card() }} data-state={r().state}>
+      <button type="button" class="ph-row-open" aria-label={said()} onClick={() => goTo(screenOfRow(r()))}>
+        <Sign row={r()} />
+        <span class="ph-row-title" dir="auto">{r().title || "Chat without a title"}</span>
         <span class="ph-row-time">{time()}</span>
+        <span class="ph-row-about">{about(r(), props.cost === true, !card())}</span>
+        <Show when={r().files?.count}><Counts of={r().files!} /></Show>
+        <Show when={first()}><span class="ph-row-first" dir="auto">{first()}</span></Show>
       </button>
-      <Show when={props.ask && r().ask && serves(app, "answer") && has(app, "answer")}>
+      <Show when={card() && r().ask && serves(app, "answer") && has(app, "answer")}>
         <button type="button" class="primary ph-row-ask" onClick={() => openQuestion(r().row, r().ask)}>Open the question</button>
       </Show>
     </div>

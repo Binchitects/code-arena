@@ -1,23 +1,11 @@
 // The app's first screen: what waits for the person, what runs, what ended today. Its rows open their chat.
-import { For, Show, createMemo } from "solid-js";
+import { For, type JSX, Show, createMemo } from "solid-js";
 import { Codicon } from "../../icon";
 import { app, goTab, goTo, list, openShell } from "../phone";
 import { pcName, serves } from "../may";
-import { type Row, groups } from "../rows";
+import { type Row, groups, newest } from "../rows";
 import { moment } from "../when";
-import { Head, IconButton, Nothing, RowView, Scroll, Waits, minute } from "./parts";
-import { send } from "../../stream";
-
-/** Which computer's work this is; with several, the way to another. */
-export function Computer() {
-  return (
-    <Show when={app.computers.length > 1} fallback={<span class="ph-pc muted">{app.computer.known ? app.computer.name : app.arena.name}</span>}>
-      <select class="ph-pc" aria-label="Computer" onChange={(e) => send({ type: "page_computer", id: e.currentTarget.value })}>
-        <For each={app.computers}>{(c) => <option value={c.id} selected={c.shown}>{c.name}</option>}</For>
-      </select>
-    </Show>
-  );
-}
+import { Mark, RowView, Scroll, Section, TitleBar, Waits, minute } from "./parts";
 
 /** Said over a list that is the kept copy. */
 export function Kept() {
@@ -28,61 +16,58 @@ export function Kept() {
   );
 }
 
-function Group(props: { title: string; rows: Row[]; time: "lasts" | "clock"; ask?: boolean }) {
+function Group(props: { title: string; rows: Row[]; time: "lasts" | "clock"; ask?: boolean; plain?: boolean }) {
   return (
     <Show when={props.rows.length}>
       <section class="ph-group">
-        <h2>{props.title} <span class="ph-count">{props.rows.length}</span></h2>
+        <Section title={props.title} count={props.plain ? undefined : props.rows.length} />
         <For each={props.rows}>{(r) => <RowView row={r} time={props.time} ask={props.ask} />}</For>
       </section>
     </Show>
   );
 }
 
+function LinkRow(props: { icon: string; onClick: () => void; children: JSX.Element }) {
+  return (
+    <button type="button" class="ph-link-row" onClick={props.onClick}>
+      <Codicon name={props.icon} /> <span>{props.children}</span> <Codicon name="chevron-right" />
+    </button>
+  );
+}
+
 export function Work() {
   const g = createMemo(() => groups(list.rows, minute()));
   const none = () => !g().needs.length && !g().running.length && !g().finished.length;
+  const empty = () => list.there && none();
   return (
     <>
-      <Head title="Work">
-        <Computer />
-        <IconButton icon="search" label="Search" onClick={() => goTo({ at: "search" })} />
-        <IconButton icon="settings-gear" label="Settings" onClick={() => openShell("settings")} />
-      </Head>
-      <Scroll pulls>
+      <TitleBar name="Work" computers />
+      <Scroll pulls class={empty() ? "ph-bare" : ""}>
         <Kept />
         <Show when={list.there} fallback={<Waits words="Looking for your work" />}>
-          <div classList={{ "ph-grey": list.old }}>
+          {/* A walk through the app knows the kept copy by this name. */}
+          <div class="ph-list" classList={{ "ph-grey": list.old }}>
             <Group title="Needs you" rows={g().needs} time="lasts" ask />
             <Group title="Running" rows={g().running} time="lasts" />
             <Show when={none()}>
-              <Nothing title="Nothing runs and nothing waits">
-                {app.computer.known ? `What you begin here or on ${pcName(app)} shows up on this screen.` : "What you begin here shows up on this screen."}
-              </Nothing>
-              <div class="ph-center"><button type="button" class="primary" onClick={() => goTab("new")}>Start something new</button></div>
+              <div class="ph-empty">
+                <Mark />
+                <h2>Nothing runs and nothing waits</h2>
+                <p>{app.computer.known ? `What you begin here or on ${pcName(app)} shows up on this screen.` : "What you begin here shows up on this screen."}</p>
+                <button type="button" class="primary" onClick={() => goTab("new")}>Start something new</button>
+                <Show when={serves(app, "flows")}><button type="button" onClick={() => goTo({ at: "schedules" })}>Schedules</button></Show>
+              </div>
+              <Group title="Go on with" rows={newest(list.rows, 3)} time="lasts" plain />
             </Show>
             <Group title="Finished today" rows={g().finished} time="clock" />
           </div>
         </Show>
-        <Show when={!app.computer.known}>
-          <button type="button" class="ph-link-row" onClick={() => openShell("pair")}>
-            <Codicon name="add" /> <span>Connect a computer, to see its work here</span> <Codicon name="chevron-right" />
-          </button>
-        </Show>
-        <Show when={serves(app, "flows")}>
-          <button type="button" class="ph-link-row" onClick={() => goTo({ at: "schedules" })}>
-            <Codicon name="calendar" /> <span>Schedules</span> <Codicon name="chevron-right" />
-          </button>
-        </Show>
-        <Show when={app.newer}>
-          {(v) => (
-            <button type="button" class="ph-link-row" onClick={() => openShell("about")}>
-              <Codicon name="refresh" /> <span>Version {v()} of this app is out</span> <Codicon name="chevron-right" />
-            </button>
-          )}
-        </Show>
+        <div class="ph-links">
+          <Show when={!app.computer.known}><LinkRow icon="add" onClick={() => openShell("pair")}>Connect a computer, to see its work here</LinkRow></Show>
+          <Show when={serves(app, "flows") && !empty()}><LinkRow icon="calendar" onClick={() => goTo({ at: "schedules" })}>Schedules</LinkRow></Show>
+          <Show when={app.newer}>{(v) => <LinkRow icon="refresh" onClick={() => openShell("about")}>Version {v()} of this app is out</LinkRow>}</Show>
+        </div>
       </Scroll>
     </>
   );
 }
-

@@ -9,6 +9,7 @@ import { VIEWS } from "./layout.ts";
 import { MESSAGES_NOT_YET, VIEWS_NOT_YET } from "./not-yet.ts";
 import { actionOf } from "./panels.ts";
 import { SECTIONS, sectionOf } from "./panels/model.ts";
+import * as PHONE_SIGNS from "./phone/signs.ts";
 import { OVER_THE_CHAT, PLACES } from "./places.ts";
 
 const root = new URL("../../", import.meta.url);
@@ -129,8 +130,14 @@ test("every icon the page draws is one it has the window's character for", () =>
   assert.ok(named.size >= 6, "the page's sources are read");
   for (const name of named) has(name, "a page's source");
   for (const s of SECTIONS) assert.ok(s.icon in PANEL_ICONS, s.icon);
+  // The Android app's page: its own signs, and those its views name.
+  const phone = Object.values(PHONE_SIGNS).flatMap((of) => Object.values(of));
+  const views = readdirSync(new URL("./phone", import.meta.url), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".tsx"));
+  for (const text of views.map((f) => readFileSync(new URL(`./phone/${f.replaceAll("\\", "/")}`, import.meta.url), "utf8")))
+    for (const m of text.matchAll(/<(?:Codicon name|Fact icon|LinkRow icon|IconButton icon|Round [^>]*icon)=(?:"([^"]+)"|\{[^}]*\})/g)) phone.push(...(m[1] ? [m[1]] : [...m[0].matchAll(/"([a-z-]+)"/g)].map((q) => q[1]!)));
+  for (const name of phone) has(name, "the app's page");
   // No more than it draws: a name with no use is taken out of icons-used.json.
-  const used = new Set([...Object.values(SIGNS), ...Object.values(PANEL_ICONS), ...Object.values(VIEWS).map((v) => v.icon), ...OVER_THE_CHAT.map((o) => o.icon), ...FIRST_MESSAGES.map((m) => m.icon), ...named]);
+  const used = new Set([...Object.values(SIGNS), ...Object.values(PANEL_ICONS), ...Object.values(VIEWS).map((v) => v.icon), ...OVER_THE_CHAT.map((o) => o.icon), ...FIRST_MESSAGES.map((m) => m.icon), ...named, ...phone]);
   assert.deepEqual(Object.keys(icons).filter((n) => !used.has(n)), []);
 });
 

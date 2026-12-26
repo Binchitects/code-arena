@@ -1,55 +1,27 @@
 // One chat, or one run that is followed: its head with how it stands, the thread, and the box under it.
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { For, type JSX, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { produce, unwrap } from "solid-js/store";
 import { Codicon } from "../../icon";
-import { Glyph } from "../../glyph";
 import { Prose } from "../../markdown-view";
 import { QuestionItem } from "../../question-view";
-import { duration, runningWords } from "../../answer";
-import { type Tool, lineOf, liveLine, pinned, stateOf, summary } from "../../calls";
+import { duration } from "../../answer";
+import { type Tool, liveLine, pinned, stateOf, summary } from "../../calls";
 import { follows } from "../../follow";
 import { type Item, items, session, setItems } from "../../stream";
 import { lastOfTurn } from "../../thread";
-import { app, beside, earlier, goInstead, goTo, loadEarlier, open, openQuestion, openRow, readOtherWay, screen } from "../phone";
-import { has, pcName, serves, stateLine } from "../may";
-import { folderName } from "../rows";
+import { app, earlier, goFace, goInstead, goTo, loadEarlier, open, openQuestion, openRow, readOtherWay, screen } from "../phone";
+import { has, pcName, serves } from "../may";
+import { stepOf } from "../steps";
 import { clock, moment } from "../when";
 import { BoxView } from "./box";
-import { BackHead, Counts, Nothing, Waits, minute } from "./parts";
-
-/** Seconds, while something on the screen counts them. */
-const [second, setSecond] = createSignal(Date.now());
-
-/** The list hears of a new name first. One that has none yet goes by its first words, as it will. */
-export const title = () => {
-  const first = items.find((x) => x.kind === "user" && !x.note);
-  return openRow()?.title || open()?.title || (!earlier.before && first?.kind === "user" && first.text.trim().split("\n", 1)[0]!.slice(0, 80)) || beside.agents.at(-1)?.title || "Chat";
-};
-
-/** A question that the thread has no card of: a sub-agent's, a job's. */
-const asksBeside = () => {
-  const r = openRow();
-  return r?.state === "waiting" && !!r.ask && open()?.lost === undefined && serves(app, "answer") && !items.some((x) => (x.kind === "ask" && (!x.answer || (x.id as unknown) === r.ask)) || (x.kind === "question" && !x.closed));
-};
+import { ChatHead, asksBeside, second } from "./chat-head";
+import { Counts, Nothing, Waits, minute } from "./parts";
 
 export function Chat() {
-  const waits = () => asksBeside() || items.some((x) => (x.kind === "ask" && !x.answer) || (x.kind === "question" && !x.closed));
-  createEffect(() => {
-    if (!session.running) return;
-    setSecond(Date.now());
-    const t = setInterval(() => setSecond(Date.now()), 1000);
-    onCleanup(() => clearInterval(t));
-  });
-  const state = () => stateLine(openRow(), open()!, { running: session.running, words: session.startedAt === undefined ? "" : runningWords(session.startedAt, second()), waits: waits() });
-  const where = () => folderName(open()?.folder ?? openRow()?.folder);
   const past = () => screen().at === "chat" && "before" in screen();
   return (
     <Show when={open()}>
-      <BackHead title={title()} onWords={() => goTo({ at: "about", row: open()!.row })} sub={<><span dir="auto">{where()}</span><Show when={state()}><span class="ph-dot">·</span><span classList={{ "ph-live": session.running && !open()!.lost, "ph-asks": waits() }} role="status">{state()}</span></Show></>}>
-        <button type="button" class="ph-icon" aria-label="About this chat" onClick={() => goTo({ at: "about", row: open()!.row })}>
-          <Codicon name="info" />
-        </button>
-      </BackHead>
+      <ChatHead on="chat" />
       <Thread />
       <Show when={!past()} fallback={
         <div class="ph-box plain">
@@ -170,18 +142,14 @@ function Thread() {
             </div>
           </Show>
           <Show when={asksBeside()}>
-            <div class="card ask ph-ask" role="group" aria-label="A question waits for you">
-              <strong class="ask-title">A question waits for you</strong>
-              <p class="muted" dir="auto">{openRow()!.now}</p>
-              <div class="buttons"><button type="button" class="primary" onClick={() => openQuestion(o().row, openRow()!.ask)}>Open the question</button></div>
-            </div>
+            <Asks title="A question waits for you" open={() => openQuestion(o().row, openRow()!.ask)}><p dir="auto">{openRow()!.now}</p></Asks>
           </Show>
           <Show when={session.running && o().lost === undefined && !speaks()}>
             <div class="working" role="status"><span class="spinner" aria-hidden="true" /> Working</div>
           </Show>
           <Show when={!session.running && files()?.count && serves(app, "changes") && o().how === "followed" && o().way === "computer"}>
-            <button type="button" class="ph-link-row card" onClick={() => goTo({ at: "changes", row: o().row })}>
-              <Codicon name="diff" />
+            <button type="button" class="ph-link-row card" onClick={() => goFace("changes")}>
+              <Codicon name="diff-multiple" />
               <span>{files()!.count === 1 ? "1 file changed" : `${files()!.count} files changed`} <Counts of={files()!} /></span>
               <Codicon name="chevron-right" />
             </button>
@@ -247,30 +215,43 @@ function User(props: { text: string; note: boolean; files: number }) {
   );
 }
 
+/** One call. What it wrote is under it, a press away; of one that failed it is there at once, in an opened step. */
 function Call(props: { tool: Tool; open: boolean }) {
-  const state = () => stateOf(props.tool, session.running);
-  const mark = () => ({ done: "✓", failed: "✗", denied: "⊘", interrupted: "⊘", waiting: "?", running: "" })[state()];
+  const step = createMemo(() => stepOf(props.tool, session.running));
   const changed = () => (props.tool.change ? [{ ...props.tool.change, from: undefined }] : (props.tool.several?.files ?? []));
+  const leads = () => serves(app, "changes") && open()?.way === "computer";
+  const see = (path: string) => goTo({ at: "change", row: open()!.row, path });
+  const wrote = () => !!props.tool.text && !changed().length;
+  const [asked, setAsked] = createSignal<boolean>();
+  const shown = () => wrote() && (asked() ?? (props.open && step().state === "failed"));
+  const words = () => (
+    <>
+      <Show when={step().state === "running"} fallback={<Codicon name={step().sign} />}><span class="spinner" aria-hidden="true" /></Show>
+      <span class="ph-step-words" dir="auto">{step().before}<Show when={step().about}> <code class="inline">{step().about}</code></Show><Show when={step().after}> <span>{step().after}</span></Show></span>
+    </>
+  );
   return (
-    <li class="ph-call" classList={{ failed: state() === "failed" || state() === "denied" }}>
-      <div class="ph-call-head">
-        <Show when={state() === "running"} fallback={<span class="mark" aria-hidden="true"><Glyph c={mark()} /></span>}>
-          <span class="spinner" aria-hidden="true" />
-        </Show>
-        <span dir="auto">{lineOf(props.tool, session.running)}</span>
-      </div>
-      <Show when={props.open}>
+    <li class="ph-call" data-state={step().state}>
+      <Switch fallback={<div class="ph-step">{words()}</div>}>
+        <Match when={props.tool.change}>
+          {(f) => <button type="button" class="ph-step" disabled={!leads()} onClick={() => see(f().path)}>{words()}<Counts of={f()} /><Show when={leads()}><Codicon name="chevron-right" /></Show></button>}
+        </Match>
+        <Match when={wrote()}>
+          <button type="button" class="ph-step" aria-expanded={shown()} onClick={() => setAsked(!shown())}>{words()}<Codicon name={shown() ? "chevron-down" : "chevron-right"} /></button>
+        </Match>
+      </Switch>
+      <Show when={props.open && !props.tool.change}>
         <For each={changed()}>
           {(f) => (
-            <button type="button" class="ph-file" disabled={!serves(app, "changes") || open()?.way !== "computer"} onClick={() => goTo({ at: "change", row: open()!.row, path: f.path })}>
-              <span class="path">{f.path}</span>
-              <Counts of={f} />
+            <button type="button" class="ph-step" disabled={!leads()} onClick={() => see(f.path)}>
+              <span class="ph-step-words"><code class="inline">{f.path}</code></span>
+              <Counts of={f} /><Show when={leads()}><Codicon name="chevron-right" /></Show>
             </button>
           )}
         </For>
-        <Show when={props.tool.text && !changed().length}><pre class="result" dir="auto">{props.tool.text}{props.tool.cut ? "\n…" : ""}</pre></Show>
-        <Show when={props.tool.by}><div class="muted ph-small">Decided by: {props.tool.by}</div></Show>
       </Show>
+      <Show when={shown()}><pre class="result" dir="auto">{props.tool.text}{props.tool.cut ? "\n…" : ""}</pre></Show>
+      <Show when={props.open && props.tool.by}><div class="ph-by">Decided by: {props.tool.by}</div></Show>
     </li>
   );
 }
@@ -286,7 +267,7 @@ function Answer(props: { item: Extract<Item, { kind: "assistant" }>; index: numb
     <div class="assistant">
       <Show when={line().length}>
         <button type="button" class="tools-line" aria-expanded={unfolded()} aria-controls={id} onClick={() => setItems(props.index, produce((x) => void (x.kind === "assistant" && (x.open = !unfolded()))))}>
-          <span class="chevron"><Glyph c={unfolded() ? "▾" : "▸"} /></span>
+          <Codicon name={unfolded() ? "chevron-down" : "chevron-right"} />
           <span class="ph-tools-words">
             <Show when={liveLine(line(), session.running, session.running ? performance.now() + 0 * second() : 0)} fallback={summary(line(), session.running)}>
               {(l) => <span class="live"><span class="spinner" aria-hidden="true" /> <span class="live-words">{l()}</span></span>}
@@ -309,25 +290,43 @@ function Answer(props: { item: Extract<Item, { kind: "assistant" }>; index: numb
 /** How a question ended that its call does not say itself: one that was allowed goes on, one that was not says so. */
 const ANSWERS: Record<string, string> = { mode: "Settled on the computer", gone: "Not asked any more" };
 
-/** A call that waits for a yes. Here it is only said: its whole words and the two answers are on the app's own sheet. */
+/** The card of a question. It is only said here: its whole words and the two answers are on the app's own sheet. */
+function Asks(props: { title: string; open?: () => void; children?: JSX.Element; why?: string }) {
+  return (
+    <div class="card ask ph-ask" role="group" aria-label="A question waits for you">
+      <strong class="ask-title"><Codicon name="question" /> <span dir="auto">{props.title}</span></strong>
+      {props.children}
+      <Show when={props.open} fallback={<p class="muted">{props.why}</p>}>
+        {(open) => (
+          <>
+            <button type="button" class="primary ph-wide" onClick={() => open()()}>Open the question</button>
+            <p class="muted ph-small">You allow or deny it on the next screen.</p>
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+/** A call that waits for a yes. */
 function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
   const a = () => props.item;
   const may = () => has(app, "answer") && serves(app, "answer");
   return (
     <Show when={a().answer} fallback={
-      <div class="card ask ph-ask" role="group" aria-label="A question waits for you">
-        <strong class="ask-title" dir="auto">{a().title || "May this be done?"}</strong>
+      <Asks
+        title={a().title || "May this be done?"}
+        open={may() ? () => openQuestion(open()!.row, a().id) : undefined}
+        why={app.computer.away ? `${first(pcName(app))} is away: it cannot be answered now.` : `It can be answered on ${pcName(app)}.`}
+      >
         <Show when={a().subject}><code class="ask-subject">{a().subject}</code></Show>
-        <Show when={may()} fallback={<p class="muted">{app.computer.away ? `${first(pcName(app))} is away: it cannot be answered now.` : `It can be answered on ${pcName(app)}.`}</p>}>
-          <div class="buttons"><button type="button" class="primary" onClick={() => openQuestion(open()!.row, a().id)}>Open the question</button></div>
-        </Show>
-      </div>
+      </Asks>
     }>
       {(answer) => (
         <Show when={ANSWERS[answer()]}>
           {(said) => (
             <div class="answered ph-answered">
-              <Glyph c="ℹ" />
+              <Codicon name="info" />
               <span class="said">{said()}</span>
               <code class="subject">{a().subject || a().title}</code>
             </div>
@@ -337,6 +336,3 @@ function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
     </Show>
   );
 }
-
-/** Sub-agents and jobs that work beside the chat. */
-export const runsBeside = () => beside.agents.filter((a) => a.status === "working").length + beside.jobs.filter((j) => j.state === "running" || j.state === "waiting").length;

@@ -7,7 +7,7 @@ import { type Folder, NEW, app, ask, askNewsDraft, begin, boxFor, fresh_, goBack
 import { arenaAnswers, has, pcName, serves } from "../may";
 import { send } from "../../stream";
 import { Words } from "./box";
-import { BackHead, Head, Nothing, Scroll, Waits } from "./parts";
+import { BackHead, Mark, Nothing, Scroll, TitleBar, Waits } from "./parts";
 
 const [folders, setFolders] = createSignal<Folder[]>();
 const [trouble, setTrouble] = createSignal<string>();
@@ -35,70 +35,71 @@ export function New() {
   const can = () => (here() && (!!folder() || throughArena())) || byArena();
   const ready = () => can() && !box().sent && box().text.trim() !== "" && !tooLong(box().text);
   const task = () => here() && !throughArena() && fresh_.kind === "task";
-  const why = () => {
-    if (app.computer.known && !app.computer.away && !has(app, "work")) return `This phone may not begin anything on ${pcName(app)}. It can be changed there, in Settings, Phones.`;
-    if (app.computer.known && app.computer.away) return `${pcName(app)} is away. What you write is kept here until it is back.`;
-    return "Nothing can be begun from here yet. What you write is kept.";
+  /** Where it will be begun, and what it may do there; or why it cannot be. */
+  const where = () => {
+    const pc = pcName(app);
+    if (throughArena()) return app.computer.known && app.computer.away ? `${ARENA.slice(0, -1)}, as ${pc} is away.` : ARENA;
+    if (app.computer.known && !app.computer.away && !has(app, "work")) return `This phone may not begin anything on ${pc}. It can be changed there, in Settings, Phones.`;
+    if (app.computer.known && app.computer.away) return `${pc} is away. What you write is kept here until it is back.`;
+    if (!here()) return "Nothing can be begun from here yet. What you write is kept.";
+    const f = folder();
+    if (!f) return trouble() ?? (folders() ? `No folder is trusted yet. Open one in Code Arena on ${pc} first.` : "Looking for your folders");
+    return `In ${f.path}${f.model ? ` with ${f.model}` : ""}.${task() ? "" : " It asks before it changes a file or runs a command."}`;
   };
   return (
     <>
-      <Head title="New" />
+      <TitleBar name="New" />
       <Scroll>
-        <div class="ph-new">
-          <Show when={here()}>
-            <div class="ph-choice" role="radiogroup" aria-label="What to begin">
-              <button type="button" role="radio" aria-checked={fresh_.kind === "chat"} onClick={() => setFresh("kind", "chat")}>Chat</button>
-              <button type="button" role="radio" aria-checked={fresh_.kind === "task"} onClick={() => setFresh({ kind: "task", arena: false })}>Background task</button>
-            </div>
-            <p class="ph-hint">{task() ? "It works by itself and tells you when it is done." : "You talk with it, and see each step."}</p>
-            <button type="button" class="ph-pick" onClick={() => goTo({ at: "folders" })}>
-              <span class="ph-item-words">
-                <span class="muted ph-small">{throughArena() ? "Where" : "Folder"}</span>
-                <Show when={!throughArena()} fallback={<span>Through Arena, without a folder</span>}>
-                  <Show when={folder()} fallback={<span>{trouble() ?? (folders() ? "No folder is trusted yet" : "Looking for your folders")}</span>}>
-                    {(f) => <><span dir="auto">{f().name}</span><span class="muted ph-small path">{f().path}</span></>}
-                  </Show>
-                </Show>
-              </span>
-              <Codicon name="chevron-right" />
-            </button>
-          </Show>
-          <Show when={!here() && byArena()}>
-            <p class="ph-hint">This chat goes through Arena: no files, no commands{app.computer.known && app.computer.away ? `, as ${pcName(app)} is away` : ""}.</p>
-          </Show>
-          <Show when={throughArena()}>
-            <button type="button" class="ph-pick" onClick={() => goTo({ at: "models", of: NEW })}>
-              <span class="ph-item-words"><span class="muted ph-small">Model</span><span>{fresh_.model ?? "The one used last"}</span></span>
-              <Codicon name="chevron-right" />
-            </button>
-          </Show>
-          <Show when={task()}>
-            <label class="ph-check">
-              <input type="checkbox" checked={fresh_.edits} onChange={(e) => setFresh("edits", e.currentTarget.checked)} />
-              <span class="ph-item-words"><span>It may change files</span><span class="muted ph-small">Else it only reads. What needs a yes, it asks you for.</span></span>
-            </label>
-          </Show>
-          <Show when={box().said}><p class="ph-says danger" role="alert">{box().said}</p></Show>
-          <div class="ph-write" classList={{ sent: !!box().sent }}>
-            <Words value={box().text} label={task() ? "The task" : "The first message"} hint={task() ? "What is to be done?" : "What is it about?"} rows={5} locked={!!box().sent} onInput={(t) => write(NEW, t)} />
-          </div>
-          <Show when={!can()}><p class="ph-hint">{why()}</p></Show>
-          <button type="button" class="primary ph-wide" disabled={!ready()} onClick={() => begin(throughArena())}>
-            {box().sent ? "Starting" : task() ? "Start the task" : "Start the chat"}
-          </button>
-          <Show when={here() && !throughArena()}>
-            <p class="ph-hint">{task() ? (folder()?.model ? `Works with ${folder()!.model}.` : "") : `${folder()?.model ? `Works with ${folder()!.model}, and asks` : "It asks"} before it changes a file or runs a command.`}</p>
-          </Show>
+        <div class="ph-empty">
+          <Mark />
+          <h2>What should we work on?</h2>
+          <p>{task() ? "It works by itself and tells you when it is done." : "You talk with it, and see each step."}</p>
           <Show when={serves(app, "flows")}>
-            <button type="button" class="ph-link-row" onClick={() => goTo({ at: "schedules" })}>
-              <Codicon name="play" /> <span>Run a schedule or an Arena agent now</span> <Codicon name="chevron-right" />
-            </button>
+            <button type="button" class="link" onClick={() => goTo({ at: "schedules" })}><Codicon name="play" /> Run a schedule or an Arena agent</button>
           </Show>
         </div>
       </Scroll>
+      <div class="ph-new">
+        <Show when={here()}>
+          <div class="ph-choice" role="radiogroup" aria-label="What to begin">
+            <button type="button" role="radio" aria-checked={fresh_.kind === "chat"} onClick={() => setFresh("kind", "chat")}>Chat</button>
+            <button type="button" role="radio" aria-checked={fresh_.kind === "task"} onClick={() => setFresh({ kind: "task", arena: false })}>Background task</button>
+          </div>
+        </Show>
+        <Show when={task()}>
+          <label class="ph-check">
+            <input type="checkbox" checked={fresh_.edits} onChange={(e) => setFresh("edits", e.currentTarget.checked)} />
+            <span class="ph-item-words"><span>It may change files</span><span class="muted ph-small">Else it only reads. What needs a yes, it asks you for.</span></span>
+          </label>
+        </Show>
+        <Show when={box().said}><p class="ph-says danger" role="alert">{box().said}</p></Show>
+        <div class="ph-write" classList={{ sent: !!box().sent }}>
+          <Words value={box().text} label={task() ? "The task" : "The first message"} hint={task() ? "What is to be done?" : "What is it about?"} rows={3} locked={!!box().sent} onInput={(t) => write(NEW, t)} />
+          <div class="ph-ways">
+            <Show when={here()}>
+              <button type="button" class="ph-capsule ph-pick" aria-label={throughArena() ? "Folder: none, a chat through Arena" : `Folder: ${folder()?.name ?? "none yet"}`} onClick={() => goTo({ at: "folders" })}>
+                <span><Codicon name={throughArena() ? "cloud" : "folder"} /><span class="ph-cut" dir="auto">{throughArena() ? "No folder" : (folder()?.name ?? "Folder")}</span><Codicon name="chevron-down" /></span>
+              </button>
+            </Show>
+            <Show when={throughArena()}>
+              <button type="button" class="ph-capsule ph-pick" aria-label={`Model: ${fresh_.model ?? "the one used last"}`} onClick={() => goTo({ at: "models", of: NEW })}>
+                <span><span class="ph-cut">{fresh_.model ?? "Model used last"}</span><Codicon name="chevron-down" /></span>
+              </button>
+            </Show>
+            <span class="ph-go">
+              <button type="button" class="ph-capsule primary" disabled={!ready()} onClick={() => begin(throughArena())}>
+                <span>{box().sent ? "Starting" : task() ? "Start the task" : "Start the chat"}<Codicon name="arrow-up" /></span>
+              </button>
+            </span>
+          </div>
+        </div>
+        <p class="ph-where">{where()}</p>
+      </div>
     </>
   );
 }
+
+const ARENA = "This chat goes through Arena: no files, no commands.";
 
 function Pick(props: { on: boolean; name: string; sub?: string; words?: boolean; onClick: () => void }) {
   return (
