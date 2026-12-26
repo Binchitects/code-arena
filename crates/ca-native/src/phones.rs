@@ -771,6 +771,10 @@ fn stands(is_on: bool, switching: Option<bool>, deferred: bool, link: &Link, sai
         (Some(_), ..) if deferred => "The agent works now: this is done when its turn ends.".into(),
         (Some(true), ..) => "Switching on…".into(),
         (Some(false), ..) => "Switching off… What listens for phones ends within a minute.".into(),
+        (None, false, _) if !said.phones.is_empty() => {
+            "Phones cannot connect. Nothing listens for one. Those that are paired stay so for when it is on again."
+                .into()
+        }
         (None, false, _) => "Phones cannot connect. Nothing listens for one.".into(),
         (None, true, Link::Up) if said.addresses.is_empty() => said.text.clone(),
         (None, true, Link::Up) => {
@@ -948,7 +952,7 @@ fn chooser(ui: Ui, send: Send, id: String, right: Option<Right>) -> impl IntoVie
 }
 
 /// What taking a phone away does not do.
-const KEY_STAYS: &str = "If you signed in to Arena on it, its key for Arena still works: take that back in Arena, under Your account, API keys, where it is called \u{201c}Code Arena on\u{2026}\u{201d} with \u{201c}(phone)\u{201d} at its end.";
+const KEY_STAYS: &str = "If you signed in to Arena on a phone, its key for Arena still works: take that back in Arena, under Your account, API keys, where it is called \u{201c}Code Arena on\u{2026}\u{201d} with \u{201c}(phone)\u{201d} at its end.";
 
 fn remove(ui: Ui, send: &Send, p: &Phone) {
     let (id, send) = (p.id.clone(), send.clone());
@@ -1871,7 +1875,7 @@ mod tests {
         assert!(w.stands().starts_with("Switching off"), "{}", w.stands());
         let gone = json!({"type": "phone_error", "n": null, "of": "phones", "text": "Phones are answered no more."});
         w.hears(&gone);
-        assert_eq!(w.stands(), "Phones cannot connect. Nothing listens for one.");
+        assert!(w.stands().starts_with("Phones cannot connect. Nothing listens for one. Those that are paired stay"));
         assert_eq!(w.words(), Vec::<Value>::new(), "nothing is looked for while phones are off");
         // Off by a terminal or the file: the same.
         let w = Window::up();
