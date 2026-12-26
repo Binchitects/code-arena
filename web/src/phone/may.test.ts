@@ -61,6 +61,9 @@ test("a run whose computer went away goes on there, and says so", () => {
   assert.equal(stateLine(row(), open({ lost: since }), { running: true, words: "3 min", waits: false }), "No line since 14:02; it goes on there");
   assert.equal(boxOf(app({ computer: { known: true, away: true, name: "SHOP-PC" } }), row(), open({ lost: since }), "ask").goes, false);
   assert.equal(stateLine(row(), open(), { running: true, words: "12 min", waits: false }), "Working 12 min");
+  // The list hears a moment later that the question was answered.
+  assert.equal(stateLine(row({ state: "waiting" }), open(), { running: false, words: "", waits: false }), "");
+  assert.equal(stateLine(row({ state: "waiting" }), open({ how: "read" }), { running: false, words: "", waits: false }), "Waits for you");
 });
 
 test("what is away is asked again, and a key that is not taken leads to a new sign-in", () => {

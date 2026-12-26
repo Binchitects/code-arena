@@ -23,11 +23,17 @@ const [second, setSecond] = createSignal(Date.now());
 /** The list hears of a new name first. One that has none yet goes by its first words, as it will. */
 export const title = () => {
   const first = items.find((x) => x.kind === "user" && !x.note);
-  return openRow()?.title || open()?.title || (!earlier.before && first?.kind === "user" && first.text.trim().split("\n", 1)[0]!.slice(0, 80)) || "Chat";
+  return openRow()?.title || open()?.title || (!earlier.before && first?.kind === "user" && first.text.trim().split("\n", 1)[0]!.slice(0, 80)) || beside.agents.at(-1)?.title || "Chat";
+};
+
+/** A question that the thread has no card of: a sub-agent's, a job's. */
+const asksBeside = () => {
+  const r = openRow();
+  return r?.state === "waiting" && !!r.ask && open()?.lost === undefined && serves(app, "answer") && !items.some((x) => (x.kind === "ask" && (!x.answer || (x.id as unknown) === r.ask)) || (x.kind === "question" && !x.closed));
 };
 
 export function Chat() {
-  const waits = () => items.some((x) => (x.kind === "ask" && !x.answer) || (x.kind === "question" && !x.closed));
+  const waits = () => asksBeside() || items.some((x) => (x.kind === "ask" && !x.answer) || (x.kind === "question" && !x.closed));
   createEffect(() => {
     if (!session.running) return;
     setSecond(Date.now());
@@ -66,17 +72,22 @@ function Thread() {
   // near the screen gets its height then, and that must not pass for words that came.
   let [down, moved] = [false, false];
   const [below, setBelow] = createSignal(false);
+  /** How far down the thread goes. What waits, unfolded under it, moves its end as words that come do. */
+  const reach = () => box.scrollHeight - box.clientHeight;
+  const ends = () => {
+    box.scrollTop = put = reach();
+  };
   const toEnd = () => {
     follow = true;
     moved = false;
     setBelow(false);
-    box.scrollTop = put = box.scrollHeight;
+    ends();
   };
   // A hit of the search is read from where it stands: at the end of its page.
   const grew = () => {
     if (!box.offsetParent) return;
     if (follow) {
-      box.scrollTop = put = box.scrollHeight;
+      ends();
     }
   };
   onMount(() => {
@@ -118,11 +129,6 @@ function Thread() {
 
   const o = () => open()!;
   const files = () => openRow()?.files;
-  /** One that the thread has no card of: a sub-agent's, a job's. */
-  const other = () => {
-    const r = openRow();
-    return r?.state === "waiting" && !!r.ask && o().lost === undefined && serves(app, "answer") && !items.some((x) => (x.kind === "ask" && (!x.answer || (x.id as unknown) === r.ask)) || (x.kind === "question" && !x.closed));
-  };
   return (
     <div class="ph-thread-wrap">
       <div
@@ -135,8 +141,7 @@ function Thread() {
         onWheel={() => (moved = true)}
         onScroll={() => {
           if (!box.offsetParent) return;
-          const left = box.scrollHeight - box.scrollTop - box.clientHeight;
-          follow = follows(follow && !moved, left, put, box.scrollHeight);
+          follow = follows(follow && !moved, reach() - box.scrollTop, put, reach());
           if (follow && !down) moved = false;
           if (follow) setBelow(false);
           // Read upwards, what was before comes by itself.
@@ -164,7 +169,7 @@ function Thread() {
               </Show>
             </div>
           </Show>
-          <Show when={other()}>
+          <Show when={asksBeside()}>
             <div class="card ask ph-ask" role="group" aria-label="A question waits for you">
               <strong class="ask-title">A question waits for you</strong>
               <p class="muted" dir="auto">{openRow()!.now}</p>

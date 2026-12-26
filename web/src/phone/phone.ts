@@ -44,6 +44,8 @@ export const [more, setMore] = createSignal(false);
 /** Sentences for the person that belong to nothing on the screen, the newest last. */
 export const [notes, setNotes] = createSignal<{ id: number; text: string }[]>([]);
 let noted = 0;
+/** The first one said on the screen that is shown: another screen is not covered by what was said on one before. */
+let here = 0;
 const leaving = new Map<number, ReturnType<typeof setTimeout>>();
 export function note(text: string): void {
   const id = ++noted;
@@ -54,6 +56,11 @@ export function unnote(id: number): void {
   clearTimeout(leaving.get(id));
   leaving.delete(id);
   setNotes((l) => l.filter((n) => n.id !== id));
+}
+/** The person went on: what they were told on the screen before the last one goes. What was said just as they went stays. */
+function wentOn(): void {
+  for (const n of notes()) if (n.id < here) unnote(n.id);
+  here = noted + 1;
 }
 
 // ---- the screens ----
@@ -601,6 +608,7 @@ export function start(past: Past, hash: string): Nav {
   nav = new Nav(past, hash, (s) => {
     batch(() => {
       setScreen(s);
+      wentOn();
       const row = rowOf(s);
       show(row === undefined ? undefined : nowName(row), s.at === "chat" ? s.before : at_ !== undefined && row !== undefined ? at_ : undefined);
     });

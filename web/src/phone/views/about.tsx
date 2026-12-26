@@ -156,6 +156,9 @@ function JobRow(props: { j: Job }) {
 export function Task() {
   type Said = { title?: string; prompt?: string; report?: string; work?: string[]; error?: string; text?: string };
   const [said, setSaid] = createSignal<Said>();
+  // Its last words are the report itself.
+  const flat = (t: string) => t.replace(/\s+/g, " ").trim();
+  const steps = (s: Said) => (s.work ?? []).filter((w, i, all) => i < all.length - 1 || !flat(s.report ?? "").startsWith(flat(w).replace(/…$/, "")));
   const id = () => { const s = screen(); return s.at === "task" ? s.id : undefined; };
   const of = () => beside.agents.find((a) => a.id === id());
   // One that has a row of its own is asked for by it: its session need not be followed.
@@ -182,7 +185,7 @@ export function Task() {
             <Show when={!s().error && (s().prompt || s().report || s().work)} fallback={<Nothing title={s().error ?? s().text ?? "Nothing is known of this task"} />}>
               <div class="ph-thread-in">
                 <Show when={s().prompt}><div class="user" dir="auto">{s().prompt}</div></Show>
-                <Show when={s().work?.length}><ul class="ph-work"><For each={s().work}>{(w) => <li dir="auto">{w}</li>}</For></ul></Show>
+                <Show when={steps(s()).length}><ul class="ph-work"><For each={steps(s())}>{(w) => <li dir="auto">{w}</li>}</For></ul></Show>
                 <Show when={s().report} fallback={<p class="notice">It has not reported yet.</p>}>{(r) => <Prose text={r()} />}</Show>
                 <Show when={own()?.ask && has(app, "answer")}>
                   <div class="buttons"><button type="button" class="primary" onClick={() => openQuestion(own()!.row, own()!.ask)}>Open the question</button></div>

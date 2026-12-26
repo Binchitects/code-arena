@@ -116,7 +116,7 @@ export function stateLine(row: Row | undefined, open: Open, at: { running: boole
   if (row?.state === "stopped") return "Stopped";
   // Whose turns are followed here is seen to rest, whatever the list last said.
   if (row?.state === "working") return open.how === "followed" ? "" : "Working";
-  if (row?.state === "waiting") return "Waits for you";
+  if (row?.state === "waiting") return open.how === "followed" ? "" : "Waits for you";
   if (row?.state === "done") return "Done";
   return "";
 }

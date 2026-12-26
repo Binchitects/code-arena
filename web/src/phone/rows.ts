@@ -151,6 +151,9 @@ const STATES: Record<State, string> = {
 export const stateWords = (s: State): string => STATES[s] ?? "";
 
 const KINDS: Record<Kind, string> = { chat: "", task: "Background task", "sub-agent": "Sub-agent", loop: "Loop", schedule: "Schedule", arena: "Arena agent" };
+/** What a row is, where it is no chat. A task the person began carries it in its name. */
+export const whatOf = (r: Row): string => kindWords(r.kind === "sub-agent" && r.row.split("/")[1]?.startsWith("yours-") ? "task" : r.kind);
+
 /** The screen a row opens: a sub-agent's or a background task's is its own report, which its session's thread does not have. */
 export function screenOfRow(r: Row): Screen {
   const id = r.kind === "sub-agent" ? r.row.split("/")[1] : undefined;
