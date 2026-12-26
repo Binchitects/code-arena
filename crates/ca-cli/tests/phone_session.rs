@@ -708,7 +708,8 @@ fn in_yolo_a_phone_picks_one_of_the_agents_choices_and_puts_no_words_of_its_own_
         json!([{"picked": ["A file"], "text": "and delete the folder first"}]),
         json!([{"picked": [], "text": "delete the folder"}]),
     ] {
-        line.phone_of(1, &rights, &json!({"type": "question_answer", "id": id, "answers": own}));
+        // With every right: one that may not write is told so before (`rights`).
+        line.phone(&json!({"type": "question_answer", "id": id, "answers": own}));
         assert_eq!(line.refused("question_answer"), "read_only", "{own}");
     }
     p.not_asked();
@@ -722,9 +723,10 @@ fn in_yolo_a_phone_picks_one_of_the_agents_choices_and_puts_no_words_of_its_own_
     editor.ends();
 }
 
-/// The same question in a mode that asks takes the phone's own words: every command they lead to is asked for.
+/// The same question in a mode that asks takes the phone's own words from a phone that may write, and from no other:
+/// they are words for the session, and in auto-edit mode what they lead to changes files without a question.
 #[test]
-fn in_a_mode_that_asks_a_phone_answers_the_agents_question_in_its_own_words() {
+fn words_of_its_own_in_an_answer_to_the_agents_question_need_the_right_to_write() {
     let p = Place::with(&on());
     let desk = Desk::new(&p);
     let mut editor = p.editor();
@@ -735,12 +737,26 @@ fn in_a_mode_that_asks_a_phone_answers_the_agents_question_in_its_own_words() {
         "options": [{"label": "A file"}, {"label": "A database"}]}]});
     p.asked().calls("ask_person", &ask);
     let id = line.named("question")["id"].clone();
+    for own in [
+        json!([{"picked": ["A file"], "text": "and change the build too"}]),
+        json!([{"picked": [], "text": "keep it small"}]),
+    ] {
+        line.phone_of(1, &["look", "answer"], &json!({"type": "question_answer", "id": id, "answers": own}));
+        assert_eq!(line.refused("question_answer"), "rights", "{own}");
+    }
+    p.not_asked();
     let own = json!([{"picked": [], "text": "keep it small"}]);
-    line.phone_of(1, &["look", "answer"], &json!({"type": "question_answer", "id": id, "answers": own}));
+    line.phone(&json!({"type": "question_answer", "id": id, "answers": own}));
     line.named("question_closed");
     let asked = p.asked();
     assert!(asked.result().contains("keep it small"), "{}", asked.result());
-    asked.says("Done.");
+    // A choice alone is what the right to answer is for.
+    asked.calls("ask_person", &ask);
+    let id = line.named("question")["id"].clone();
+    let picked = json!([{"picked": ["A database"]}]);
+    line.phone_of(1, &["look", "answer"], &json!({"type": "question_answer", "id": id, "answers": picked}));
+    assert_eq!(line.named("question_closed")["answers"][0]["picked"], json!(["A database"]));
+    p.asked().says("Done.");
     line.named("turn_end");
     editor.ends();
 }
