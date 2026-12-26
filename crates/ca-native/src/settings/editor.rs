@@ -26,7 +26,7 @@ use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
 use floem::peniko::{Brush, Color};
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
-use floem::style::{CursorStyle, Position};
+use floem::style::{CursorStyle, Position, TextOverflow};
 use floem::views::{
     Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, text_input, v_stack,
     v_stack_from_iter,
@@ -785,14 +785,25 @@ fn setting_row(ui: Ui, send: Send, key: String) -> AnyView {
                     .color(c.checkbox_fg)
             });
             let description = e.description.clone();
-            h_stack((mark, label(move || description.clone()).style(move |s| s.color(t.get().desc).line_height(1.4))))
+            // The words go on in the next line at the column's edge, as those of every other setting.
+            let words = label(move || description.clone()).style(move |s| {
+                s.color(t.get().desc).line_height(1.4).text_overflow(TextOverflow::Wrap).min_width(0.0)
+            });
+            h_stack((mark, words))
                 .on_click_stop(move |_| {
                     if let Some(sh) = shown.get_untracked().filter(|s| s.entry.locked.is_none()) {
                         let to = Value::Bool(sh.value != Value::Bool(true));
                         send_c(set_message(&sh.entry, &to, sh.target, sh.lang.as_deref()));
                     }
                 })
-                .style(|s| s.gap(8.0).items_start().margin_top(6.0).cursor(CursorStyle::Pointer))
+                .style(|s| {
+                    s.gap(8.0)
+                        .items_start()
+                        .margin_top(6.0)
+                        .min_width(0.0)
+                        .max_width_full()
+                        .cursor(CursorStyle::Pointer)
+                })
                 .into_any()
         }
         "enum" | "bool_or" => choice(ui, send_c, shown),
@@ -1355,6 +1366,21 @@ mod tests {
                 assert_eq!(rows.len(), there, "{q}, {section}");
             }
         }
+    }
+
+    /// What the program's own settings show for a word that several settings of one section have, and others between.
+    #[test]
+    fn a_search_shows_each_setting_it_counts_under_its_sections_one_heading() {
+        let of = |s: &ca_settings::schema::Setting| json!({"key": s.key, "section": s.section, "description": s.description});
+        let all: Vec<Value> =
+            ca_settings::ide_schema::ALL.iter().chain(ca_settings::schema::ALL).copied().map(of).collect();
+        let s = Schema::from_json(&json!({"type": "settings_schema", "entries": all}));
+        let shown = keys(rows(&s, &query("phone."), Target::User, COMMON, |_| None));
+        for key in ["phone.enabled", "phone.listen", "phone.atLogin"] {
+            assert!(shown.iter().any(|r| r == key), "{key}: {shown:?}");
+        }
+        let headings = shown.iter().filter(|r| *r == "# Code Arena").count();
+        assert_eq!(headings, 1, "{shown:?}");
     }
 
     #[test]
