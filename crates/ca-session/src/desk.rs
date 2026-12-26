@@ -95,6 +95,16 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The folders sessions were worked in, the last worked in first: each with that session's model, and when.
+    pub fn folders(&self) -> Result<Vec<(String, String, i64)>> {
+        // Of a MAX the other columns are that row's own.
+        let mut q = self.db.prepare_cached(
+            "SELECT folder, model, MAX(updated) FROM sessions WHERE messages > 0 GROUP BY folder ORDER BY 3 DESC",
+        )?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// What turn `turn` of a session came to, as far as its messages say.
     pub fn came_to(&self, id: &str, turn: i64) -> Result<LastTurn> {
         let mut q = self.db.prepare_cached(

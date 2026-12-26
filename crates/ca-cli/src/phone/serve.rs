@@ -7,39 +7,69 @@
 //!   its answer is said: the line itself is asked ([`Out::right`]), as the word of a change may still be on its way.
 //! - One read after another, on a thread for what waits (the store, files); a phone that asks faster than it is answered
 //!   waits at the door. A search runs beside that, one for each phone: the next one ends it.
+//! - What waits for Arena, or for a schedule's run, is asked beside the desk ([`Later`]): the desk goes on meanwhile.
+//! - The sessions' drivers speak to phones through `follow.rs`. What a followed session says is left out for a line that
+//!   is too slow for it, and `behind` is told in its place ([`Behind`]).
 //! - The store is open only while a phone is here, and the list is looked at every [`LOOKS`] only while one has it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::{BufReader, Write};
+use std::net::TcpStream;
+use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use ca_core::Paths;
-use ca_phone::wire::limits::LINE_TO_PHONE;
-use ca_phone::wire::names::{Message, Right};
+use ca_phone::wire::names::{self, About, Message, Right, Way};
+use ca_phone::wire::limits;
 use ca_session::{Stop, Store};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::door::{self, Came, Sent};
+use super::flows;
+use super::follow::{Do, Follow, Stand, Tells, Who};
 use super::list::{self, Lists, Told, find};
 use super::passes::{self, Refused};
 use super::threads;
+use crate::resident::children::{self, Said, What};
+use crate::resident::guard;
 
+mod arena;
 #[cfg(debug_assertions)]
 mod bare;
+mod folders;
 
-/// What this computer serves beside the list and the threads, as `phone_welcome.can` says it: a word is added with the
-/// part that does it.
-pub const CAN: &[&str] = &["find"];
+/// What this computer serves beside the list and the threads, as `phone_welcome.can` says it.
+const CAN: &[&str] = &["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"];
 
 /// How often the list is looked at while a phone has it.
 const LOOKS: Duration = Duration::from_secs(2);
 /// How long a search may take.
 const FINDS_FOR: Duration = Duration::from_secs(5);
 
+/// How often what time alone changes is looked at while a session is lent or followed, and how often a slow line is
+/// tried again.
+const TICKS: Duration = Duration::from_secs(1);
+const TRIES: Duration = Duration::from_millis(200);
+/// How much a phone may have asked for beside the desk at once.
+const BESIDE: usize = 8;
+/// How many lines may wait for a program that lends its session, before it is let go as one that hears nothing.
+const LENT: usize = 1024;
+
 /// How many of the door's words, and of the desk's, may wait: a phone that asks faster than it is answered waits at the
 /// door then.
 const WAIT: usize = 16;
+
+/// Whether a driver of the process' own is at work, for who asks from another thread.
+static WORKS: AtomicBool = AtomicBool::new(false);
+
+/// The next number of a lender. None has 0.
+pub fn number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 /// The process: the door, with this desk behind it. Its exit code.
 pub fn run() -> i32 {
@@ -47,45 +77,163 @@ pub fn run() -> i32 {
     if let Some(code) = bare::run(&crate::app::paths()) {
         return code;
     }
-    door::run(|paths| {
+    let began = Instant::now();
+    let code = door::run(move |paths| {
         let (came, comes) = mpsc::channel(WAIT);
         let (event, events) = mpsc::channel(WAIT);
-        tokio::spawn(desk(paths.clone(), events));
+        let (lends, lent) = mpsc::channel(WAIT);
+        let desk = tokio::spawn(desk(paths.clone(), events, (lends.clone(), lent), None));
+        tokio::spawn(async move {
+            if desk.await.is_err_and(|e| e.is_panic()) {
+                anew(began);
+            }
+        });
         tokio::spawn(hands_on(comes, event));
-        Arc::new(Behind(came))
-    })
+        Arc::new(Served { came, lends })
+    });
+    flows::over();
+    code
 }
 
-/// The desk as the door knows it.
-struct Behind(mpsc::Sender<Came>);
+/// The desk ended by a fault (the log has it): phones would sign in to silence, so the process ends with it and is
+/// started anew. This holds the one thread the door runs on, so nobody is answered any more, the new process neither,
+/// which would else take this one for alive.
+fn anew(began: Instant) -> ! {
+    crate::log::line("the desk phones are answered at stopped by a fault: the process ends and is started anew");
+    // One that ends at once again and again takes its time over it.
+    if began.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(ANEW);
+    }
+    let program = crate::own::path().unwrap_or_else(crate::ide_pets::program);
+    if let Err(e) = door::start(&program) {
+        crate::log::line(&format!("the process that answers phones was not started anew: {e}"));
+    }
+    std::process::exit(1);
+}
 
-impl door::Desk for Behind {
+/// How long one that ended by a fault soon after its start waits before the next.
+const ANEW: Duration = Duration::from_secs(5);
+
+/// The desk as the door knows it.
+struct Served {
+    came: mpsc::Sender<Came>,
+    lends: mpsc::Sender<Lends>,
+}
+
+impl door::Desk for Served {
     fn can(&self) -> Vec<&'static str> {
         CAN.to_vec()
     }
 
     fn hears(&self) -> mpsc::Sender<Came> {
-        self.0.clone()
+        self.came.clone()
     }
 
-    // No session is lent yet (`follow.rs`): a program that offers one is told so and let go.
-    fn lends(&self, _: Value, line: std::io::BufReader<std::net::TcpStream>) {
-        let no = json!({"type": "lend_hello", "ok": false, "lend": super::lend::LINE,
-            "text": "This Code Arena takes no session for phones yet."});
-        let _ = std::io::Write::write_all(&mut line.get_ref(), format!("{no}\n").as_bytes());
+    fn lends(&self, hello: Value, line: BufReader<TcpStream>) {
+        if let Err(e) = lender(&hello, line, &self.lends) {
+            crate::log::line(&format!("a program that lends its session to phones: {e}"));
+        }
     }
 
-    // Nothing is begun here that a newer program in this one's place would cut off: the desk only reads.
+    // What a newer program in this one's place would cut off.
     fn works(&self) -> bool {
-        false
+        flows::at_work() || WORKS.load(Ordering::SeqCst)
     }
+}
+
+/// What the desk is told of those who lend a session, each named by its number.
+pub enum Lends {
+    In(u64, Tells),
+    Said(u64, Value),
+    Gone(u64),
+}
+
+/// A program that lends its session, for as long as its line stands; on the line's own thread.
+fn lender(hello: &Value, mut line: BufReader<TcpStream>, desk: &mpsc::Sender<Lends>) -> std::io::Result<()> {
+    let mine = super::lend::LINE;
+    let mut out = line.get_ref().try_clone()?;
+    if hello["lend"] != json!(mine) {
+        let text = "Restart that window: it is of an older version.";
+        let no = json!({"type": "lend_hello", "ok": false, "lend": mine, "text": text});
+        return out.write_all(format!("{no}\n").as_bytes());
+    }
+    line.get_ref().set_read_timeout(None)?;
+    line.get_ref().set_write_timeout(None)?;
+    out.write_all(format!("{}\n", json!({"type": "lend_hello", "ok": true, "lend": mine})).as_bytes())?;
+    let (to, says) = std::sync::mpsc::sync_channel::<String>(LENT);
+    // A thread of its own: a program that reads nothing holds up nobody.
+    std::thread::Builder::new().name("phone-lend-out".into()).spawn(move || {
+        for m in says {
+            if out.write_all(format!("{m}\n").as_bytes()).is_err() {
+                break;
+            }
+        }
+        let _ = out.shutdown(std::net::Shutdown::Both);
+    })?;
+    let (number, ends) = (number(), Ends(line.get_ref().try_clone()?));
+    let tells: Tells = Box::new(move |m| {
+        // Dropped with this, the line ends.
+        let _ends = &ends;
+        to.try_send(m.to_string()).is_ok()
+    });
+    if desk.blocking_send(Lends::In(number, tells)).is_err() {
+        return Ok(());
+    }
+    while let Ok(said) = guard::line(&mut line, limits::LINE_LENT as u64) {
+        if said.is_empty() {
+            break;
+        }
+        // A line that is no message is passed over: a newer program may say more.
+        if let Ok(m) = serde_json::from_str::<Value>(&said)
+            && desk.blocking_send(Lends::Said(number, m)).is_err()
+        {
+            break;
+        }
+    }
+    let _ = desk.blocking_send(Lends::Gone(number));
+    Ok(())
+}
+
+/// The end of a lender's line, once the desk lets go of it.
+struct Ends(TcpStream);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// A driver of the process' own, begun: what it says is heard as any lender's.
+fn begin(number: u64, c: Command, desk: mpsc::Sender<Lends>) -> std::io::Result<Tells> {
+    let run = children::start(What::Driver, number, c, move |said| {
+        // From a thread of the child's: it waits while the desk is behind.
+        let _ = desk.blocking_send(match said {
+            Said::Line(_, n, m) => Lends::Said(n, m),
+            Said::Ended(_, n, _) => Lends::Gone(n),
+        });
+    })?;
+    let hello = json!({"client": "phone"});
+    run.say(&crate::remote_face::hello(crate::remote_face::PROTOCOL, ca_core::VERSION, hello));
+    Ok(Box::new(move |m| {
+        run.say(m);
+        true
+    }))
 }
 
 /// What the door says, in its order, as the desk hears it.
 async fn hands_on(mut comes: mpsc::Receiver<Came>, desk: mpsc::Sender<Event>) {
     while let Some(came) = comes.recv().await {
         let event = match came {
-            Came::In(line, right) => Event::In(line.number, right, Box::new(line)),
+            Came::In(line, right) => {
+                let who = Who {
+                    id: line.id.clone(),
+                    name: line.name.clone(),
+                    yes: line.yes.clone(),
+                    nonce: line.nonce,
+                    computer: line.computer,
+                };
+                Event::In(line.number, who, right, Box::new(line))
+            }
             Came::May(number, right) => Event::May(number, right),
             Came::Said(number, what, m) => Event::Said(number, what, m),
             Came::Gone(number) => Event::Gone(number),
@@ -126,8 +274,8 @@ pub trait Out: Send + 'static {
 
 /// What the desk is told of a phone. Each is named by its line's number.
 pub enum Event {
-    /// It signed in, and may do so much.
-    In(u64, Right, Box<dyn Out>),
+    /// It signed in as this phone, and may do so much.
+    In(u64, Who, Right, Box<dyn Out>),
     /// The person changed what it may do.
     May(u64, Right),
     /// It said this, let through by `passes::for_phone`.
@@ -143,6 +291,21 @@ struct Phone {
     /// The search that runs for it, and the one it asked for since.
     finds: Option<Finds>,
     next: Option<Value>,
+    /// How much it asked for that is not answered yet, beside the desk.
+    beside: usize,
+    behind: Behind,
+    /// The questions that were left out meanwhile, by their ids.
+    missed: HashSet<String>,
+}
+
+/// Whether what the followed session says still reaches the phone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    No,
+    /// There was no room for it: `behind` is told as soon as there is.
+    Full,
+    /// That was told: nothing more until the phone asks for the session's `state`.
+    Told,
 }
 
 struct Finds {
@@ -161,33 +324,67 @@ struct Reader {
 /// What a search ended with, for the phone that asked: its message, and the answer.
 type Found = (u64, Value, Value);
 
+/// What was asked for beside the desk, done.
+enum Later {
+    /// The answer to a phone's message.
+    Answer(u64, Value, Value),
+    /// The answer to a schedule's run, taken or not: whose, its message, whether it was a yes, and the phone's name.
+    Ran(u64, Value, bool, String, Result<(), Refused>),
+}
+
 struct Desk {
     paths: Paths,
     phones: HashMap<u64, Phone>,
     reader: Option<Reader>,
     found: mpsc::UnboundedSender<Found>,
+    later: mpsc::UnboundedSender<Later>,
+    lends: mpsc::Sender<Lends>,
+    follow: Follow,
+    /// The sessions whose schedule's run is being answered.
+    answering: HashSet<String>,
+    /// Another program for the drivers, in tests.
+    program: Option<Vec<String>>,
 }
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// The desk, until nobody can come any more.
-pub async fn desk(paths: Paths, mut events: mpsc::Receiver<Event>) {
+/// The desk, until nobody can come any more. `lends`: where those who lend a session are heard, and what tells it of
+/// them.
+pub async fn desk(
+    paths: Paths,
+    mut events: mpsc::Receiver<Event>,
+    (lends, mut lent): (mpsc::Sender<Lends>, mpsc::Receiver<Lends>),
+    program: Option<Vec<String>>,
+) {
     let (found, mut finds) = mpsc::unbounded_channel();
-    let mut desk = Desk { paths, phones: HashMap::new(), reader: None, found };
-    let mut looks = tokio::time::interval(LOOKS);
-    looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let (later, mut done) = mpsc::unbounded_channel();
+    let (follow, answering) = (Follow::default(), HashSet::new());
+    let mut desk = Desk { paths, phones: HashMap::new(), reader: None, found, later, lends, follow, answering, program };
+    let every = |t: Duration| {
+        let mut i = tokio::time::interval(t);
+        i.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        i
+    };
+    let (mut looks, mut ticks, mut tries) = (every(LOOKS), every(TICKS), every(TRIES));
     loop {
         let listed = desk.phones.values().any(|p| p.list.is_some());
+        let full = desk.phones.values().any(|p| p.behind == Behind::Full);
         tokio::select! {
             e = events.recv() => match e {
                 Some(e) => desk.heard(e).await,
                 None => break,
             },
             Some((phone, m, answer)) = finds.recv() => desk.found(phone, &m, answer).await,
+            Some(l) = lent.recv() => desk.lent(l),
+            Some(l) = done.recv() => desk.later(l),
             _ = looks.tick(), if listed => desk.changes().await,
+            _ = ticks.tick(), if desk.follow.waits() => desk.follow.tick(Instant::now()),
+            _ = tries.tick(), if full => desk.behind(),
         }
+        desk.does().await;
+        WORKS.store(desk.follow.works(), Ordering::SeqCst);
     }
     // The last searches end with it.
     for p in desk.phones.values() {
@@ -211,8 +408,11 @@ impl Phone {
 impl Desk {
     async fn heard(&mut self, e: Event) {
         match e {
-            Event::In(number, right, out) => {
-                self.phones.insert(number, Phone { right, out, list: None, finds: None, next: None });
+            Event::In(number, who, right, out) => {
+                self.follow.comes(number, who);
+                let (behind, missed) = (Behind::No, HashSet::new());
+                let phone = Phone { right, out, list: None, finds: None, next: None, beside: 0, behind, missed };
+                self.phones.insert(number, phone);
             }
             Event::May(number, right) => {
                 let Some(p) = self.phones.get_mut(&number) else { return };
@@ -220,6 +420,7 @@ impl Desk {
                 if right < Right::Look {
                     p.list = None;
                     p.stops();
+                    self.follow.leaves(number);
                 }
             }
             Event::Said(number, what, m) => self.said(number, what, m).await,
@@ -231,6 +432,7 @@ impl Desk {
         if let Some(p) = self.phones.remove(&number) {
             p.stops();
         }
+        self.follow.goes(number);
         if self.phones.is_empty() {
             self.reader = None;
         }
@@ -271,6 +473,29 @@ impl Desk {
                     None => self.finds(number, m).await,
                 }
             }
+            "phone_follow" => {
+                (p.behind, p.missed) = (Behind::No, HashSet::new());
+                self.follow.follows(number, &m);
+            }
+            "phone_leave" => {
+                (p.behind, p.missed) = (Behind::No, HashSet::new());
+                self.follow.leaves(number);
+            }
+            "phone_question" => self.question(number, m).await,
+            "phone_answer" => self.answers(number, m),
+            "phone_new" => self.new_one(number, m).await,
+            "phone_folders" => {
+                let paths = self.paths.clone();
+                let all = self.read(move |r| logged(folders::listed(&r.store, &paths))).await;
+                self.answer(number, &m, all.flatten());
+            }
+            "phone_log" => {
+                let (paths, asked) = (self.paths.clone(), m.clone());
+                let log = tokio::task::spawn_blocking(move || flows::log(&paths, &asked)).await;
+                self.answer(number, &m, log.ok());
+            }
+            "phone_flows" | "phone_flow_run" | "phone_flow_stop" | "phone_arena" => self.beside(number, what, m),
+            _ if what.about == About::Driver => self.driver(number, what, &m),
             _ => {
                 let words = "This Code Arena does not do that for phones yet.";
                 self.refuse(number, &m, "not_there_yet", words);
@@ -278,10 +503,248 @@ impl Desk {
         }
     }
 
+    // The sessions' drivers.
+
+    /// What `follow.rs` said is to be done, in its order.
+    async fn does(&mut self) {
+        loop {
+            let all = self.follow.does();
+            if all.is_empty() {
+                return;
+            }
+            for one in all {
+                match one {
+                    Do::To(line, m) => self.tell(line, &m),
+                    Do::Of(line, m) => self.of_followed(line, &m),
+                    Do::Open(session) => self.opens(session).await,
+                }
+            }
+        }
+    }
+
+    fn lent(&mut self, l: Lends) {
+        match l {
+            Lends::In(n, tells) => self.follow.lends(n, tells),
+            Lends::Said(n, m) => {
+                #[cfg(debug_assertions)]
+                bare::fault(&self.paths, &m);
+                self.follow.heard(n, &m);
+            }
+            Lends::Gone(n) => self.follow.gone(n),
+        }
+    }
+
+    /// The command of a driver of its own in `folder`.
+    fn command(&self, folder: &str) -> Result<Command, String> {
+        let mut c = match &self.program {
+            Some(p) => Command::new(p.first().map(String::as_str).unwrap_or_default()),
+            None => Command::new(crate::own::path().ok_or("This program's own path is not known.")?),
+        };
+        c.args(self.program.iter().flat_map(|p| p.iter().skip(1)));
+        c.args(["ide", "--stdio", "--client", "phone", "-C", folder]).current_dir(folder);
+        Ok(c)
+    }
+
+    /// A session nobody lends, asked for by a phone.
+    async fn opens(&mut self, session: String) {
+        let (paths, id) = (self.paths.clone(), session.clone());
+        let read = self
+            .read(move |r| {
+                let Ok(s) = r.store.summary(&id) else { return Some(Err(Stand::Gone)) };
+                let folder = s.folder.clone();
+                let why = logged(list::only_read(&r.store, &paths, s))?;
+                Some(why.map_or(Ok(folder), |why| Err(Stand::Read(why))))
+            })
+            .await;
+        let stand = match read.flatten() {
+            None => Stand::Read("The sessions on the computer could not be read just now.".into()),
+            Some(Err(stand)) => stand,
+            Some(Ok(_)) if self.answering.contains(&session) => {
+                Stand::Read("Its schedule's run was answered just now: here it can be read.".into())
+            }
+            Some(Ok(folder)) => match self.command(&folder) {
+                Ok(mut c) => {
+                    c.args(["--resume", &session]);
+                    Stand::Free(Box::new(c))
+                }
+                Err(why) => Stand::Read(why),
+            },
+        };
+        let desk = self.lends.clone();
+        self.follow.stands(&session, stand, |n, c| begin(n, c, desk));
+    }
+
+    async fn new_one(&mut self, number: u64, m: Value) {
+        if !self.follow.is_new(number, &m) {
+            return;
+        }
+        let (paths, folder) = (self.paths.clone(), m["folder"].as_str().unwrap_or("").to_string());
+        let at = folder.clone();
+        let model = self.read(move |r| logged(folders::begins_in(&r.store, &paths, &at))).await.flatten();
+        let c = match model {
+            None => Err("The sessions on the computer could not be read just now.".into()),
+            Some(None) => Err("This folder is not trusted on the computer.".into()),
+            Some(Some(model)) => self.command(&folder).map(|mut c| {
+                // Whatever the person's own mode is: what a phone begins asks.
+                c.args(["--mode", "ask"]);
+                if let Some(model) = model {
+                    c.args(["--model", &model]);
+                }
+                c
+            }),
+        };
+        let right = self.phones.get(&number).map_or(Right::Nobody, Phone::may);
+        let desk = self.lends.clone();
+        self.follow.new_one(number, right, &m, c, |n, c| begin(n, c, desk));
+    }
+
+    /// A message for the driver of the session that is followed.
+    fn driver(&mut self, number: u64, what: &Message, m: &Value) {
+        let Some(p) = self.phones.get_mut(&number) else { return };
+        let right = p.may();
+        if let Err(no) = self.follow.said(number, right, m) {
+            return self.tell(number, &no.told(m));
+        }
+        if what.name == "state" && p.behind != Behind::No {
+            p.behind = Behind::No;
+            for id in std::mem::take(&mut p.missed) {
+                let q = json!({"type": "phone_question", "session": m["session"], "id": id});
+                let _ = self.follow.question(number, right, &q);
+            }
+        }
+    }
+
+    async fn question(&mut self, number: u64, m: Value) {
+        let (session, id) = (m["session"].as_str().unwrap_or(""), m["id"].as_str().unwrap_or(""));
+        if flows::is_question(id) {
+            let (paths, session, id) = (self.paths.clone(), session.to_string(), id.to_string());
+            let q = tokio::task::spawn_blocking(move || flows::question(&paths, &session, &id)).await;
+            return match q {
+                Ok(Ok(q)) => self.answer(number, &m, Some(q)),
+                Ok(Err(no)) => self.tell(number, &no.told(&m)),
+                Err(_) => self.answer(number, &m, None),
+            };
+        }
+        let right = self.phones.get(&number).map_or(Right::Nobody, Phone::may);
+        if let Err(no) = self.follow.question(number, right, &m) {
+            self.tell(number, &no.told(&m));
+        }
+    }
+
+    fn answers(&mut self, number: u64, m: Value) {
+        let right = self.phones.get(&number).map_or(Right::Nobody, Phone::may);
+        let (session, id) = (m["session"].as_str().unwrap_or(""), m["id"].as_str().unwrap_or(""));
+        let a = match self.follow.answers(number, &m) {
+            Ok(a) => a,
+            Err(no) => return self.tell(number, &no.told(&m)),
+        };
+        if !flows::is_question(id) {
+            if let Err(no) = self.follow.answered(number, right, &m, &a) {
+                self.tell(number, &no.told(&m));
+            }
+            return;
+        }
+        if !self.answering.insert(session.to_string()) {
+            return self.refuse(number, &m, "failed", "That run is being answered already: wait a moment.");
+        }
+        let (paths, later) = (self.paths.clone(), self.later.clone());
+        let (session, id) = (session.to_string(), id.to_string());
+        flows::answer(paths, session, id, a.yes, move |end| {
+            let _ = later.send(Later::Ran(number, m, a.yes, a.by, end));
+        });
+    }
+
+    /// What is done beside the desk: Arena is asked, or a schedule's run waited for.
+    fn beside(&mut self, number: u64, what: &Message, m: Value) {
+        let Some(p) = self.phones.get_mut(&number) else { return };
+        if p.beside >= BESIDE {
+            return self.refuse(number, &m, "failed", "Much was asked for already: wait for it first.");
+        }
+        p.beside += 1;
+        let (paths, later) = (self.paths.clone(), self.later.clone());
+        let asked = m.clone();
+        let said = move |a: Value| {
+            let _ = later.send(Later::Answer(number, m, a));
+        };
+        match what.name {
+            "phone_flows" => drop(tokio::spawn(async move { said(flows::listed(paths).await) })),
+            "phone_arena" => drop(tokio::spawn(async move { said(arena::reached(paths).await) })),
+            "phone_flow_run" => flows::run(paths, &asked, said),
+            _ => drop(tokio::task::spawn_blocking(move || said(flows::stop(&paths, &asked)))),
+        }
+    }
+
+    fn later(&mut self, l: Later) {
+        match l {
+            Later::Answer(number, m, a) => {
+                if let Some(p) = self.phones.get_mut(&number) {
+                    p.beside -= 1;
+                }
+                self.answer(number, &m, Some(a));
+            }
+            Later::Ran(number, m, yes, by, end) => {
+                let session = m["session"].as_str().unwrap_or("").to_string();
+                self.answering.remove(&session);
+                match end {
+                    Ok(()) => {
+                        let answer = if yes { "yes" } else { "no" };
+                        let told = json!({"type": "answered", "n": m["n"], "session": session, "id": m["id"],
+                            "answer": answer, "by": by});
+                        self.follow.settled(&session, &told, Some(number));
+                    }
+                    Err(no) => self.tell(number, &no.told(&m)),
+                }
+            }
+        }
+    }
+
+    /// What the followed session says, for a line that has room for it. Where there is none it is left out, and the phone
+    /// asks for the session's `state` once it hears that it is behind.
+    fn of_followed(&mut self, number: u64, m: &Value) {
+        let Some(p) = self.phones.get_mut(&number) else { return };
+        let Some(told) = passes::to_phone(p.may(), m) else { return };
+        if p.behind == Behind::No {
+            if p.out.say(told.to_string().into()) {
+                if m["type"] == "phone_ask" {
+                    self.follow.asked(number, &told);
+                }
+                return;
+            }
+            p.behind = Behind::Full;
+        }
+        let id = m["id"].as_str().unwrap_or("");
+        match m["type"].as_str() {
+            Some("phone_ask") => drop(p.missed.insert(id.into())),
+            Some("answered") => drop(p.missed.remove(id)),
+            _ => {}
+        }
+    }
+
+    /// Those that were too slow are told so, as soon as there is room for that.
+    fn behind(&mut self) {
+        for (number, p) in self.phones.iter_mut().filter(|(_, p)| p.behind == Behind::Full) {
+            let Some(session) = self.follow.followed(*number) else {
+                p.behind = Behind::No;
+                continue;
+            };
+            let m = json!({"type": "behind", "session": session}).to_string();
+            if p.out.say(m.into()) {
+                p.behind = Behind::Told;
+            }
+        }
+    }
+
+    // The list.
+
     async fn list(&mut self, number: u64, m: Value) {
-        let paths = self.paths.clone();
+        let (paths, lent) = (self.paths.clone(), self.follow.lent());
         let Some(after) = m["after"].as_str().map(str::to_string) else {
-            let read = self.read(move |r| r.lists.first(&r.store, &paths, now())).await;
+            let read = self
+                .read(move |r| {
+                    r.lists.lent = lent;
+                    r.lists.first(&r.store, &paths, now())
+                })
+                .await;
             let (page, told) = unzip(read.and_then(logged));
             if let Some(p) = self.phones.get_mut(&number)
                 && told.is_some()
@@ -294,6 +757,7 @@ impl Desk {
         let had = told.is_some();
         let read = self
             .read(move |r| {
+                r.lists.lent = lent;
                 let page = r.lists.next(&r.store, &paths, &after, told.as_mut(), now());
                 (page, told)
             })
@@ -310,13 +774,16 @@ impl Desk {
         }
     }
 
-    /// The changes of the list told to those that have it.
+    /// The changes of the list told to those that have it. One whose line is full of what its session says is told them
+    /// with the next look: they are not left out.
     async fn changes(&mut self) {
-        let all: Vec<(u64, Told)> = self.phones.iter_mut().filter_map(|(n, p)| Some((*n, p.list.take()?))).collect();
+        let room = self.phones.iter_mut().filter(|(_, p)| p.behind != Behind::Full);
+        let all: Vec<(u64, Told)> = room.filter_map(|(n, p)| Some((*n, p.list.take()?))).collect();
         let numbers: Vec<u64> = all.iter().map(|(n, _)| *n).collect();
-        let paths = self.paths.clone();
+        let (paths, lent) = (self.paths.clone(), self.follow.lent());
         let read = self
             .read(move |r| {
+                r.lists.lent = lent;
                 let changed = |(n, mut told): (u64, Told)| {
                     let said = logged(r.lists.changes(&r.store, &paths, &mut told, now()));
                     (n, told, said.unwrap_or_default())
@@ -411,7 +878,8 @@ impl Desk {
             return self.refuse(number, m, "failed", "The sessions on the computer could not be read just now.");
         };
         a["n"] = m["n"].clone();
-        if self.phones.get(&number).is_some_and(|p| p.may() < Right::Look) {
+        let needs = a["type"].as_str().and_then(|t| names::find(Way::ComputerToPhone, t)).map_or(Right::Look, |w| w.right);
+        if self.phones.get(&number).is_some_and(|p| p.may() < needs) {
             // Taken away while it was read.
             return self.refuse(number, m, "rights", "This phone may not do that any more.");
         }
@@ -427,7 +895,7 @@ impl Desk {
         let Some(p) = self.phones.get(&number) else { return };
         let Some(told) = passes::to_phone(p.may(), m) else { return };
         let line = told.to_string();
-        if line.len() >= LINE_TO_PHONE {
+        if line.len() >= limits::LINE_TO_PHONE {
             // Every part keeps its answers shorter.
             crate::log::line(&format!("An answer to a phone was too long to say: {}, {} bytes", m["type"], line.len()));
             return;
@@ -435,6 +903,8 @@ impl Desk {
         if !p.out.say(line.into()) {
             p.out.end("full");
             self.gone(number);
+        } else if told["type"] == "phone_ask" {
+            self.follow.asked(number, &told);
         }
     }
 }
@@ -481,14 +951,14 @@ mod tests {
         let id = store.create("/w", "m", "ask").expect("create");
         store.append(&id, &Words::user("the parser"), true).expect("append");
         let (events, come) = mpsc::channel(16);
-        tokio::spawn(desk(paths, come));
+        tokio::spawn(desk(paths, come, mpsc::channel(16), None));
         Tried { _home: home, store, events }
     }
 
     impl Tried {
         async fn phone(&self, number: u64, room: usize) -> mpsc::Receiver<Value> {
             let (to, from) = mpsc::channel(room);
-            self.tell(Event::In(number, Right::Look, Box::new(Line(to)))).await;
+            self.tell(Event::In(number, Who::default(), Right::Look, Box::new(Line(to)))).await;
             from
         }
 
@@ -556,7 +1026,7 @@ mod tests {
         let t = tried();
         let (to, mut phone) = mpsc::channel(16);
         let may = Arc::new(std::sync::Mutex::new(Right::Look));
-        t.tell(Event::In(1, Right::Look, Box::new(Knows(Line(to), may.clone())))).await;
+        t.tell(Event::In(1, Who::default(), Right::Look, Box::new(Knows(Line(to), may.clone())))).await;
         t.said(1, json!({"type": "phone_list", "n": 1})).await;
         assert_eq!(next(&mut phone).await["n"], 1);
         // The line knows it; the desk was not told, and what the phone said before is still to be taken up.
