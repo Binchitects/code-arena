@@ -119,10 +119,12 @@ final class Sheet extends Parts {
         Answer at = Answer.of(App.word(said, "state"));
         boolean may = said.optBoolean("allow");
         long now = SystemClock.uptimeMillis();
-        moment.drawn(may && at.allow, now);
+        // Behind another app nobody sees it: the moment begins when the app is in front again (App.front).
+        boolean seen = may && at.allow && app.isFront();
+        moment.drawn(seen, now);
         long left = moment.left(now);
         all.removeCallbacks(wakes);
-        if (may && at.allow && left > 0) all.postDelayed(wakes, left);
+        if (seen && left > 0) all.postDelayed(wakes, left);
         // Its place is kept while it is not there yet: Deny does not move under a finger when it comes.
         allow.setVisibility(at.hasAllow(may) ? View.VISIBLE : at.over ? View.GONE : View.INVISIBLE);
         allow.setEnabled(may && at.allow && read && left == 0);

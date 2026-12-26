@@ -163,11 +163,18 @@ public final class App extends Application implements Engine.Calls {
         // First that the app is locked: nothing is opened for whoever holds the phone now.
         tellLock();
         tellFront();
+        // A question's Allow counts its moment from when the person sees it: behind another app it sleeps (Sheet).
+        if (screen != null && shown.isQuestion()) draw();
         if (!front || screen == null) return;
         if (away.locked()) screen.closeDialogs();
         // Drawn anew only for a reason: what somebody was typing stays.
         if (away.locked() != screen.isLocked() || shown.what() == Shown.What.SETTINGS) draw();
         waiting();
+    }
+
+    /** Whether the person looks at the app. */
+    boolean isFront() {
+        return front;
     }
 
     private void tellFront() {

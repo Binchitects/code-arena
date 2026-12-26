@@ -2,7 +2,8 @@ package codearena.shell;
 
 /**
  * The shell's own moment before Allow can be pressed, counted from the drawing in which it can be given for the first
- * time: a finger that was on its way to what stood there before allows nothing. No Android in it: the time is handed in.
+ * time: a finger that was on its way to what stood there before allows nothing. A drawing nobody sees, as the app is
+ * behind another, is none. No Android in it: the time is handed in.
  */
 final class Moment {
     static final long LONG = 600;
