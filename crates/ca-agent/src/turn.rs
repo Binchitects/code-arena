@@ -1111,7 +1111,7 @@ impl Agent {
                         && request.routed_from.is_some()
                         && !request.plan
                         && !routes.refused_pictures
-                        && self.gateway.sees_pictures(&self.model) != Some(false)
+                        && self.gateway.sees_pictures(&self.model).sent()
                         && self.history.iter().any(|m| !m.images.is_empty()) =>
                 {
                     routes.refused_pictures = true;
@@ -1121,9 +1121,9 @@ impl Agent {
                     ));
                     continue;
                 }
-                // The model or its server takes no pictures (nothing said so before), or not these: asked again once
-                // without them, each named as refused where it stood. With none left, it is not come to again.
-                Err(e) if e.refuses_pictures() && crate::pictures::drop_refused(&mut self.history) => {
+                // The model or its server takes no pictures (which the gateway has learned now), or not these: asked
+                // again once without them, each named as refused where it stood. With none left, it is not come to again.
+                Err(e) if e.refuses_pictures() && ca_llm::pictures::leave_out(&mut self.history) => {
                     events.notice(&format!(
                         "{} refused the pictures ({e}): asking again without them. It is given their names only.",
                         request.model
@@ -2067,8 +2067,7 @@ impl Agent {
             first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
         }
         // A summary may go to a model that takes no pictures: it is asked again once with their names alone.
-        if first.as_ref().is_err_and(LlmError::refuses_pictures) && crate::pictures::drop_refused(&mut request.messages)
-        {
+        if first.as_ref().is_err_and(LlmError::refuses_pictures) && ca_llm::pictures::leave_out(&mut request.messages) {
             first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
         }
         let mut first = first?;
@@ -6027,7 +6026,7 @@ pub(crate) mod tests {
             ];
             a.notes = vec![false; 4];
             if refused {
-                crate::pictures::drop_refused(&mut a.history);
+                ca_llm::pictures::leave_out(&mut a.history);
             }
             for _ in 0..2 {
                 a.restart_context(&[crate::pictures::words_alone(&words)], &[], "why", "advice");

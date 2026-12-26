@@ -4,6 +4,10 @@
 use std::io::Read;
 use std::path::Path;
 
+use ca_llm::Sight;
+/// What the block says of a picture the model is shown, and of one it refused.
+pub use ca_llm::pictures::{REFUSED, SHOWN};
+
 use crate::turn::Attached;
 
 /// The most bytes of one picture.
@@ -17,10 +21,8 @@ pub const MOST_TOGETHER: u64 = 20 * 1024 * 1024;
 pub const MARKER: &str = "\n\n<uploaded>";
 pub const END: &str = "\n</uploaded>";
 
-/// What the block says of a picture the model is shown, of one it cannot see, and of one it refused.
-pub const SHOWN: &str = "(the picture is shown with this message)";
+/// What the block says of a picture the model cannot see.
 pub const UNSEEN: &str = "(a picture: this model cannot see pictures, ask the person what it shows if it matters)";
-const REFUSED: &str = "(a picture the model refused: it is not shown, ask the person what it shows if it matters)";
 const NOT_GIVEN: &str = "(a picture that is not given to you: ask the person what it shows if it matters)";
 const GONE: &str = "(a picture that was shown with this message, and no longer is)";
 
@@ -126,9 +128,9 @@ fn bytes_of(images: &[String]) -> u64 {
     images.iter().map(|u| u.len() as u64 * 3 / 4).sum()
 }
 
-/// What goes with a message for its pictures: each named in the words, and shown unless the model's list says it does
-/// not see (`sees`). `had`: the pictures the message holds already, which count with these.
-pub fn attached(pictures: &[Picture], sees: Option<bool>, had: &[String]) -> Attached {
+/// What goes with a message for its pictures: each named in the words, and shown unless the model's server refused
+/// pictures (`sees`). `had`: the pictures the message holds already, which count with these.
+pub fn attached(pictures: &[Picture], sees: Sight, had: &[String]) -> Attached {
     if pictures.is_empty() {
         return Attached::default();
     }
@@ -136,7 +138,7 @@ pub fn attached(pictures: &[Picture], sees: Option<bool>, had: &[String]) -> Att
     let mut images: Vec<String> = Vec::new();
     let mut together = bytes_of(had);
     for p in pictures {
-        let said = if sees == Some(false) {
+        let said = if !sees.sent() {
             UNSEEN.to_string()
         } else if p.url.is_empty() {
             "(a picture that is no longer kept: it is not shown)".to_string()
@@ -160,8 +162,8 @@ pub fn attached(pictures: &[Picture], sees: Option<bool>, had: &[String]) -> Att
 
 /// What the person is told of the pictures that do not go with their message though the model may see them: those past
 /// what a message carries, and those whose bytes are no longer kept. None: all of them go.
-pub fn left_out(pictures: &[Picture], sees: Option<bool>, sent: &Attached) -> Option<String> {
-    if sees == Some(false) {
+pub fn left_out(pictures: &[Picture], sees: Sight, sent: &Attached) -> Option<String> {
+    if !sees.sent() {
         return None;
     }
     let names = |gone: bool| {
@@ -180,22 +182,6 @@ pub fn left_out(pictures: &[Picture], sees: Option<bool>, sent: &Attached) -> Op
         said.push(format!("The model is not shown {gone}: it is no longer kept here. Attach it again to show it."));
     }
     (!said.is_empty()).then(|| said.join(" "))
-}
-
-/// The pictures taken out of what the model reads, once it refused them: each is named as refused where it stood.
-/// Whether there were any.
-pub(crate) fn drop_refused(history: &mut [ca_llm::Message]) -> bool {
-    let mut any = false;
-    for m in history.iter_mut().filter(|m| !m.images.is_empty()) {
-        m.images.clear();
-        any = true;
-        if m.content.contains(SHOWN) {
-            m.content = m.content.replace(SHOWN, REFUSED);
-        } else {
-            m.content.push_str(&format!("\n{REFUSED}"));
-        }
-    }
-    any
 }
 
 /// A message's words for a provider's app, which is not given its pictures.
@@ -229,40 +215,40 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_is_shown_unless_its_model_is_said_not_to_see_and_named_either_way() {
+    fn a_picture_is_shown_unless_its_model_refused_pictures_and_named_either_way() {
         let p = picture("a \"b\".png");
-        for sees in [Some(true), None] {
+        for sees in [Sight::Sees, Sight::Unsaid, Sight::ListedNot] {
             let a = attached(std::slice::from_ref(&p), sees, &[]);
             assert_eq!(a.images, std::slice::from_ref(&p.url));
             assert!(a.section.starts_with(MARKER) && a.section.ends_with(END), "{}", a.section);
             assert!(a.section.contains("name=\"a _b_.png\" kind=\"image\" type=\"image/png\">(the picture is shown"));
         }
-        let blind = attached(&[p], Some(false), &[]);
+        let blind = attached(&[p], Sight::Refused, &[]);
         assert!(blind.images.is_empty() && blind.section.contains(UNSEEN));
-        assert_eq!(attached(&[], None, &[]), Attached::default());
+        assert_eq!(attached(&[], Sight::Unsaid, &[]), Attached::default());
     }
 
     #[test]
     fn a_message_holds_so_many_pictures_and_so_many_bytes() {
         let many = vec![picture("a.png"); MOST + 1];
-        let a = attached(&many, None, &[]);
+        let a = attached(&many, Sight::Unsaid, &[]);
         assert_eq!(a.images.len(), MOST);
         assert!(a.section.contains("(a picture not shown: a message carries 10 at most, of 20 MB together)"));
-        assert_eq!(attached(&many, None, &["x".into(), "y".into()]).images.len(), MOST - 2);
-        assert_eq!(left_out(&many[..MOST], None, &a), None);
+        assert_eq!(attached(&many, Sight::Unsaid, &["x".into(), "y".into()]).images.len(), MOST - 2);
+        assert_eq!(left_out(&many[..MOST], Sight::Unsaid, &a), None);
         let large = Picture { size: 9 << 20, ..picture("b.png") };
-        assert_eq!(attached(&[large.clone(), large.clone(), large], None, &[]).images.len(), 2);
+        assert_eq!(attached(&[large.clone(), large.clone(), large], Sight::Unsaid, &[]).images.len(), 2);
     }
 
     #[test]
     fn the_person_is_told_which_pictures_do_not_go() {
         let of = |name: &str, url: &str| Picture { url: url.into(), size: 9 << 20, ..picture(name) };
         let all = [of("a.png", "data:a"), of("b.png", "data:b"), of("c.png", "data:c"), of("d.png", "")];
-        let said = left_out(&all, None, &attached(&all, None, &[])).expect("said");
+        let said = left_out(&all, Sight::Unsaid, &attached(&all, Sight::Unsaid, &[])).expect("said");
         assert!(said.contains("not shown c.png: a message carries 10 pictures at most, of 20 MB together"), "{said}");
         assert!(said.contains("not shown d.png: it is no longer kept here"), "{said}");
-        // A model that does not see is told of in words of its own.
-        assert_eq!(left_out(&all, Some(false), &attached(&all, Some(false), &[])), None);
+        // A model that takes none is told of in words of its own.
+        assert_eq!(left_out(&all, Sight::Refused, &attached(&all, Sight::Refused, &[])), None);
     }
 
     #[test]
@@ -308,18 +294,5 @@ mod tests {
         assert!(at("./private/a.png", &ws, &policy).is_err());
         let outside = out.path().join("b.png");
         assert!(at(&outside.to_string_lossy(), &ws, &policy).expect_err("outside").contains("outside the folders"));
-    }
-
-    #[test]
-    fn refused_pictures_leave_the_history_and_say_so_where_they_stood() {
-        let mut m = ca_llm::Message::user(format!("look{}", attached(&[picture("a.png")], None, &[]).section));
-        m.images = vec!["data:image/png;base64,AA".into()];
-        let mut bare = ca_llm::Message::user("older");
-        bare.images = vec!["data:image/png;base64,BB".into()];
-        let mut history = vec![bare, m];
-        assert!(drop_refused(&mut history));
-        assert!(history.iter().all(|m| m.images.is_empty() && m.content.contains(REFUSED)));
-        assert!(!history[1].content.contains(SHOWN));
-        assert!(!drop_refused(&mut history), "once");
     }
 }
