@@ -49,7 +49,8 @@ updates:
       actions:
         patterns: ["*"]
   # The Android app's plugin (android/settings.gradle), its one library and JUnit (android/app/build.gradle). It reads
-  # these files itself and needs neither a wrapper nor a list of the versions. android.yml names the library with its
+  # these files itself and needs neither a wrapper nor a list of the versions (whether it finds the plugin, which stands in
+  # settings.gradle with no build.gradle beside it, its first run shows). android.yml names the library with its
   # version, and android-gradle.sh the Gradle the plugin wants: a change of either is red until a person has looked at it
   # and changed it there too.
   - package-ecosystem: gradle
