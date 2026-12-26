@@ -226,6 +226,8 @@ jobs:
         if: startsWith(matrix.name, 'osx-') || startsWith(matrix.name, 'win-') || matrix.name == 'linux-x64'
         shell: bash
         run: echo "BROWSER_TESTS_REQUIRED=1" >> "$GITHUB_ENV"
+      # The whole workspace, so the Android app's engine too (crates/ca-phone and ca-phone-jni, built for the machine at
+      # hand): its tests run on Windows and macOS here, once a change is off the branch android.
       - run: cargo test --workspace --locked --no-fail-fast
         if: "!startsWith(matrix.name, 'oldest-')"
       - name: The tests on the oldest system, held to a share of the machine

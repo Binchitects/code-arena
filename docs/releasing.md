@@ -76,14 +76,64 @@ later release. If the private half is lost with GitHub's copy, nobody's Code Are
 more: everybody has to install once by hand. If somebody else got it, take it out of the file and the secret, release
 with a new key, and say so: whoever has it can give every Code Arena a program of their own.
 
+## The app's key (once, and only the owner can)
+
+The Android app is signed with a key of its own. **It can never be changed**: Android takes a new version of an app only when it is
+signed with the same key, and so everybody who has the app would have to delete it, with what it keeps, and install another. It is one
+command, on a computer of your own with `openssl` and with `gh` signed in as an owner of the repository:
+
+    sh scripts/android-key.sh            # or: ... BACKUP_FILE
+
+It makes an RSA key with 4096 bits and a certificate for 30 years, looks at both as the release does, and puts
+
+- the **private key** into the GitHub secret `CODE_ARENA_ANDROID_KEY` of the environment `release`, and into
+  `~/code-arena-android-key.pem`, readable by you alone. **Put two copies of that file in two places off the computer** and delete it
+  there. It is not printed, and must never be committed.
+- the **certificate**, which is public, into `keys/android-cert.pem`. Commit it to `main` before the next tag:
+
+      git add keys/android-cert.pem && git commit -m "build(release): the certificate the Android app is signed with"
+
+If the secret is lost at GitHub, that file gives it back (the certificate is in it too):
+
+    openssl pkcs8 -topk8 -nocrypt -outform DER -in code-arena-android-key.pem | openssl base64 -A |
+      gh secret set CODE_ARENA_ANDROID_KEY --repo Binchitects/code-arena --env release
+
+The script makes no second key while that file is there. With the certificate in it the key is made, and the script says how
+`keys/android-cert.pem` is put back from it. With a key alone in it, a run was cut off before anything was signed: move the file
+away and run the script again.
+
+If the file is lost and GitHub's copy too, nobody who has the app can ever get a newer one: it would have to be another app, with another
+id. If somebody else got it, they can make an app that phones take for an update of ours: say so publicly, and give out an app under
+another id.
+
+`release.yml` builds the app without the key and signs it in the job `release` (`scripts/android-sign.sh`). An APK with another
+signature, a debug build, another id or another version never gets among the files. Without the secret, or with one that does not fit
+the certificate, the other files go to the draft, the run fails and names the APK, and the release does not become public. After the
+secret is right, `gh run rerun RUN --failed` is enough; a certificate that was not in the tagged commit needs a new version.
+
+**A version without the app** has to be named in `WITHOUT_APP` in `scripts/release-complete.sh`, in the commit that is tagged and on
+`main`. That line is the only place, and it is empty.
+
+The app's id, `io.github.binchitects.codearena`, stands in `android/app/build.gradle` (`applicationId`) and nowhere else in the code.
+It cannot be changed after the first release either: Android would take it for another app.
+
+**To try the app before a release** there is `android.yml`, which runs for every push to the branch `android`, for a push to
+`main` that touches the app, and by hand. Its file `android-debug-apk` (kept 14 days) is an APK under the id that ends in
+`.debug`, signed with a key of that runner's: it stands beside the real app on a phone, cannot be updated into it, and is never
+put on a release. The same run signs the release's APK once with a key it makes and throws away, to show that the release's
+way works, and on the branch `android` and by hand it starts the app in Android's emulator (`scripts/android-emulator.sh`,
+which is given the APK and the program; the job is passed over while that script is not there). The emulator and its Android
+are fetched each time, about 1.1 GB.
+
 ## Versions to bump (all the same number, before the tag)
 
 - `Cargo.toml` (`[workspace.package] version`) and `Cargo.lock` (the workspace's crates)
 - `web/package.json` and `web/package-lock.json`
 - `editors/vscode/package.json` (the extension has no lock file: it has no packages of its own)
+- `android/app/build.gradle`: `versionName`, and `versionCode`, which is the version as one number (2.13.0 is 2013000, 2.13.1 is 2013001)
 - `CHANGELOG.md`: a section for the version (the release's notes come from it)
 
-The release stops before signing when `Cargo.toml`'s version is not the tag's, and when
+The release has no APK, and so stays a draft, when the app's version is not the tag's. It stops before signing when `Cargo.toml`'s version is not the tag's, and when
 `editors/vscode/package.json`'s is not (the `vsix` job checks the extension's too, before it builds). The extension is released
 with the program under the same number, and the packages for a platform have that program inside. The universal package has
 none: it works with any installed program from `MIN_DRIVER_VERSION` (`editors/vscode/src/program.ts`) on. Raise that
@@ -98,6 +148,8 @@ constant only when the extension needs a newer driver.
   `code-arena-vscode-VERSION.vsix`, the same without a program, for any other system. They are listed in `SHA256SUMS` and
   signed with it like the rest, and no installer or updater takes one for a Code Arena package (`scripts/install-test.sh`
   has them in its made-up release).
+- `code-arena-android-VERSION.apk`: the Android app, signed with the app's key and listed in `SHA256SUMS` like the rest. No
+  installer or updater takes it.
 - `install.sh`, `install.ps1`, `SHA256SUMS`, `SHA256SUMS.sig`.
 - The package-manager assets, made by the `packages` job from the archives (no compiling), each listed in `SHA256SUMS`
   and so signed with it:
@@ -107,7 +159,7 @@ constant only when the extension needs a newer driver.
   Chocolatey, the AUR, Nix, the rpm spec and the dnf repo file, with the archives' hashes filled in).
   None of these names is a program archive's (`code-arena-VERSION-RID.tar.gz`), so no installer or updater takes one for it.
 
-### The asset list, exactly (26 assets from 2.13.0; 18 from 2.1.0; 13 before)
+### The asset list, exactly (27 assets from 2.13.0; 18 from 2.1.0; 13 before)
 
 | Asset | Count |
 | --- | --- |
@@ -115,6 +167,7 @@ constant only when the extension needs a newer driver.
 | `code-arena-VERSION-{win-x64,win-arm64}.zip` | 2 |
 | `code-arena-vscode-VERSION.vsix` | 1 |
 | `code-arena-vscode-VERSION-{linux-x64,linux-arm64,alpine-x64,alpine-arm64,darwin-x64,darwin-arm64,win32-x64,win32-arm64}.vsix` | 8 |
+| `code-arena-android-VERSION.apk` | 1 |
 | `install.sh`, `install.ps1` | 2 |
 | `SHA256SUMS`, `SHA256SUMS.sig` (the signature only once a key is set) | 2 |
 | `code-arena_VERSION_amd64.deb`, `code-arena_VERSION_arm64.deb` | 2 |
@@ -132,7 +185,7 @@ and the job fails, so that "Re-run failed jobs" makes it again with the build th
 takes the packages the `vsix` job left.
 
 Releases up to 1.8.2 had six `code-arena-vscode-VERSION-TARGET.vsix` files, those from 2.0.0 to 2.12 the universal one alone.
-`scripts/release-complete.sh` wants the eight only from 2.13.0 on.
+`scripts/release-complete.sh` wants the eight only from 2.13.0 on, and the APK too.
 
 ## The package managers
 

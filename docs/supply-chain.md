@@ -38,6 +38,21 @@ and the `windows_*` packages), and ordinary major steps (`rand` 0.9 and 0.10, `g
 `bitflags`, `base64`, `rustix`, `linux-raw-sys`). They go as `floem` moves to newer releases; none is a finding by
 itself. Whether `cargo-deny` agrees with this list is only known from the job's first run.
 
+### The Android app
+
+`android/` is built by the runner's own Gradle and Android SDK (there is no Gradle wrapper in the repository: its jar is a file
+nobody can read). In the app are, beside our own code:
+
+- the Rust packages of the engine (`crates/ca-phone`, `crates/ca-phone-jni`), from the same `Cargo.lock` and under the same checks
+  as the program's. The bridge to Java asks for `jni` 0.21.1, a version that was in `Cargo.lock` before through the window's
+  packages. `scripts/phone-tree.sh` fails when a package of the computer's own is among them;
+- the page's npm packages, as in the IDE's page;
+- one Java library, `com.google.zxing:core` 3.5.4 (Apache-2.0), which reads the pairing code from the camera's picture. Its licence is
+  shown in the app. `android.yml` fails when the app has any other library, or this one in another version.
+
+The Android plugin for Gradle and JUnit take part in the build and the tests and are not in the app. Gradle fetches these from Google's
+and Maven Central's repositories and its own plugin portal, by their versions; their hashes are not kept in the repository, and Dependabot is not told of them.
+
 ### Dependabot
 
 `.github/dependabot.yml` groups each ecosystem (cargo, the web page's npm, the extension's npm, GitHub Actions) into one
@@ -69,13 +84,17 @@ A tag `vX.Y.Z` starts `.github/workflows/release.yml` (steps in `docs/releasing.
    `rust-toolchain.toml`.
 2. The program's tests run in the same job, but a failing test is shown and does not stop the package from being built.
    CI on the same commit is the gate, not the release job.
-3. The release job checks that `Cargo.toml` and the extension's `package.json` carry the tag's version, collects the
+3. The Android app is built unsigned, for arm64 alone, in a job that has no secret. The release job signs it with the app's key, from
+   a secret of the `release` environment, and takes it among the files only when it is no debug build, has the app's id and the tag's
+   version, and every signature on it is by the certificate in `keys/android-cert.pem` (`scripts/android-sign.sh`). There is no other
+   key to fall back on: without the secret there is no APK, and without the APK the release stays a draft.
+4. The release job checks that `Cargo.toml` and the extension's `package.json` carry the tag's version, collects the
    packages and the VS Code extension packages (the program in one is the archive's own file, not a second build:
-   `scripts/vsix-all.sh`), and writes `SHA256SUMS` over them and the two installers.
-4. When `keys/release-keys.pem` holds a public key, `SHA256SUMS` is signed with the matching private key kept in a
+   `scripts/vsix-all.sh`), and writes `SHA256SUMS` over them, the APK and the two installers.
+5. When `keys/release-keys.pem` holds a public key, `SHA256SUMS` is signed with the matching private key kept in a
    repository secret (read through the protected `release` environment), and the signature is checked against the
    public key before upload. The installers check that signature.
-5. The files are uploaded to the GitHub release.
+6. The files are uploaded to the GitHub release.
 
 ## Updates by themselves (`update.auto`)
 
@@ -109,6 +128,8 @@ A program that replaces itself with nobody looking is worth attacking, so:
   protect against a damaged download, not against someone who can replace both the archive and `SHA256SUMS`. For that
   reason a Code Arena without the key never installs a release from GitHub without a click (see below). How the owner
   makes the key is in `docs/releasing.md`.
+- **The Android app has no key yet.** `keys/android-cert.pem` is empty, and until the owner has made the key (`docs/releasing.md`) no
+  release from 2.13.0 on can be published.
 - **No SBOM.** No software bill of materials is generated or attached to releases.
 - **No build provenance attestations.** Releases carry no attestation that links an archive to the commit and workflow
   that built it.

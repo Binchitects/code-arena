@@ -7,6 +7,8 @@
 #   scripts/release-complete.sh VERSION - [KEYS]
 #       The names on stdin, one a line (a GitHub release's assets):
 #       gh release view vVERSION --json assets -q '.assets[] | select(.state == "uploaded") | .name' | ...
+#   scripts/release-complete.sh VERSION --list [KEYS]
+#       Prints the list itself. release.yml asks it whether this version has the Android app.
 #
 # KEYS (keys/release-keys.pem when it is not given): with a key in it the signature SHA256SUMS.sig must be there too.
 # Prints what is missing, a line each, and ends with 1; with 0 when nothing is. A file that is not on the list is
@@ -15,17 +17,26 @@ set -eu
 
 CDPATH=
 root=$(cd "$(dirname "$0")/.." && pwd)
-[ $# -ge 2 ] && [ $# -le 3 ] || { echo "usage: release-complete.sh VERSION DIR|- [KEYS]" >&2; exit 2; }
+[ $# -ge 2 ] && [ $# -le 3 ] || { echo "usage: release-complete.sh VERSION DIR|-|--list [KEYS]" >&2; exit 2; }
 version=$1
 from=$2
 keys=${3:-$root/keys/release-keys.pem}
 case $version in
   '' | [!0-9]* | *[!0-9A-Za-z.+~-]*) echo "release-complete: '$version' is not a version (2.10.0, no v)" >&2; exit 2 ;;
 esac
-[ "$from" = - ] || [ -d "$from" ] || { echo "release-complete: $from is no folder" >&2; exit 2; }
+[ "$from" = - ] || [ "$from" = --list ] || [ -d "$from" ] || { echo "release-complete: $from is no folder" >&2; exit 2; }
 
-with_programs() {
+# The versions that go out without the Android app, though they are 2.13.0 or later: this line is the only place that
+# says so, and each is named here, with its reason in the commit. Any other waits as a draft until its APK is there,
+# signed with the app's key (scripts/android-sign.sh).
+WITHOUT_APP=""
+
+from_2_13() {
   printf '%s\n' "$version" | awk -F'[.]' '{ exit !($1 > 2 || ($1 == 2 && $2 + 0 >= 13)) }'
+}
+with_app() {
+  from_2_13 || return 1
+  case " $WITHOUT_APP " in *" $version "*) return 1 ;; esac
 }
 
 # The systems of release.yml's build matrix (scripts/release-test.sh holds the two together).
@@ -38,11 +49,12 @@ wanted() {
   done
   echo "code-arena-vscode-$version.vsix"
   # With the program inside, from 2.13.0 on: complete-release.yml asks about older ones too.
-  if with_programs; then
+  if from_2_13; then
     for target in linux-x64 linux-arm64 alpine-x64 alpine-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64; do
       echo "code-arena-vscode-$version-$target.vsix"
     done
   fi
+  if with_app; then echo "code-arena-android-$version.apk"; fi
   # Not of a pre-release (2.10.0-rc1): an .rpm of one is not made, and its .deb has a "~" that GitHub writes otherwise.
   case $version in
     *-*) ;;
@@ -60,6 +72,10 @@ wanted() {
   if grep -q '^-----BEGIN PUBLIC KEY-----' "$keys" 2>/dev/null; then echo SHA256SUMS.sig; fi
 }
 
+if [ "$from" = --list ]; then
+  wanted
+  exit 0
+fi
 if [ "$from" = - ]; then have=$(cat); else have=$(ls "$from"); fi
 
 missing=0

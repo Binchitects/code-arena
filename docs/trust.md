@@ -34,8 +34,8 @@ said at the start and left out):
 - `tools.hideSecrets`: whether secrets in what tools give are hidden (below).
 - `remote.keepAfterDrop`: for how many minutes a session on this host goes on when its window's connection drops (0: it
   ends with it; [reliability.md](reliability.md#remote-window-ssh)).
-- `phone.enabled`: `false` keeps phones from being connected to this computer, whatever the person sets (the Android
-  app is not there yet: in this version nothing answers phones either way).
+- `phone.enabled`: `false` keeps phones from being connected to this computer, whatever the person sets
+  ([phone.md](phone.md)).
 - `update.auto`: whether Code Arena puts a newer version of itself in place without a click (`false` locks that off). It
   changes nothing in how the system updates its packages ([install.md](install.md#updates-by-themselves)).
 - `telemetry.otlp`: the key being there at all (`{}`) keeps numbers from being sent to a collector
@@ -450,6 +450,24 @@ copies of a session not used for 30 days are removed. What is left out, and the 
 What it does not cover: a secret whose file has an ordinary name and whose text does not look like a key is copied as
 any other file is.
 
+## Phones
+
+A paired phone can see your sessions and, as far as you allowed it, answer questions and write in chats. Off until
+`code-arena phone on`, and with it off nothing listens. What holds a phone:
+
+- It is let in by you, on the computer, after you compared six digits. The computer answers on private addresses only, and
+  says nothing to who has no paired key.
+- A list says what a phone may say, with each of the three rights. No right lets it say "always", change a mode, a permission
+  or a setting, trust a folder, run a `/` or `!` command, use a terminal, or see a key. A session in `yolo` takes no words
+  from a phone.
+- An Allow needs the phone's fingerprint or screen lock and is signed for that one question, whole; the computer checks it. It
+  counts once.
+- `phone.*` is read from your own settings only. A project cannot switch it on, and an administrator can keep it off (above).
+
+What it does not cover: who has the phone and its screen lock is you, to Code Arena. The phone keeps copies of chats until it
+hears that it was removed. A phone that signed in to Arena has a key of Arena's, which is taken back in Arena and not by removing
+the phone here. All of it, with what to do when a phone is lost, is in [phone.md](phone.md).
+
 ## Where API keys are kept
 
 Read from the code, not from your files:
@@ -496,7 +514,7 @@ what a request needs (the messages and the settings of the call); the timings ar
 stream and are not part of it. Syncing a chat to Arena, when you turn it on, sends the chat as it did, not these numbers.
 
 One thing to know: when you use the program through a page on another machine, the numbers travel to that page as the
-rest of the chat does. That is Code Studio (the page Arena hosts, connected with `code-arena ide --connect`, over
+rest of the chat does, and a [paired phone](phone.md) is sent the chats it opens. That is Code Studio (the page Arena hosts, connected with `code-arena ide --connect`, over
 Arena's relay) and a window on an SSH host (over that connection). Without those, the window, the page and the editor
 extension are all on this machine.
 
