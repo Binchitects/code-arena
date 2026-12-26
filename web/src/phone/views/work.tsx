@@ -57,12 +57,17 @@ export function Work() {
             <Group title="Running" rows={g().running} time="lasts" />
             <Show when={none()}>
               <Nothing title="Nothing runs and nothing waits">
-                What you begin here or on {pcName(app)} shows up on this screen.
+                {app.computer.known ? `What you begin here or on ${pcName(app)} shows up on this screen.` : "What you begin here shows up on this screen."}
               </Nothing>
               <div class="ph-center"><button type="button" class="primary" onClick={() => goTab("new")}>Start something new</button></div>
             </Show>
             <Group title="Finished today" rows={g().finished} time="clock" />
           </div>
+        </Show>
+        <Show when={!app.computer.known}>
+          <button type="button" class="ph-link-row" onClick={() => openShell("pair")}>
+            <Codicon name="add" /> <span>Pair your computer, to see its work here</span> <Codicon name="chevron-right" />
+          </button>
         </Show>
         <Show when={serves(app, "flows")}>
           <button type="button" class="ph-link-row" onClick={() => goTo({ at: "schedules" })}>
@@ -72,7 +77,7 @@ export function Work() {
         <Show when={app.newer}>
           {(v) => (
             <button type="button" class="ph-link-row" onClick={() => openShell("about")}>
-              <Codicon name="arrow-left" /> <span>Version {v()} of this app is out</span> <Codicon name="chevron-right" />
+              <Codicon name="refresh" /> <span>Version {v()} of this app is out</span> <Codicon name="chevron-right" />
             </button>
           )}
         </Show>

@@ -82,6 +82,8 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
   const page = {
     said,
     loads,
+    /** A processor so many times slower, as a phone is. */
+    slower: (rate) => cdp("Emulation.setCPUThrottlingRate", { rate }),
     evaluate,
     seen,
     resize: sized,

@@ -6,7 +6,7 @@
 //   node scripts/ui/phone-shots.mjs [FOLDER] [--only NAME] [--looks dark,light,...]
 //
 // Looks: dark, light (360 x 740), large (Android's largest usual words, 1.3), wide (412 x 915), keyboard (360 x 420: what
-// is left over the keyboard). The Persian ones are screens of their own. What is real, over the engine and the program, is
+// is left over the keyboard), turned (740 x 360). The Persian ones are screens of their own. What is real, over the engine and the program, is
 // phone-real.mjs.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -23,8 +23,9 @@ const LOOKS = {
   "large-light": { font: 1.3, dark: false },
   wide: { width: 412, height: 915 },
   keyboard: { height: 420 },
+  turned: { width: 740, height: 360 },
 };
-const looks = (after("--looks") ?? "dark,light,large,wide,keyboard").split(",");
+const looks = (after("--looks") ?? "dark,light,large,wide,keyboard,turned").split(",");
 mkdirSync(out, { recursive: true });
 
 // ---- the shop ----
@@ -158,6 +159,8 @@ export const SCREENS = {
   "work-away": { w: { app: AWAY, old: true, rows: rows.map((r) => ({ ...r, way: r.row[0] === "s" ? "arena" : "kept", follow: false, ask: undefined })) } },
   "work-both-away": { w: { app: BOTH, old: true, rows: rows.map((r) => ({ ...r, way: "kept", follow: false, ask: undefined })) } },
   "work-key-refused": { w: { app: { ...APP, top: "Arena does not take this phone's key any more. Sign in again.", arena: { known: true, refused: true } } } },
+  "work-arena-only": { w: { app: { ...APP, computer: { known: false }, computers: [], can: [], rights: [] }, rows: rows.filter((r) => r.way === "arena") } },
+  "work-two-computers": { w: { app: { ...APP, computers: [{ id: "a", name: "SHOP-PC", shown: true }, { id: "b", name: "Sara's notebook" }], newer: "2.14.0" }, rows: rows.slice(2, 5) } },
   history: { at: "#history" },
   "history-far": { at: "#history", do: async (p) => { for (let i = 0; i < 6; i++) { await p.evaluate("document.querySelector('.ph-screen:not([hidden]) .ph-scroll').scrollBy(0, 2500)"); await p.until("document.querySelectorAll('.ph-row').length > 10"); } } },
   search: { at: "#search", do: async (p) => { await type("coupon", ".ph-search input")(p); await p.until("document.querySelector('.ph-hit')"); } },
