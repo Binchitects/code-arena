@@ -7,6 +7,7 @@ them (walk) asks both for what a person would see. With --test the phone is the 
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -103,10 +104,9 @@ class Computer:
 
     @property
     def port(self) -> int:
-        there = self.instance()
-        if not there:
-            raise Wrong("the phone process is not there")
-        return there["port"]
+        """Where phones are answered. The one in the process' own file is another: the dialog's."""
+        self.says({"type": "phones"})
+        return self.hears("phones")["port"]
 
     def speaks(self) -> None:
         """As the window's dialog does: `code-arena phone add` wants a terminal."""
@@ -360,6 +360,7 @@ class Engine:
         self.lines: list[tuple[str, dict]] = []
 
     def begins(self, port: int) -> None:
+        self.port = port
         self.opens()
 
     def opens(self) -> None:
@@ -395,6 +396,11 @@ class Engine:
         return wait(f"{name} {fields}", look)
 
     def gives_code(self, code: str) -> None:
+        # The emulator's phone is given one port of this computer's; here all are reached, so it is looked at instead.
+        # What the bytes are: crates/ca-phone/src/wire/code.rs.
+        inside = base64.urlsafe_b64decode(code.partition(":")[2] + "==")
+        if int.from_bytes(inside[49:51], "big") != self.port:
+            raise Wrong(f"the phone would be given port {self.port}, and the code says another")
         self.says("shell", {"type": "shell_code", "text": code})
         sheet = self.told("toShell", "show_sheet", kind="pair")["sheet"]
         self.runs.stdin.write(json.dumps({"call": "press", "sheet": sheet, "press": "allow"}) + "\n")
