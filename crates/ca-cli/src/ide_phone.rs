@@ -52,9 +52,13 @@ impl Area for Here {
                 title,
                 mode: sh.mode_now(),
                 asking: n.asking,
+                // The person's tasks go on whatever session is opened.
+                beside: n.beside & AGENTS,
+                beside_since: n.beside_since,
                 ..Now::default()
             };
         });
+        sh.kept.of::<crate::ide_agents::Book>().tells(phones);
         lend::begin(sh);
         set(sh, &sh.settings, true);
     }
@@ -73,10 +77,16 @@ impl Area for Here {
         // A session gets its title from its first words.
         let title = title(ctx.sh);
         let phones = ctx.sh.kept.of::<Phones>();
+        phones.beside(GOAL, ctx.sh.goals.get().working());
         phones.stands.send_modify(|n| {
             (n.state, n.since) = (state, crate::ide_jobs::now_ms());
             n.title = title;
         });
+    }
+
+    /// Every change of the goal is said by a `tasks`.
+    fn tasks(sh: &Shared, _v: &mut Value) {
+        sh.kept.of::<Phones>().beside(GOAL, sh.goals.get().working());
     }
 
     /// Every change of the mode is said by a `status`, a turn running or not.
@@ -133,7 +143,19 @@ pub(crate) struct Now {
     pub since: u64,
     /// How many questions of the agent's own wait for the person.
     pub asking: usize,
+    /// What goes on with no turn running: [`AGENTS`], [`LOOPS`], [`QUEUE`], [`GOAL`]; and since when.
+    pub beside: u8,
+    pub beside_since: u64,
 }
+
+/// A sub-agent or a background task works.
+pub(crate) const AGENTS: u8 = 1;
+/// A loop runs again and again until it is stopped.
+pub(crate) const LOOPS: u8 = 2;
+/// What waits begins by itself.
+pub(crate) const QUEUE: u8 = 4;
+/// A goal is worked on, turn after turn.
+pub(crate) const GOAL: u8 = 8;
 
 /// What the driver keeps of the phones, for as long as it runs.
 #[derive(Default)]
@@ -179,6 +201,17 @@ impl Phones {
 
     pub fn now(&self) -> Now {
         self.stands.borrow().clone()
+    }
+
+    /// Whether `what` of the work beside the turns goes on: a session of which some does is at work.
+    pub fn beside(&self, what: u8, works: bool) {
+        self.stands.send_if_modified(|n| {
+            let is = if works { n.beside | what } else { n.beside & !what };
+            if n.beside == 0 && is != 0 {
+                n.beside_since = crate::ide_jobs::now_ms();
+            }
+            std::mem::replace(&mut n.beside, is) != is
+        });
     }
 
     pub fn watch(&self) -> watch::Receiver<Now> {
@@ -296,8 +329,8 @@ pub(crate) fn word(sh: &Shared, asks: &Asks, m: &Value, running: bool) -> Option
     let ours = session == sh.session;
     match kind(m) {
         WANTED => {
-            // An agent's own task is a turn at work as well.
-            let works = running || crate::ide_agents::jobs(sh).iter().any(|j| !j.state.ended());
+            // A task, a loop and what goes on by itself would end with the program, as a turn would.
+            let works = running || sh.kept.of::<Phones>().now().beside != 0;
             if works {
                 return None;
             }

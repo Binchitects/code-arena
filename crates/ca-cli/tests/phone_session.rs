@@ -1099,6 +1099,35 @@ fn the_browsers_page_lends_its_session_the_same_way() {
     line.named("turn_end");
 }
 
+/// What goes on with no turn running is work: who asks how the session stands is not told that it is done.
+#[test]
+fn a_session_is_at_work_while_a_task_a_loop_or_what_waits_goes_on() {
+    let p = Place::new();
+    let mut d = p.phones(&[]);
+    d.follow();
+    let stands = |d: &mut Driver, state: &str| d.until(|v| v["type"] == "lend_session" && v["state"] == state);
+    d.phone(&json!({"type": "agent_task_new", "prompt": "Beside it.", "key": "t1"}));
+    let task = p.asked();
+    let v = stands(&mut d, "working");
+    assert!(v["since"].as_u64() > Some(0), "{v}");
+    // Another program that wants the session does not end it.
+    d.past();
+    task.says("Done.");
+    stands(&mut d, "idle");
+    d.ends();
+
+    // A loop is the person's own to begin: in an IDE, whose session is lent.
+    let p = Place::with(&on());
+    let desk = Desk::new(&p);
+    let mut editor = p.editor();
+    let mut line = desk.lent();
+    editor.say(&json!({"type": "loop_add", "every": "1h", "prompt": "Look at it."}));
+    stands(&mut line, "working");
+    editor.say(&json!({"type": "loop_stop", "id": 1}));
+    stands(&mut line, "idle");
+    editor.ends();
+}
+
 #[test]
 fn a_session_that_goes_into_yolo_during_the_turn_holds_what_a_phone_sent_for_it_on_every_face() {
     let p = Place::with(&on());

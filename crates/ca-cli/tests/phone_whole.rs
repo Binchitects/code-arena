@@ -48,7 +48,7 @@ fn a_chat_and_a_task_begin_with_their_first_words_and_are_answered() {
     let p = Place::on();
     let app = App::paired(&p, &ALL, None);
     let folders = app.asks(json!({"type": "phone_folders"}));
-    assert!(folders["folders"].as_array().is_some_and(|f| f.iter().any(|f| f["folder"] == p.root())), "{folders}");
+    assert!(folders["folders"].as_array().is_some_and(|f| f.iter().any(|f| f["path"] == p.root())), "{folders}");
     for (kind, words) in [("chat", "A new one"), ("task", "Beside it")] {
         app.shell.forget();
         let new = json!({"type": "phone_new", "folder": p.root(), "kind": kind, "text": words, "key": kind});
@@ -58,12 +58,19 @@ fn a_chat_and_a_task_begin_with_their_first_words_and_are_answered() {
         let said = app.named("phone_new");
         assert_eq!((&said["key"], &said["error"]), (&json!(kind), &Value::Null), "{said}");
         let at = said["row"].as_str().expect("a row").to_string();
-        // At work before anybody follows it.
-        app.listed(&at, |r| r["state"] == "working");
+        // At work though nobody follows it: a chat by its turn, a task with no turn at all. No IDE opens it meanwhile.
+        let mut editor = p.editor();
+        editor.say(&json!({"type": "session_resume", "id": &at[2..]}));
+        editor.until(|v| v.to_string().contains("Your phone works in this chat"));
+        editor.ends();
         let state = app.follows(&at);
         assert_eq!(state["mode"], "ask");
         asked.says("Done.");
-        app.listed(&at, |r| r["state"] != "working");
+        let over = |m: &Value| match kind {
+            "chat" => m["type"] == "turn_end",
+            _ => m["type"] == "agent" && m["status"] == "done",
+        };
+        app.told(over);
         // The same words said twice are taken once.
         app.shell.forget();
         app.page(&new);
@@ -257,9 +264,9 @@ fn cut_at(step: Cut) {
     }
     app.listed(&at, |r| r["ask"] == ask["id"]);
     assert!(!p.made("made.txt"), "{step:?}");
-    app.press(sheet, "close");
-    app.shell.forget();
-    let sheet = app.opens(&at, &ask["id"]);
+    // The sheet stands there still, under another number where a finger was asked for: what is pressed on it now counts.
+    let there = app.drawn(|m| m["type"] == "show_sheet", |m| m["allow"] == true);
+    let sheet = there["sheet"].as_u64().expect("its number");
     app.press(sheet, "allow");
     app.sheet(sheet, "taken");
     let asked = p.asked();
@@ -353,7 +360,7 @@ fn a_session_that_goes_into_yolo_is_read_and_takes_no_words_from_the_phone() {
     app.told(|m| m["type"] == "queue" && m["held"].is_string());
     app.sends(&at, "more", "k2", "now");
     let no = app.told(|m| m["type"] == "app_note");
-    assert!(no["text"].as_str().is_some_and(|t| t.contains("yolo")), "{no}");
+    assert!(no["text"].as_str().is_some_and(|t| t.contains("only be read here")), "{no}");
     p.not_asked();
     // Opened anew it says so from the start.
     app.shell.forget();
@@ -411,11 +418,9 @@ fn the_browsers_page_lends_its_session_to_the_phone() {
     let null = std::process::Stdio::null;
     let _page = Kill(c.stdin(null()).stdout(null()).stderr(null()).spawn().expect("it runs"));
     let app = App::paired(&p, &ALL, None);
-    let at = wait("the page's session is listed", || {
-        let list = app.asks(json!({"type": "phone_list"}));
-        let first = list["rows"].as_array()?.first()?["row"].as_str()?.to_string();
-        Some(first)
-    });
+    // Nothing was said in it yet, so no list has it; the page's own address would.
+    let live = ca_session::live::folder(&p.home.path().join("data/sessions.db"));
+    let at = wait("the page has a session", || Some(row(&ca_session::live::read(&live).first()?.session)));
     app.follows(&at);
     app.sends(&at, "from afar", "k1", "now");
     let asked = p.asked();

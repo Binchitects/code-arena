@@ -51,16 +51,20 @@ pub fn stands(now: &Now, ask: Option<&str>) -> Value {
         v["title"] = json!(now.title);
     }
     let waits = ask.is_some() || now.asking > 0;
+    // A turn is over and its work is not: who looks at this does not end the program, nor say that all is done.
+    let beside = now.state != "working" && now.beside != 0;
     v["state"] = json!(match now.state {
         _ if waits => "waiting",
+        _ if beside => "working",
         "" => "idle",
         state => state,
     });
     if let Some(ask) = ask {
         v["ask"] = json!(ask);
     }
-    if now.since > 0 {
-        v["since"] = json!(now.since);
+    let since = if beside { now.beside_since } else { now.since };
+    if since > 0 {
+        v["since"] = json!(since);
     }
     shape::tell(Way::LenderToComputer, &v).unwrap_or(json!({"type": "lend_session"}))
 }
@@ -479,5 +483,12 @@ mod tests {
         now.asking = 1;
         assert_eq!(stands(&now, None)["state"], "waiting", "the agent's own question");
         assert_eq!(stands(&Now::default(), None), json!({"type": "lend_session"}));
+        // The turn is over and a task goes on: at work since the task began.
+        (now.asking, now.state, now.beside, now.beside_since) = (0, "done", crate::ide_phone::AGENTS, 9);
+        let v = stands(&now, None);
+        assert_eq!((&v["state"], &v["since"]), (&json!("working"), &json!(9)));
+        now.beside = 0;
+        let v = stands(&now, None);
+        assert_eq!((&v["state"], &v["since"]), (&json!("done"), &json!(5)));
     }
 }
