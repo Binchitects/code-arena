@@ -3,7 +3,7 @@ import { For, Index, type JSX, Show, createEffect, createMemo, createSignal, on,
 import { Codicon } from "../../icon";
 import { costWords } from "../../answer";
 import { app, goBack, goTo, list, openQuestion, refresh } from "../phone";
-import { type Row, firstWords, folderName, kindWords, openWords, stateWords } from "../rows";
+import { type Row, firstWords, folderName, kindWords, openWords, screenOfRow, stateWords } from "../rows";
 import { clock, lasts } from "../when";
 import { has, serves } from "../may";
 
@@ -69,7 +69,7 @@ export function RowView(props: { row: Row; time: "lasts" | "clock"; ask?: boolea
   const files = () => (r().files?.count ? r().files : undefined);
   return (
     <div class="ph-row" data-state={r().state}>
-      <button type="button" class="ph-row-open" onClick={() => goTo({ at: "chat", row: r().row })}>
+      <button type="button" class="ph-row-open" onClick={() => goTo(screenOfRow(r()))}>
         <span class="ph-mark">
           <Show when={MARKS[r().state]} fallback={<span class="spinner" classList={{ still: list.old }} aria-hidden="true" />}>
             {(m) => <Codicon name={r().kind !== "chat" && r().state === "idle" ? "history" : m()} />}

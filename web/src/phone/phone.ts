@@ -79,7 +79,7 @@ export type Queue = { items: Waiting[]; held?: string; waits?: string; says?: st
 export const [queue, setQueue] = createStore<Queue>({ items: [] });
 
 export type Job = { id: string; kind: string; title: string; state: string; started_ms?: number; ended_ms?: number; result?: string; ask?: string; scope?: { edits?: boolean; mode?: string } };
-export type Agent = { id: string; title: string; status: string; assistant?: string; now?: string; began?: number; ms?: number; model?: string; edits?: boolean };
+export type Agent = { id: string; title: string; status: string; assistant?: string; now?: string; began?: number; ms?: number; model?: string; edits?: boolean; calls?: number };
 export type Loop = { id: number; every_words?: string; prompt: string; runs?: number; last?: string };
 /** The session's work beside its turns. */
 export const [beside, setBeside] = createStore<{ jobs: Job[]; agents: Agent[]; loops: Loop[] }>({ jobs: [], agents: [], loops: [] });
