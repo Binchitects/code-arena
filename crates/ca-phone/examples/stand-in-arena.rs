@@ -1,7 +1,7 @@
 //! The stand-in Arena of the tests as a program, to try the app against by hand: no account, no model and no credit of
 //! anybody's. `cargo run -p ca-phone --example stand-in-arena -- [PORT] [--second-factor]`
 //!
-//! It listens on this computer alone. From an emulator the network address is 10.0.2.2, from a phone on a cable
+//! It listens on this computer alone. From an emulator its IP address is 10.0.2.2, from a phone on a cable
 //! 127.0.0.1 after `adb reverse tcp:PORT tcp:PORT`.
 #![allow(clippy::unwrap_used)]
 

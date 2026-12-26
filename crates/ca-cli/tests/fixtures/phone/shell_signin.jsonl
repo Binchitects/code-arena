@@ -1,1 +1,2 @@
 {"way": "shell>engine", "m": {"type": "shell_signin", "url": "https://llm.example", "address": "192.168.1.20", "user": "sara", "budget": 10}}
+{"way": "shell>engine", "m": {"type": "shell_signin", "url": "https://arena.invalid", "address": "192.168.1.20", "cert": "bcb140b32689d51b4cbe6aa97efe68058f1bcc048771725ae2fa8438595511ae", "user": "sara", "budget": 10}}

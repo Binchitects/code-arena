@@ -16,8 +16,8 @@ pub const NO_CERTIFICATES: &str =
 
 pub const NO_ADDRESS: &str = "That is not an address of an Arena. It looks like llm.example.";
 pub const PLAIN: &str = "Only an Arena on https is taken: over http everybody on the network could read your key.";
-pub const NO_NAME: &str = "Give Arena's name, not a number: its certificate is made out to the name. The number goes under \"Network address\".";
-pub const BAD_NETWORK_ADDRESS: &str = "The network address is a number like 192.168.1.20.";
+pub const NO_NAME: &str = "Give Arena's name, not a number: its certificate is made out to the name. The number goes under Connection, IP address.";
+pub const BAD_NETWORK_ADDRESS: &str = "That is not an IP address. It looks like 192.168.1.20.";
 pub const BAD_BUDGET: &str = "The limit is dollars a month, more than none.";
 pub const NO_PASSWORD: &str = "Give your user name and your password.";
 pub const NO_KEY: &str = "That is not a key of Arena's: it is one word without a blank.";
@@ -50,9 +50,94 @@ pub const SIGNED_OUT: &str = "Signed out. Arena has taken this phone's key back.
 
 pub const UNKNOWN_CA: &str = "Nobody on this phone knows the CA of this Arena's certificate. Nothing was sent. Trust it only if this number is the same as the one of the CA your Arena uses.";
 pub const NOT_TRUSTED: &str = "Nothing was sent to that Arena.";
-pub const OTHER_NAME: &str = "The certificate that answers there is made out to another name. Nothing was sent. Check the name and the network address.";
+pub const OTHER_NAME: &str = "The certificate that answers there is made out to another name. Nothing was sent. Check the name and the IP address.";
 pub const EXPIRED: &str = "The certificate that answers there is not valid at this time. Nothing was sent. Check this phone's clock, or tell an admin of Arena.";
-pub const NO_CA_SHOWN: &str = "Nobody on this phone knows who made the certificate that answers there, and it does not say. Nothing was sent. Pair a computer that uses this Arena first: it brings the certificate.";
+pub const NO_CA_SHOWN: &str = "Nobody on this phone knows who made the certificate that answers there, and it does not say. Nothing was sent. Open Connection and add its certificate, or pair a computer that uses this Arena.";
+
+pub const UNKNOWN_OWN: &str = "This Arena made its certificate itself, and nobody on this phone knows it. Nothing was sent. Trust it only if this number is the same as the one on the computer where it was made.";
+pub const HOLDS_A_KEY: &str = "There is a private key in that file. It was not read any further and nothing of it was kept. Choose the certificate alone, often a .crt or .pem file.";
+pub const NO_CERTIFICATE: &str = "There is no certificate in it. Choose a .crt, .pem, .cer or .der file.";
+pub const SEVERAL_CERTIFICATES: &str =
+    "There are several certificates in it. Choose the file of the one that Arena's own was made with.";
+pub const CERTIFICATE_TOO_LARGE: &str = "That is too large for a certificate.";
+pub const NOT_VALID_TODAY: &str = "It is not valid today. Check this phone's clock.";
+pub const ADD_IT_AGAIN: &str = "That certificate is not here any more. Add it once more under Connection.";
+pub const KEPT_UNTRIED: &str = "Kept, and not tried.";
+
+pub fn counts_for(name: &str, gateway: &str) -> String {
+    format!("It counts for {} alone: for no other server, no web page and no other app.", both(name, gateway))
+}
+
+pub fn for_neither(name: &str, gateway: &str) -> String {
+    format!(
+        "It is not for {}. Arena would be refused with it. Check the name, or choose another one.",
+        both(name, gateway)
+    )
+}
+
+/// The gateway's name is not in it.
+pub fn not_for_answers(gateway: &str) -> String {
+    format!("It is not for {gateway}, where the answers come from.")
+}
+
+pub fn not_for_name(name: &str) -> String {
+    format!("It is not for {name}, where this phone signs in.")
+}
+
+fn both(name: &str, gateway: &str) -> String {
+    if name == gateway { name.into() } else { format!("{name} and {gateway}") }
+}
+
+/// The certificate a computer brought is wanted back, and it is not there to say it.
+pub fn computer_silent(name: Option<&str>) -> String {
+    format!("{} does not answer now, so its certificate cannot be had.", name.unwrap_or("The computer"))
+}
+
+// ---- the way there, tried out ----
+
+fn at(host: &str, address: Option<std::net::IpAddr>) -> String {
+    address.map_or(host.to_string(), |a| format!("{host} at {a}"))
+}
+
+pub fn answers_at(host: &str, address: Option<std::net::IpAddr>) -> String {
+    match address {
+        Some(a) => format!("{host} answers at {a}, and its certificate is right."),
+        None => format!("{host} answers, and its certificate is right."),
+    }
+}
+
+pub fn name_leads_nowhere(host: &str) -> String {
+    format!("This phone does not find {host}. In your own network, write its IP address under Connection.")
+}
+
+pub fn silent_at(host: &str, address: Option<std::net::IpAddr>, port: u16) -> String {
+    format!(
+        "Nobody answers for {}, port {port}. Is the phone in the same network, and does the server run there?",
+        at(host, address)
+    )
+}
+
+pub fn no_https_at(host: &str) -> String {
+    format!("What answers for {host} is not a server with https.")
+}
+
+pub fn certificate_of_another(host: &str) -> String {
+    format!(
+        "The certificate that answers there is not made out to {host}. Nothing was sent. Check the name and the IP address."
+    )
+}
+
+pub fn nobody_knows_it(host: &str) -> String {
+    format!(
+        "Nobody on this phone knows the certificate that answers for {host}. Nothing was sent. Open Connection and add it, or the CA it was made with."
+    )
+}
+
+pub fn another_answers(host: &str) -> String {
+    format!(
+        "Another certificate answers for {host} than the one under Connection. Nothing was sent. Add the right one there."
+    )
+}
 
 // ---- signing out ----
 
@@ -138,8 +223,7 @@ pub const TOO_OLD: &str = "This Arena does not have what the app needs. Ask an a
 pub const FULL: &str = "Arena is asked too often now. Try again in a minute.";
 pub const TROUBLE: &str = "Arena has a fault now. Try again later.";
 pub const UNREADABLE: &str = "What Arena answered could not be read.";
-pub const NO_NAME_FOUND: &str =
-    "This phone does not find Arena's name. Is it on the right network? A private Arena may need its network address.";
+pub const NO_NAME_FOUND: &str = "This phone does not find Arena's name. Is it on the right network? A private Arena may need its IP address, under Connection.";
 pub const AWAY: &str = "Arena does not answer.";
 pub const CERTIFICATE: &str = "The certificate that answers under Arena's name is not one this phone trusts. Nothing was sent. Sign in again to look at it.";
 pub const ON_THE_WEB: &str = "This chat is being answered on Arena's page.";
@@ -337,6 +421,22 @@ mod tests {
         said.extend([No::Person, No::Gone, No::Fault, No::Late].map(|e| keystore(e).to_string()));
         said.extend([NoPlace::NoAddress, NoPlace::Plain, NoPlace::NoName].map(|e| no_place(e).to_string()));
         said.extend(["person", "stopped", "left", "failed", "refused"].map(|h| queue(h).to_string()));
+        let ip = "192.168.1.20".parse().ok();
+        said.extend([
+            counts_for("a", "b"),
+            for_neither("a", "a"),
+            not_for_answers("b"),
+            not_for_name("a"),
+            computer_silent(None),
+            answers_at("a", ip),
+            answers_at("a", None),
+            name_leads_nowhere("a"),
+            silent_at("a", ip, 443),
+            no_https_at("a"),
+            certificate_of_another("a"),
+            nobody_knows_it("a"),
+            another_answers("a"),
+        ]);
         said.extend([not_revoked(None), not_revoked(Some("x")), left_over("x"), held(A_COMPUTER)]);
         for s in &said {
             assert!(!s.is_empty());

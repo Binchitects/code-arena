@@ -77,6 +77,7 @@ impl Computer {
             system: System::Own,
             ca: text("ca").map(|f| std::fs::read(f).unwrap()),
             addresses: text("address").map(|a| (host, a.parse().unwrap())).into_iter().collect(),
+            ..Way::default()
         };
         let key = ca_core::Secret::new(text("key").unwrap());
         let arena = ArenaClient::with_client(url, Some(key), way::client_for(&way).unwrap());

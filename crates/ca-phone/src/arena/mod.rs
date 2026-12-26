@@ -1,11 +1,14 @@
-//! Arena's own way, with no computer: signing in ([`signin`]), its chats ([`chats`]), a message and its answer
+//! Arena's own way, with no computer: signing in ([`signin`]), its address and certificate in somebody's own network
+//! ([`connect`], [`cert`]), its chats ([`chats`]), a message and its answer
 //! ([`answer`]), and here how an Arena is reached and who holds the key while it is used.
 //!
 //! The key lies on the disk only as bytes the keystore closed. It is opened when Arena is first needed, and let go
 //! [`Times::let_go`] after the last request, or at once when the app locks or goes behind with no answer under way.
 
 pub mod answer;
+pub mod cert;
 pub mod chats;
+pub mod connect;
 mod look;
 pub mod signin;
 #[cfg(test)]
@@ -92,6 +95,8 @@ struct State {
     /// How often the screen of a sign-in was opened, used or left: a form that was asked for before is not drawn.
     screens: u64,
     account: Seen,
+    /// What the person gives on the way to an Arena, and what a computer said of its own.
+    given: connect::Given,
     open: Option<Open>,
     /// Somebody waits to let the clients go.
     leaving: bool,
@@ -341,10 +346,18 @@ pub struct Place {
     pub url: String,
     /// `https://gateway.DOMAIN`.
     pub gateway: String,
-    /// The network address its two names are at; none: the phone looks the names up.
+    /// The IP address its two names are at; none: the phone looks the names up.
     pub address: Option<IpAddr>,
-    /// The one CA trusted beside the system's, in PEM.
+    /// The one CA trusted beside the system's, in PEM: a computer's file may hold several.
     pub ca: Option<Vec<u8>>,
+    /// A server's own certificate (DER), which counts as exactly that one. Never beside `ca`.
+    pub own: Option<Vec<u8>>,
+    /// The person set the address, or emptied it: what a computer knows does not change it.
+    pub mine_address: bool,
+    /// The person gave the certificate, or said yes to it; with no certificate they took it away.
+    pub mine_cert: bool,
+    /// The computer that knows this Arena, by its name.
+    pub from: Option<String>,
 }
 
 /// Why a typed address is not taken.
@@ -385,16 +398,17 @@ impl Place {
         if !url.starts_with("https://") || !gateway.starts_with("https://") {
             return Err(NoPlace::Plain);
         }
-        Ok(Place { url, gateway, address: None, ca: None })
+        Ok(Place { url, gateway, ..Place::default() })
     }
 
-    /// The way there: https alone, no redirect, no proxy, this phone's own certificates and the one CA. Reads the phone's
-    /// certificates the first time: not on a thread of the runtime.
+    /// The way there: https alone, no redirect, no proxy, this phone's own certificates and the one that was given for
+    /// this Arena. Reads the phone's certificates the first time: not on a thread of the runtime.
     pub fn way(&self, core: &Core) -> Way {
-        let names = [&self.url, &self.gateway].map(|u| host_of(u).0.to_string());
+        let names = self.hosts().map(str::to_string);
         Way {
             system: System::Read(core.roots()),
             ca: self.ca.clone(),
+            own: self.own.clone(),
             addresses: self.address.map(|a| names.map(|n| (n, a)).into()).unwrap_or_default(),
         }
     }
