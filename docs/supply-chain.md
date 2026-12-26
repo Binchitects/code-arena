@@ -51,13 +51,16 @@ nobody can read). In the app are, beside our own code:
   shown in the app. `android.yml` fails when the app has any other library, or this one in another version.
 
 The Android plugin for Gradle and JUnit take part in the build and the tests and are not in the app. Gradle fetches these from Google's
-and Maven Central's repositories and its own plugin portal, by their versions; their hashes are not kept in the repository, and Dependabot is not told of them.
+and Maven Central's repositories and its own plugin portal, by their versions; their hashes are not kept in the repository. Dependabot looks for newer ones (below).
 
 ### Dependabot
 
-`.github/dependabot.yml` groups each ecosystem (cargo, the web page's npm, the extension's npm, GitHub Actions) into one
-pull request, on four different weekdays (Monday to Thursday), with one open at a time, so that a week does not open
-four or more at once. Security updates are opened by GitHub apart from this schedule.
+`.github/dependabot.yml` groups each ecosystem (cargo, the web page's npm, the extension's npm, GitHub Actions, the Android
+app's Gradle) into one pull request, each on a weekday of its own, with one open at a time, so that a week does not open
+five or more at once. Security updates are opened by GitHub apart from this schedule, but not for Gradle: GitHub finds
+those only in a list of dependencies sent to it, and none is sent. A newer version of the app's library or of the Android
+plugin is not taken by itself: `android.yml` names the one with its version and `scripts/android-gradle.sh` the Gradle the
+other wants, so its check may be red until somebody has looked at it.
 
 ### Status of this check
 
