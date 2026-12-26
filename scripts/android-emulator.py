@@ -29,6 +29,8 @@ PIN = "1234"
 TITLE = "Count the shelves"
 # What a wait for something that must come gives up after: never what is measured.
 LONG = 60
+# How long a phone's lock stays open before the phone counts as open.
+SETTLED = 10
 PAIR = re.compile(os.environ.get("PAIR_WORDS") or r"connect a computer|pair a computer|add a computer|^read the code$", re.IGNORECASE)
 
 
@@ -251,11 +253,17 @@ class Android:
         self.shell("input", "keyevent", "KEYCODE_WAKEUP")
         self.shell("wm", "dismiss-keyguard")
 
+        # A phone that says it has started may lock itself some seconds after: open is what stays open.
+        since = None
+
         def open_() -> bool:
-            if not re.search(r"[Kk]eyguardShowing=true", self.shell("dumpsys", "activity", "activities")):
-                return True
-            self.pin()
-            return False
+            nonlocal since
+            if re.search(r"[Kk]eyguardShowing=true", self.shell("dumpsys", "activity", "activities")):
+                since = None
+                self.pin()
+                return False
+            since = since or time.monotonic()
+            return time.monotonic() - since > SETTLED
 
         wait("the phone's own lock opened", open_, step=2)
 
