@@ -707,6 +707,38 @@ fn in_a_mode_that_asks_a_phone_answers_the_agents_question_in_its_own_words() {
     editor.ends();
 }
 
+/// The program that ran a phone's session is killed in the middle of its turn: what the phone left waiting is still
+/// the phone's in the next program, and begins nothing there in yolo mode.
+#[test]
+fn a_phones_driver_killed_in_the_middle_of_a_turn_leaves_its_waiting_words_marked_as_the_phones() {
+    let p = Place::new();
+    let mut d = p.phones(&[]);
+    d.follow();
+    d.phone(&json!({"type": "phone_send", "text": "go", "key": "k1", "when": "now"}));
+    let _asked = p.asked();
+    d.phone(&json!({"type": "phone_send", "text": "for the step", "key": "k2", "when": "now"}));
+    d.named("queued");
+    d.phone(&json!({"type": "phone_send", "text": "for after", "key": "k3", "when": "after"}));
+    d.named("queued");
+    let session = d.session.clone();
+    // Killed, not ended: nothing is written as it goes.
+    drop(d.child.take());
+    let mut d = p.driver("vscode", &["--resume", &session]);
+    d.say(&json!({"type": "mode", "mode": "yolo"}));
+    d.say(&json!({"type": "hello"}));
+    let state = d.until(|v| v["type"] == "state" && v["mode"] == "yolo");
+    let queued = state["queued"].as_array().expect("queued").clone();
+    let of: Vec<_> = queued.iter().map(|q| (q["text"].as_str(), q["phone"].as_str())).collect();
+    assert_eq!(of, [(Some("for the step"), Some("Pixel")), (Some("for after"), Some("Pixel"))]);
+    d.say(&json!({"type": "queue_continue"}));
+    d.until(|v| {
+        v["type"] == "queue" && v["held"] == "refused" && v["says"].as_str().is_some_and(|s| s.contains("from a phone"))
+    });
+    p.not_asked();
+    d.say(&json!({"type": "quit"}));
+    d.until(|v| v["type"] == "bye");
+}
+
 // ---- the mode changes while a phone's words wait ----
 
 #[test]
