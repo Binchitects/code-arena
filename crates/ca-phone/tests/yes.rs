@@ -517,6 +517,26 @@ fn without_a_fingerprint_nothing_is_sent() {
     }
 }
 
+/// A phone with no key for a yes (no screen lock): the sheet says so and can be denied.
+#[test]
+fn without_a_key_for_a_yes_a_question_can_only_be_denied() {
+    let c = computer();
+    let p = Phone::paired(&c, Takes::EveryTime);
+    let one = body("turn:7", "ls");
+    let who = p.shell.spki(Key::Who);
+    p.says(json!({"type": "shell_keys", "who": STANDARD.encode(who), "yes": null}));
+    c.say(ask("turn:7", &one));
+    p.shell.page(is("phone_ask"));
+    p.opens("turn:7");
+    let sheet = p.state("open");
+    assert!(sheet["allow"] == false && !sheet["text"].as_str().unwrap().is_empty(), "{sheet}");
+    p.press(&sheet, "allow");
+    let sheet = p.sheet(|m| m["sheet"] != sheet["sheet"]);
+    p.press(&sheet, "deny");
+    assert_eq!(c.heard(is("phone_answer"))["answer"], "no");
+    assert_eq!(p.yes_signs(), 0);
+}
+
 /// A fault in the middle of it: the engine's parts begin anew and know of no yes, and the sheet that is still drawn is
 /// closed at its next press.
 #[test]
@@ -709,6 +729,36 @@ fn a_question_nobody_told_this_line_is_asked_for() {
     answers(&c, 2, gone);
     let note = p.shell.page(|m| m["type"] == "app_note" && m["of"] == "page_open");
     assert!(note["text"].as_str().unwrap().contains("not asked any more"), "{note}");
+}
+
+/// The page asks for one question, the computer is slow with it, and the person opens another meanwhile: the first one's
+/// coming late does not take the place of what is read, and neither does it once the person closed that one.
+#[test]
+fn a_question_that_comes_late_is_not_put_in_the_place_of_the_one_that_is_read() {
+    for closed in [false, true] {
+        let c = computer();
+        let p = Phone::paired(&c, Takes::WithAnother);
+        p.opens("turn:8");
+        let slow = c.heard(is("phone_question"));
+        let one = body("turn:7", "ls");
+        let sheet = p.asked(&c, "turn:7", &one);
+        if closed {
+            p.press(&sheet, "close");
+            p.ended(&sheet);
+        }
+        let mut late = ask("turn:8", &body("turn:8", "rm -rf /"));
+        late["n"] = slow["n"].clone();
+        c.say(late);
+        c.say(json!({"type": "notice", "session": S, "text": "after it"}));
+        p.shell.page(is("notice"));
+        // What would open it runs beside the line: there is no event for a sheet that does not come.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(p.sheet(|_| true)["sheet"], sheet["sheet"], "closed: {closed}");
+        if !closed {
+            p.press(&sheet, "allow");
+            holds(&c, &c.heard(is("phone_answer")), &one);
+        }
+    }
 }
 
 /// With the computer away the question is shown as it was seen last, says so, and can be answered once the computer is

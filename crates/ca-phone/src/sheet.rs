@@ -209,6 +209,9 @@ pub async fn open(core: &Arc<Core>, m: &Value) {
             drop(state);
             return core.note(m, words::line::LOCKED);
         }
+        // Whatever comes of this one, a question asked for before it opens no sheet any more.
+        state.opens += 1;
+        let ticket = state.opens;
         let shown = state.shown_id();
         let is = |q: &Question| {
             shown.as_ref() == Some(&q.of)
@@ -240,8 +243,7 @@ pub async fn open(core: &Arc<Core>, m: &Value) {
         if let Some(q) = kept.as_ref().filter(|q| here.is_none_or(|line| line == q.line)) {
             return show(core, &mut state, q.clone());
         }
-        state.opens += 1;
-        (kept, state.opens)
+        (kept, ticket)
     };
     let id = m["id"].as_str().map(str::to_string).or_else(|| kept.map(|q| q.id.clone()));
     let Some(session) = session else {
