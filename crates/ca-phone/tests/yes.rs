@@ -476,6 +476,60 @@ fn a_computer_that_says_taken_of_what_nobody_sent_is_not_believed() {
     }
 }
 
+/// A no has a number on the line as a yes has. "Allowed" said under the number of this phone's no, whether that no is
+/// still out or was refused, is no yes of this phone's that was taken: it gave none.
+#[test]
+fn allowed_under_the_number_of_a_no_is_not_this_phones_yes() {
+    for refused in [false, true] {
+        let c = computer();
+        let p = Phone::paired(&c, Takes::EveryTime);
+        let sheet = p.asked(&c, "turn:7", &body("turn:7", "ls"));
+        p.press(&sheet, "deny");
+        let no = c.heard(is("phone_answer"));
+        assert_eq!((&no["answer"], no["n"].is_u64()), (&json!("no"), true));
+        if refused {
+            c.say(json!({"type": "phone_refused", "n": no["n"], "of": "phone_answer", "session": S, "id": "turn:7",
+                "why": "failed"}));
+            p.state("not_sent");
+        }
+        c.say(json!({"type": "answered", "n": no["n"], "session": S, "id": "turn:7", "answer": "yes", "by": "Tablet"}));
+        let over = p.state("elsewhere");
+        assert!(over["text"].as_str().unwrap().contains("allowed on Tablet"), "{over}");
+        assert!(!p.shell.shells().iter().any(|m| m["state"] == "taken"), "refused: {refused}");
+        assert_eq!(p.yes_signs(), 0);
+    }
+}
+
+/// A computer may say `answered` twice on the line that gave the yes: with the yes's number, and as it says it to
+/// everybody. The number alone says "Taken". With it first the sheet stays taken; with the other first the sheet has
+/// said by then that it was allowed, and does not go back on what the person has read.
+#[test]
+fn of_an_answer_said_twice_the_one_with_the_number_counts_and_what_was_said_stays() {
+    for numbered_first in [true, false] {
+        let c = computer();
+        let p = Phone::paired(&c, Takes::EveryTime);
+        let sheet = p.asked(&c, "turn:7", &body("turn:7", "ls"));
+        p.press(&sheet, "allow");
+        c.heard(is("phone_answer"));
+        p.state("sent");
+        let own = took(&c);
+        let mut plain = own.clone();
+        plain.as_object_mut().unwrap().remove("n");
+        let (first, second) = if numbered_first { (own, plain) } else { (plain, own) };
+        c.say(first);
+        let said = p.state(if numbered_first { "taken" } else { "elsewhere" });
+        c.say(second);
+        c.say(json!({"type": "notice", "session": S, "text": "after them"}));
+        p.shell.page(is("notice"));
+        p.ended(&sheet);
+        let states: Vec<Value> =
+            p.shell.shells().into_iter().filter(|m| m["type"] == "show_sheet").map(|m| m["state"].clone()).collect();
+        assert_eq!(states.last().unwrap(), &said["state"], "{states:?}");
+        assert_eq!(states.iter().any(|s| s == "taken"), numbered_first, "{states:?}");
+        assert_eq!((p.yes_signs(), answers_said(&c).len()), (1, 1));
+    }
+}
+
 /// The yes went, and somebody else's was first: it was allowed, and not by this one. Whose it was the number says and
 /// nothing else: the other phone may have this one's name.
 #[test]

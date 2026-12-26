@@ -58,6 +58,9 @@ pub(crate) struct Ask {
     /// The number the answer had on the line that is up (none was given yet: 0), and until when it is waited for.
     n: u64,
     until: Option<Instant>,
+    /// The number of the yes that went out on the line that is up, 0 for none. A no has a number too, and that one
+    /// says nothing of a yes.
+    yes: u64,
     /// From when on it can be allowed: a moment after its words were first there under this number.
     ready: Instant,
     /// What the shell was told last.
@@ -183,7 +186,7 @@ fn allowed_at(core: &Arc<Core>, ready: Instant) {
 
 fn show(core: &Arc<Core>, state: &mut State, q: Arc<Question>) {
     let ready = Instant::now() + READ;
-    let ask = Ask { of: q, how: How::Open, n: 0, until: None, ready, told: Value::Null };
+    let ask = Ask { of: q, how: How::Open, n: 0, until: None, yes: 0, ready, told: Value::Null };
     state.open = Some((number(), Open::Ask(Box::new(ask))));
     draw(core, state);
     allowed_at(core, ready);
@@ -363,7 +366,7 @@ fn signed(core: &Core, number: u64, q: &Question, given: Result<Vec<u8>, No>) {
             None if !state.locked => match state.answer(q, Some(&sign)) {
                 Ok(n) => {
                     if let Some(ask) = asks(&mut state) {
-                        (ask.n, ask.until) = (n, Some(Instant::now() + ANSWER));
+                        (ask.n, ask.yes, ask.until) = (n, n, Some(Instant::now() + ANSWER));
                     }
                     How::Sent { yes: true }
                 }
@@ -449,8 +452,8 @@ pub(crate) fn answered(core: &Arc<Core>, of: &str, m: &Value) {
     let (answer, by) = (m["answer"].as_str().unwrap_or(""), m["by"].as_str().filter(|b| !b.is_empty()));
     match ask.how {
         How::Settled { .. } => {}
-        // One that came late too: it is the number of this very yes.
-        _ if answer == "yes" && ask.n != 0 && m["n"] == ask.n => {
+        // One that came late too: it is the number of this very yes. The number of a no that went out is not.
+        _ if answer == "yes" && ask.yes != 0 && m["n"] == ask.yes => {
             settle(core, &mut state, true, words::line::TAKEN.into());
         }
         // What the person wanted came about: there is nothing to read.
@@ -528,8 +531,8 @@ pub(crate) fn line_is_up(core: &Arc<Core>, of: &str) {
 pub(crate) fn line_is_gone(core: &Arc<Core>, state: &mut State) {
     let Some(ask) = asks(state) else { return };
     let signing = ask.how == How::Signing;
-    // Its number was that line's: on another one it is somebody else's.
-    ask.n = 0;
+    // Its numbers were that line's: on another one they are somebody else's.
+    (ask.n, ask.yes) = (0, 0);
     if signing || matches!(ask.how, How::Sent { .. }) {
         ask.how = How::NotSent(words::line::TRY_AGAIN.into());
         ask.until = None;
