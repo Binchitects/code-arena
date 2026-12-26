@@ -473,6 +473,13 @@ fn words_on_their_way_are_in_the_box_at_the_next_start_until_the_computer_has_th
     c.heard(|m| m["type"] == "phone_send" && m["key"] == "k9");
     p.shell.forget();
     assert_eq!(box_of(&p, "s:a1"), None);
+
+    // With a draft written since, they come after it: nothing of either is lost.
+    p.page(json!({"type": "page_draft", "row": "s:a1", "text": "A note to myself"}));
+    p.page(json!({"type": "page_computer", "id": "ab".repeat(32), "n": 79}));
+    p.shell.page(|m| m["type"] == "app_note" && m["n"] == 79);
+    let p = p.again();
+    assert_eq!(box_of(&p, "s:a1"), Some(json!(["s:a1", "A note to myself\n\nAnd half of it?"])));
 }
 
 // ---- where the key is not, and what a page that was taken over cannot do ----
@@ -661,6 +668,8 @@ fn another_with_another_ca_where_arena_was_is_told_nothing() {
             json!({"type": "phone_send", "row": row, "text": "And a fourth?", "key": format!("k{n}"), "when": "now"}),
         );
         p.shell.page(move |m| m["type"] == "app_note" && m["key"] == format!("k{n}"));
+        // It tried, and holds Arena for away: nothing was asked of who answered.
+        p.shell.page(|m| m["type"] == "app_state" && m["arena"]["away"] == true);
     };
     asks(&p, 20);
     let p = p.again();

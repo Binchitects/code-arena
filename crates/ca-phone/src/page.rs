@@ -127,19 +127,19 @@ async fn draft(core: &Core, m: &Value) {
         return;
     }
     let draft = core.keep.draft(row).await.ok().flatten();
-    // Words that were on their way to the computer when the app ended, and of which it said nothing: with no draft
-    // kept, they are the draft from now on, back in the box. They never go off by themselves. Those that are on the
+    // Words that were on their way to the computer when the app ended, and of which it said nothing: they are
+    // the draft from now on, back in the box. They never go off by themselves. Those that are on the
     // line just now are left: the computer may still say that it has them.
     let mut left = core.keep.sending(row).await.unwrap_or_default();
     left.retain(|(key, _)| !core.line.on_its_way(key));
-    let text = match draft {
-        Some(text) => Some(text),
-        None if left.is_empty() => None,
-        None => {
-            let text = left.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n\n");
-            let _ = core.keep.set_draft(row, &text).await;
-            Some(text)
-        }
+    let text = if left.is_empty() {
+        draft
+    } else {
+        // After what the person wrote since, so that nothing of either is lost.
+        let all = draft.iter().map(String::as_str).chain(left.iter().map(|(_, text)| text.as_str()));
+        let text = all.collect::<Vec<_>>().join("\n\n");
+        let _ = core.keep.set_draft(row, &text).await;
+        Some(text)
     };
     for (key, _) in &left {
         let _ = core.keep.drop_sending(key).await;
