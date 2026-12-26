@@ -1785,6 +1785,8 @@ pub(crate) async fn command(
         },
         "/model" => {
             p.agent.model = rest.to_string();
+            // Chosen by the person, again or anew: what its server did with pictures is found out with the next.
+            p.agent.gateway.ask_pictures_anew(rest);
             let _ = p.store.lock().map(|s| s.set_model(&p.session, rest, p.agent.policy.mode().name()));
             if let Some(s) = &p.sync {
                 s.set_model(rest);

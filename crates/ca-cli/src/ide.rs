@@ -1701,6 +1701,8 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
         "model" => {
             if let Some(name) = m["model"].as_str().filter(|n| !n.is_empty()) {
                 p.agent.model = name.to_string();
+                // Chosen by the person, again or anew: what its server did with pictures is found out with the next.
+                p.agent.gateway.ask_pictures_anew(name);
                 p.defaulted = false;
                 let _ = p.store.lock().map(|s| s.set_model(&p.session, name, p.agent.policy.mode().name()));
                 if let Some(s) = &p.sync {
