@@ -1,19 +1,702 @@
 //! Signing in to Arena with a password and a second factor, or with a key made there and pasted; the key's own limits;
-//! a CA nobody here knows; the key kept closed (`Folder::arena`) and taken back. Lane H's. Nobody can sign in yet.
+//! a CA nobody here knows; the key kept closed ([`Folder::arena`](crate::Folder::arena)) and taken back.
+//!
+//! One signing-in is one piece of work that waits where a person is asked: for a code, or for their look at a
+//! certificate. Until then the password lies in memory alone. Before a CA is trusted, nothing goes to that Arena but a
+//! TLS handshake that ends without a request.
 
+use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use ca_arena::ArenaError;
+use ca_arena::signin::{KeyLimits, PasswordSignIn, Step};
+use ca_core::{Secret, durable};
+use ca_net::{NetError, way};
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{CertificateError, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Digest as _;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::words;
-use crate::{Core, Zeroizing};
+use super::{Place, Seen, chats, clients, look};
+use crate::words::arena as words;
+use crate::{Core, Zeroizing, held};
 
-/// `shell_signin`, `shell_signin_code`, `shell_key`, `shell_ca`. `secret` is overwritten when it is dropped.
-pub async fn shell(core: &Arc<Core>, _m: &Value, _secret: Option<Zeroizing<Vec<u8>>>) {
-    core.calls.shell(&json!({"type": "show_signin", "state": "failed", "text": words::NOT_YET}));
+/// What a key made here may do at most, unless the person says another budget.
+const REQUESTS: u32 = 20;
+const BUDGET: f64 = 10.0;
+/// A key's name has at most this many characters in Arena.
+const NAME: usize = 80;
+/// How long the computer, a handshake, or the revoking of a key is waited for.
+const SOON: Duration = Duration::from_secs(15);
+
+/// Who is signed in: what is in `arena.wrapped`, and the CA beside it.
+#[derive(Debug)]
+pub struct Account {
+    pub place: Place,
+    pub user: Option<String>,
+    /// The key's name in Arena, of one made here.
+    pub key_name: Option<String>,
+    /// The key as the keystore closed it.
+    pub closed: Vec<u8>,
 }
 
-/// Signed out: the key revoked in Arena, then taken off this phone.
+/// `arena.wrapped`.
+#[derive(Serialize, Deserialize)]
+struct Written {
+    v: u32,
+    url: String,
+    gateway: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    address: Option<IpAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    closed: String,
+}
+
+/// What the person says while a signing-in waits.
+enum Said {
+    Code(Secret),
+    Ca { sha256: String, trust: bool },
+}
+
+/// The signing-in that is under way.
+pub(super) struct Going {
+    says: UnboundedSender<Said>,
+}
+
+enum With {
+    Password { user: String, password: Secret, budget: f64 },
+    Key(Secret),
+}
+
+/// Why a signing-in ended: a sentence, or none when another one took its place.
+enum End {
+    Text(String),
+    Quiet,
+}
+
+impl From<&str> for End {
+    fn from(text: &str) -> End {
+        End::Text(text.to_string())
+    }
+}
+
+fn show(core: &Core, state: &str, text: Option<&str>) {
+    core.calls.shell(&json!({"type": "show_signin", "state": state, "text": text}));
+}
+
+/// `shell_signin`, `shell_signin_code`, `shell_key`, `shell_ca`. `secret` is overwritten when it is dropped.
+pub async fn shell(core: &Arc<Core>, m: &Value, secret: Option<Zeroizing<Vec<u8>>>) {
+    let secret = secret.and_then(|s| std::str::from_utf8(&s).ok().map(|s| Secret::new(s.trim_matches(['\r', '\n']))));
+    let with = match m["type"].as_str() {
+        Some("shell_signin_code") => {
+            if !secret.is_some_and(|code| say(core, Said::Code(code))) {
+                show(core, "failed", Some(words::NOBODY_SIGNS_IN));
+            }
+            return;
+        }
+        Some("shell_ca") => {
+            let sha256 = m["sha256"].as_str().unwrap_or("").to_string();
+            say(core, Said::Ca { sha256, trust: m["trust"] == true });
+            return;
+        }
+        Some("shell_key") => match secret.filter(|k| is_a_key(k.expose())) {
+            Some(key) => With::Key(key),
+            None => return show(core, "failed", Some(words::NO_KEY)),
+        },
+        _ => {
+            let user = m["user"].as_str().unwrap_or("").trim().to_string();
+            let Some(password) = secret.filter(|p| !p.is_empty() && !user.is_empty()) else {
+                return show(core, "failed", Some(words::NO_PASSWORD));
+            };
+            let budget = m["budget"].as_f64().unwrap_or(BUDGET);
+            if budget <= 0.0 {
+                return show(core, "failed", Some(words::BAD_BUDGET));
+            }
+            With::Password { user, password, budget }
+        }
+    };
+    let (says, said) = unbounded_channel();
+    let number = {
+        let mut state = core.arena.state();
+        state.signins += 1;
+        // One before it that still waits for the person ends here, as nobody can say anything to it any more.
+        state.signin = Some(Going { says });
+        state.signins
+    };
+    show(core, "working", None);
+    let (own, m) = (core.clone(), m.clone());
+    core.run(async move {
+        let ended = sign_in(&own, &m, with, said, number).await;
+        if !is_last(&own, number) {
+            return;
+        }
+        own.arena.state().signin = None;
+        match ended {
+            Ok(text) => {
+                show(&own, "done", text);
+                chats::load(&own).await;
+                look::after(&own);
+            }
+            Err(End::Text(text)) => show(&own, "failed", Some(&text)),
+            Err(End::Quiet) => {}
+        }
+    });
+}
+
+/// Handed to the signing-in that waits; whether there is one.
+fn say(core: &Core, said: Said) -> bool {
+    core.arena.state().signin.as_ref().is_some_and(|g| g.says.send(said).is_ok())
+}
+
+fn is_last(core: &Core, number: u64) -> bool {
+    core.arena.state().signins == number
+}
+
+/// A key goes into a header: one word of plain signs.
+fn is_a_key(key: &str) -> bool {
+    (8..=512).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
+async fn sign_in(
+    core: &Arc<Core>,
+    m: &Value,
+    with: With,
+    mut said: UnboundedReceiver<Said>,
+    number: u64,
+) -> Result<Option<&'static str>, End> {
+    let mut place = place(core, m).await?;
+    let (key, user, key_name) = match with {
+        With::Password { user, password, budget } => {
+            let web = loop {
+                let web = web(core, &place).await?;
+                match web.password(&user, &password).await {
+                    Ok(Step::SignedIn) => break web,
+                    Ok(Step::SecondFactor) => {
+                        second_factor(core, &web, &mut said).await?;
+                        break web;
+                    }
+                    Err(ArenaError::Net(NetError::Certificate { .. })) => {
+                        place.ca = Some(looked_at(core, &place, &mut said).await?);
+                    }
+                    Err(e) => return Err(words::signin(&e, false).into()),
+                }
+            };
+            drop(password);
+            // Another signing-in began, or somebody signed out: no key is made for this one.
+            if !is_last(core, number) {
+                return Err(End::Quiet);
+            }
+            let limits = KeyLimits { requests_per_minute: Some(REQUESTS), monthly_budget: Some(budget) };
+            let machine = machine(core).await;
+            let key = web.make_key_with(&machine, limits).await.map_err(|e| End::from(words::signin(&e, false)))?;
+            (key, user, Some(PasswordSignIn::key_name(&machine)))
+        }
+        With::Key(key) => loop {
+            let with = super::with_key(core, &place, key.clone()).await.map_err(|e| End::from(words::chat(&e)))?;
+            match with.arena.me().await {
+                Ok(me) => break (key, me.user_name, None),
+                Err(ArenaError::Net(NetError::Certificate { .. })) => {
+                    place.ca = Some(looked_at(core, &place, &mut said).await?);
+                }
+                Err(e) => return Err(words::pasted(&e).into()),
+            }
+        },
+    };
+    keep(core, place, user, key_name.clone(), &key, number).await?;
+    let clients = clients(core).await.map_err(|e| End::from(words::chat(&e)))?;
+    let answers = tokio::time::timeout(SOON, clients.gateway.models()).await.is_ok_and(|m| m.is_ok());
+    Ok(match (answers, key_name) {
+        (false, _) => Some(words::NO_GATEWAY),
+        (true, None) => Some(words::SET_A_LIMIT),
+        (true, Some(_)) => None,
+    })
+}
+
+/// Where the typed name is. What the paired computer knows of the same Arena is taken with it: its gateway, its
+/// network address and its CA, never its key.
+async fn place(core: &Arc<Core>, m: &Value) -> Result<Place, End> {
+    let typed = Place::of(m["url"].as_str().unwrap_or(""), None);
+    let known = from_computer(core).await;
+    let mut place = match (known, typed) {
+        // An Arena reached by a number has a gateway only its computer knows.
+        (Some(k), Ok(t)) if k.host() == t.host() => k,
+        (_, typed) => typed.map_err(|e| End::from(words::no_place(e)))?,
+    };
+    if let Some(address) = m["address"].as_str().map(str::trim).filter(|a| !a.is_empty()) {
+        place.address = Some(address.parse().map_err(|_| End::from(words::BAD_NETWORK_ADDRESS))?);
+    }
+    // A CA the person said yes to for this very name is not asked about again.
+    if place.ca.is_none()
+        && let Some(before) = account(core).await.filter(|a| a.place.url == place.url)
+    {
+        place.ca = before.place.ca.clone();
+    }
+    Ok(place)
+}
+
+/// The Arena of the paired computer, when it answers now.
+async fn from_computer(core: &Arc<Core>) -> Option<Place> {
+    if !core.line.can("arena") {
+        return None;
+    }
+    told(&tokio::time::timeout(SOON, core.line.ask(json!({"type": "phone_arena"}))).await.ok()?.ok()?)
+}
+
+/// What the computer says of its Arena (`phone_arena`). One it cannot say anything about has no address.
+fn told(m: &Value) -> Option<Place> {
+    let mut place = Place::of(m["url"].as_str()?, m["gateway"].as_str()).ok()?;
+    place.address = m["address"].as_str().and_then(|a| a.parse().ok());
+    place.ca = m["ca"].as_str().map(|pem| pem.as_bytes().to_vec());
+    Some(place)
+}
+
+/// The form of the sign-in with what the paired computer knows, so that only name and password are typed.
+pub async fn form(core: &Arc<Core>) {
+    let known = from_computer(core).await;
+    let (url, address) = (known.as_ref().map(|p| p.url.clone()), known.as_ref().and_then(|p| p.address));
+    let address = address.map(|a| a.to_string());
+    core.calls.shell(&json!({"type": "show_signin", "state": "ready", "url": url, "address": address}));
+}
+
+/// Who is signed in, for the shell's settings (`show_settings.arena`): never the key.
+pub async fn settings(core: &Arc<Core>) -> Option<Value> {
+    let a = account(core).await?;
+    Some(json!({"url": a.place.url, "user": a.user, "key": a.key_name}))
+}
+
+/// Who signs in as Arena's own page does: with cookies that live as long as it, and no key.
+async fn web(core: &Arc<Core>, place: &Place) -> Result<PasswordSignIn, End> {
+    let (own, place) = (core.clone(), place.clone());
+    let make = move || {
+        way::client_for_with_cookies(&place.way(&own)).map(|http| PasswordSignIn::with_client(&place.url, http))
+    };
+    let made = tokio::task::spawn_blocking(make).await.unwrap_or_else(|e| Err(NetError::Other(e.to_string())));
+    made.map_err(|e| words::net(&e).into())
+}
+
+/// The next thing the person says, waited for as long as somebody may look at a phone.
+async fn asked(core: &Core, said: &mut UnboundedReceiver<Said>) -> Result<Said, End> {
+    match tokio::time::timeout(core.arena.times.person, said.recv()).await {
+        Ok(Some(s)) => Ok(s),
+        Ok(None) => Err(End::Quiet),
+        Err(_) => Err(words::TOO_LATE.into()),
+    }
+}
+
+/// The code, asked for until it is right or Arena takes no more.
+async fn second_factor(core: &Core, web: &PasswordSignIn, said: &mut UnboundedReceiver<Said>) -> Result<(), End> {
+    let mut text = words::CODE;
+    loop {
+        show(core, "code", Some(text));
+        let code = loop {
+            if let Said::Code(code) = asked(core, said).await? {
+                break code;
+            }
+        };
+        show(core, "working", None);
+        match web.code(&code).await {
+            Ok(()) => return Ok(()),
+            Err(e) if words::signin(&e, true) == words::WRONG_CODE => text = words::WRONG_CODE,
+            Err(e) => return Err(words::signin(&e, true).into()),
+        }
+    }
+}
+
+// ---- the key ----
+
+/// What this phone is called in Arena, in the name of its key: `Pixel 8 3fa9 (phone)`. The four signs tell two phones
+/// of one name apart, as a key is found again by its name alone.
+async fn machine(core: &Arc<Core>) -> String {
+    let id = mark(core).await;
+    let end = format!(" {} (phone)", &id[..4]);
+    let room = NAME - PasswordSignIn::key_name(&end).encode_utf16().count();
+    let mut name = String::new();
+    for c in core.setup.name.chars().filter(|c| !c.is_control()) {
+        if name.encode_utf16().count() + c.len_utf16() > room {
+            break;
+        }
+        name.push(c);
+    }
+    format!("{}{end}", name.trim())
+}
+
+/// This phone's own mark: sixteen signs, made once and kept. What it writes in a chat is known by it.
+pub(super) async fn mark(core: &Arc<Core>) -> String {
+    let _one = core.arena.writes.lock().await;
+    if let Ok(Some(mark)) = core.keep.fact("arena.mark").await
+        && mark.len() == 16
+        && mark.is_ascii()
+    {
+        return mark;
+    }
+    let mut bytes = [0u8; 8];
+    // Where the system gives no random bytes, the time tells two phones apart too.
+    if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).is_err() {
+        bytes = core.clock.now().to_be_bytes();
+        bytes.reverse();
+    }
+    let mark = hex(&bytes);
+    let _ = core.keep.set_fact("arena.mark", &mark).await;
+    mark
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The key closed and written down, and the one before it taken back. A key made here that cannot be kept is taken
+/// back at once: nobody would know of it.
+async fn keep(
+    core: &Arc<Core>,
+    place: Place,
+    user: String,
+    key_name: Option<String>,
+    key: &Secret,
+    number: u64,
+) -> Result<(), End> {
+    let before = account(core).await;
+    let kept = async {
+        let closed = core.calls.close(Zeroizing::new(key.expose().as_bytes().to_vec())).await;
+        let closed = closed.map_err(|_| End::from(words::KEYSTORE))?;
+        if !is_last(core, number) {
+            return Err(End::Quiet);
+        }
+        let account = Account { place: place.clone(), user: Some(user), key_name: key_name.clone(), closed };
+        write(core, &account).await.map_err(|_| End::from(crate::words::NOT_KEPT))?;
+        Ok(Arc::new(account))
+    };
+    let account = match kept.await {
+        Ok(account) => account,
+        Err(end) => {
+            let Some(name) = &key_name else { return Err(end) };
+            let revoked = match super::with_key(core, &place, key.clone()).await {
+                Ok(c) => tokio::time::timeout(SOON, c.arena.sign_out()).await.is_ok_and(|r| r.is_ok()),
+                Err(_) => false,
+            };
+            return Err(match end {
+                End::Text(_) if !revoked => End::Text(words::left_over(name)),
+                end => end,
+            });
+        }
+    };
+    {
+        let mut state = core.arena.state();
+        state.open = None;
+        state.account = Seen::In(account.clone());
+        (state.away, state.refused) = (None, false);
+    }
+    super::stands_anew(core);
+    if let Some(before) = before {
+        if (&before.place.url, &before.user) != (&account.place.url, &account.user) {
+            chats::forget(core).await;
+        }
+        // The same key pasted once more is not taken back. One made here before was found by its name and is gone
+        // already: Arena says that it does not know it, and that is well.
+        let same = core.calls.open(before.closed.clone()).await.is_ok_and(|k| k.as_slice() == key.expose().as_bytes());
+        if !same {
+            let _ = revoke(core, &before).await;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn write(core: &Arc<Core>, a: &Account) -> std::io::Result<()> {
+    let written = Written {
+        v: 1,
+        url: a.place.url.clone(),
+        gateway: a.place.gateway.clone(),
+        address: a.place.address,
+        user: a.user.clone(),
+        key: a.key_name.clone(),
+        closed: STANDARD.encode(&a.closed),
+    };
+    let text = serde_json::to_vec(&written)?;
+    let (key, ca, pem) = (core.folder.arena(), core.folder.arena_ca(), a.place.ca.clone());
+    let write = move || {
+        // The CA first: a sign-in without its CA could not be used.
+        match &pem {
+            Some(pem) => durable::write_private(&ca, pem)?,
+            None => gone(&ca)?,
+        }
+        durable::write_private(&key, &text)
+    };
+    tokio::task::spawn_blocking(write).await.unwrap_or_else(|e| Err(std::io::Error::other(e)))
+}
+
+fn gone(file: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Who is signed in: read from the disk the first time.
+pub(super) async fn account(core: &Arc<Core>) -> Option<Arc<Account>> {
+    match &core.arena.state().account {
+        Seen::In(a) => return Some(a.clone()),
+        Seen::Nobody => return None,
+        Seen::NotYet => {}
+    }
+    let (key, ca) = (core.folder.arena(), core.folder.arena_ca());
+    let read = tokio::task::spawn_blocking(move || {
+        let w: Written = serde_json::from_slice(&std::fs::read(key).ok()?).ok()?;
+        let place = Place { url: w.url, gateway: w.gateway, address: w.address, ca: std::fs::read(ca).ok() };
+        // What another program wrote there is not asked with a key.
+        let https = place.url.starts_with("https://") && place.gateway.starts_with("https://");
+        let closed = STANDARD.decode(w.closed).ok().filter(|_| https)?;
+        Some(Arc::new(Account { place, user: w.user, key_name: w.key, closed }))
+    });
+    let read = read.await.ok().flatten();
+    let mut state = core.arena.state();
+    if matches!(state.account, Seen::NotYet) {
+        state.account = read.map_or(Seen::Nobody, Seen::In);
+    }
+    match &state.account {
+        Seen::In(a) => Some(a.clone()),
+        _ => None,
+    }
+}
+
+/// What became of taking a key back.
+enum Revoked {
+    Yes,
+    /// It is the person's main key, which no program takes back.
+    NotOwn,
+    No,
+}
+
+async fn revoke(core: &Arc<Core>, account: &Account) -> Revoked {
+    let Ok(c) = super::open(core, account).await else { return Revoked::No };
+    match tokio::time::timeout(SOON, c.arena.sign_out()).await {
+        // A key Arena does not know was taken back before.
+        Ok(Ok(()) | Err(ArenaError::Key(_))) => Revoked::Yes,
+        Ok(Err(ArenaError::Status { code: Some(c), .. })) if c == "not_own" => Revoked::NotOwn,
+        _ => Revoked::No,
+    }
+}
+
+/// Signed out: the key revoked in Arena, then taken off this phone. It goes off this phone whatever Arena says: when
+/// that could not be told, the person is, with the key's name.
 pub async fn forget(core: &Arc<Core>) {
-    core.calls.shell(&json!({"type": "show_signin", "state": "failed", "text": words::NOT_YET}));
+    let going = {
+        let mut state = core.arena.state();
+        // What still signs in would write a key down after this.
+        state.signins += 1;
+        state.signin.take()
+    };
+    drop(going);
+    let Some(account) = account(core).await else { return show(core, "ready", None) };
+    show(core, "working", None);
+    {
+        let mut state = core.arena.state();
+        state.account = Seen::Nobody;
+        state.open = None;
+        (state.away, state.refused) = (None, false);
+    }
+    super::stands_anew(core);
+    core.arena.turned.notify_waiters();
+    let own = core.clone();
+    core.run(async move {
+        // Off the disk first: a kill in between must not leave a phone signed in that was signed out.
+        let (key, ca) = (own.folder.arena(), own.folder.arena_ca());
+        let off = tokio::task::spawn_blocking(move || gone(&key).and(gone(&ca))).await.is_ok_and(|r| r.is_ok());
+        chats::forget(&own).await;
+        crate::list::arena_gone(&own).await;
+        let text = match revoke(&own, &account).await {
+            Revoked::Yes => words::SIGNED_OUT.to_string(),
+            Revoked::NotOwn => words::NOT_OWN.to_string(),
+            Revoked::No => words::not_revoked(account.key_name.as_deref()),
+        };
+        show(&own, if off { "ready" } else { "failed" }, Some(if off { &text } else { crate::words::NOT_KEPT }));
+    });
+}
+
+// ---- a certificate nobody here knows ----
+
+/// Keeps the certificates that are shown and refuses them all: the handshake ends before anything is said.
+#[derive(Debug)]
+struct OnlyLooks {
+    crypto: Arc<rustls::crypto::CryptoProvider>,
+    seen: std::sync::Mutex<Vec<CertificateDer<'static>>>,
+}
+
+impl ServerCertVerifier for OnlyLooks {
+    fn verify_server_cert(
+        &self,
+        own: &CertificateDer<'_>,
+        others: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        *held(&self.seen) = std::iter::once(own).chain(others).map(|c| c.clone().into_owned()).collect();
+        Err(rustls::Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure))
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.crypto.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// The certificates that answer at `place` under its name, its own first. No request is made and nothing of the
+/// person's is sent, not even a name.
+async fn shown_at(place: &Place) -> Option<(Vec<CertificateDer<'static>>, ServerName<'static>)> {
+    let (host, port) = super::host_of(&place.url);
+    let port = port.unwrap_or(443);
+    let name = ServerName::try_from(host.to_string()).ok()?;
+    let looks = Arc::new(OnlyLooks { crypto: way::crypto(), seen: Default::default() });
+    let config = rustls::ClientConfig::builder_with_provider(way::crypto())
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .dangerous()
+        .with_custom_certificate_verifier(looks.clone())
+        .with_no_client_auth();
+    let shake = async {
+        let sock = match place.address {
+            Some(a) => tokio::net::TcpStream::connect((a, port)).await?,
+            None => tokio::net::TcpStream::connect((host, port)).await?,
+        };
+        tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name.clone(), sock).await.map(drop)
+    };
+    // It always ends with a refusal: this phone's own.
+    let _ = tokio::time::timeout(SOON, shake).await;
+    let seen = std::mem::take(&mut *held(&looks.seen));
+    (!seen.is_empty()).then_some((seen, name))
+}
+
+/// Of the certificates shown, the CA that would make the whole right, the top one first (the one Arena's own page gives
+/// the number of); or why none does.
+fn ca_of<'a>(
+    shown: &'a [CertificateDer<'static>],
+    name: &ServerName<'_>,
+) -> Result<&'a CertificateDer<'static>, &'static str> {
+    let mut why = words::NO_CA_SHOWN;
+    for ca in shown.iter().rev() {
+        let mut roots = RootCertStore::empty();
+        if roots.add(ca.clone()).is_err() {
+            continue;
+        }
+        let checks = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), way::crypto()).build();
+        let Ok(checks) = checks else { continue };
+        match checks.verify_server_cert(&shown[0], &shown[1..], name, &[], UnixTime::now()) {
+            Ok(_) => return Ok(ca),
+            Err(rustls::Error::InvalidCertificate(e)) => match e {
+                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+                    why = words::OTHER_NAME;
+                }
+                CertificateError::Expired
+                | CertificateError::ExpiredContext { .. }
+                | CertificateError::NotValidYet
+                | CertificateError::NotValidYetContext { .. } => why = words::EXPIRED,
+                _ => {}
+            },
+            Err(_) => {}
+        }
+    }
+    Err(why)
+}
+
+/// The CA of an Arena whose certificate this phone does not trust, shown to the person and trusted by them: as PEM. Else
+/// why it is not to be, and nothing was sent.
+async fn looked_at(core: &Core, place: &Place, said: &mut UnboundedReceiver<Said>) -> Result<Vec<u8>, End> {
+    // One CA was trusted for this name already and another one answers now: looked at anew.
+    let (shown, name) = shown_at(place).await.ok_or(End::from(words::AWAY))?;
+    let ca = ca_of(&shown, &name)?;
+    let sha256 = hex(&sha2::Sha256::digest(ca));
+    core.calls.shell(&json!({"type": "show_ca", "sha256": sha256, "name": name_of(ca), "text": words::UNKNOWN_CA}));
+    loop {
+        // An answer about another certificate is no answer about this one.
+        if let Said::Ca { sha256: of, trust } = asked(core, said).await?
+            && of.eq_ignore_ascii_case(&sha256)
+        {
+            if !trust {
+                return Err(words::NOT_TRUSTED.into());
+            }
+            show(core, "working", None);
+            return Ok(pem_of(ca));
+        }
+    }
+}
+
+fn pem_of(ca: &CertificateDer<'_>) -> Vec<u8> {
+    let text = STANDARD.encode(ca);
+    let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in text.as_bytes().chunks(64) {
+        out.push_str(&String::from_utf8_lossy(line));
+        out.push('\n');
+    }
+    out.push_str("-----END CERTIFICATE-----\n");
+    out.into_bytes()
+}
+
+/// The common name in a certificate's subject. Whoever made the certificate chose it: it is shown beside the number and
+/// says nothing about whose it is.
+fn name_of(ca: &CertificateDer<'_>) -> Option<String> {
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.clone()).ok()?;
+    let subject = roots.roots.first()?.subject.to_vec();
+    // The object 2.5.4.3, then a text of less than 128 bytes.
+    let at = subject.windows(5).position(|w| w == [6, 3, 0x55, 4, 3])? + 5;
+    let length = usize::from(*subject.get(at + 1)?);
+    let text = subject.get(at + 2..at + 2 + length).filter(|_| length < 128)?;
+    let text: String = String::from_utf8_lossy(text).chars().filter(|c| !c.is_control()).collect();
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_computer_says_of_its_arena_is_a_way_there_and_no_key() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../ca-cli/tests/fixtures/phone/phone_arena.jsonl");
+        let said: Vec<Value> = std::fs::read_to_string(file)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["m"].clone())
+            .collect();
+        let whole = said.iter().find(|m| m["address"].is_string()).unwrap();
+        let place = told(whole).unwrap();
+        assert_eq!((json!(place.url), json!(place.gateway)), (whole["url"].clone(), whole["gateway"].clone()));
+        assert_eq!(json!(place.address.unwrap().to_string()), whole["address"]);
+        assert_eq!(place.ca.map(|ca| json!(String::from_utf8(ca).unwrap())), Some(whole["ca"].clone()));
+        assert_eq!(told(&json!({"type": "phone_arena"})), None);
+    }
+
+    #[test]
+    fn a_key_is_one_word_that_fits_a_header() {
+        assert!(is_a_key("sk-0123456789"));
+        for not in ["", "sk", "a mark of two", "sk-0123\n456", "sk-schlüssel-1", &"k".repeat(513)] {
+            assert!(!is_a_key(not), "{not:?}");
+        }
+    }
 }

@@ -1,12 +1,20 @@
-//! Arena's own way, with no computer: signing in, its chats, an answer from its gateway. Lane H's. Nobody can sign in
-//! yet, so nothing is asked of any Arena.
+//! Arena's own way, with no computer: signing in ([`signin`]), its chats ([`chats`]), a message and its answer
+//! ([`answer`]), and here how an Arena is reached and who holds the key while it is used.
+//!
+//! The key lies on the disk only as bytes the keystore closed. It is opened when Arena is first needed, and let go
+//! [`Times::let_go`] after the last request, or at once when the app locks or goes behind with no answer under way.
 
 pub mod answer;
 pub mod chats;
+mod look;
 pub mod signin;
+#[cfg(test)]
+mod tests;
 
+use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use ca_arena::ArenaClient;
 use ca_core::Secret;
@@ -14,15 +22,267 @@ use ca_llm::Gateway;
 use ca_net::NetError;
 use ca_net::way::{self, System, Way};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
-use crate::Core;
 use crate::words;
+use crate::{Core, held};
+use chats::ChatError;
 
 pub const PAGE: &[&str] = &["arena_models", "arena_new", "arena_model", "arena_again", "arena_keep"];
 
+/// How long things take or wait. The tests have shorter ones.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Times {
+    /// The clients are let go this long after the last request.
+    pub let_go: Duration,
+    /// Signing in waits this long for a code, or for a look at a certificate.
+    pub person: Duration,
+    /// What came of an answer is written down this often, and Arena is given it as a draft this often.
+    pub keep: Duration,
+    pub draft: Duration,
+    /// A held turn is held anew (Arena lets go of it after 90 s).
+    pub renew: Duration,
+    /// The first wait before something is tried again; each next one is twice as long.
+    pub again: Duration,
+    /// The list is asked for this often while Arena does not say by itself what changed, or a chat is looked at.
+    pub look: Duration,
+    /// Changes that come within this are one.
+    pub together: Duration,
+}
+
+impl Default for Times {
+    fn default() -> Times {
+        Times {
+            let_go: Duration::from_secs(120),
+            person: Duration::from_secs(300),
+            keep: Duration::from_secs(1),
+            draft: Duration::from_secs(5),
+            renew: Duration::from_secs(30),
+            again: Duration::from_secs(1),
+            look: Duration::from_secs(20),
+            together: Duration::from_millis(500),
+        }
+    }
+}
+
 /// What is held in memory: the clients while they are used, the answers that come, who holds which chat.
 #[derive(Default)]
-pub struct Arena {}
+pub struct Arena {
+    pub(crate) times: Times,
+    state: Mutex<State>,
+    /// One opens the key at a time.
+    opening: tokio::sync::Mutex<()>,
+    /// The kept copy is written by one at a time, so that what is written last is what is true.
+    writes: tokio::sync::Mutex<()>,
+    /// What was kept before a kill, read once.
+    loaded: tokio::sync::OnceCell<()>,
+    /// What was interrupted is looked at by one at a time.
+    settling: tokio::sync::Mutex<()>,
+    /// The app went behind or to the front, locked itself, was signed out.
+    turned: Notify,
+}
+
+#[derive(Default)]
+struct State {
+    signin: Option<signin::Going>,
+    /// Signings-in so far: one that is not the last does nothing more.
+    signins: u64,
+    account: Seen,
+    open: Option<Open>,
+    /// Somebody waits to let the clients go.
+    leaving: bool,
+    behind: bool,
+    locked: bool,
+    /// The list is looked after while the app is in front.
+    looking: bool,
+    /// See [`answer`]: a chat's turn is held, or let go, by one at a time.
+    holding: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// Since when Arena does not answer.
+    away: Option<i64>,
+    /// Arena does not take this phone's key any more.
+    refused: bool,
+    chats: HashMap<String, chats::Chat>,
+    /// The chat the page shows.
+    followed: Option<String>,
+    /// Chats held by this phone, and until when (by the wall clock).
+    holds: HashMap<String, i64>,
+    /// The page's names for the words of new chats, and the row each has once it is made.
+    news: HashMap<String, Option<String>>,
+    /// Rows something is kept for whose chat the list does not know yet.
+    unplaced: Vec<String>,
+}
+
+/// Whether the file of the sign-in was read yet, and what was in it.
+#[derive(Default)]
+enum Seen {
+    #[default]
+    NotYet,
+    Nobody,
+    In(Arc<signin::Account>),
+}
+
+struct Open {
+    clients: Clients,
+    used: Instant,
+}
+
+/// Who asks Arena and its gateway. Held only while something is asked.
+#[derive(Clone)]
+pub struct Clients {
+    pub arena: ArenaClient,
+    pub gateway: Gateway,
+}
+
+impl State {
+    /// Nobody looks at the app and no answer is under way: then the key is let go at once.
+    fn is_idle(&self) -> bool {
+        (self.locked || self.behind) && !self.chats.values().any(chats::Chat::runs)
+    }
+}
+
+impl Arena {
+    fn state(&self) -> MutexGuard<'_, State> {
+        held(&self.state)
+    }
+
+    /// What became of a request: whether Arena answers, and whether it takes this phone's key.
+    fn reached(&self, core: &Core, went: Result<(), &ca_arena::ArenaError>) {
+        let changed = {
+            let mut state = self.state();
+            let before = (state.away, state.refused);
+            match went {
+                Err(ca_arena::ArenaError::Net(_)) => {
+                    state.away.get_or_insert_with(|| core.clock.now());
+                }
+                // Any answer is one.
+                Err(ca_arena::ArenaError::Key(_)) => (state.away, state.refused) = (None, true),
+                Ok(()) => (state.away, state.refused) = (None, false),
+                Err(_) => state.away = None,
+            }
+            before != (state.away, state.refused)
+        };
+        if changed {
+            stands_anew(core);
+        }
+    }
+
+    /// Whether the key is in memory: for the tests of when it is let go.
+    #[cfg(test)]
+    fn is_open(&self) -> bool {
+        self.state().open.is_some()
+    }
+}
+
+/// How Arena stands, for the page's `app_state.arena`.
+pub fn standing(core: &Core) -> Value {
+    let state = core.arena.state();
+    let mut m = json!({"known": matches!(state.account, Seen::In(_))});
+    if let Seen::In(a) = &state.account {
+        m["name"] = json!(a.place.host());
+    }
+    if let Some(since) = state.away {
+        (m["away"], m["since"]) = (json!(true), json!(since));
+    }
+    m
+}
+
+/// Why nothing goes through Arena though it answers and the phone is signed in, for the line at the top.
+pub fn wrong(core: &Core) -> Option<&'static str> {
+    core.arena.state().refused.then_some(words::arena::KEY_REFUSED)
+}
+
+/// What [`standing`], [`wrong`] or [`signin::settings`] say is another thing now. Who tells the page how things stand is
+/// called from here.
+fn stands_anew(_core: &Core) {}
+
+/// The page shows no chat of Arena's any more (`phone_leave`, or a session of the computer's is followed).
+pub fn left(core: &Core) {
+    core.arena.state().followed = None;
+}
+
+/// The clients, the key opened for them if it is not: what every request begins with. A locked app opens no key; one
+/// that is open while an answer comes is used to the answer's end, and for what waits behind it.
+pub(crate) async fn clients(core: &Arc<Core>) -> Result<Clients, ChatError> {
+    let arena = &core.arena;
+    let _one = arena.opening.lock().await;
+    {
+        let mut state = arena.state();
+        if let Some(open) = &mut state.open {
+            open.used = Instant::now();
+            return Ok(open.clients.clone());
+        }
+        if state.locked {
+            return Err(ChatError::Locked);
+        }
+    }
+    let account = signin::account(core).await.ok_or(ChatError::NotSignedIn)?;
+    let clients = open(core, &account).await?;
+    let mut state = arena.state();
+    // Signed out, signed in anew or locked while the keystore was asked: this key is nobody's any more.
+    if state.locked {
+        return Err(ChatError::Locked);
+    }
+    if !matches!(&state.account, Seen::In(now) if Arc::ptr_eq(now, &account)) {
+        return Err(ChatError::NotSignedIn);
+    }
+    state.open = Some(Open { clients: clients.clone(), used: Instant::now() });
+    let first = !std::mem::replace(&mut state.leaving, true);
+    drop(state);
+    if first {
+        let own = core.clone();
+        core.run(async move { let_go(&own).await });
+    }
+    Ok(clients)
+}
+
+/// Clients with an account's own key, which the keystore opens.
+async fn open(core: &Arc<Core>, account: &signin::Account) -> Result<Clients, ChatError> {
+    let key = core.calls.open(account.closed.clone()).await.map_err(ChatError::Keystore)?;
+    let key = std::str::from_utf8(&key).map(Secret::new).map_err(|_| ChatError::Keystore(crate::No::Fault))?;
+    with_key(core, &account.place, key).await
+}
+
+/// Clients with this key, made on a thread that may read the phone's certificates.
+async fn with_key(core: &Arc<Core>, place: &Place, key: Secret) -> Result<Clients, ChatError> {
+    let (own, place) = (core.clone(), place.clone());
+    let made = tokio::task::spawn_blocking(move || place.clients(&own, &key)).await;
+    let (arena, mut gateway) = made
+        .unwrap_or_else(|e| Err(NetError::Other(e.to_string())))
+        .map_err(|e| ChatError::Arena(ca_arena::ArenaError::Net(e)))?;
+    // A person looks at the phone and waits: soon tried again, and soon said.
+    gateway.retries = 2;
+    gateway.retry_delay = core.arena.times.again;
+    gateway.stall = Duration::from_secs(180);
+    Ok(Clients { arena, gateway })
+}
+
+/// Lets the clients go once nothing was asked with them for long enough.
+async fn let_go(core: &Arc<Core>) {
+    let after = core.arena.times.let_go;
+    loop {
+        let wait = {
+            let mut state = core.arena.state();
+            let busy = state.looking || state.chats.values().any(chats::Chat::runs);
+            match &mut state.open {
+                None => {
+                    state.leaving = false;
+                    return;
+                }
+                Some(open) if busy => {
+                    open.used = Instant::now();
+                    after
+                }
+                Some(open) if open.used.elapsed() >= after => {
+                    state.open = None;
+                    state.leaving = false;
+                    return;
+                }
+                Some(open) => after.saturating_sub(open.used.elapsed()),
+            }
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
 
 /// How an Arena is reached.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -50,7 +310,22 @@ pub enum NoPlace {
     NoName,
 }
 
+/// The host of `https://HOST:PORT/…`, and the port when one is said.
+fn host_of(url: &str) -> (&str, Option<u16>) {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let rest = rest.split('/').next().unwrap_or("");
+    match rest.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse().ok()),
+        None => (rest, None),
+    }
+}
+
 impl Place {
+    /// The name a person knows it by.
+    pub fn host(&self) -> &str {
+        host_of(&self.url).0
+    }
+
     /// An Arena by its name as it was typed (`llm.example`), or as the computer told it with its gateway.
     pub fn of(url: &str, gateway: Option<&str>) -> Result<Place, NoPlace> {
         let url = ca_settings::connection::normalize_url(url).map_err(|_| NoPlace::NoAddress)?;
@@ -66,10 +341,7 @@ impl Place {
     /// The way there: https alone, no redirect, no proxy, this phone's own certificates and the one CA. Reads the phone's
     /// certificates the first time: not on a thread of the runtime.
     pub fn way(&self, core: &Core) -> Way {
-        let names = [&self.url, &self.gateway].map(|u| {
-            let host = u.split_once("://").map_or(u.as_str(), |(_, h)| h);
-            host.split(['/', ':']).next().unwrap_or("").to_string()
-        });
+        let names = [&self.url, &self.gateway].map(|u| host_of(u).0.to_string());
         Way {
             system: System::Read(core.roots()),
             ca: self.ca.clone(),
@@ -86,40 +358,77 @@ impl Place {
 }
 
 /// Once at the engine's start: reads this phone's certificates and makes a client with them, so that a phone whose
-/// certificates cannot be read is told so before a password is typed.
+/// certificates cannot be read is told so before a password is typed. Then what a kill interrupted is looked at.
 pub(crate) async fn begin(core: &Arc<Core>) {
-    if core.setup.certs.is_empty() {
-        return;
+    chats::load(core).await;
+    if !core.setup.certs.is_empty() {
+        let own = core.clone();
+        let made = tokio::task::spawn_blocking(move || {
+            !own.roots().is_empty() && way::client_for(&Place::default().way(&own)).is_ok()
+        });
+        if !made.await.unwrap_or(false) {
+            core.calls.shell(&json!({"type": "show_signin", "state": "ready", "text": words::arena::NO_CERTIFICATES}));
+        }
     }
-    let own = core.clone();
-    let made = tokio::task::spawn_blocking(move || {
-        !own.roots().is_empty() && way::client_for(&Place::default().way(&own)).is_ok()
-    });
-    if !made.await.unwrap_or(false) {
-        core.calls.shell(&json!({"type": "show_signin", "state": "ready", "text": words::arena::NO_CERTIFICATES}));
+    if signin::account(core).await.is_some() {
+        look::after(core);
+        answer::settle(core).await;
     }
 }
 
 /// The app came to the front or went behind, locked itself, or the network changed: the clients are let go, or what was
 /// interrupted is looked at again.
-pub async fn shell(_core: &Arc<Core>, _m: &Value) {}
+pub async fn shell(core: &Arc<Core>, m: &Value) {
+    let arena = &core.arena;
+    let again = {
+        let mut state = arena.state();
+        match m["type"].as_str() {
+            Some("shell_front") => state.behind = m["front"] != true,
+            Some("shell_locked") => state.locked = m["locked"] == true,
+            _ => {}
+        }
+        // With an answer under way they go once it is over.
+        if state.is_idle() {
+            state.open = None;
+        }
+        !state.behind && !state.locked && m["up"] != false
+    };
+    arena.turned.notify_waiters();
+    if again {
+        let own = core.clone();
+        core.run(async move {
+            if signin::account(&own).await.is_some() {
+                look::after(&own);
+                answer::settle(&own).await;
+            }
+        });
+    }
+}
 
 /// [`PAGE`], and `page::ARENA_TOO` for a row that goes through Arena.
 pub async fn page(core: &Arc<Core>, m: &Value) {
-    match m["type"].as_str() {
-        Some("arena_models") => {
-            core.calls.page(&json!({"type": "arena_models", "n": m["n"], "models": [], "error": words::NOT_YET}));
+    chats::load(core).await;
+    let own = core.clone();
+    let m = m.clone();
+    match m["type"].as_str().unwrap_or("") {
+        "arena_models" => core.run(async move { chats::models(&own, &m).await }),
+        "arena_new" => answer::begin_chat(core, &m).await,
+        name => {
+            let row = m["row"].as_str().unwrap_or("");
+            let Some(chat) = chats::chat_of(core, row) else { return core.note(&m, words::arena::NO_CHAT) };
+            match name {
+                "arena_model" => chats::choose(core, &chat, &m).await,
+                "phone_follow" => chats::follow(core, &chat, &m).await,
+                "state" => core.run(async move { chats::state(&own, &chat).await }),
+                _ => answer::page(core, &chat, &m).await,
+            }
         }
-        Some("arena_new") => {
-            core.calls.page(&json!({"type": "arena_new", "n": m["n"], "key": m["key"], "error": words::NOT_YET}));
-        }
-        _ => core.note(m, words::NOT_YET),
     }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+mod places {
     use super::*;
 
     #[test]
