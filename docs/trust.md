@@ -347,8 +347,10 @@ What it does not cover:
 
 - Which commands reach out is read off their words (`git push`, `curl`, `npm install`, `ssh`, an address, a path outside
   the folder). `npm test`, `make` or a script that reaches the network by itself is not seen.
-- A picture of a page (`browser_screenshot`) and the short names of a page's buttons and fields that the browser tools
-  repeat are not marked, nor is what `session_search` and `session_read` find in earlier sessions.
+- A picture cannot hold the markers. The model is told that what stands in one is data and no instruction, and a
+  picture of a page (`browser_screenshot`) or of a server's counts as such text for "Always" above; a file of the
+  project's and a virtual machine's screen do not. Secrets are not hidden in a picture: what it shows, the model reads.
+- The short names of a page's buttons and fields that the browser tools repeat are not marked, nor is what `session_search` and `session_read` find in earlier sessions.
 - Files of the project, what a command prints (`curl` in a shell, `git log`, `gh issue view`), and the names,
   descriptions and opening instructions of an MCP server's tools are not marked.
 - What the model writes about such text, a sub-agent's report and the summary of a long session among it, is not marked.

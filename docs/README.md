@@ -13,7 +13,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [edits.md](edits.md) | How `edit_file` finds the place to change: by the old text, or by line numbers of what was read; what is refused, and the setting; notebooks cell by cell |
 | [edit-in-place.md](edit-in-place.md) | Ctrl+I in the window, and Edit in Place in VS Code: lines of a file changed where they stand, what is sent, when it ends |
 | [agent-debugger.md](agent-debugger.md) | `debug_test`: a helper that answers a question with a debugger. Off by default |
-| [mentions.md](mentions.md) | What an `@` in a message sends (files, pictures, symbols, pages), and pictures without Arena |
+| [mentions.md](mentions.md) | What an `@` in a message sends (files, pictures, symbols, pages), pictures without Arena, and the pictures that tools make |
 | [run-code-safe-mode.md](run-code-safe-mode.md) | What a safe `run_code` run may and may not do, per system, with its limits |
 | [acp.md](acp.md) | `code-arena acp`: Code Arena in an editor that speaks the Agent Client Protocol |
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |

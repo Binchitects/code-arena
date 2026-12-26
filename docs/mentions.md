@@ -42,3 +42,27 @@ drop or a paste in the window, `/image` in the terminal, or a mention anywhere. 
   pictures go; the summary keeps their names.
 - "Answer again" sends the question with the pictures it had. A question sent again in new words after a restart names
   the attached ones and does not show them: attach them again.
+
+## Pictures that tools make
+
+The model is shown the pictures its tools make, with Arena and without, when it sees pictures:
+
+| Tool | What is shown |
+|---|---|
+| `read_file` | a PNG, JPEG, GIF or WebP, known by its first bytes. A command's or a program's picture is shown this way: the model reads the file they made |
+| `browser_screenshot` | the page, or the part of it asked for |
+| `vm_screenshot`, `vm_test` | the virtual machine's screen |
+| an MCP server's tool | the pictures in what it returns |
+
+The result names each picture, with its width, height and size, and says whether it is shown. The files stay where they
+were saved.
+
+- One step (the calls of one answer) shows ten pictures at most, of 20 MB together. The result of one past that says so.
+- A picture over 5 MB, or over 8,000 pixels on a side, is made smaller for the model. Its file is left as it is. A GIF is
+  not made smaller: one that large is refused, and the model is told to make a smaller copy.
+- Past 16 pictures of tools in a conversation, or 10 MB of them, the oldest are no longer sent, down to half of that.
+  They go earlier where the model's window needs the room. Each is named as no longer shown, and its file can be read
+  again. Those you attached stay.
+- A model that does not see pictures is told so in the result. When you change to such a model, it is given the
+  pictures' names, and they are shown again to one that sees.
+- The session keeps the pictures with the results they came with.
