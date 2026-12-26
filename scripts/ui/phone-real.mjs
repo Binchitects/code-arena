@@ -197,8 +197,13 @@ const parts = {
       await rests();
       arena.kill();
       await write("And five for winter?");
-      // It may be known to be away by now: then nothing is sent, and the box says so.
-      await page.until("[...document.querySelectorAll('.ph-says, .ph-again, .ph-queue')].some((e) => /away|not sent|cut off|waits/.test(e.innerText)) || (__shown().querySelector('.ph-ways .primary:not(:disabled)')?.click(), false)");
+      // It may be known to be away by now: then nothing is sent, and the box says so. Else Send is touched, and it is said then.
+      const said = "[...document.querySelectorAll('.ph-says, .ph-again, .ph-queue')].some((e) => /away|not sent|cut off|waits/.test(e.innerText))";
+      for (let i = 0; !(await page.evaluate(said)); i++) {
+        must(i < 60, "nothing says that Arena is away");
+        if (await page.evaluate("!!__shown().querySelector('.ph-ways .primary:not(:disabled)')")) await page.tap(".ph-screen:not([hidden]) .ph-ways .primary:not(:disabled)", 0).catch(() => {});
+        await sleep(250);
+      }
       await shot("arena-away");
       must((await page.evaluate("document.body.innerText + __shown().querySelector('.ph-write textarea')?.value")).includes("And five for winter?"), "the words are gone");
     });
@@ -440,7 +445,7 @@ const parts = {
       await has("sleep 1000");
       await shot("about-job");
       await press("Stop");
-      await page.until("[...document.querySelectorAll('.ph-item-row')].some((e) => e.innerText.includes('sleep 1000') && e.innerText.includes('Stopped')) || !document.body.innerText.includes('sleep 1000')");
+      await page.until("[...document.querySelectorAll('.ph-item-row')].some((e) => e.innerText.includes('sleep 1000') && e.innerText.includes('Stopped'))");
       await shot("about-job-stopped");
       await page.back();
       await page.until("location.hash.startsWith('#chat/')");
@@ -487,7 +492,7 @@ const parts = {
       await has("Step 2 of 40 done.");
       editor.say({ type: "send", text: "Desk words after it", when: "after" });
       await send("Phone words after it", "Queue");
-      await has("2 messages wait", 5000).catch(() => {});
+      await has("2 messages wait");
       await unfold();
       await has("From Pixel 8");
       const rows = await page.evaluate("[...document.querySelectorAll('.ph-wait')].map((e) => e.innerText.replace(/\\n+/g, ' / '))");
@@ -503,6 +508,9 @@ const parts = {
       must(await page.evaluate("!__shown().querySelector('.ph-write textarea')"), "there is a box to write in");
       await press("Stop");
       await page.until("!__shown().querySelector('.ph-stop')");
+      // Held by the stop, and nothing here continues or clears it: the sentence says where that is done.
+      await has("Continue it or clear it on");
+      must(await page.evaluate("!document.querySelector('.ph-queue-head > button:not(.ph-queue-open), .ph-queue-foot button, .ph-wait-tools button')"), "a queue that is only told has buttons");
       await shot("yolo-stopped");
       begins();
       editor.say({ type: "mode", mode: "ask" });
@@ -547,7 +555,7 @@ const parts = {
   }),
 
   // What runs by itself: a schedule, its run, its question and its output; a background task.
-  flows: () => part("flows", {}, async ({ page, engine, code_arena, has, press, writeIn, tab, row, answer, notes, pair, shot, step, say }) => {
+  flows: () => part("flows", {}, async ({ page, engine, code_arena, has, press, writeIn, tab, row, answer, notes, pair, shot, step, say, work }) => {
     await code_arena("schedule", "add", "greeting", "--every", "2h", "--mode", "ask", "good morning every day");
     await code_arena("schedule", "add", "careful", "--every", "4h", "--mode", "ask", "please ask first");
     await code_arena("schedule", "add", "long", "--cron", "0 9 * * 1-5", "--mode", "ask", "count slowly");
@@ -567,7 +575,10 @@ const parts = {
       await press_in("greeting", "Run now");
       await has("Last run:", 40_000);
       await shot("ran");
-      await page.until(`(() => { const b = ${card("greeting")}?.querySelector('.ph-fold'); if (b?.getAttribute('aria-expanded') === 'false') b.click(); return b?.getAttribute('aria-expanded') === 'true'; })()`);
+      const fold = `${card("greeting")}?.querySelector('.ph-fold')`;
+      await page.until(`!!${fold}`);
+      if (await page.evaluate(`${fold}.getAttribute('aria-expanded') === 'false'`)) await page.tapOn(fold);
+      await page.until(`${fold}?.getAttribute('aria-expanded') === 'true'`);
       await press_in("greeting", "Output");
       await has("What I found", 40_000);
       await shot("output");
@@ -611,17 +622,18 @@ const parts = {
       await tab("Work");
       await page.until("[...document.querySelectorAll('.ph-row')].some((e) => e.checkVisibility() && e.innerText.includes('Please edit the greeting'))", 40_000);
       await shot("task-works");
-      await page.until("__shown().querySelector('.ph-row-ask') || [...__shown().querySelectorAll('.ph-row')].some((e) => e.innerText.includes('Please edit the greeting') && e.dataset.state === 'done')", 60_000);
-      if (await page.evaluate("!!__shown().querySelector('.ph-row-ask')")) {
-        const sheet = await answer(true);
-        say(`     the sheet: ${short({ title: sheet.title, rows: sheet.rows })}`);
-      }
+      // It may change files, and asks before it does: nothing is changed unasked.
+      await page.until("__shown().querySelector('.ph-row-ask')", 60_000);
+      must(readFileSync(join(work, "src/main.rs"), "utf8").includes('"hello"'), "the file is changed already");
+      const sheet = await answer(true);
+      say(`     the sheet: ${short({ title: sheet.title, rows: sheet.rows })}`);
       await page.until("[...__shown().querySelectorAll('.ph-row')].some((e) => e.innerText.includes('Please edit the greeting') && e.dataset.state === 'done')", 60_000);
       await shot("task-done");
       await row("Please edit the greeting", undefined, "task");
       // All it was asked and did, though its session is not followed: not the row's line alone.
       await page.until("__shown().querySelector('.ph-thread .user')?.innerText.includes('Please edit the greeting') && __shown().querySelector('.ph-work')");
       await has("Done.");
+      must(readFileSync(join(work, "src/main.rs"), "utf8").includes('"hello, world"'), "the file is not changed");
       await shot("task-report");
     });
   }),
