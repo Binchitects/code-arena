@@ -67,6 +67,19 @@ pub fn nearest(level: &str, levels: &[&str]) -> Option<String> {
         .map(|l| l.to_string())
 }
 
+/// The levels a model's chat template says it takes, where `said` is its refusal of the one sent ("Unexpected
+/// reasoning effort medium. Supported efforts are xhigh, high, low and off."): empty where it names none, None where
+/// it is another failure.
+pub fn refused_effort(said: &str) -> Option<Vec<String>> {
+    const REFUSED: &str = "Unexpected reasoning effort";
+    // The template's own source is quoted before the sentence itself: the last one is the sentence.
+    let rest = &said[said.rfind(REFUSED)? + REFUSED.len()..];
+    let Some((_, listed)) = rest.split_once("Supported efforts are ") else { return Some(vec![]) };
+    let sentence = listed.split(['.', '\n']).next().unwrap_or_default();
+    let words = sentence.split(|c: char| !c.is_ascii_alphanumeric());
+    Some(words.filter(|w| ORDER.contains(w)).map(str::to_string).collect())
+}
+
 /// What Arena's chat config says of thinking: its presets (`{level, label}`), in its order, and its default level.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -265,6 +278,16 @@ mod tests {
         // A model sent a budget takes no effort, yet thinks: its family's levels, not none.
         assert_eq!(anthropic_reported("claude-haiku-4-5", &none), None);
         assert!(!anthropic_levels("claude-haiku-4-5").is_empty());
+    }
+
+    #[test]
+    fn a_templates_refusal_names_the_levels_it_takes() {
+        let said = "\n------------\nWhile executing CallExpression at line 100, column 24 in source:\n...low', 'off') -%}\n    \
+                    {{- raise_exception('Unexpected reasoning effort ' ~ reason...\n   ^\nError: Jinja Exception: \
+                    Unexpected reasoning effort medium. Supported efforts are xhigh, high, low and off.";
+        assert_eq!(refused_effort(said).expect("refused"), ["xhigh", "high", "low", "off"]);
+        assert_eq!(refused_effort("Unexpected reasoning effort max").expect("refused"), [""; 0]);
+        assert_eq!(refused_effort("Internal server error"), None);
     }
 
     #[test]

@@ -107,6 +107,29 @@ pub struct ModelInfo {
     pub default_thinking: Option<String>,
 }
 
+/// What is sent in place of a thinking level a model refused, by the model and that level ("" for none sent).
+type Efforts = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(String, String), Value>>>;
+
+/// The thinking level a request's body names for the model's template.
+fn effort_of(body: &Value) -> Option<&str> {
+    body.pointer("/chat_template_kwargs/reasoning_effort").and_then(Value::as_str)
+}
+
+/// The thinking switches of a body made these: its other template switches stay.
+fn put_switches(body: &mut Value, switches: &Value) {
+    let mut all = body.get("chat_template_kwargs").and_then(Value::as_object).cloned().unwrap_or_default();
+    all.remove("reasoning_effort");
+    all.remove("enable_thinking");
+    all.extend(switches.as_object().cloned().unwrap_or_default());
+    if let Some(o) = body.as_object_mut() {
+        if all.is_empty() {
+            o.remove("chat_template_kwargs");
+        } else {
+            o.insert("chat_template_kwargs".into(), Value::Object(all));
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Gateway {
     base: String,
@@ -131,9 +154,9 @@ pub struct Gateway {
     pub unattended_wait: Duration,
     /// [`Gateway::unattended`] was called.
     nobody_watches: bool,
-    /// A server's template refused the reasoning level sent (a 500 "Unexpected reasoning effort"): none is sent after,
-    /// by this gateway or its copies (a sub-agent's).
-    effort_refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The thinking switches sent to a model whose template refused a level (a 500 "Unexpected reasoning effort"), by
+    /// that level: the refused one is not sent again, by this gateway or its copies (a sub-agent's).
+    efforts: Efforts,
     /// A test's waits, noted in place of waited.
     #[cfg(test)]
     slept: Option<std::sync::Arc<std::sync::Mutex<Vec<Duration>>>>,
@@ -202,7 +225,7 @@ impl Gateway {
             brief: false,
             unattended_wait: Duration::ZERO,
             nobody_watches: false,
-            effort_refused: std::sync::Arc::default(),
+            efforts: Efforts::default(),
             #[cfg(test)]
             slept: None,
             stall: Duration::from_secs(15 * 60),
@@ -809,7 +832,6 @@ impl Gateway {
                 let mut body = request.to_wire();
                 // "default" is Arena's default level, as its web chat sends it.
                 if request.thinking == Thinking::Default
-                    && !self.effort_refused.load(std::sync::atomic::Ordering::Relaxed)
                     && let Some(k) = self.arena_default()
                 {
                     body["chat_template_kwargs"] = k;
@@ -831,6 +853,17 @@ impl Gateway {
         } else {
             request.tools.iter().map(|t| t.name.clone()).collect()
         };
+        // A level this model refused before is not sent again.
+        if body.pointer("/chat_template_kwargs/enable_thinking").is_none() {
+            let sent = (request.model.clone(), effort_of(&body).unwrap_or_default().to_string());
+            let instead = self.efforts.lock().expect("efforts").get(&sent).cloned();
+            if let Some(switches) = instead {
+                put_switches(&mut body, &switches);
+            }
+        }
+        // The level first sent, and how often the model's template refused what was.
+        let first_effort = effort_of(&body).unwrap_or_default().to_string();
+        let mut efforts_refused = 0;
         // One more try, for a passing slip: the next model is there to ask.
         let brief = self.asks_briefly(request);
         let retries = if brief { self.retries.min(1) } else { self.retries };
@@ -882,26 +915,32 @@ impl Gateway {
                     }
                     tokio::time::sleep(again).await;
                 }
-                Err(Attempt::Retry { why, .. })
-                    if why.contains("Unexpected reasoning effort")
-                        && body.get("chat_template_kwargs").and_then(|k| k.get("reasoning_effort")).is_some() =>
-                {
-                    // The server's template takes other levels than the one sent (Arena's default for the model, or a
-                    // level chosen): a deterministic refusal that waiting never cures. Ask again without a level.
-                    if let Some(k) = body.get_mut("chat_template_kwargs").and_then(Value::as_object_mut) {
-                        k.remove("reasoning_effort");
-                    }
-                    if body.get("chat_template_kwargs").and_then(Value::as_object).is_some_and(|k| k.is_empty())
-                        && let Some(o) = body.as_object_mut()
-                    {
-                        o.remove("chat_template_kwargs");
-                    }
-                    self.effort_refused.store(true, std::sync::atomic::Ordering::Relaxed);
-                    sink.notice(
-                        "The model's template does not take the thinking level sent: asking again without a level (the model's own).",
-                    );
+                Err(Attempt::Retry { takes: Some(takes), .. }) if efforts_refused < 2 => {
+                    // The template takes other levels than the one sent (Arena's default for the model, or a level
+                    // chosen): a refusal that waiting never cures. The nearest it takes is sent. One that names none
+                    // is asked to think as it does by itself: without a word of it, Arena would add its default again.
+                    efforts_refused += 1;
+                    let was = effort_of(&body).unwrap_or_default().to_string();
+                    let takes: Vec<&str> = takes.iter().map(String::as_str).filter(|l| *l != was).collect();
+                    let nearest = if efforts_refused > 1 {
+                        None
+                    } else {
+                        crate::thinking::nearest(if was.is_empty() { "medium" } else { &was }, &takes)
+                    };
+                    let (switches, now) = match &nearest {
+                        Some(l) => (serde_json::json!({"reasoning_effort": l}), format!("{l} is sent instead")),
+                        None if self.primary && self.route(&request.model).is_none() => {
+                            (serde_json::json!({"enable_thinking": true}), "it thinks as it does by itself".into())
+                        }
+                        None => (serde_json::json!({}), "it thinks as it does by itself".into()),
+                    };
+                    put_switches(&mut body, &switches);
+                    let key = (request.model.clone(), first_effort.clone());
+                    self.efforts.lock().expect("efforts").insert(key, switches);
+                    let level = if was.is_empty() { "sent".into() } else { format!("\u{201c}{was}\u{201d}") };
+                    sink.notice(&format!("This model does not take the thinking level {level}: {now}."));
                 }
-                Err(Attempt::Retry { why, after, outage, status, lasting }) => {
+                Err(Attempt::Retry { why, after, outage, status, lasting, .. }) => {
                     // Tries used up on a limit (429) are not another model's to answer.
                     let another = if status == Some(429) { Another::No } else { Another::Yes };
                     let mut wait = backoff(self.retry_delay, tries, after, clock_nanos());
@@ -1108,7 +1147,7 @@ impl Gateway {
                 let net = ca_net::explain(&e);
                 let lasting = !away_for_now(&net) && !self.reached.lock().is_ok_and(|r| r.contains(&origin(&url)));
                 let why = format!("the gateway could not be reached ({net})");
-                return Err(Attempt::Retry { why, after: None, outage: !lasting, status: None, lasting });
+                return Err(Attempt::Retry { why, after: None, outage: !lasting, status: None, lasting, takes: None });
             }
             Ok(Err(e)) => return Err(Attempt::Fail(LlmError::Net(ca_net::explain(&e)))),
             Ok(Ok(r)) => r,
@@ -1136,7 +1175,13 @@ impl Gateway {
                 let why = format!("the gateway answered {}", status.as_u16());
                 let why = if said.trim().is_empty() { why } else { format!("{why} ({})", said.trim()) };
                 let outage = matches!(status.as_u16(), 408 | 429 | 500 | 502..=504 | 529);
-                return Err(Attempt::Retry { why, after, outage, status: Some(status.as_u16()), lasting: false });
+                // Read from the whole refusal: its sentence stands at the end of the template's own lines.
+                let takes = match &refusal {
+                    LlmError::Refused(m) | LlmError::Status { message: m, .. } => crate::thinking::refused_effort(m),
+                    _ => None,
+                };
+                let status = Some(status.as_u16());
+                return Err(Attempt::Retry { why, after, outage, status, lasting: false, takes });
             }
             let another = another_for_status(status.as_u16(), &text);
             return Err(Attempt::Http { error: refusal, another });
@@ -1291,6 +1336,9 @@ enum Attempt {
         /// A failure that waiting does not cure, though a try again may (a name that did not resolve, a certificate
         /// not trusted, at a server that never answered): past the tries it is a refusal, not [`LlmError::Away`].
         lasting: bool,
+        /// The model's template refused the thinking level sent: the levels it says it takes (none, where it names
+        /// none).
+        takes: Option<Vec<String>>,
     },
     /// The model's line is full: Arena holds the request back, and says when to ask again.
     Busy {
@@ -1307,7 +1355,7 @@ enum Attempt {
 
 impl Attempt {
     fn retry(why: String) -> Self {
-        Attempt::Retry { why, after: None, outage: false, status: None, lasting: false }
+        Attempt::Retry { why, after: None, outage: false, status: None, lasting: false, takes: None }
     }
 }
 
@@ -2666,7 +2714,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_thinking_level_the_servers_template_refuses_is_dropped_and_not_waited_for() {
+    async fn a_thinking_level_a_template_refuses_without_naming_others_is_dropped_and_not_waited_for() {
         let server = MockServer::start().await;
         // The template raises (a 500) for a level it does not take, as a Qwen template behind Arena's gateway does.
         Mock::given(method("POST"))
@@ -2693,9 +2741,57 @@ mod tests {
             assert_eq!(c.message.content, "fine");
             assert!(slept.lock().expect("slept").is_empty(), "no wait: the refusal is not an outage");
             assert!(sink.notices.iter().any(|n| n.contains("does not take the thinking level")), "{:?}", sink.notices);
-            // The level is not sent again by this gateway.
-            assert!(g.effort_refused.load(std::sync::atomic::Ordering::Relaxed));
+            // The level is not sent again by this gateway, and Arena is told to add none of its own.
+            let mut sink = Collect::default();
+            g.complete(&r, &mut sink).await.expect("answered");
+            assert!(sink.notices.is_empty(), "{:?}", sink.notices);
         }
+        let sent: Vec<Value> =
+            server.received_requests().await.expect("sent").iter().map(|r| r.body_json().expect("json")).collect();
+        assert_eq!(sent.len(), 6);
+        assert_eq!(sent[2]["chat_template_kwargs"], serde_json::json!({"enable_thinking": true}));
+    }
+
+    #[tokio::test]
+    async fn a_refused_thinking_level_is_the_nearest_the_template_takes_though_arena_adds_its_default() {
+        let server = MockServer::start().await;
+        let body = sse(&[r#"{"choices":[{"delta":{"content":"fine"},"finish_reason":"stop"}]}"#, "[DONE]"]);
+        Mock::given(method("POST"))
+            .and(body_partial_json(serde_json::json!({"chat_template_kwargs": {"reasoning_effort": "low"}})))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        // Anything else is refused: Arena adds "medium" to a request that says nothing of thinking.
+        let said = format!(
+            "While executing CallExpression at line 100, column 24 in source:\n{}\n{{{{- raise_exception('Unexpected \
+             reasoning effort ' ~ reason...\nError: Jinja Exception: Unexpected reasoning effort medium. Supported \
+             efforts are xhigh, high, low and off.",
+            "x".repeat(200)
+        );
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(500).set_body_json(serde_json::json!({"error": {"code": 500, "message": said}})),
+            )
+            .mount(&server)
+            .await;
+        for (thinking, notice) in
+            [(Thinking::Level("medium".into()), "\u{201c}medium\u{201d}"), (Thinking::Default, "sent")]
+        {
+            let (mut g, slept) = unwaiting(&server.uri());
+            g.goes_on();
+            let mut r = ask();
+            r.thinking = thinking;
+            let mut sink = Collect::default();
+            assert_eq!(g.complete(&r, &mut sink).await.expect("answered").message.content, "fine");
+            assert!(slept.lock().expect("slept").is_empty(), "no wait: the refusal is not an outage");
+            let one = format!("This model does not take the thinking level {notice}: low is sent instead.");
+            assert_eq!(sink.notices, [one]);
+            // The next request, a copy's too, is right at once.
+            let mut sink = Collect::default();
+            g.clone().complete(&r, &mut sink).await.expect("answered");
+            assert!(sink.notices.is_empty(), "{:?}", sink.notices);
+        }
+        assert_eq!(server.received_requests().await.expect("sent").len(), 6, "one refusal for each gateway");
     }
 
     #[test]
