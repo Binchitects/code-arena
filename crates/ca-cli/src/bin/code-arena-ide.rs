@@ -8,7 +8,8 @@
 //! its stderr; elsewhere they are written to stderr as they come, and shown in a box of the desktop's (zenity,
 //! kdialog) only when there is no terminal to read them in.
 //!
-//! `code-arena-ide --pet` starts the PET's process that stays and ends at once: what Windows runs at login.
+//! `code-arena-ide --pet` starts the PET's process that stays and ends at once, and `--phone` the one phones are
+//! answered by: what Windows runs at login.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::collections::VecDeque;
@@ -29,10 +30,10 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let program = me.with_file_name(if cfg!(windows) { "code-arena.exe" } else { "code-arena" });
-    // The PET, started by the desktop at login: this one does not wait for it.
-    if std::env::args_os().nth(1).is_some_and(|a| a == "--pet") {
-        let pet = quiet(Command::new(&program).args(["pet", "stay", "--login"])).spawn();
-        return if pet.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    // What stays, started by the desktop at login: this one does not wait for it.
+    if let Some(args) = std::env::args_os().nth(1).and_then(|a| stays(&a.to_string_lossy())) {
+        let started = quiet(Command::new(&program).args(args)).spawn();
+        return if started.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     let mut cmd = Command::new(&program);
     cmd.arg("ide")
@@ -82,6 +83,15 @@ fn main() -> ExitCode {
         show(&text);
     }
     ExitCode::from(code.unwrap_or(1).clamp(1, 255) as u8)
+}
+
+/// What `code-arena` is given for a flag of the desktop's start at login.
+fn stays(flag: &str) -> Option<&'static [&'static str]> {
+    match flag {
+        "--pet" => Some(&["pet", "stay", "--login"]),
+        "--phone" => Some(&["phone", "serve"]),
+        _ => None,
+    }
 }
 
 /// With nothing of a terminal: its streams nowhere, and on Windows a console of its own that is never shown.
@@ -213,6 +223,13 @@ fn osascript_args(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_starts_what_stays_and_nothing_else_is_taken_for_it() {
+        assert_eq!(stays("--phone"), Some(&["phone", "serve"][..]));
+        assert_eq!(stays("--pet"), Some(&["pet", "stay", "--login"][..]));
+        assert!(["--web", "-C", "phone"].iter().all(|a| stays(a).is_none()));
+    }
 
     #[test]
     fn the_alert_on_macos_takes_the_text_as_an_argument() {
