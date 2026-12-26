@@ -162,7 +162,8 @@ person reads them (the first character of a file is line 1, column 1; the editor
   face says "MODEL's list says it does not see images. They are sent to find out." A face warns that a model cannot see
   only when `vision` and `vision_unsaid` are both false or missing: its server refused pictures, and it is given their
   names. `vision_learned: true | false` says what came of the pictures it was sent (missing: it was sent none yet). When
-  that changes, `settings_changed{models, model_info}` is sent after the turn, or after the PET's answer.
+  that changes, `settings_changed{models, model_info}` is sent after the turn, or after the PET's answer. A `model`
+  message lets go of what was learned of the model it names: its server is asked anew with the next picture.
 - `attached{q, labels}` names what the `@` mentions of question `q` sent from this machine: `src/a.rs:12-30`, `src/`, a
   picture's path, the lines of a symbol. What could not be sent, and a picture refused by the provider, is a `notice`.
 - `symbols{q, limit}` lists the names for `@sym:`.

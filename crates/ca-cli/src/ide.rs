@@ -1711,6 +1711,8 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
                 // A level the new model does not offer: the nearest lower one it does.
                 session::fit_thinking(p);
                 send(out, status(p, sh));
+                // The menu no longer says what is not known any more.
+                crate::ide_chat::pickers::tell_sight(sh);
             }
         }
         "thinking" => {

@@ -238,7 +238,8 @@ async fn a_sub_agent_asks_the_person_as_the_session_does_and_takes_none_where_no
         let o = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(crew)))).run(args, &ctx).await;
         assert!(!o.is_error, "{}", o.text);
         let asked = person.asked();
-        assert_eq!((desk.taken(), asked.len()), (taken, usize::from(says.is_some())), "{mode:?}: {asked:?}");
+        // The question is put each time; where nobody is, none answers it.
+        assert_eq!((desk.taken(), asked.len()), (taken, 1), "{mode:?}: {asked:?}");
         assert!(asked.iter().all(|(title, _, always)| title.contains("your screen") && always.is_none()));
     }
 }

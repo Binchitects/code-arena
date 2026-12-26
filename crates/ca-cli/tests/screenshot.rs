@@ -580,6 +580,19 @@ async fn a_picture_is_refused_once(engine: &'static str) {
     assert_eq!(all.iter().filter(|b| pictures(b) > 0).count(), 1, "of all that was asked, titles too");
     let last = all.iter().rfind(|b| !tools(b).is_empty()).expect("asked")["messages"].to_string();
     assert!(last.contains("And this?") && last.contains("shot.png"), "it has the name: {last}");
+    // Chosen again by the person (a projector may have been added since), its server is asked anew: the menu no longer
+    // says that it cannot see, and the next picture is sent, once.
+    page.send(Message::text(json!({"type": "model", "model": "m"}).to_string())).await.expect("send");
+    let told = until(&mut page, |v| v["type"] == "settings_changed" && v["model_info"].is_array()).await;
+    let row = told["model_info"].as_array().into_iter().flatten().find(|m| m["id"] == "m").expect("its row");
+    assert!(row["vision_learned"].is_null() && row["vision_unsaid"] == true, "{row}");
+    page.send(Message::text(json!({"type": "attach", "key": "b", "name": "shot.png", "from": from}).to_string()))
+        .await
+        .expect("send");
+    let kept = until(&mut page, |v| v["type"] == "attached_file" && v["key"] == "b").await;
+    let said = turn(&mut page, json!({"type": "send", "text": "And now?", "attachments": [kept["id"]]})).await;
+    assert_eq!((notices(&said, BLIND), notices(&said, REFUSED)), (0, 1), "{said:?}");
+    assert_eq!(p.requests().iter().filter(|b| pictures(b) > 0).count(), 2, "asked with it once more");
 }
 
 #[tokio::test(flavor = "multi_thread")]
