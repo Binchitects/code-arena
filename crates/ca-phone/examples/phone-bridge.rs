@@ -68,7 +68,10 @@ impl<W: Write + Send + 'static> Shell for Bridge<W> {
     }
 
     fn to_shell(&self, line: &str) {
-        self.write(&json!({"call": "toShell", "line": serde_json::from_str::<Value>(line).unwrap()}));
+        let line = serde_json::from_str::<Value>(line).unwrap();
+        // Before it is written: an Allow counts for the sheet that is drawn.
+        self.keystore.drawn(&line);
+        self.write(&json!({"call": "toShell", "line": line}));
     }
 
     fn sign(&self, ask: u64, key: Key, sheet: u64, text: &[u8]) {
