@@ -510,7 +510,12 @@ pub async fn doctor_to(
         Err(e) => say(format!("  server    {}", ui.red(&e.to_string()))),
     }
     let core = crate::core_intel::address(app);
-    say(format!("  core      {}", crate::core_intel::said(&core)));
+    let at_arena = match crate::core_intel::at_arena(app, &core).await {
+        Some(Ok(said)) => format!("; {said}"),
+        Some(Err(why)) => format!("; {}", ui.yellow(&why)),
+        None => String::new(),
+    };
+    say(format!("  core      {}{at_arena}", crate::core_intel::said(&core)));
     if let Some(said) = crate::core_intel::ignored(&core) {
         say(format!("  {}", ui.yellow(&said)));
     }

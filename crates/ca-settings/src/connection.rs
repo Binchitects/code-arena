@@ -337,6 +337,24 @@ impl Connection {
             .map(|h| format!("{}://core-intel.{h}/mcp", arena.scheme()));
         CoreIntel { url: guess, from: CoreIntelFrom::Guess, ignored }
     }
+
+    /// The host of Core Intel's address and the Arena's, when the first may be looked for at the second's address
+    /// where this computer does not know it: an https address that Arena published or that was guessed, on a true
+    /// subdomain of Arena's host. Never one the person set: that is used as they wrote it.
+    pub fn core_intel_at_arena(&self, found: &CoreIntel) -> Option<(String, String)> {
+        if found.from == CoreIntelFrom::Person {
+            return None;
+        }
+        let at = url::Url::parse(found.url.as_deref()?).ok().filter(|u| u.scheme() == "https")?;
+        let arena = url::Url::parse(self.url.as_deref()?).ok()?;
+        let (host, own) = (at.host_str()?, arena.host_str()?);
+        subdomain(host, own).then(|| (host.to_string(), own.to_string()))
+    }
+}
+
+/// Whether `host` is a true subdomain of `own`, itself a name (an address has none).
+fn subdomain(host: &str, own: &str) -> bool {
+    !is_address(own) && host.strip_suffix(own).is_some_and(|s| s.ends_with('.'))
 }
 
 /// The published address, when the person's key may be sent to it: https (or the Arena's own scheme), on the Arena's
@@ -346,7 +364,7 @@ fn on_arenas_host(arena: &url::Url, published: &str) -> Result<String, String> {
     let (Some(host), Some(own)) = (u.host_str(), arena.host_str()) else {
         return Err("an address with no host".into());
     };
-    let theirs = host == own || (!is_address(own) && host.strip_suffix(own).is_some_and(|s| s.ends_with('.')));
+    let theirs = host == own || subdomain(host, own);
     let safe = (u.scheme() == "https" || (u.scheme() == "http" && arena.scheme() == "http"))
         && u.username().is_empty()
         && u.password().is_none();
@@ -606,6 +624,31 @@ mod tests {
         }
         let other = ip.core_intel(&Published::Address("http://10.0.0.6/mcp".into()));
         assert_eq!((other.url, other.ignored.is_some()), (None, true));
+    }
+
+    #[test]
+    fn core_intel_may_be_at_arenas_address_only_under_its_host_over_https_and_not_by_the_persons_word() {
+        let c = arena("https://llm.example.com");
+        let at = |c: &Connection, p: &Published| c.core_intel_at_arena(&c.core_intel(p));
+        let given = |u: &str| Published::Address(u.into());
+        let both = |h: &str| Some((h.to_string(), "llm.example.com".to_string()));
+        assert_eq!(at(&c, &given("https://tools.llm.example.com:8443/mcp")), both("tools.llm.example.com"));
+        assert_eq!(at(&c, &Published::Unknown), both("core-intel.llm.example.com"), "the guess");
+        assert_eq!(at(&c, &given("https://tools.elsewhere.test/mcp")), both("core-intel.llm.example.com"));
+        assert_eq!(at(&c, &given("https://llm.example.com/core/mcp")), None, "Arena's own name");
+        // A name that only ends as Arena's does is not under it: Arena's word for it is not taken at all.
+        assert_eq!(at(&c, &given("https://evilllm.example.com/mcp")), both("core-intel.llm.example.com"));
+        assert_eq!(at(&c, &Published::Off), None);
+        // Over http there is no certificate to say who answers.
+        let plain = arena("http://llm.example.com");
+        assert_eq!(at(&plain, &Published::Unknown), None);
+        assert_eq!(at(&plain, &given("http://tools.llm.example.com/mcp")), None);
+        assert_eq!(at(&plain, &given("https://tools.llm.example.com/mcp")), both("tools.llm.example.com"));
+        assert_eq!(at(&arena("https://10.0.0.5"), &given("https://10.0.0.5:9000/mcp")), None);
+        for own in ["https://elsewhere.test/mcp", "https://tools.llm.example.com/mcp"] {
+            let set = Connection { core_intel_url: Some(own.into()), ..c.clone() };
+            assert_eq!(at(&set, &Published::Unknown), None, "{own}");
+        }
     }
 
     #[test]

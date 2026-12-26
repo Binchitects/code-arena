@@ -1,9 +1,15 @@
 //! Where Core Intel's tools are. Arena says it (`GET /api/info`, `coreIntelUrl`); what it last said is kept in the data
 //! folder, so that a start does not wait for it. The rules of which address is used are [`Connection::core_intel`].
 
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ca_arena::types::Info;
+use ca_mcp::McpError;
+use ca_net::NetError;
+use ca_net::at_arena::AtArena;
+use ca_settings::Connection;
 use ca_settings::connection::{CoreIntel, CoreIntelFrom, Published};
 use ca_settings::schema;
 use serde::{Deserialize, Serialize};
@@ -98,6 +104,140 @@ pub fn said(found: &CoreIntel) -> String {
         (None, CoreIntelFrom::Arena) => "off (Arena says so)".into(),
         (None, _) => "none (Arena gave none, and none is guessed for an address or localhost)".into(),
     }
+}
+
+/// Core Intel's address where this computer may not know its name and know Arena's: it is then reached at Arena's own
+/// address ([`ca_net::at_arena`]), and said to be.
+#[derive(Clone)]
+pub struct Elsewhere {
+    at: AtArena,
+    /// What the log was last told of it: tries that end the same are told once.
+    logged: Arc<Mutex<String>>,
+}
+
+impl Elsewhere {
+    /// None for an address that is only ever used as it is: the person's own, one over http, Arena's own host.
+    pub fn of(c: &Connection, found: &CoreIntel) -> Option<Self> {
+        let (name, arena) = c.core_intel_at_arena(found)?;
+        Some(Elsewhere { at: AtArena::new(&name, &arena)?, logged: Arc::default() })
+    }
+
+    /// The client its connections are made with, which is nobody else's.
+    pub fn client(&self, ca: Option<&Path>) -> Result<reqwest::Client, NetError> {
+        self.at.client(ca)
+    }
+
+    /// Said while it is reached at Arena's address.
+    pub fn said(&self) -> Option<String> {
+        self.at.used().then(|| {
+            format!(
+                "this computer does not know the name {}: Core Intel is reached at Arena's own address",
+                self.at.name()
+            )
+        })
+    }
+
+    /// What a try to connect gave: when one at Arena's address failed, the error says both that and the name nobody
+    /// here knows. It is one of a server out of reach, whatever answered there, so it is tried again as one is.
+    /// `shown`: a text without what may be secret in it, for the log.
+    pub fn tried<T>(&self, r: Result<T, McpError>, shown: impl Fn(&str) -> String) -> Result<T, McpError> {
+        let Some(said) = self.said() else {
+            self.log(String::new());
+            return r;
+        };
+        match r {
+            Ok(t) => {
+                self.log(said);
+                Ok(t)
+            }
+            Err(e) => {
+                let why = format!(
+                    "this computer does not know the name {}, and the try at Arena's own address failed: {}",
+                    self.at.name(),
+                    why(&e)
+                );
+                self.log(shown(&why));
+                Err(McpError::Net(NetError::Other(why)))
+            }
+        }
+    }
+
+    fn log(&self, said: String) {
+        let Ok(mut last) = self.logged.lock() else { return };
+        if *last != said {
+            if !said.is_empty() {
+                crate::log::line(&format!("Core Intel: {said}"));
+            }
+            *last = said;
+        }
+    }
+
+    /// The same, its names looked up by a test's stand-in.
+    #[cfg(test)]
+    pub fn looked_up_by(mut self, look_up: ca_net::at_arena::LookUp) -> Self {
+        self.at = self.at.looked_up_by(look_up);
+        self
+    }
+}
+
+/// What went wrong at Arena's address, in words that do not send the person after the wrong thing: what answers there
+/// may not be Core Intel at all.
+fn why(e: &McpError) -> String {
+    match e {
+        McpError::Net(NetError::Certificate { .. }) => {
+            "the certificate there is not for that name, or not trusted (the company's CA is given with --ca or \
+             ARENA_CA_CERT)"
+                .into()
+        }
+        McpError::NotThere { .. } => "what answers there has no such MCP endpoint (404)".into(),
+        McpError::Timeout(s) => format!("no answer for {s} s"),
+        e => e.to_string(),
+    }
+}
+
+/// The longest `doctor` waits for Core Intel at Arena's address.
+const TRY: Duration = Duration::from_secs(30);
+
+/// What `doctor` adds to Core Intel's line where this computer does not know its name and knows Arena's: it is
+/// connected to as a session would be, and what came of it said (`Err`: it failed). Nothing where the name is known.
+pub async fn at_arena(app: &App, found: &CoreIntel) -> Option<Result<String, String>> {
+    let c = &app.connection;
+    if !c.signed_in() || !app.settings.bool(&schema::CORE_INTEL_TOOLS) {
+        return None;
+    }
+    connected(&Elsewhere::of(c, found)?, c, found.url.as_deref()?).await
+}
+
+/// As [`at_arena`], for an address and where it may be.
+pub(crate) async fn connected(e: &Elsewhere, c: &Connection, url: &str) -> Option<Result<String, String>> {
+    // One limit for the look-ups and the connection: a name's look-up that hangs holds `doctor` no longer.
+    let until = tokio::time::Instant::now() + TRY;
+    if !tokio::time::timeout_at(until, e.at.needed()).await.unwrap_or(false) {
+        return None;
+    }
+    let listed = async {
+        let mut m = ca_mcp::Client::http_by(e.client(c.ca.as_deref())?, url, c.api_key.clone(), vec![], None);
+        m.initialize().await?;
+        let tools = m.list_tools().await?.len();
+        m.close().await;
+        Ok(tools)
+    };
+    let r = tokio::time::timeout_at(until, listed).await.unwrap_or(Err(McpError::Timeout(TRY.as_secs())));
+    let shown = |text: &str| {
+        let text = crate::servers::plain_error(Some(url), text);
+        // What answers there may repeat what it was sent.
+        match c.api_key.as_ref().filter(|k| !k.is_empty()) {
+            Some(k) => text.replace(k.expose(), "…"),
+            None => text,
+        }
+    };
+    let r = e.tried(r, shown);
+    // Nothing of it when it was not at Arena's address after all (a proxy looks the name up itself).
+    let said = e.said()?;
+    Some(match r {
+        Ok(n) => Ok(format!("{said} ({n} tools)")),
+        Err(e) => Err(shown(&e.to_string())),
+    })
 }
 
 #[cfg(test)]

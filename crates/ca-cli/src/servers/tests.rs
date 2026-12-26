@@ -2,6 +2,8 @@
 
 use std::sync::Mutex;
 
+mod at_arena;
+
 use super::*;
 use serde_json::json;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};

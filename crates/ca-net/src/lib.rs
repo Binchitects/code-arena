@@ -1,6 +1,7 @@
 //! The HTTP client every part of Code Arena uses: the system's CAs and the company's (`--ca`), TCP keep-alive so a
 //! server gone without a word is found out, Code Arena's User-Agent, and errors in words a person can act on.
 
+pub mod at_arena;
 pub mod fetch;
 pub mod guarded;
 pub mod way;
