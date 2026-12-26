@@ -21,8 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ca_core::Paths;
-use ca_phone::wire::names::{self, About, Message, Right, Way};
 use ca_phone::wire::limits;
+use ca_phone::wire::names::{self, About, Message, Right, Way};
 use ca_session::{Stop, Store};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -362,7 +362,8 @@ pub async fn desk(
     let (found, mut finds) = mpsc::unbounded_channel();
     let (later, mut done) = mpsc::unbounded_channel();
     let (follow, answering) = (Follow::default(), HashSet::new());
-    let mut desk = Desk { paths, phones: HashMap::new(), reader: None, found, later, lends, follow, answering, program };
+    let mut desk =
+        Desk { paths, phones: HashMap::new(), reader: None, found, later, lends, follow, answering, program };
     let every = |t: Duration| {
         let mut i = tokio::time::interval(t);
         i.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -885,7 +886,8 @@ impl Desk {
             return self.refuse(number, m, "failed", "The sessions on the computer could not be read just now.");
         };
         a["n"] = m["n"].clone();
-        let needs = a["type"].as_str().and_then(|t| names::find(Way::ComputerToPhone, t)).map_or(Right::Look, |w| w.right);
+        let needs =
+            a["type"].as_str().and_then(|t| names::find(Way::ComputerToPhone, t)).map_or(Right::Look, |w| w.right);
         if self.phones.get(&number).is_some_and(|p| p.may() < needs) {
             // Taken away while it was read.
             return self.refuse(number, m, "rights", "This phone may not do that any more.");

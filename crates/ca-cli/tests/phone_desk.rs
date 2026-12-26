@@ -46,7 +46,8 @@ impl Home {
         std::fs::create_dir_all(&at).expect("folder");
         let at = std::fs::canonicalize(at).expect("real").display().to_string();
         let file = self.data().join("trust.json");
-        let mut kept: Value = std::fs::read(&file).map(|t| serde_json::from_slice(&t).expect("json")).unwrap_or_default();
+        let mut kept: Value =
+            std::fs::read(&file).map(|t| serde_json::from_slice(&t).expect("json")).unwrap_or_default();
         kept["folders"][&at] = json!(true);
         std::fs::write(file, kept.to_string()).expect("trust");
         at

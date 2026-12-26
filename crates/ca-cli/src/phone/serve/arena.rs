@@ -153,10 +153,14 @@ mod tests {
         // A file that is there and holds no certificate, and one that is not there: said without its place.
         std::fs::write(&ca, key).expect("written");
         assert_eq!(said(&c), json!({"type": "phone_arena", "error": "The CA's file could not be read."}));
-        let system = Connection { ca_source: Some(CaSource::SslCertFile), ca: Some(ca.clone()), ..Connection::default() };
+        let system =
+            Connection { ca_source: Some(CaSource::SslCertFile), ca: Some(ca.clone()), ..Connection::default() };
         let system = Connection { url: Some("https://llm.example".into()), ..system };
-        assert_eq!(said(&system), json!({"type": "phone_arena", "url": "https://llm.example", "name": "llm.example",
-            "gateway": "https://gateway.llm.example"}));
+        assert_eq!(
+            said(&system),
+            json!({"type": "phone_arena", "url": "https://llm.example", "name": "llm.example",
+            "gateway": "https://gateway.llm.example"})
+        );
         std::fs::remove_file(&ca).expect("away");
         assert_eq!(said(&c), json!({"type": "phone_arena", "error": "The CA's file could not be read."}));
         assert_eq!(said(&Connection::default()), json!({"type": "phone_arena"}));

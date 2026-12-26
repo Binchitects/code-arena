@@ -21,8 +21,8 @@ use ca_session::{Store, Summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::follow::Lent;
 use super::flows;
+use super::follow::Lent;
 use crate::overview::{self, Running, State, face};
 use crate::schedules::{self, Outcome, Proc, Run};
 

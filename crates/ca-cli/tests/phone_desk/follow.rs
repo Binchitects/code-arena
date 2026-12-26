@@ -415,9 +415,7 @@ fn a_new_chat_begins_in_a_trusted_folder_alone_in_ask_mode_and_once_for_its_key(
     let all = desk.ask(1, json!({"type": "phone_folders"}));
     let paths: Vec<&Value> = all["folders"].as_array().expect("folders").iter().map(|f| &f["path"]).collect();
     assert_eq!(paths, [&json!(folder)], "{all}");
-    let new = |folder: &str, words: &str, key: &str| {
-        json!({"type": "phone_new", "kind": "chat", "folder": folder, "text": words, "key": key})
-    };
+    let new = |folder: &str, words: &str, key: &str| json!({"type": "phone_new", "kind": "chat", "folder": folder, "text": words, "key": key});
     for at in [&strange, "/", &format!("{folder}/.."), &format!("{folder}/")] {
         let no = desk.ask(1, new(at, "hello", "k0"));
         assert!(no["error"].as_str().is_some_and(|e| e.contains("not trusted")), "{at}: {no}");
@@ -445,7 +443,8 @@ fn a_new_chat_begins_in_a_trusted_folder_alone_in_ask_mode_and_once_for_its_key(
     let no = desk.ask(1, new(&folder, "refuse this", "k2"));
     assert_eq!((&no["error"], &no["session"]), (&json!("Not now."), &Value::Null), "{no}");
     assert!(desk.ask(1, new(&folder, "hello", "k2"))["session"].is_string());
-    let task = json!({"type": "phone_new", "kind": "task", "folder": folder, "text": "tidy", "edits": true, "key": "k3"});
+    let task =
+        json!({"type": "phone_new", "kind": "task", "folder": folder, "text": "tidy", "edits": true, "key": "k3"});
     assert!(desk.ask(1, task)["session"].is_string());
     let last = home.driven().pop().expect("a driver");
     let said = last.iter().find(|m| m["type"] == "lend").expect("the words");
@@ -517,9 +516,8 @@ fn a_yes_is_taken_for_the_very_question_that_was_shown_on_that_line_and_no_other
     // Another string than the one that was shown, another line's number, another key, no signature at all.
     let changed = ask["body"].as_str().expect("body").replace("a.txt", "b.txt");
     refused(&mut desk, 1, phone.says_yes(&ask, &changed), "wrong");
-    let mut elsewhere = phone.yes(&ask);
     phone.nonce = [9; 32];
-    std::mem::swap(&mut elsewhere, &mut phone.yes(&ask));
+    let elsewhere = phone.yes(&ask);
     refused(&mut desk, 1, elsewhere, "wrong");
     phone.nonce = [1; 32];
     refused(&mut desk, 1, Phone::new("Pixel 8").yes(&ask), "wrong");

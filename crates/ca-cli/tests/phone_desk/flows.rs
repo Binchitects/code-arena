@@ -158,7 +158,10 @@ fn a_schedule_runs_from_a_phone_and_its_question_is_allowed_there_once_and_not_w
     let q = json!({"type": "phone_question", "session": session, "id": id});
     let ask = desk.ask(1, q.clone());
     let body: Value = serde_json::from_str(ask["body"].as_str().expect("body")).expect("json");
-    assert_eq!((&body["tool"], &body["subject"], &body["task"]), (&json!("write_file"), &json!("x.txt"), &json!("notes")));
+    assert_eq!(
+        (&body["tool"], &body["subject"], &body["task"]),
+        (&json!("write_file"), &json!("x.txt"), &json!("notes"))
+    );
     assert_eq!((&body["id"], &body["session"], &body["folder"]), (&json!(id), &session, &json!(folder)));
     assert_eq!(body["arguments"], json!({"path": "x.txt", "content": "hi\n"}));
     // Only its first call is allowed, by its tool and subject: the rest may come otherwise, and that is said.
@@ -183,10 +186,12 @@ fn a_schedule_runs_from_a_phone_and_its_question_is_allowed_there_once_and_not_w
     let ends = until("one is taken", || {
         desk.say(1, &one);
         desk.say(2, &two);
-        let ends = [(1, 1), (2, 2)].map(|(line, n)| loop {
-            let m = desk.hear(line);
-            if m["n"] == json!(n) {
-                break m;
+        let ends = [(1, 1), (2, 2)].map(|(line, n)| {
+            loop {
+                let m = desk.hear(line);
+                if m["n"] == json!(n) {
+                    break m;
+                }
             }
         });
         ends.iter().any(|m| m["why"] != "failed").then_some(ends)
@@ -311,7 +316,11 @@ fn an_agent_of_arenas_is_listed_and_run_from_a_phone_and_followed_and_never_said
         "/api/code-arena/agents",
         yes(json!([{"id": "a1", "name": "Mailer", "trigger": "manual", "enabled": true}])),
     );
-    arena.answers("POST", "/api/code-arena/agents/a1/run", ResponseTemplate::new(202).set_body_json(json!({"id": "r1"})));
+    arena.answers(
+        "POST",
+        "/api/code-arena/agents/a1/run",
+        ResponseTemplate::new(202).set_body_json(json!({"id": "r1"})),
+    );
     arena.answers(
         "GET",
         "/api/code-arena/agents/runs/r1",
@@ -328,7 +337,9 @@ fn an_agent_of_arenas_is_listed_and_run_from_a_phone_and_followed_and_never_said
     assert_eq!((&all["flows"][0]["kind"], &all["flows"][0]["name"]), (&json!("arena"), &json!("Mailer")), "{all}");
     let run = desk.ask(1, json!({"type": "phone_flow_run", "id": "arena:a1", "text": "the news"}));
     assert_eq!(run["run"], "r1", "{run}");
-    until("it is followed", || (desk.ask(1, json!({"type": "phone_flows"}))["flows"][0]["running"] == true).then_some(()));
+    until("it is followed", || {
+        (desk.ask(1, json!({"type": "phone_flows"}))["flows"][0]["running"] == true).then_some(())
+    });
     let stop = desk.ask(1, json!({"type": "phone_flow_stop", "id": "arena:a1"}));
     assert!(stop["error"].as_str().is_some_and(|e| e.contains("no way to stop")), "{stop}");
 

@@ -37,8 +37,7 @@ struct Bare {
 
 impl Out for Bare {
     fn say(&self, line: Arc<str>) -> bool {
-        !self.stuck.load(Ordering::SeqCst)
-            && self.to.send(format!("{{\"line\":{},\"m\":{line}}}", self.line)).is_ok()
+        !self.stuck.load(Ordering::SeqCst) && self.to.send(format!("{{\"line\":{},\"m\":{line}}}", self.line)).is_ok()
     }
 
     fn end(&self, why: &'static str) {

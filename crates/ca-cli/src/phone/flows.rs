@@ -244,7 +244,9 @@ async fn seen_through(paths: Paths, arena: ArenaClient, agent: String, run: Stri
                     return;
                 }
             }
-            Err(ArenaError::Net(_) | ArenaError::Parse { .. } | ArenaError::Status { status: 408 | 429 | 500.., .. }) => {
+            Err(
+                ArenaError::Net(_) | ArenaError::Parse { .. } | ArenaError::Status { status: 408 | 429 | 500.., .. },
+            ) => {
                 unreached += 1;
             }
             // Asking again does not help: the run is gone, or not the person's to read.
@@ -280,9 +282,7 @@ pub fn log(paths: &Paths, m: &Value) -> Value {
     let no = |e: &str| json!({"type": "phone_log", "id": id, "run": run, "error": e});
     let Some((_, r)) = id.strip_prefix(SCHEDULE).and_then(|name| kept(paths, name, run)) else { return no(NOT_KEPT) };
     let ended = !r.live(now());
-    let said = |text: &str, at: u64, cut: bool| {
-        json!({"type": "phone_log", "id": id, "run": run, "text": text, "at": at, "cut": cut, "ended": ended})
-    };
+    let said = |text: &str, at: u64, cut: bool| json!({"type": "phone_log", "id": id, "run": run, "text": text, "at": at, "cut": cut, "ended": ended});
     // Not written yet, or gone.
     let Ok(mut f) = std::fs::File::open(&r.log) else { return said("", 0, false) };
     let size = f.metadata().map(|m| m.len()).unwrap_or(0);
@@ -399,9 +399,10 @@ pub fn question(paths: &Paths, session: &str, id: &str) -> Result<Value, Refused
 fn given(store: &ca_session::Store, session: &str, tool: &str, subject: &str) -> Option<Value> {
     let page = store.page(session, 1, None).ok()?;
     let calls = page.messages.iter().rev().flat_map(|m| m.message.tool_calls.iter().rev());
-    calls.filter(|c| c.name == tool).filter_map(|c| serde_json::from_str::<Value>(&c.arguments).ok()).find(|a| {
-        a.as_object().is_some_and(|o| o.values().any(|v| v.as_str().is_some_and(|v| v == subject)))
-    })
+    calls
+        .filter(|c| c.name == tool)
+        .filter_map(|c| serde_json::from_str::<Value>(&c.arguments).ok())
+        .find(|a| a.as_object().is_some_and(|o| o.values().any(|v| v.as_str().is_some_and(|v| v == subject))))
 }
 
 /// The answer to a run's question, found good: a yes takes the run up again in this process, a no ends it. `said` hears
@@ -441,5 +442,38 @@ pub fn answer(
     };
     if let Err(e) = std::thread::Builder::new().name("phone-answer".into()).spawn(run) {
         crate::log::line(&format!("a phone's answer to a schedule's run was not taken: {e}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_piece_of_an_output_begins_and_ends_with_a_whole_letter() {
+        let all = "añb".as_bytes();
+        assert_eq!(piece(all, false, false), ("añb".into(), 4));
+        assert_eq!(piece(&all[..2], false, false), ("a".into(), 1), "the rest of it is to come");
+        assert_eq!(piece(&all[2..], true, false), ("b".into(), 2));
+        // Of a run that is over nothing more comes, and bytes that are no text hold up nothing.
+        assert_eq!(piece(&all[..2], false, true), ("a\u{fffd}".into(), 2));
+        assert_eq!(piece(b"a\xffb", false, false), ("a\u{fffd}b".into(), 3));
+        assert_eq!(piece(b"", false, false), (String::new(), 0));
+    }
+
+    #[test]
+    fn a_question_names_its_schedule_and_its_run_and_nothing_else_is_one() {
+        assert_eq!(names("run:notes:20261226-044028.047:1"), Some(("notes", "20261226-044028.047")));
+        assert_eq!(names("run:at 9:00:r1:1"), Some(("at 9:00", "r1")));
+        for id in ["run:notes:r1:2", "run:notes:r1", "p7", "run:", "run:1"] {
+            assert_eq!(names(id), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_sentence_is_one() {
+        assert_eq!(words("notes is running now"), "Notes is running now.");
+        assert_eq!(words("Is it?"), "Is it?");
+        assert_eq!(words(""), ".");
     }
 }

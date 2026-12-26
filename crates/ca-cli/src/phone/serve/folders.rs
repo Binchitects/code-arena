@@ -13,7 +13,8 @@ const MOST: usize = 200;
 
 /// `phone_folders`: the last used first, each with the model its last session had.
 pub fn listed(store: &Store, paths: &Paths) -> ca_session::Result<Value> {
-    let mut all = store.folders()?.into_iter().map(|(at, model, used)| (at, Some(model), Some(used))).collect::<Vec<_>>();
+    let mut all =
+        store.folders()?.into_iter().map(|(at, model, used)| (at, Some(model), Some(used))).collect::<Vec<_>>();
     let had: HashSet<String> = all.iter().map(|f| f.0.clone()).collect();
     all.extend(named(&paths.data).into_iter().filter(|f| !had.contains(f)).map(|f| (f, None, None)));
     let good = |at: &str| crate::ide_trust::trusted(&paths.data, Path::new(at)) && Path::new(at).is_dir();
