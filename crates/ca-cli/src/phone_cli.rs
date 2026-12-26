@@ -398,15 +398,28 @@ fn question(want: &Value) -> String {
         ),
         None => format!("{name} asks to be let in again, from {from}. It was not here since {}.", day(&want["seen"])),
     };
-    format!(
-        "\n{who}\n\n  look    it reads and follows\n  answer  it also allows once, denies, chooses and stops\n  \
-         work    it also writes, begins and runs (every command and change still asks)\n\n\
-         Let it in with: look, answer or work? Anything else is no: "
-    )
+    let rights = offered(want);
+    let means = |right: &str| match right {
+        "look" => "  look    it reads and follows\n",
+        "answer" => "  answer  it also allows once, denies, chooses and stops\n",
+        _ => "  work    it also writes, begins and runs (every command and change still asks)\n",
+    };
+    let all: String = rights.iter().map(|r| means(r)).collect();
+    let names = match rights.as_slice() {
+        [some @ .., last] if !some.is_empty() => format!("{} or {last}", some.join(", ")),
+        one => one.concat(),
+    };
+    format!("\n{who}\n\n{all}\nLet it in with: {names}? Anything else is no: ")
 }
 
-fn answered(typed: &str) -> Option<&'static str> {
-    ["look", "answer", "work"].into_iter().find(|right| typed.trim().eq_ignore_ascii_case(right))
+/// The rights a phone may be let in with: a paired one long away, with those it had and no more.
+fn offered(want: &Value) -> Vec<&'static str> {
+    let had = want["rights"].as_array();
+    ["look", "answer", "work"].into_iter().filter(|r| had.is_none_or(|had| had.iter().any(|h| h == r))).collect()
+}
+
+fn answered(want: &Value, typed: &str) -> Option<&'static str> {
+    offered(want).into_iter().find(|right| typed.trim().eq_ignore_ascii_case(right))
 }
 
 fn day(at: &Value) -> String {
@@ -486,7 +499,7 @@ fn asks(talk: &mut Talk, mut waits: Vec<Value>, again: bool) -> Done {
         match talk.heard.recv() {
             Ok(Heard::Typed(typed)) => match &mut open {
                 Some((want, given @ None)) => {
-                    let right = answered(&typed);
+                    let right = answered(want, &typed);
                     *given = Some(right.unwrap_or_default());
                     let rights: Vec<&str> = right.into_iter().collect();
                     talk.say(&json!({"type": "phone_allow", "number": want["number"], "rights": rights}))?;
@@ -822,6 +835,8 @@ mod tests {
 
     #[test]
     fn only_a_right_that_is_named_lets_a_phone_in() {
+        let new = json!({"number": 1, "digits": "493201"});
+        let answered = |typed: &str| super::answered(&new, typed);
         assert_eq!(
             (answered("work"), answered(" Look \n"), answered("answer")),
             (Some("work"), Some("look"), Some("answer"))
@@ -829,6 +844,11 @@ mod tests {
         for no in ["", "\n", "y", "yes", "no", "all", "work look", "a"] {
             assert_eq!(answered(no), None, "{no:?}");
         }
+        // One long away comes in with what it had, and no more is offered.
+        let away = json!({"number": 1, "rights": ["look", "answer"]});
+        assert_eq!((super::answered(&away, "answer"), super::answered(&away, "work")), (Some("answer"), None));
+        assert!(question(&away).contains("with: look or answer? ") && !question(&away).contains("work"));
+        assert!(question(&new).contains("with: look, answer or work? "));
     }
 
     #[test]
