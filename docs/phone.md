@@ -69,8 +69,9 @@ phones that come with one code; neither is let in. At the very moment you press 
 the computer can end up with a phone in its list that is not paired on the phone's side. It can do nothing there: remove it.
 
 A phone that was not here for 30 days is asked about again on the computer before it is let in, in the Phones dialog or where
-`code-arena phone add --again` runs; a notice on the desktop or in the window tells of it. The dialog offers it what it was allowed
-before and no more: more you can give it in the list afterwards.
+`code-arena phone add --again` runs. Each open window of Code Arena tells of it, also one in which you never opened the dialog, and
+with no window open a notice on the desktop. It gets what it was allowed before and no more: more you can give it in the list
+afterwards.
 
 ### What runs on the computer
 
@@ -190,8 +191,8 @@ computer alone; then give the number of that computer as its network address. Th
 name, for `DOMAIN` and for `gateway.DOMAIN`, so another machine at that address is refused.
 
 If nobody on the phone knows who made Arena's certificate, the app shows the SHA-256 of its CA and waits. Nothing was sent
-until then, not your name either. Trust it only when the number is the same as that of your Arena's CA file, on the machine
-where you have it:
+until then, not your name either. Trust it only when the number is the same as the one behind "Arena's CA" in
+`code-arena phone status`, on a computer whose Code Arena uses this Arena, or as that of the CA file where you have it:
 
     openssl x509 -in CA-FILE -outform DER | openssl dgst -sha256
 
