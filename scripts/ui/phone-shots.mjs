@@ -51,8 +51,8 @@ const APP = {
   type: "app_state", computer: { known: true, away: false, name: "SHOP-PC" }, arena: { known: true, away: false, name: "llm.example" },
   computers: [{ id: "a", name: "SHOP-PC", shown: true }], can: ["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"], rights: ["look", "answer", "work"], while_working: "queue", version: "2.13.0",
 };
-const AWAY = { ...APP, top: "SHOP-PC is away since 14:02.", computer: { known: true, away: true, since: today(14, 2), name: "SHOP-PC" }, can: [], rights: [] };
-const BOTH = { ...AWAY, top: "SHOP-PC is away since 14:02.", arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } };
+const AWAY = { ...APP, top: "SHOP-PC is away since 14:02. Chats go through Arena.", computer: { known: true, away: true, since: today(14, 2), name: "SHOP-PC" }, can: [], rights: [] };
+const BOTH = { ...AWAY, top: "SHOP-PC is away since 14:02. Arena does not answer either.", arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } };
 
 const user = (text, q, more = {}) => ({ role: "user", text, turn: q, q, ...more });
 const says = (text, turn, more = {}) => ({ role: "assistant", text, turn, ...more });
@@ -87,7 +87,7 @@ const FA = [
 const state = (row, messages, more = {}) => ({ type: "state", row, folder: SHOP, model: "qwen3-coder", mode: "ask", branch: "main", running: false, now: NOW, messages, queued: [], queue: {}, while_working: "queue", ...more });
 const waits = [
   { id: 12, text: "Also check the empty basket.", later: true, after: true },
-  { id: 13, text: "سپس نسخهٔ تازه را بساز.", later: true, after: true, again: true },
+  { id: 13, text: "سپس نسخهٔ تازه را بساز.", later: true, after: true, again: true, phone: "Pixel 8" },
   { id: 14, text: "Then write down in CHANGES.md what was wrong, in two sentences a customer understands, and say since when it was so.", later: true, after: true },
 ];
 
@@ -168,8 +168,8 @@ export const SCREENS = {
   "work-empty": { w: { rows: rows.slice(12) } },
   "work-away": { w: { app: AWAY, old: true, rows: rows.map((r) => ({ ...r, way: r.row[0] === "s" ? "arena" : "kept", follow: false, ask: undefined })) } },
   "work-both-away": { w: { app: BOTH, old: true, rows: rows.map((r) => ({ ...r, way: "kept", follow: false, ask: undefined })) } },
-  "work-arena-away": { w: { app: { ...APP, arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } }, rows: rows.map((r) => (r.way === "arena" ? { ...r, way: "kept", follow: false, write: false } : r)) }, until: has("Arena is away since 14:02") },
-  "work-away-key-refused": { w: { app: { ...AWAY, arena: { known: true, refused: true, name: "llm.example" } }, old: true, rows: rows.map((r) => ({ ...r, way: "kept", follow: false, ask: undefined })) }, until: has("Sign in") },
+  "work-arena-away": { w: { app: { ...APP, top: "Arena is away since 14:02.", arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } }, rows: rows.map((r) => (r.way === "arena" ? { ...r, way: "kept", follow: false, write: false } : r)) }, until: has("Arena is away since 14:02") },
+  "work-away-key-refused": { w: { app: { ...AWAY, top: "SHOP-PC is away since 14:02. Arena does not take this phone's key any more. Sign in again.", arena: { known: true, refused: true, name: "llm.example" } }, old: true, rows: rows.map((r) => ({ ...r, way: "kept", follow: false, ask: undefined })) }, until: has("Sign in") },
   "work-key-refused": { w: { app: { ...APP, top: "Arena does not take this phone's key any more. Sign in again.", arena: { known: true, refused: true } } } },
   "work-arena-only": { w: { app: { ...APP, computer: { known: false }, computers: [], can: [], rights: [] }, rows: rows.filter((r) => r.way === "arena") } },
   "work-two-computers": { w: { app: { ...APP, computers: [{ id: "a", name: "SHOP-PC", shown: true }, { id: "b", name: "Sara's notebook" }], newer: "2.14.0" }, rows: rows.slice(2, 5) } },
@@ -199,6 +199,7 @@ export const SCREENS = {
   "chat-lost": { at: chat("s:move"), w: { follow: (row) => [running(row, half), { type: "text", row, delta: "There are 1 204 pictures. I copy them first" }] }, do: async (p) => { await p.until(has("I copy them first")); p.engine.say(AWAY, { type: "phone_list", part: "change", rows: [{ ...rows[2], way: "arena" }], at: NOW }); await p.until(has("goes on there")); } },
   "chat-kept": { at: chat("s:basket"), w: { app: BOTH, old: true, rows: rows.map((r) => ({ ...r, way: "kept", follow: false })) }, until: has("Kept on this phone") },
   "chat-terminal": { at: chat("s:term"), until: has("open in a terminal") },
+  "chat-yolo-queue": { at: chat("s:basket"), w: { rest: true, follow: (row) => [state(row, THREAD, { mode: "yolo", queued: [{ ...waits[0], phone: "Pixel 8" }, waits[2]], queue: { held: "yolo", says: "Held: nothing from a phone begins in yolo mode" } })] }, do: async (p) => { await p.until(has("2 messages wait")); await p.tap(".ph-queue-open"); await p.until(has("From SHOP-PC")); } },
   "chat-yolo": { at: chat("s:basket"), w: { rest: true, follow: (row) => [state(row, THREAD, { mode: "yolo" })] }, until: has("without asking") },
   "chat-refused": { at: chat("s:basket"), w: { rest: true, on: { phone_send: (m) => ({ type: "refused", row: m.row, of: m.type, key: m.key, reason: "Words that begin with / or ! are for the computer. Do that on SHOP-PC." }) } }, do: async (p) => { await type("/mode plan")(p); await p.tap(".ph-ways .primary"); await p.until(has("are for the computer")); } },
   arena: { at: chat("c:ideas"), w: { follow: arena({}) }, until: has("Barefoot") },

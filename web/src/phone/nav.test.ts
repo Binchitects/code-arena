@@ -52,6 +52,16 @@ test("each screen that is opened is one step, and Back goes one step back to the
   assert.deepEqual(seen, ["changes", "chat", "history", "work"]);
 });
 
+test("on the plain list there is nothing to go back to: Android's Back there puts the app behind", () => {
+  const b = browser();
+  // Asked for once more, and gone away from and back: still the one entry the page began with.
+  b.nav.tab("work");
+  assert.equal(b.entries.length, 1);
+  b.nav.tab("history");
+  b.nav.tab("work");
+  assert.equal(b.at(), 0);
+});
+
 test("the bar's screens never grow the way in circles", () => {
   const b = browser();
   for (let i = 0; i < 5; i++) for (const t of ["history", "new", "work"] as const) b.nav.tab(t);

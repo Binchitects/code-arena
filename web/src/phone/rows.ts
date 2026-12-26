@@ -1,5 +1,6 @@
 // The one list, as the engine tells it in parts: which rows there are, in which order, and which of them stand where on
 // the screens Work and History.
+import type { Screen } from "./nav.ts";
 import { dayOf, dayWords } from "./when.ts";
 
 export type Kind = "chat" | "task" | "sub-agent" | "loop" | "schedule" | "arena";
@@ -150,6 +151,15 @@ const STATES: Record<State, string> = {
 export const stateWords = (s: State): string => STATES[s] ?? "";
 
 const KINDS: Record<Kind, string> = { chat: "", task: "Background task", "sub-agent": "Sub-agent", loop: "Loop", schedule: "Schedule", arena: "Arena agent" };
+/** What a row is, where it is no chat. A task the person began carries it in its name. */
+export const whatOf = (r: Row): string => kindWords(r.kind === "sub-agent" && r.row.split("/")[1]?.startsWith("yours-") ? "task" : r.kind);
+
+/** The screen a row opens: a sub-agent's or a background task's is its own report, which its session's thread does not have. */
+export function screenOfRow(r: Row): Screen {
+  const id = r.kind === "sub-agent" ? r.row.split("/")[1] : undefined;
+  return id ? { at: "task", row: r.row, id } : { at: "chat", row: r.row };
+}
+
 export const kindWords = (k: Kind): string => KINDS[k] ?? "";
 
 /** A folder by its last name; "Arena" for a chat that has none. */

@@ -1,6 +1,7 @@
 package codearena.shell;
 
 import android.graphics.Typeface;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -12,8 +13,8 @@ import org.json.JSONObject;
 
 /**
  * A question's sheet: all of what the engine says of it, to be scrolled through, and under it Deny and Allow once, which
- * wakes when the end was in sight. The view stays while the same question is asked, so that the person keeps their place:
- * another state changes the buttons and the line over them alone.
+ * wakes when the end was in sight and it stood there for a moment (Moment). The view stays while the same question is
+ * asked, so that the person keeps their place: another state changes the buttons and the line over them alone.
  */
 final class Sheet extends Parts {
     private final long number;
@@ -29,6 +30,9 @@ final class Sheet extends Parts {
 
     /** The end of the question was in sight once. */
     private boolean read;
+
+    private final Moment moment = new Moment();
+    private final Runnable wakes = this::buttons;
 
     Sheet(Main screen, App app) {
         super(screen, app);
@@ -114,8 +118,16 @@ final class Sheet extends Parts {
     private void buttons() {
         Answer at = Answer.of(App.word(said, "state"));
         boolean may = said.optBoolean("allow");
-        allow.setVisibility(at.hasAllow(may) ? View.VISIBLE : View.GONE);
-        allow.setEnabled(may && at.allow && read);
+        long now = SystemClock.uptimeMillis();
+        // Behind another app nobody sees it: the moment begins when the app is in front again (App.front).
+        boolean seen = may && at.allow && app.isFront();
+        moment.drawn(seen, now);
+        long left = moment.left(now);
+        all.removeCallbacks(wakes);
+        if (seen && left > 0) all.postDelayed(wakes, left);
+        // Its place is kept while it is not there yet: Deny does not move under a finger when it comes.
+        allow.setVisibility(at.hasAllow(may) ? View.VISIBLE : at.over ? View.GONE : View.INVISIBLE);
+        allow.setEnabled(may && at.allow && read && left == 0);
         deny.setVisibility(at.over ? View.GONE : View.VISIBLE);
         deny.setEnabled(at.deny);
         close.setEnabled(true);

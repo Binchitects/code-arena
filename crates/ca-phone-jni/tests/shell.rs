@@ -35,9 +35,6 @@ fn quoted<'a>(text: &'a str, before: &str) -> Vec<&'a str> {
     text.split(before).skip(1).filter_map(|t| t.split('"').next()).collect()
 }
 
-/// On the lists and not in the shell yet. Whoever builds one takes it out here: the test fails while it is in both.
-const NOT_BUILT_YET: &[&str] = &["shell_signin_end", "show_forgotten"];
-
 #[test]
 fn the_shell_says_and_hears_what_is_on_the_protocols_lists() {
     let mut said = BTreeSet::new();
@@ -51,12 +48,7 @@ fn the_shell_says_and_hears_what_is_on_the_protocols_lists() {
         assert!(find(Way::ShellToEngine, name).is_some(), "the engine knows no {name}");
     }
     // All of them, both ways: a message nobody says or answers is a screen that does nothing.
-    let names =
-        |way| -> BTreeSet<String> { all(way).filter(|n| !NOT_BUILT_YET.contains(n)).map(str::to_string).collect() };
-    for name in NOT_BUILT_YET {
-        let listed = find(Way::ShellToEngine, name).or(find(Way::EngineToShell, name));
-        assert!(listed.is_some(), "{name} is on no list");
-    }
+    let names = |way| -> BTreeSet<String> { all(way).map(str::to_string).collect() };
     assert_eq!(said, names(Way::ShellToEngine));
     assert_eq!(heard, names(Way::EngineToShell));
 }
@@ -185,6 +177,40 @@ fn a_yes_is_for_what_was_read_and_is_pressed_under_no_other_window() {
         assert!(text(name).contains(button), "{name}: {button}");
     }
     assert!(method(text("Main.java"), "private void guard(").contains("setHideOverlayWindows(alone)"));
+}
+
+/// Allow wakes a moment after the drawing that has it, and the prompt for the finger goes with the state it was asked in.
+#[test]
+fn allow_sleeps_for_a_moment_and_the_prompt_ends_with_its_question() {
+    let files = java();
+    let text = |name: &str| -> &str { &files.iter().find(|(n, _)| n == name).unwrap().1 };
+    let buttons = method(text("Sheet.java"), "private void buttons(");
+    assert!(buttons.contains("allow.setEnabled(may && at.allow && read && left == 0)"), "{buttons}");
+    let app = text("App.java");
+    let sheet = method(app, "private void sheet(");
+    assert!(sheet.contains("asked != null && at != Answer.SIGNING"), "{sheet}");
+    assert!(method(app, "private void draw(").contains("shown.open() != askedFor || away.locked()"));
+    // Behind another app nobody sees the sheet: the moment is counted in front alone, and begins anew there.
+    assert!(buttons.contains("&& app.isFront()") && buttons.contains("moment.drawn(seen, now)"), "{buttons}");
+    assert!(method(app, "void front(").contains("shown.isQuestion()) draw()"));
+    // One the person closed changes nothing that stands there: no sign-in and no pairing is given up for it.
+    assert!(sheet.find("shown.isClosed(").unwrap() < sheet.find("leavesSignIn()").unwrap(), "{sheet}");
+}
+
+/// What the engine's parts begin with: the keys, then that the app is locked, before anything can be opened. And the
+/// keys go when everything that needed them is gone.
+#[test]
+fn a_start_says_the_lock_and_the_keys_go_last() {
+    let files = java();
+    let app = &files.iter().find(|(n, _)| n == "App.java").unwrap().1;
+    for name in ["public void onCreate(", "private void begun("] {
+        let begins = method(app, name);
+        assert!(begins.find("out.begin(keys::line)").unwrap() < begins.find("tellLock()").unwrap(), "{begins}");
+    }
+    assert!(!method(app, "void forget(").contains("keys"));
+    let done = method(app, "private void forgotten(");
+    assert!(done.find("keys::forget").unwrap() < done.find("out.begin(keys::line)").unwrap(), "{done}");
+    assert_eq!(app.matches("keys::forget").count(), 1);
 }
 
 /// Pairing's and sign-in's screens are in no picture; the notice a locked screen may show has words of its own alone;

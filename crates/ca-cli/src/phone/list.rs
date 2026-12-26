@@ -328,7 +328,16 @@ fn look(store: &Store, around: &Around<'_>, jobs: &[Value], covered: HashSet<Str
             }
         }
     }
-    top.extend(jobs.iter().cloned());
+    top.extend(jobs.iter().map(|j| {
+        let mut j = j.clone();
+        // A task asks through the session it is of. Where that one has no row of its own, the question is the task's.
+        let session = j["session"].as_str().filter(|s| !have.contains(*s));
+        let ask = session.and_then(|s| around.lent.get(s)?.ask.as_ref());
+        if let Some(ask) = ask.filter(|a| a.starts_with(&format!("job:{}:", id_of(&j)))) {
+            (j["state"], j["ask"]) = (json!("waiting"), json!(ask));
+        }
+        j
+    }));
     top.sort_by_key(|r| (rank(r), std::cmp::Reverse(r["updated"].as_i64())));
     let mut page = Page::default();
     for r in top {
@@ -691,6 +700,26 @@ mod tests {
         assert_eq!(states(&said[0]), [("the night's prompt".to_string(), "done".to_string())]);
         assert_eq!(said[0]["gone"], json!(["schedule:nightly:20261225-0300"]));
         assert!(lists.changes(&s, &p, &mut told, now()).expect("read").is_empty(), "said once");
+    }
+
+    #[test]
+    fn a_task_whose_session_has_no_row_waits_with_its_own_question() {
+        let (_d, p) = paths();
+        let s = overview::store(&p.data).expect("store");
+        let agent = Job {
+            owner: Some("empty".into()),
+            ..Job::new(job::Kind::SubAgent, "empty/1", "Tidy", job::State::Running)
+        };
+        crate::ide_jobs::keep(&p.jobs_dir(), &agent);
+        let mut lists = Lists::default();
+        let row = |lists: &mut Lists| lists.first(&s, &p, now()).expect("read").0["rows"][0].clone();
+        assert_eq!(row(&mut lists)["state"], "working");
+        // The question of another of that session's changes nothing here.
+        for (ask, state) in [("job:sub-agent:empty/10:1", "working"), ("job:sub-agent:empty/1:2", "waiting")] {
+            lists.lent.insert("empty".into(), Lent { ask: Some(ask.into()), now: None });
+            let r = row(&mut lists);
+            assert_eq!((&r["state"], r["ask"].as_str()), (&json!(state), (state == "waiting").then_some(ask)));
+        }
     }
 
     #[test]

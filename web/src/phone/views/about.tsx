@@ -156,23 +156,40 @@ function JobRow(props: { j: Job }) {
 export function Task() {
   type Said = { title?: string; prompt?: string; report?: string; work?: string[]; error?: string; text?: string };
   const [said, setSaid] = createSignal<Said>();
+  // Its last words are the report itself.
+  const flat = (t: string) => t.replace(/\s+/g, " ").trim();
+  const steps = (s: Said) => (s.work ?? []).filter((w, i, all) => i < all.length - 1 || !flat(s.report ?? "").startsWith(flat(w).replace(/…$/, "")));
   const id = () => { const s = screen(); return s.at === "task" ? s.id : undefined; };
-  createEffect(on(() => [id(), open()?.how] as const, ([id, how]) => {
-    if (id === undefined || how !== "followed") return;
-    setSaid(undefined);
-    void ask({ type: "agent_task", row: open()!.row, id }).then((m) => setSaid(m as Said));
+  const of = () => beside.agents.find((a) => a.id === id());
+  // One that has a row of its own is asked for by it: its session need not be followed.
+  const own = () => (openRow()?.kind === "sub-agent" ? openRow() : undefined);
+  const there = () => (own() ? own()!.way : open()?.how === "followed" ? "followed" : undefined);
+  // Asked for anew as it goes on: at each step of its work, and when it ends.
+  const stands = () => [own()?.state, of()?.status, of()?.calls].join(" ");
+  createEffect(on(() => [id(), there(), stands()] as const, ([now, there], before) => {
+    if (now === undefined || !there) return;
+    if (now !== before?.[0]) setSaid(undefined);
+    void ask({ type: "agent_task", row: open()!.row, id: now }).then((m) => {
+      // What was read stays, and what the list says of its end is there when its session is not open any more.
+      if (now !== id() || (said()?.report && m.type !== "agent_task")) return;
+      const first = own()?.first;
+      setSaid(m.type !== "agent_task" && first ? { title: own()!.title, report: first } : (m as Said));
+    });
   }));
   return (
     <>
-      <BackHead title={said()?.title ?? "Task"} sub={folderName(open()?.folder)} />
+      <BackHead title={said()?.title ?? own()?.title ?? "Task"} sub={folderName(open()?.folder ?? own()?.folder)} />
       <Scroll class="ph-thread">
         <Show when={said()} fallback={<Waits words="Looking at the task" />}>
           {(s) => (
             <Show when={!s().error && (s().prompt || s().report || s().work)} fallback={<Nothing title={s().error ?? s().text ?? "Nothing is known of this task"} />}>
               <div class="ph-thread-in">
                 <Show when={s().prompt}><div class="user" dir="auto">{s().prompt}</div></Show>
-                <Show when={s().work?.length}><ul class="ph-work"><For each={s().work}>{(w) => <li dir="auto">{w}</li>}</For></ul></Show>
+                <Show when={steps(s()).length}><ul class="ph-work"><For each={steps(s())}>{(w) => <li dir="auto">{w}</li>}</For></ul></Show>
                 <Show when={s().report} fallback={<p class="notice">It has not reported yet.</p>}>{(r) => <Prose text={r()} />}</Show>
+                <Show when={own()?.ask && has(app, "answer")}>
+                  <div class="buttons"><button type="button" class="primary" onClick={() => openQuestion(own()!.row, own()!.ask)}>Open the question</button></div>
+                </Show>
               </div>
             </Show>
           )}

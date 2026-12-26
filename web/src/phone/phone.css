@@ -846,6 +846,12 @@ select.ph-pc {
   border-color: var(--accent);
 }
 
+/* Stop alone, where nothing can be written: no box. */
+.ph-write.bare {
+  background: none;
+  border: 0;
+}
+
 .ph-write textarea {
   width: 100%;
   field-sizing: content;
@@ -963,6 +969,10 @@ select.ph-pc {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ph-queue-words.whole > :last-child {
+  white-space: normal;
 }
 
 .ph-queue ol {
@@ -1346,6 +1356,16 @@ select.ph-pc {
   gap: 8px;
   pointer-events: none;
   z-index: 3;
+}
+
+/* Over a chat's box nothing may lie: there they stand under its head. */
+.ph-notes.up {
+  inset-block: 72px auto;
+}
+
+/* What a note lies over can be scrolled out from under it. */
+.ph:has(.ph-notes button) .ph-scroll:not(.ph-thread) {
+  padding-block-end: 148px;
 }
 
 .ph .ph-notes button {

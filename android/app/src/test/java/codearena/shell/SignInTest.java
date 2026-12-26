@@ -51,15 +51,27 @@ public class SignInTest {
         assertEquals("llm.example", signin.url);
     }
 
-    /** Closed and opened again while Arena is asked: it stands where it stood. */
+    /** The screen is left while Arena is asked: the engine is told once, and the next one begins with the form. */
     @Test
-    public void whatGoesOnIsThereWhenTheScreenIsOpenedAgain() {
+    public void whatGoesOnIsGivenUpWhenItsScreenIsLeft() {
+        assertFalse("nothing went on", signin.leaves());
+        signin.user = "sara";
         signin.begins();
         signin.looks("9f9f", "Shop CA", "Nobody on this phone knows this CA.");
-        signin.opens();
-        assertEquals(SignIn.Step.CA, signin.step);
         assertEquals("9f9f", signin.sha256);
+        assertTrue(signin.leaves());
+        assertFalse("once", signin.leaves());
+        signin.opens();
+        assertEquals(SignIn.Step.FORM, signin.step);
+        assertEquals("sara", signin.user);
+        // What was on its way of it.
+        for (String late : new String[] {"working", "code", "failed", "ca"}) assertTrue(late, signin.passes(late));
+        assertFalse("it went through before it was left", signin.passes("done"));
+        assertFalse("the form's words", signin.passes("ready"));
+        signin.begins();
+        assertFalse("the next one", signin.passes("working"));
         signin.ends();
+        assertFalse(signin.leaves());
         assertEquals(SignIn.Step.FORM, signin.step);
         signin.opens();
         assertEquals("", signin.text);

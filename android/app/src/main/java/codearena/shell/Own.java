@@ -30,30 +30,38 @@ final class Own extends Parts {
         LinearLayout in = column();
         title(in, say(R.string.settings));
         newer(in);
+        // While something is taken off, nothing else is, and nothing is connected that would go with it.
+        boolean waits = !app.forgets.isEmpty();
+        if (waits) speaks(text(in, say(R.string.forgets)));
 
         heading(in, R.string.computers);
         JSONArray computers = m.optJSONArray("computers");
         if (computers == null || computers.length() == 0) text(in, say(R.string.no_computer));
         for (int i = 0; computers != null && i < computers.length(); i++) {
             JSONObject each = computers.optJSONObject(i);
-            if (each != null) computer(in, each);
+            if (each != null) computer(in, each, waits);
         }
-        button(in, R.string.pair_title, v -> app.go(Shown.What.FORM));
+        button(in, R.string.pair_title, v -> app.go(Shown.What.FORM)).setEnabled(!waits);
 
         heading(in, R.string.arena);
         JSONObject arena = m.optJSONObject("arena");
         if (arena == null) {
             text(in, say(R.string.no_arena));
-            button(in, R.string.sign_in, v -> app.arena());
+            button(in, R.string.sign_in, v -> app.arena()).setEnabled(!waits);
         } else {
             text(in, App.word(arena, "url"));
             if (!App.word(arena, "user").isEmpty()) text(in, App.word(arena, "user"));
             String key = App.word(arena, "key");
             if (!key.isEmpty()) text(in, screen.getString(R.string.arena_key_name, key));
             button(
-                    in,
-                    R.string.sign_out,
-                    v -> screen.sure(say(R.string.sign_out_sure), R.string.sign_out, () -> app.forget("arena", "")));
+                            in,
+                            R.string.sign_out,
+                            v ->
+                                    screen.sure(
+                                            say(R.string.sign_out_sure),
+                                            R.string.sign_out,
+                                            () -> app.forget("arena", "")))
+                    .setEnabled(!waits);
         }
 
         heading(in, R.string.this_phone);
@@ -61,20 +69,21 @@ final class Own extends Parts {
         setting(in, R.string.look_for_newer, "newer");
         text(in, say(app.hasLock() ? R.string.locks : R.string.locks_not));
         button(
-                in,
-                R.string.forget_all,
-                v ->
-                        screen.sure(
-                                say(R.string.forget_all_sure),
-                                R.string.forget_all,
-                                () -> app.forget("everything", "")));
+                        in,
+                        R.string.forget_all,
+                        v ->
+                                screen.sure(
+                                        say(R.string.forget_all_sure),
+                                        R.string.forget_all,
+                                        () -> app.forget("everything", "")))
+                .setEnabled(!waits);
 
         button(in, R.string.about, v -> app.go(Shown.What.ABOUT));
         button(in, R.string.close, v -> app.back());
         return scrolls(in);
     }
 
-    private void computer(LinearLayout in, JSONObject m) {
+    private void computer(LinearLayout in, JSONObject m, boolean waits) {
         String name = Signs.seen(App.word(m, "name"));
         long seen = m.optLong("seen");
         String when = "";
@@ -84,13 +93,14 @@ final class Own extends Parts {
         }
         text(in, name + when);
         button(
-                in,
-                R.string.forget,
-                v ->
-                        screen.sure(
-                                screen.getString(R.string.forget_sure, name),
-                                R.string.forget,
-                                () -> app.forget("computer", App.word(m, "id"))));
+                        in,
+                        R.string.forget,
+                        v ->
+                                screen.sure(
+                                        screen.getString(R.string.forget_sure, name),
+                                        R.string.forget,
+                                        () -> app.forget("computer", App.word(m, "id"))))
+                .setEnabled(!waits);
     }
 
     private void setting(LinearLayout in, int words, String name) {

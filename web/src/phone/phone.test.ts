@@ -186,23 +186,25 @@ test("after a fault of the engine the page says again that it is there, follows 
   assert.deepEqual(of("phone_follow").map((m) => m.row), ["s:1"]);
 });
 
-test("an engine that stopped is told that the page is there until it has begun again, and words on their way stand in the box", (t) => {
+test("an engine that stopped is told that the page is there once it says by itself how things stand, and words on their way stand in the box", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   followed();
   p.write("s:1", "On its way");
   p.sendTo("s:1", "now");
   said.length = 0;
   hear({ type: "app_note", text: p.DOWN });
-  assert.equal(of("page_ready").length, 1);
   assert.deepEqual([p.boxFor("s:1").text, p.boxFor("s:1").sent], ["On its way", undefined]);
-  // Nothing hears while it is down; "Start again" on the shell's screen tells the page nothing.
-  t.mock.timers.tick(3000);
-  t.mock.timers.tick(3000);
-  assert.equal(of("page_ready").length, 3);
+  // Nothing hears while it is down: nothing is guessed, and nothing said into the dark.
+  t.mock.timers.tick(30_000);
+  assert.equal(of("page_ready").length, 0);
+  // "Start again" was pressed on the shell's screen: its first word of itself is the sign. What was on the screen is asked for.
+  hear(state());
+  assert.deepEqual(said.map((m) => m.type), ["page_draft", "page_ready", "phone_follow"]);
+  // The answer to that is no second sign.
   hear(state(), first(row("s:1"), row("s:2")));
   assert.deepEqual(of("phone_follow").map((m) => m.row), ["s:1"]);
-  t.mock.timers.tick(3000);
-  assert.equal(of("page_ready").length, 3);
+  t.mock.timers.tick(30_000);
+  assert.equal(of("page_ready").length, 1);
   // The same words go under their first name: taken once, if they had arrived.
   const before = of("phone_send").length;
   hear({ type: "phone_follow", row: "s:1", write: true }, { type: "state", row: "s:1", mode: "ask", running: false, messages: [], queued: [] });

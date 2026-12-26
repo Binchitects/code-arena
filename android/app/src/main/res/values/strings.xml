@@ -12,7 +12,7 @@
     <string name="try_again">Try again</string>
 
     <string name="pair_title">Connect a computer</string>
-    <string name="pair_how">On the computer, open Phones in Code Arena\'s settings and add a phone. It shows a code for two minutes.</string>
+    <string name="pair_how">On the computer, open Settings in Code Arena, then Phones, and press Add a Phone. It shows a code for two minutes.</string>
     <string name="pair_camera">Read the code with the camera</string>
     <string name="pair_paste">Or paste the code\'s text here:</string>
     <string name="camera_title">Point the phone at the code on the computer\'s screen</string>
@@ -81,6 +81,8 @@
     <string name="locks_not">This phone has no screen lock. Without one the app does not lock itself, and nothing can be allowed from here.</string>
     <string name="forget_all">Forget everything</string>
     <string name="forget_all_sure">Take everything off this phone: the computers, Arena with this phone\'s key, and all that was kept to read offline?</string>
+    <string name="forgets">It is being taken off this phone. Wait a moment.</string>
+    <string name="forgotten">Everything is taken off this phone.</string>
     <string name="newer">Version %1$s of this app is out.</string>
     <string name="newer_page">Open its page</string>
 

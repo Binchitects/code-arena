@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type List, NONE, type Row, days, firstWords, folderName, groups, nameOf, taken } from "./rows.ts";
+import { type List, NONE, type Row, days, firstWords, folderName, groups, nameOf, screenOfRow, taken, whatOf } from "./rows.ts";
 
 const NOW = new Date(2026, 11, 26, 15, 0).getTime();
 const DAY = 86_400_000;
@@ -63,4 +63,16 @@ test("an answer's first line stands on the list without its Markdown", () => {
   assert.equal(firstWords("## What I found"), "What I found");
   assert.equal(firstWords("The **total** is in `src/basket.ts`, see [the rules](https://x.example/a)."), "The total is in src/basket.ts, see the rules.");
   assert.equal(firstWords("2 * 3 is 6, and a_b stays"), "2 * 3 is 6, and a_b stays");
+});
+
+test("a sub-agent's row opens what it did, every other one its chat", () => {
+  assert.deepEqual(screenOfRow(row("j:sub-agent:7f3a/yours-1", NOW, { kind: "sub-agent" })), { at: "task", row: "j:sub-agent:7f3a/yours-1", id: "yours-1" });
+  assert.deepEqual(screenOfRow(row("s:7f3a", NOW)), { at: "chat", row: "s:7f3a" });
+  assert.deepEqual(screenOfRow(row("j:schedule:nightly:1", NOW, { kind: "schedule" })), { at: "chat", row: "j:schedule:nightly:1" });
+});
+
+test("a task the person began is not called a sub-agent", () => {
+  assert.equal(whatOf(row("j:sub-agent:7f3a/yours-1798-1", NOW, { kind: "sub-agent" })), "Background task");
+  assert.equal(whatOf(row("j:sub-agent:7f3a/c51", NOW, { kind: "sub-agent" })), "Sub-agent");
+  assert.equal(whatOf(row("s:7f3a", NOW)), "");
 });

@@ -130,6 +130,25 @@ public class ShownTest {
         assertEquals(Shown.What.DIGITS, shown.what());
     }
 
+    /** Allow comes under the number a moment after the question: closed meanwhile, the sheet does not come back. */
+    @Test
+    public void whatWasOnItsWayForASheetThePersonClosedOpensNothing() {
+        question(4);
+        assertFalse(shown.isClosed(4));
+        assertTrue(shown.press(4, "close"));
+        assertTrue(shown.isClosed(4));
+        assertFalse("no sheet has no number", shown.isClosed(0));
+        assertFalse(shown.sheet(4, true, "rm -r build", false));
+        assertEquals(Shown.What.NOTHING, shown.what());
+        assertTrue("asked for again", shown.sheet(5, true, "rm -r build", false));
+        assertEquals(5, shown.back());
+        assertFalse(shown.sheet(5, true, "rm -r build", false));
+        assertEquals(0, shown.open());
+        assertTrue("one the engine closed, or that was denied, is no such sheet", shown.sheet(6, true, "ls", false));
+        assertTrue(shown.press(6, "deny"));
+        assertTrue(shown.sheet(6, true, "ls", true));
+    }
+
     /** A refused question stays until the engine says how it went. */
     @Test
     public void aDeniedQuestionStaysAndADeniedPairingGoes() {

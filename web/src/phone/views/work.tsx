@@ -66,7 +66,7 @@ export function Work() {
         </Show>
         <Show when={!app.computer.known}>
           <button type="button" class="ph-link-row" onClick={() => openShell("pair")}>
-            <Codicon name="add" /> <span>Pair your computer, to see its work here</span> <Codicon name="chevron-right" />
+            <Codicon name="add" /> <span>Connect a computer, to see its work here</span> <Codicon name="chevron-right" />
           </button>
         </Show>
         <Show when={serves(app, "flows")}>

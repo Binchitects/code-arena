@@ -17,8 +17,8 @@ import { type List, NONE, type Row, nameOf, taken } from "./rows.ts";
 
 /** The engine's words when it had a fault and began anew: it knows nothing of the page then. */
 export const FAULT = "The app had a fault and started once more. What you wrote is kept.";
-/** Its words when it had another and stopped: it hears nothing until "Start again" was pressed on the shell's screen,
- * and the page is not told when that was. */
+/** Its words when it had another and stopped: it hears nothing until "Start again" was pressed on the shell's screen.
+ * Once it has begun anew it says `app_state` by itself. */
 export const DOWN = "The app had a fault again and stopped. Press Start again; what you wrote is kept.";
 /** What is said of something that was asked for and did not come. */
 export const NOT_COME = "This did not come. Try again.";
@@ -44,6 +44,8 @@ export const [more, setMore] = createSignal(false);
 /** Sentences for the person that belong to nothing on the screen, the newest last. */
 export const [notes, setNotes] = createSignal<{ id: number; text: string }[]>([]);
 let noted = 0;
+/** The first one said on the screen that is shown: another screen is not covered by what was said on one before. */
+let here = 0;
 const leaving = new Map<number, ReturnType<typeof setTimeout>>();
 export function note(text: string): void {
   const id = ++noted;
@@ -54,6 +56,11 @@ export function unnote(id: number): void {
   clearTimeout(leaving.get(id));
   leaving.delete(id);
   setNotes((l) => l.filter((n) => n.id !== id));
+}
+/** The person went on: what they were told on the screen before the last one goes. What was said just as they went stays. */
+function wentOn(): void {
+  for (const n of notes()) if (n.id < here) unnote(n.id);
+  here = noted + 1;
 }
 
 // ---- the screens ----
@@ -79,14 +86,12 @@ export type Queue = { items: Waiting[]; held?: string; waits?: string; says?: st
 export const [queue, setQueue] = createStore<Queue>({ items: [] });
 
 export type Job = { id: string; kind: string; title: string; state: string; started_ms?: number; ended_ms?: number; result?: string; ask?: string; scope?: { edits?: boolean; mode?: string } };
-export type Agent = { id: string; title: string; status: string; assistant?: string; now?: string; began?: number; ms?: number; model?: string; edits?: boolean };
+export type Agent = { id: string; title: string; status: string; assistant?: string; now?: string; began?: number; ms?: number; model?: string; edits?: boolean; calls?: number };
 export type Loop = { id: number; every_words?: string; prompt: string; runs?: number; last?: string };
 /** The session's work beside its turns. */
 export const [beside, setBeside] = createStore<{ jobs: Job[]; agents: Agent[]; loops: Loop[] }>({ jobs: [], agents: [], loops: [] });
 
 export const nowName = (row: string): string => nameOf(list, row);
-/** Whether a chat is seen to go through Arena: Arena has answered then. */
-export const throughArena = (): boolean => list.rows.some((r) => r.way === "arena");
 export const findRow = (row: string | undefined): Row | undefined => (row === undefined ? undefined : list.rows.find((r) => r.row === nameOf(list, row)));
 export const openRow = (): Row | undefined => findRow(open()?.row);
 
@@ -137,7 +142,8 @@ function look(): void {
   if (!list.there) return;
   const r = openRow();
   const follow = at_ === undefined && follows(app, r);
-  const key = [follow, r?.way ?? "", epoch].join(" ");
+  // A chat that has just begun is followed before the list knows it, and that is no other way.
+  const key = [follow, r?.way ?? (follow ? (o.row.startsWith("c:") ? "arena" : "computer") : ""), epoch].join(" ");
   if (key === asked) return;
   const lost = o.how === "followed" && o.way === "computer" && session.running && app.computer.away !== false;
   if (lost && !(follow && r?.way === "computer")) {
@@ -376,6 +382,8 @@ function ready(): void {
 
 /** The engine began anew, or stopped, and was not heard since: what is said to it meanwhile may fall on nothing. */
 let unheard = false;
+/** It stopped, and its next word on how things stand says that it was started again. */
+let stopped = false;
 function anew(): void {
   unheard = true;
   epoch++;
@@ -389,7 +397,9 @@ function anew(): void {
     // Nothing is followed by an engine that began anew: a turn on the screen is asked for once more.
     if (o) setOpen({ ...o, how: "asked", lost: undefined });
   });
-  ready();
+  // One that stopped hears nothing: it is told that the page is there when it is heard again.
+  if (stopped) clearTimeout(again);
+  else ready();
 }
 
 function takeList(m: Line): void {
@@ -419,6 +429,10 @@ function takeList(m: Line): void {
 
 function takeApp(m: Line): void {
   clearTimeout(again);
+  if (stopped) {
+    stopped = false;
+    ready();
+  }
   if (unheard) {
     unheard = false;
     // Words sent while it was not heard: it may have been down, and says nothing of what it never got. They stand
@@ -455,9 +469,9 @@ function takeApp(m: Line): void {
 
 function takeNote(m: Line): void {
   const text = str(m.text) ?? "";
-  // It began anew, or stopped: either way it knows nothing of the page any more. One that stopped is told that the
-  // page is there until it hears it, which is when it was started again.
+  // It began anew, or stopped: either way it knows nothing of the page any more.
   if ((text === FAULT || text === DOWN) && !m.of) {
+    stopped = text === DOWN;
     note(text);
     return anew();
   }
@@ -594,6 +608,7 @@ export function start(past: Past, hash: string): Nav {
   nav = new Nav(past, hash, (s) => {
     batch(() => {
       setScreen(s);
+      wentOn();
       const row = rowOf(s);
       show(row === undefined ? undefined : nowName(row), s.at === "chat" ? s.before : at_ !== undefined && row !== undefined ? at_ : undefined);
     });

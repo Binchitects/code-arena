@@ -160,10 +160,12 @@ impl Teller {
     pub fn lines(&mut self, text: &str) -> Vec<Value> {
         self.not_taken(text);
         let Some(to) = addressed(text) else { return vec![] };
+        let Some(name) = named(text) else { return vec![] };
+        // The answer to a line that asked is that line's, followed or not.
+        let to = to.or_else(|| self.phones.asker(&name));
         if to.is_none() && self.followed.is_none() {
             return vec![];
         }
-        let Some(name) = named(text) else { return vec![] };
         let own = matches!(&*name, FOLLOWED | LEFT | TOLD);
         if (own && to.is_none()) || (!own && name != "ask" && names::find(Way::ComputerToPhone, &name).is_none()) {
             return vec![];
@@ -185,9 +187,8 @@ impl Teller {
             }
             kind => {
                 let kind = kind.to_string();
-                let Some(session) = named_in_it.filter(|_| to.is_some()).or_else(|| self.followed.clone()) else {
-                    return vec![];
-                };
+                let session = named_in_it.filter(|_| to.is_some()).or_else(|| self.followed.clone());
+                let session = session.unwrap_or_else(|| self.sh.session.clone());
                 let told: Vec<Value> = match kind.as_str() {
                     // One question by its name (a line that asked for it).
                     TOLD => vec![self.asked(m["id"].as_str().unwrap_or(""), &m)],

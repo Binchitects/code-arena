@@ -38,6 +38,9 @@ final class SignIn {
     /** What was typed is with the engine, which has not said yet how it ended. */
     private boolean going;
 
+    /** The screen of one that went on was left: what is still on its way of it is passed over until the next begins. */
+    private boolean left;
+
     /** The screen is opened: what goes on stands as it is, what is over begins anew. */
     void opens() {
         if (!going) to(Step.FORM, "");
@@ -46,13 +49,29 @@ final class SignIn {
     /** The person pressed "Sign in". */
     void begins() {
         going = true;
+        left = false;
         to(Step.WORKING, "");
     }
 
     /** What went on is over and nobody will say so: signed out, or the engine's parts began anew. */
     void ends() {
         going = false;
+        left = false;
         to(Step.FORM, "");
+    }
+
+    /** The screen is left: whether a sign-in went on, which the engine is to give up. */
+    boolean leaves() {
+        if (!going) return false;
+        going = false;
+        left = true;
+        to(Step.FORM, "");
+        return true;
+    }
+
+    /** Whether what the engine says is of a sign-in that was given up. One that went through before stays. */
+    boolean passes(String state) {
+        return left && !state.equals("done") && !state.equals("ready");
     }
 
     /** What was typed cannot go to the engine. */
@@ -80,6 +99,7 @@ final class SignIn {
                 break;
             case "done":
                 going = false;
+                left = false;
                 to(Step.DONE, text);
                 break;
             case "failed":

@@ -4,7 +4,7 @@ import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { Codicon } from "../../icon";
 import { tooLong } from "../box";
 import { type Folder, NEW, app, ask, askNewsDraft, begin, boxFor, fresh_, goBack, goTo, nowName, open, screen, setFresh, there, write } from "../phone";
-import { has, pcName, serves } from "../may";
+import { arenaAnswers, has, pcName, serves } from "../may";
 import { send } from "../../stream";
 import { Words } from "./box";
 import { BackHead, Head, Nothing, Scroll, Waits } from "./parts";
@@ -14,7 +14,7 @@ const [trouble, setTrouble] = createSignal<string>();
 
 /** Whether something can begin on the computer, and through Arena. */
 const here = () => serves(app, "new") && has(app, "work");
-const byArena = () => app.arena.known === true && app.arena.away !== true && app.arena.refused !== true;
+const byArena = () => arenaAnswers(app);
 const throughArena = () => byArena() && (!here() || fresh_.arena);
 
 function look(): void {
