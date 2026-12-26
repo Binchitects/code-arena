@@ -168,7 +168,7 @@ export const SCREENS = {
   "work-empty": { w: { rows: rows.slice(12) } },
   "work-away": { w: { app: AWAY, old: true, rows: rows.map((r) => ({ ...r, way: r.row[0] === "s" ? "arena" : "kept", follow: false, ask: undefined })) } },
   "work-both-away": { w: { app: BOTH, old: true, rows: rows.map((r) => ({ ...r, way: "kept", follow: false, ask: undefined })) } },
-  "work-arena-away": { w: { app: { ...APP, arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } }, rows: rows.map((r) => (r.way === "arena" ? { ...r, way: "kept", follow: false, write: false } : r)) }, until: has("Arena is away since 14:02") },
+  "work-arena-away": { w: { app: { ...APP, top: "Arena is away since 14:02.", arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } }, rows: rows.map((r) => (r.way === "arena" ? { ...r, way: "kept", follow: false, write: false } : r)) }, until: has("Arena is away since 14:02") },
   "work-away-key-refused": { w: { app: { ...AWAY, top: "SHOP-PC is away since 14:02. Arena does not take this phone's key any more. Sign in again.", arena: { known: true, refused: true, name: "llm.example" } }, old: true, rows: rows.map((r) => ({ ...r, way: "kept", follow: false, ask: undefined })) }, until: has("Sign in") },
   "work-key-refused": { w: { app: { ...APP, top: "Arena does not take this phone's key any more. Sign in again.", arena: { known: true, refused: true } } } },
   "work-arena-only": { w: { app: { ...APP, computer: { known: false }, computers: [], can: [], rights: [] }, rows: rows.filter((r) => r.way === "arena") } },

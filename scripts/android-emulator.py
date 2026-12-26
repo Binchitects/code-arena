@@ -163,7 +163,7 @@ class Part:
         self.says = node.get("content-desc") or ""
         self.id = (node.get("resource-id") or "").rpartition("/")[2]
         self.enabled = node.get("enabled") == "true"
-        self.password = node.get("password") == "true"
+        self.secret = node.get("password") == "true" or self.id in ("pair_code", "pair_digits")
         x, y, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds") or "[0,0][0,0]"))
         self.room = right > x and bottom > y
         self.middle = ((x + right) // 2, (y + bottom) // 2)
@@ -333,11 +333,12 @@ class Android:
         return said if APP in said else ""
 
     def leaves(self, out: str | None) -> None:
-        """What stood there. No picture: pairing's screens are in none."""
+        """What stood there, said here too: a run is read by its log. No picture: pairing's screens are in none."""
+        seen = [f"{part.id or '-'}\t{'(secret)' if part.secret else part.text or part.says}"
+                for part in self.screen() if part.text or part.says or part.id]
+        print("on the screen:", *(seen or ["nothing that can be read"]), sep="\n  ", file=sys.stderr)
         if out:
             Path(out).mkdir(parents=True, exist_ok=True)
-            seen = [f"{part.id or '-'}\t{'(secret)' if part.password else part.text or part.says}"
-                    for part in self.screen() if part.text or part.says or part.id]
             Path(out, "screen.txt").write_text("\n".join(seen) + "\n", "utf-8")
             Path(out, "windows.txt").write_text(self.shell("dumpsys", "window", "windows", may_fail=True), "utf-8")
 
@@ -491,6 +492,7 @@ def read_right() -> None:
     all_ = parts(dump)
     assert [p.id for p in all_] == ["", "pair_digits", ""], [p.id for p in all_]
     assert all_[1].middle == (200, 300) and all_[1].room and not all_[2].room
+    assert [p.secret for p in all_] == [False, True, False]
     assert parts("ERROR: could not get idle state.\n") == [] and parts(dump[:200]) == []
     phone = Android(Path("none"))
     phone.adb = lambda *args, may_fail=False: dump if args[0] == "exec-out" else ""
