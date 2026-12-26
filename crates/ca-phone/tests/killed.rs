@@ -283,6 +283,97 @@ async fn what_was_forgotten_does_not_come_back() {
     assert!(k.answers().await.unwrap().is_empty() && k.rows("aa11").await.unwrap().is_empty());
 }
 
+// ---- a yes ----
+
+const COMMAND: &str = "npm publish --a-mark-of-the-command";
+
+fn question() -> Value {
+    let body = json!({"v": 1, "id": "turn:7", "session": "a1", "computer": "SHOP-PC", "folder": "/shop", "from": "turn",
+        "tool": "run_shell", "arguments": {"command": COMMAND}, "asked": 5});
+    json!({"type": "phone_ask", "session": "a1", "id": "turn:7", "body": body.to_string()})
+}
+
+fn engine(at: &Path, s: &std::sync::Arc<shell::StandIn>) -> std::sync::Arc<Engine> {
+    let setup = json!({"folder": at, "name": "Pixel 8", "app": "2.13.0"}).to_string();
+    let e = std::sync::Arc::new(Engine::start(setup.as_bytes(), s.clone()).unwrap());
+    s.give_to(&e);
+    s.say_keys(&e);
+    s.front(&e, true);
+    e
+}
+
+/// Comes to the step the file `step` names: the sheet open, the fingerprint asked for, or the yes sent.
+#[test]
+#[ignore = "run by the test beside it, which kills it"]
+fn child_allows() {
+    let Some(folder) = folder() else { return };
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+    let s = shell::StandIn::kept(&folder.join("keystore"));
+    let e = engine(&folder.join("engine"), &s);
+    e.shell(json!({"type": "shell_code", "text": read("code")}).to_string().as_bytes(), None);
+    let sheet = s.shell(|m| m["type"] == "show_sheet")["sheet"].as_u64().unwrap();
+    s.press(&e, sheet, "allow");
+    s.page(|m| m["type"] == "app_state" && m["computer"]["away"] == false);
+    e.page(br#"{"type": "phone_follow", "row": "s:a1"}"#);
+    s.page(|m| m["type"] == "phone_ask");
+    e.page(br#"{"type": "page_open", "what": "ask", "row": "s:a1", "id": "turn:7"}"#);
+    let sheet = s.shell(|m| m["kind"] == "ask" && m["allow"] == true)["sheet"].as_u64().unwrap();
+    let step = read("step");
+    if step != "open" {
+        s.finger(if step == "signing" { shell::Finger::Waits } else { shell::Finger::Given });
+        s.press(&e, sheet, "allow");
+        s.shell(|m| m["state"] == step.as_str());
+    }
+    stay();
+}
+
+/// Killed with a question's sheet open, with the fingerprint asked for, or with the yes on its way: nothing of the
+/// question is on the phone, no yes is said at the next start or after it, and the question is among what waits.
+#[test]
+fn a_kill_with_a_sheet_open_is_no_yes_and_leaves_nothing_of_the_question() {
+    for step in ["open", "signing", "sent"] {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["engine", "keystore"] {
+            std::fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        let c = computer::Computer::start();
+        c.welcome(json!({"can": ["find", "follow", "send", "answer"]}));
+        std::fs::write(dir.path().join("code"), c.code()).unwrap();
+        std::fs::write(dir.path().join("step"), step).unwrap();
+        let answers = || c.names().iter().filter(|n| *n == "phone_answer").count();
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                c.heard(|m| m["type"] == "phone_follow");
+                c.say(question());
+            });
+            killed("child_allows", dir.path(), 1);
+        });
+        c.ended(1);
+        assert_eq!(answers(), usize::from(step == "sent"), "{step}");
+        let at = dir.path().join("engine");
+        assert!(!holds(&at, "a-mark-of-the-command"), "{step}");
+
+        let s = shell::StandIn::kept(&dir.path().join("keystore"));
+        let e = engine(&at, &s);
+        c.signed_in(2);
+        e.page(br#"{"type": "page_ready"}"#);
+        let row = json!({"id": "a1", "session": "a1", "kind": "chat", "state": "waiting", "ask": "turn:7",
+            "title": "A chat", "updated": 5, "follow": true, "write": true});
+        c.say(json!({"type": "phone_list", "part": "first", "rows": [row], "at": 5}));
+        let list = s.page(|m| m["type"] == "phone_list" && m.to_string().contains("turn:7"));
+        assert_eq!((&list["rows"][0]["state"], &list["rows"][0]["ask"]), (&json!("waiting"), &json!("turn:7")));
+        // Opened again it is fetched whole and can be allowed; nothing was before the person did.
+        e.page(br#"{"type": "page_open", "what": "ask", "row": "s:a1", "id": "turn:7"}"#);
+        let n = c.heard(|m| m["type"] == "phone_question")["n"].clone();
+        let mut again = question();
+        again["n"] = n;
+        c.say(again);
+        s.shell(|m| m["kind"] == "ask" && m["allow"] == true && m["state"] == "open");
+        assert_eq!(answers(), usize::from(step == "sent"), "{step}");
+        assert!(s.signs().iter().all(|(key, _)| *key == ca_phone::Key::Who));
+    }
+}
+
 // ---- removed at the computer ----
 
 /// What the phone had of the computer that removed it, by what each is.
