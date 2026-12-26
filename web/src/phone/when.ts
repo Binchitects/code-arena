@@ -40,3 +40,10 @@ export function lasts(since: number, now: number): string {
   const days = Math.floor(h / 24);
   return days === 1 ? "1 day" : `${days} days`;
 }
+
+/** The same as it is read out: "12 minutes". */
+export function lastsLong(since: number, now: number): string {
+  const [n, unit, ...none] = lasts(since, now).split(" ");
+  const whole = unit === "min" ? "minute" : unit === "h" ? "hour" : undefined;
+  return none.length || !whole ? lasts(since, now) : `${n} ${whole}${n === "1" ? "" : "s"}`;
+}

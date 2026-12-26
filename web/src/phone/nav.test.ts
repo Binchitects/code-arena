@@ -92,3 +92,24 @@ test("a chat that was begun stands where New stood, and a row that has another n
   b.back();
   assert.deepEqual(b.now(), { at: "work" });
 });
+
+test("a chat's faces are one step over it however often they change, and Back leads to the chat and to the list", () => {
+  const b = browser();
+  b.nav.tab("history");
+  b.nav.open({ at: "chat", row: "s:1", before: "5" });
+  for (const at of ["changes", "about", "changes", "about"] as const) b.nav.face(at, "s:1");
+  assert.deepEqual([b.now(), b.at()], [{ at: "about", row: "s:1" }, 3]);
+  b.nav.face("about", "s:1");
+  assert.equal(b.at(), 3);
+  // By its own tab too, to the very place the chat was opened at.
+  b.nav.face("chat", "s:1");
+  assert.deepEqual([b.now(), b.at()], [{ at: "chat", row: "s:1", before: "5" }, 2]);
+  b.nav.face("changes", "s:1");
+  b.back();
+  b.back();
+  assert.deepEqual(b.now(), { at: "history" });
+  // One that was opened with no chat below it gives its place to the chat.
+  const alone = browser("#about/s%3A9");
+  alone.nav.face("chat", "s:9");
+  assert.deepEqual([alone.now(), alone.at()], [{ at: "chat", row: "s:9" }, 0]);
+});

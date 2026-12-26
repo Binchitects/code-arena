@@ -1,5 +1,6 @@
 // What a person may do with the row on the screen, and what is said where they may not: worked out of how the row is
 // reached, what the computer serves this phone, what this phone may do there, and how an Arena chat stands.
+import type { Face } from "./nav.ts";
 import type { Row } from "./rows.ts";
 import { clock } from "./when.ts";
 
@@ -55,6 +56,13 @@ export const arenaAnswers = (app: Pick<App, "arena">): boolean => app.arena.know
 export function follows(app: App, row: Pick<Row, "way" | "follow"> | undefined): boolean {
   if (row?.way === "arena") return true;
   return serves(app, "follow") && row?.way !== "kept" && row?.follow !== false;
+}
+
+/** The tabs of the open chat. The changed files are the computer's to tell, of a session that is followed; the tab the
+ * person is on stays, whatever goes away meanwhile. */
+export function facesOf(app: App, row: Row | undefined, open: Open | undefined, on: Face): Face[] {
+  const told = !!row?.files?.count && row.way === "computer" && serves(app, "changes") && follows(app, row) && (open?.how === "asked" || open?.how === "followed");
+  return told || on === "changes" ? ["chat", "changes", "about"] : ["chat", "about"];
 }
 
 export type Box = {
