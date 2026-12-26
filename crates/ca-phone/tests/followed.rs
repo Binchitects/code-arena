@@ -345,6 +345,24 @@ fn a_run_of_a_computer_that_is_not_shown_any_more_is_not_watched() {
     b.ended(1);
 }
 
+/// The computer refuses the phone in a way that no waiting changes: it is not dialled again until the person does
+/// something, so nothing would say when the run is over, and it is not watched any more.
+#[test]
+fn a_run_of_a_computer_that_refuses_this_phone_for_good_is_not_watched() {
+    let c = Computer::start();
+    let p = Phone::paired(&c);
+    p.page(json!({"type": "page_watch", "row": "s:a1", "on": true, "n": 1}));
+    c.heard_so_many(2, is("phone_list"));
+    c.say(list("first", &[row("a1", "working")]));
+    p.shell.shell(|m| m["type"] == "show_notice" && !m["text"].is_null());
+    p.done(70);
+    p.shell.front(&p.engine, false);
+    c.lets(computer::Lets::Not("denied"));
+    c.cut();
+    c.ended(2);
+    p.shell.shell(|m| m["type"] == "show_notice" && m["text"].is_null());
+}
+
 /// Six hours are over with the app in front and the computer away, so that no line of its is read: the notice ends all
 /// the same, the next time the line is looked at.
 #[test]

@@ -552,7 +552,7 @@ async fn keep(core: Arc<Core>) {
     loop {
         let began = Instant::now();
         // Each time the line is looked at, with one up or none: a run that was watched for its longest, or whose
-        // computer is not the shown one any more, is not watched.
+        // computer is not the shown one any more or refuses this phone for good, is not watched.
         watched_long(&core);
         let ended = match next(&core) {
             Next::Rest => {
@@ -1374,15 +1374,16 @@ fn watched(core: &Core, id: &str, m: &Value) {
     core.line.wake.notify_one();
 }
 
-/// Six hours by either clock, and only while its computer is the shown one: no line goes to another, so nothing would
-/// say when its run is over.
+/// Six hours by either clock, and only while its computer is the shown one and is dialled: no line goes to another, or
+/// to one that refused this phone for good, so nothing would say when its run is over.
 fn watched_long(core: &Core) {
     let now = core.clock.now();
     let over = |w: &mut Watch| Instant::now() >= w.until || now.saturating_sub(w.since) >= WATCH.as_millis() as i64;
     let ended = {
         let mut state = core.line.held();
-        let shown = state.shown_id();
-        state.watch.take_if(|w| over(w) || shown.as_deref() != Some(w.of.as_str())).is_some()
+        let (shown, refused) = (state.shown_id(), state.refused.clone());
+        let no_line = |w: &Watch| shown.as_deref() != Some(w.of.as_str()) || refused.as_deref() == Some(w.of.as_str());
+        state.watch.take_if(|w| over(w) || no_line(w)).is_some()
     };
     if ended {
         notice(core);
