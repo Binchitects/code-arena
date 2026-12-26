@@ -21,9 +21,11 @@ fail() {
   exit 1
 }
 
-[ ! -e "$backup" ] || fail "$backup is there already: not overwritten."
 [ -f "$cert" ] || fail "$cert is not there."
 ! grep -q . "$cert" || fail "$cert holds a certificate already, and the app's key cannot be changed for another."
+# A run that was cut off after the key was made leaves the file and no certificate: nothing was signed with it.
+[ ! -e "$backup" ] ||
+  fail "$backup is there already: not overwritten. $cert is empty, so no app was signed with that key yet: if a run of this script was cut off, move the file away and run it again, which sets the secret anew."
 command -v openssl >/dev/null 2>&1 || fail "it needs openssl."
 gh auth status >/dev/null 2>&1 || fail "sign in first: gh auth login"
 

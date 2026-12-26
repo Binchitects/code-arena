@@ -417,7 +417,11 @@ app_key() { PATH="$app/bin:$PATH" sh "$app/repo/scripts/android-key.sh" "$app/ke
 : >"$GH_OWNER/refuses"
 check "an app's key GitHub does not take" fails app_key
 check "  leaves no certificate" is "$(cat "$cert")" ""
-rm -f "$GH_OWNER/refuses" "$app/key.pem"
+rm -f "$GH_OWNER/refuses"
+# As after a run that was cut off between the key and the certificate: the file is there, the certificate is not.
+check "a run after one that was cut off makes no second key over the first" fails app_key
+check "  and says that nothing was signed with it, and how to go on" grep -q "no app was signed with that key yet.*move the file away" "$app/said"
+rm -f "$app/key.pem"
 check "the app's key is made" app_key
 check "  its private half is the secret of the release's environment, by its name" \
   grep -q "^secret set CODE_ARENA_ANDROID_KEY .*--env release" "$GH_OWNER/log"
