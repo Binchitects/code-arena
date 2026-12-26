@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use ca_phone::words::arena as words;
 use ca_phone::{Engine, Key, Shell, Zeroizing};
@@ -20,11 +21,32 @@ use shell::StandIn;
 struct Hears {
     shell: Arc<StandIn>,
     all: Mutex<String>,
+    /// What the keystore is asked for and does not do yet; none: it does all at once.
+    waits: Mutex<Option<Vec<Wrap>>>,
 }
+
+type Wrap = (u64, bool, Vec<u8>);
 
 impl Hears {
     fn note(&self, line: &str) {
         self.all.lock().unwrap_or_else(PoisonError::into_inner).push_str(line);
+    }
+
+    /// The keystore takes its time from now on.
+    fn slow(&self) {
+        *self.waits.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// It was asked for something meanwhile, waited for; it does that, and all else at once again.
+    fn quick(&self) {
+        let until = Instant::now() + shell::WAIT;
+        while self.waits.lock().unwrap().as_ref().is_some_and(Vec::is_empty) {
+            assert!(Instant::now() < until, "the keystore was not asked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for (ask, open, bytes) in self.waits.lock().unwrap().take().unwrap() {
+            self.shell.wrap(ask, open, &bytes);
+        }
     }
 }
 
@@ -41,6 +63,9 @@ impl Shell for Hears {
         self.shell.sign(ask, key, sheet, text);
     }
     fn wrap(&self, ask: u64, open: bool, bytes: &[u8]) {
+        if let Some(waits) = self.waits.lock().unwrap().as_mut() {
+            return waits.push((ask, open, bytes.to_vec()));
+        }
         self.shell.wrap(ask, open, bytes);
     }
 }
@@ -55,7 +80,7 @@ struct Phone {
 fn phone(folder: &Path, certs: &[&Path]) -> Phone {
     let setup = json!({"folder": folder, "certs": certs, "name": "Pixel 8", "app": "2.13.0", "android": "16"});
     let shell = StandIn::new();
-    let hears = Arc::new(Hears { shell: shell.clone(), all: Mutex::default() });
+    let hears = Arc::new(Hears { shell: shell.clone(), all: Mutex::default(), waits: Mutex::default() });
     let engine = Arc::new(Engine::start(setup.to_string().as_bytes(), hears.clone()).unwrap());
     shell.give_to(&engine);
     shell.say_keys(&engine);
@@ -89,6 +114,20 @@ impl Phone {
 
     fn sign_out(&self) {
         self.say(json!({"type": "shell_forget", "what": "arena"}), None);
+    }
+
+    /// The person left the screen of the sign-in; what it was told until then is forgotten.
+    fn leaves(&self) {
+        self.say(json!({"type": "shell_signin_end"}), None);
+        // Said in one queue with the shell's lines: this is answered after it.
+        self.engine.page(br#"{"type": "page_open", "what": "about"}"#);
+        self.shell.shell(|m| m["type"] == "show_screen");
+    }
+
+    /// Nothing of a sign-in was told since the person left.
+    fn is_quiet(&self) {
+        let told = self.shell.shells();
+        assert!(!told.iter().any(|m| m["type"] == "show_signin" || m["type"] == "show_ca"), "{told:?}");
     }
 
     /// Where the signing-in is, waited for until it is not at work any more: its state and its sentence.
@@ -225,6 +264,94 @@ fn a_sign_in_that_waits_makes_no_key_once_another_began() {
     assert_eq!(arena.world().keys.len(), 1);
 }
 
+/// The screen of a sign-in is left where it waits for the person, at the code or at a certificate: nothing of it is kept
+/// or sent, nothing is told of it, and what comes for it later belongs to nothing.
+#[test]
+fn a_sign_in_whose_screen_was_left_is_given_up() {
+    let (dir, certs, arena) = known();
+    arena.world().second_factor = true;
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&arena, PASSWORD);
+    p.says("code", words::CODE);
+    p.leaves();
+    p.is_quiet();
+    p.code(CODE);
+    p.says("failed", words::NOBODY_SIGNS_IN);
+    assert_eq!((arena.count("POST /login/2fa"), arena.world().keys.len()), (0, 0));
+
+    let other = tempfile::tempdir().unwrap();
+    let q = phone(other.path(), &[]);
+    let of_no_ca = Arena::with("other-ca-arena", &["other-ca"], 0);
+    q.password(&of_no_ca, PASSWORD);
+    let sha256 = q.ca()["sha256"].as_str().unwrap().to_string();
+    q.leaves();
+    q.trust(&sha256, true);
+    q.leaves();
+    q.is_quiet();
+    assert_eq!(of_no_ca.world().bytes, 0);
+    for dir in [&dir, &other] {
+        assert!(files(dir.path()).iter().all(|(name, _)| name.starts_with("kept.db")), "{:?}", files(dir.path()));
+    }
+    // Begun again it goes through as ever.
+    arena.world().second_factor = false;
+    p.password(&arena, PASSWORD);
+    p.done();
+}
+
+/// Left while Arena makes the key: nobody would know of it, so it is taken back there, and the phone keeps nothing.
+#[test]
+fn a_key_made_for_a_sign_in_that_was_left_is_taken_back() {
+    let (dir, certs, arena) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    p.hears.slow();
+    p.password(&arena, PASSWORD);
+    // The key is there, and the keystore is about to close it.
+    arena.wait("the key", |w| (!w.keys.is_empty()).then_some(()));
+    p.leaves();
+    p.hears.quick();
+    arena.wait("the key taken back", |w| w.keys[0].revoked.then_some(()));
+    p.leaves();
+    p.is_quiet();
+    assert!(!dir.path().join("arena.wrapped").exists() && !dir.path().join("arena-ca.pem").exists());
+    p.engine.page(br#"{"type": "page_open", "what": "settings"}"#);
+    assert_eq!(p.shell.shell(|m| m["type"] == "show_settings").get("arena"), None);
+}
+
+/// Left once the key was written down: the phone is signed in, and stays it, though the gateway has not said a word yet.
+/// The screen is not brought back for it.
+#[test]
+fn a_sign_in_that_went_through_stays_when_its_screen_is_left() {
+    let (dir, certs, arena) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    arena.silent("GET /v1/models", false);
+    p.password(&arena, PASSWORD);
+    arena.asked("GET /v1/models");
+    p.leaves();
+    // Told when all of it is over, the wait for the gateway too.
+    let settings = p.shell.shell(|m| m["type"] == "show_settings");
+    assert_eq!(settings["arena"]["user"], USER, "{settings}");
+    p.is_quiet();
+    p.leaves();
+    assert!(dir.path().join("arena.wrapped").exists() && !arena.world().keys[0].revoked);
+    p.sign_out();
+    p.says("ready", words::SIGNED_OUT);
+}
+
+/// Signed out while the key of a sign-in is on its way: neither stays, whichever is written down last.
+#[test]
+fn a_sign_out_during_a_sign_in_leaves_no_key() {
+    let (dir, certs, arena) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    p.hears.slow();
+    p.password(&arena, PASSWORD);
+    arena.wait("the key", |w| (!w.keys.is_empty()).then_some(()));
+    p.hears.quick();
+    p.sign_out();
+    p.shell.shell(|m| m["type"] == "show_forgotten" && m["what"] == "arena");
+    arena.wait("the key taken back", |w| w.keys[0].revoked.then_some(()));
+    assert!(!dir.path().join("arena.wrapped").exists());
+}
+
 #[test]
 fn a_redirect_is_not_followed_and_only_a_name_on_https_is_asked() {
     let (dir, certs, arena) = known();
@@ -285,10 +412,15 @@ fn signed_out_the_key_is_taken_back_and_off_the_phone() {
     p.password(&arena, PASSWORD);
     p.done();
     assert!(dir.path().join("arena.wrapped").exists());
+    let forgotten = |p: &Phone| p.shell.shell(|m| m["type"] == "show_forgotten")["what"].clone();
     p.sign_out();
     p.says("ready", words::SIGNED_OUT);
+    assert_eq!(forgotten(&p), "arena");
     assert!(arena.world().keys[0].revoked);
     assert!(!dir.path().join("arena.wrapped").exists() && !dir.path().join("arena-ca.pem").exists());
+    // With nobody signed in there is nothing to do, and that is done.
+    p.sign_out();
+    assert_eq!(forgotten(&p), "arena");
 
     // Arena is away: the key goes off the phone all the same, and the person is told its name there.
     p.password(&arena, PASSWORD);

@@ -72,6 +72,8 @@ pub struct Arena {
     state: Mutex<State>,
     /// One opens the key at a time.
     opening: tokio::sync::Mutex<()>,
+    /// Who is signed in is written down, or taken off the disk, by one at a time.
+    accounts: tokio::sync::Mutex<()>,
     /// The kept copy is written by one at a time, so that what is written last is what is true.
     writes: tokio::sync::Mutex<()>,
     /// What was kept before a kill, read once.
@@ -87,6 +89,8 @@ struct State {
     signin: Option<signin::Going>,
     /// Signings-in so far: one that is not the last does nothing more.
     signins: u64,
+    /// How often the screen of a sign-in was opened, used or left: a form that was asked for before is not drawn.
+    screens: u64,
     account: Seen,
     open: Option<Open>,
     /// Somebody waits to let the clients go.
@@ -101,6 +105,8 @@ struct State {
     away: Option<i64>,
     /// Arena does not take this phone's key any more.
     refused: bool,
+    /// It answered, or was found away, since the engine began or the phone was signed in: until then nobody knows.
+    heard: bool,
     chats: HashMap<String, chats::Chat>,
     /// The chat the page shows.
     followed: Option<String>,

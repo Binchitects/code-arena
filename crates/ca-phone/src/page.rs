@@ -217,6 +217,7 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
         }
         "shell_pairing_end" => pair::end(core),
         "shell_signin" | "shell_signin_code" | "shell_key" | "shell_ca" => arena::signin::shell(core, &m, secret).await,
+        "shell_signin_end" => arena::signin::end(core),
         "shell_front" => {
             line::shell(core, &m).await;
             arena::shell(core, &m).await;
@@ -248,13 +249,27 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
         }
         "shell_forget" => {
             let id = m["id"].as_str();
+            let done = |what: &str| json!({"type": "show_forgotten", "what": what});
             match m["what"].as_str() {
-                Some("computer") => pair::forget(core, id).await,
-                Some("arena") => arena::signin::forget(core).await,
-                _ => {
-                    pair::forget(core, None).await;
-                    arena::signin::forget(core).await;
-                    list::forget(core, None).await;
+                Some("computer") => {
+                    pair::forget(core, id).await;
+                    core.calls.shell(&done("computer"));
+                }
+                what => {
+                    let all = what != Some("arena");
+                    if all {
+                        pair::forget(core, None).await;
+                    }
+                    let revoked = arena::signin::forget(core).await;
+                    if all {
+                        list::forget(core, None).await;
+                    }
+                    // Beside the lines that come: Arena is waited for, and may not answer.
+                    let own = core.clone();
+                    core.run(async move {
+                        revoked.await;
+                        own.calls.shell(&done(if all { "everything" } else { "arena" }));
+                    });
                 }
             }
         }

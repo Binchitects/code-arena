@@ -151,6 +151,10 @@ impl Phone {
         files.filter_map(|f| std::fs::read(f.unwrap().path()).ok()).flatten().collect()
     }
 
+    fn kept_of_arena(&self) -> bool {
+        self.folder.path().join("arena.wrapped").exists()
+    }
+
     fn heard(&self) -> String {
         self.hears.all.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -281,7 +285,37 @@ fn everything_taken_off_the_phone_is_off_the_screen_at_once() {
     let told = p.shell.page(|m| m["type"] == "phone_list" && m["part"] == "first");
     assert_eq!(rows(&told), Vec::<String>::new(), "{told}");
     p.shell.page(|m| m["type"] == "app_state" && m["computer"]["known"] == false);
+    // Said when it is done, once: no computer's going before it is told for it.
+    p.shell.shell(is("show_forgotten"));
     assert!(!holds(&p.files(), b"The chat a1"));
+    let told: Vec<Value> = p.shell.shells().into_iter().filter(is("show_forgotten")).collect();
+    assert_eq!(told, [json!({"type": "show_forgotten", "what": "everything"})]);
+}
+
+/// The shell deletes its keys once everything is said to be forgotten. Arena's key is opened with one of them to be
+/// taken back there: it is said after that, and what else the person does meanwhile is not held up by it.
+#[test]
+fn everything_is_forgotten_once_arena_has_taken_the_key_back() {
+    let (arena, c) = (Arena::new(), Computer::start());
+    let p = Phone::new();
+    p.pairs(&c, 1);
+    p.signs_in(&arena);
+    arena.silent("POST /sign-out", false);
+    p.shell.forget();
+    p.says(json!({"type": "shell_forget", "what": "everything"}), None);
+    arena.asked("POST /sign-out");
+    // Arena says nothing: the engine answers, and does not say that it is done.
+    p.page(json!({"type": "page_open", "what": "about"}));
+    p.shell.shell(is("show_screen"));
+    assert!(!p.shell.shells().iter().any(is("show_forgotten")), "{:?}", p.shell.shells());
+    // A computer is taken off by itself meanwhile, and told so by its own name.
+    p.says(json!({"type": "shell_forget", "what": "computer", "id": c.id()}), None);
+    assert_eq!(p.shell.shell(is("show_forgotten"))["what"], "computer");
+    // It gives up in the end, says that the key is left there, and is done.
+    p.shell.shell(|m| m["type"] == "show_forgotten" && m["what"] == "everything");
+    let last = p.shell.last(is("show_signin"), |_| true);
+    assert_eq!(last["text"], arena_words::not_revoked(None), "{last}");
+    assert!(!p.kept_of_arena());
 }
 
 // ---- what the page is told of Arena ----

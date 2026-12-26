@@ -980,7 +980,7 @@ fn signed_out_in_mid_answer_nothing_of_it_stays() {
     p.send(&chat, "k1", "And now?");
     p.page(0, is("text"));
     p.send(&chat, "k2", "And then?");
-    p.wait_for(super::signin::forget(&p.core));
+    p.wait_for(async { super::signin::forget(&p.core).await.await });
     arena.asked("POST /sign-out");
     arena.wait("the gateway's line closed", |w| (w.hung_up > 0).then_some(()));
     let until = Instant::now() + WAIT;
