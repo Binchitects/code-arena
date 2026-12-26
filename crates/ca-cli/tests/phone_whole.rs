@@ -672,7 +672,8 @@ fn a_stop_and_then_another_program_is_an_update_and_the_newer_one_takes_over() {
 }
 
 /// The setting written by hand, with nobody to say it to the process: it finds that by itself, nothing listens any more,
-/// and what the phone had at work ends with it. How soon it looks is held in `phone/door/stay.rs`.
+/// and what the phone had at work ends with it. It glances at the file every two seconds and looks at all else once a
+/// minute: that it was the glance is seen by half of that minute, a time no machine needs for it.
 #[test]
 fn phones_switched_off_in_the_settings_file_alone_end_it() {
     let p = Place::on();
@@ -682,9 +683,12 @@ fn phones_switched_off_in_the_settings_file_alone_end_it() {
     app.sends(&at, "work", "k1", "now");
     let _asked = p.asked();
     app.shell.forget();
+    let since = std::time::Instant::now();
     p.sets("phone.enabled", json!(false));
     assert!(app.away()["top"].as_str().is_some_and(|t| t.contains("Phones are switched off")));
     wait("nothing listens", || p.instance().is_none().then_some(()));
+    let took = since.elapsed();
+    assert!(took < Duration::from_secs(30), "it waited for its look once a minute: {took:?}");
 }
 
 #[test]
