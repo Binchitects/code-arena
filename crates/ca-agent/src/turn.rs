@@ -1127,8 +1127,8 @@ impl Agent {
                 // each is named as refused where it stood. With none left, it is not come to again.
                 Err(e)
                     if e.refuses_pictures()
-                        && (request.messages.iter().any(|m| !m.images.is_empty()) && !self.sees().sent()
-                            || ca_llm::pictures::leave_out(&mut self.history)) =>
+                        && request.messages.iter().any(|m| !m.images.is_empty())
+                        && (!self.sees().sent() || ca_llm::pictures::leave_out(&mut self.history)) =>
                 {
                     events.notice(&format!(
                         "{} refused the pictures ({e}): asking again without them. It is given their names only.",
@@ -3374,6 +3374,10 @@ impl Agent {
     ) -> Result<Allowed, Decided> {
         if let Some(why) = self.tool(said.name).and_then(|t| t.refuses(said.subject)) {
             return Err(Decided::refused(Ground::SkillLimit, why));
+        }
+        // Nobody's screen is taken, nor are they asked, for a model that is not shown it.
+        if said.name == ca_tools::screen::NAME && !self.sees().sent() {
+            return Err(Decided::refused(Ground::NotAsGiven, policy::SCREEN_UNSEEN));
         }
         // Watched from before it is decided, so that no change of the mode is missed while it waits.
         let changes = self.policy.live().map(|l| l.watch());

@@ -48,8 +48,11 @@ fn event(delta: &Value, finish: &str) -> ResponseTemplate {
         .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
 }
 
-/// What llama.cpp without a projector says of a picture, as Arena's gateway hands it on.
-const NO_PROJECTOR: &str = "litellm.InternalServerError: InternalServerError: OpenAIException - image input is not supported - hint: if this is unexpected, you may need to provide the mmproj. Received Model Group=m\nAvailable Model Group Fallbacks=None";
+/// What llama.cpp without a projector says of a picture. Arena's own gateway hands it on as it came; one built on
+/// another wraps it.
+const NO_PROJECTOR: &str =
+    "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj";
+const WRAPPED: &str = "litellm.InternalServerError: InternalServerError: OpenAIException - image input is not supported - hint: if this is unexpected, you may need to provide the mmproj. Received Model Group=m\nAvailable Model Group Fallbacks=None";
 
 /// The call a message asks the stand-in's model for, while it has no result: a picture of the screen, or a file read.
 fn asked_for(messages: &[Value]) -> Option<(&'static str, Value)> {
@@ -66,11 +69,11 @@ impl Place {
     /// A model that takes a picture of the screen, or reads one, when it is asked to, and says "Seen." once it has the
     /// result.
     async fn new(settings: Value) -> Place {
-        Place::with(settings, false).await
+        Place::with(settings, None).await
     }
 
-    /// The same; `blind`: its engine takes no pictures.
-    async fn with(settings: Value, blind: bool) -> Place {
+    /// The same; `blind`: its engine takes no pictures, and says this of one.
+    async fn with(settings: Value, blind: Option<&'static str>) -> Place {
         use std::os::unix::fs::PermissionsExt;
         let server = MockServer::start().await;
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -79,9 +82,8 @@ impl Place {
             .respond_with(move |r: &Request| {
                 let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
                 to.lock().expect("seen").push(body.clone());
-                if blind && pictures(&body) > 0 {
-                    let refusal =
-                        json!({"error": {"message": NO_PROJECTOR, "type": null, "param": null, "code": "500"}});
+                if let Some(words) = blind.filter(|_| pictures(&body) > 0) {
+                    let refusal = json!({"error": {"code": 500, "message": words, "type": "server_error"}});
                     return ResponseTemplate::new(500).set_body_json(refusal);
                 }
                 let Some((name, args)) = asked_for(body["messages"].as_array().map_or(&[], Vec::as_slice)) else {
@@ -117,7 +119,7 @@ impl Place {
     }
 
     /// The same signed in to an Arena, whose gateway's list says this of the model.
-    async fn in_arena(says: Value, blind: bool) -> Place {
+    async fn in_arena(says: Value, blind: Option<&'static str>) -> Place {
         let p =
             Place::with(json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}), blind)
                 .await;
@@ -499,37 +501,17 @@ impl Drop for Terminal {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn signed_in_to_arena_it_is_sent_up_there_as_an_attached_picture_is() {
-    let p = Place::new(json!({})).await;
-    Mock::given(wiremock::matchers::method("POST"))
-        .and(wiremock::matchers::path("/api/chat/attachments"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "0b6f0a9e-1c1d-4d39-9f0e-2a4b6f1c9d11",
-            "fileName": "screen-1.png", "size": PNG.len(), "kind": "image", "contentType": "image/png"})))
-        .expect(1)
-        .mount(&p.server)
-        .await;
-    let info = json!({"data": [{"model_name": "m", "model_info": {"supports_vision": true}}]});
-    Mock::given(wiremock::matchers::path("/v1/model/info"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(info))
-        .mount(&p.server)
-        .await;
-    let arena = p.server.uri();
-    let env = [
-        ("ARENA_URL", arena.as_str()),
-        ("ARENA_GATEWAY_URL", arena.as_str()),
-        ("ARENA_API_KEY", "sk-test-only"),
-        ("ARENA_PROJECT", "p-test"),
-        ("ARENA_MODEL", "m"),
-    ];
-    let (_ide, mut page) = ide(&p, &[], &env).await;
-    ready(&mut page).await;
+async fn signed_in_to_arena_it_is_sent_up_there_as_an_attached_picture_is_and_goes_whatever_the_list_says() {
+    let p = Place::in_arena(json!({"supports_vision": false}), None).await;
+    let (_ide, mut page) = in_arena(&p, true).await;
     send(&mut page, "/screenshot").await;
     until(&mut page, notice("goes with your next message")).await;
-    send(&mut page, "What is wrong here?").await;
-    let user = until(&mut page, |v| v["type"] == "user").await;
-    assert_eq!(user["attachments"][0]["name"], "screen-1.png", "{user}");
-    let end = until(&mut page, |v| v["type"] == "turn_end").await;
-    assert_eq!(end["ok"], true, "{end}");
+    let said = turn(&mut page, asks("What is wrong here?")).await;
+    let user = said.iter().find(|v| v["type"] == "user").expect("the message");
+    assert_eq!(user["attachments"][0]["name"], "shot.png", "as Arena names what it was sent: {user}");
+    assert_eq!((notices(&said, DOUBTED), notices(&said, BLIND)), (1, 0), "{said:?}");
+    let up = p.server.received_requests().await.expect("kept");
+    assert_eq!(up.iter().filter(|r| r.method.as_str() == "POST" && r.url.path() == "/api/chat/attachments").count(), 1);
     let all = p.requests();
     let asked = all.iter().find(|b| !tools(b).is_empty()).expect("the turn's request");
     assert_eq!((p.taken(), pictures(asked)), (1, 1));
@@ -538,7 +520,7 @@ async fn signed_in_to_arena_it_is_sent_up_there_as_an_attached_picture_is() {
 #[tokio::test(flavor = "multi_thread")]
 async fn with_an_arena_whose_list_is_wrong_or_silent_the_model_is_shown_the_screen_it_asked_for() {
     for (says, doubted) in [(json!({"supports_vision": false}), true), (json!({"supports_vision": null}), false)] {
-        let p = Place::in_arena(says, false).await;
+        let p = Place::in_arena(says, None).await;
         let (_ide, mut page) = in_arena(&p, doubted).await;
         let said = turn(&mut page, asks("take a screenshot and say what you see")).await;
         assert_eq!(said.iter().filter(|v| v["type"] == "ask").count(), 1, "the person is asked");
@@ -558,7 +540,13 @@ async fn with_an_arena_whose_list_is_wrong_or_silent_the_model_is_shown_the_scre
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_engine_without_its_projector_behind_arena_is_asked_once_more_and_sent_no_picture_again() {
-    let p = Place::in_arena(json!({}), true).await;
+    for words in [NO_PROJECTOR, WRAPPED] {
+        a_picture_is_refused_once(words).await;
+    }
+}
+
+async fn a_picture_is_refused_once(engine: &'static str) {
+    let p = Place::in_arena(json!({}), Some(engine)).await;
     let (_ide, mut page) = in_arena(&p, false).await;
     let said = turn(&mut page, asks("take a screenshot and say what you see")).await;
     let all: Vec<Value> = p.requests().into_iter().filter(|b| !tools(b).is_empty()).collect();
@@ -566,9 +554,13 @@ async fn an_engine_without_its_projector_behind_arena_is_asked_once_more_and_sen
     let words = result(&all);
     assert!(words.contains("this model cannot see pictures") && !words.contains("is shown to you"), "{words}");
     assert_eq!((notices(&said, REFUSED), notices(&said, "without them")), (1, 1), "told once: {said:?}");
-    // The next, of a tool's or of the person's, is not sent: by then every way to the model knows.
+    // Of the screen none is taken any more, nor is the person asked: it would be shown to nobody.
     let said = turn(&mut page, asks("Please take a screenshot again")).await;
-    assert_eq!((p.taken(), notices(&said, REFUSED)), (2, 0), "{said:?}");
+    assert_eq!((p.taken(), notices(&said, REFUSED)), (1, 0), "{said:?}");
+    assert!(!said.iter().any(|v| v["type"] == "ask"), "{said:?}");
+    let last = p.requests().iter().rfind(|b| !tools(b).is_empty()).expect("asked")["messages"].to_string();
+    assert!(last.contains("none was taken of the screen"), "{last}");
+    // The person's next is not sent.
     let from = p.folder.path().join("shot.png");
     page.send(Message::text(json!({"type": "attach", "key": "a", "name": "shot.png", "from": from}).to_string()))
         .await
@@ -585,7 +577,7 @@ async fn an_engine_without_its_projector_behind_arena_is_asked_once_more_and_sen
 #[tokio::test(flavor = "multi_thread")]
 async fn a_picture_the_model_reads_is_shown_to_it_and_one_its_engine_refuses_costs_one_request() {
     for (blind, want) in [(false, &[0, 1][..]), (true, &[0, 1, 0])] {
-        let p = Place::in_arena(json!({"supports_vision": false}), blind).await;
+        let p = Place::in_arena(json!({"supports_vision": false}), blind.then_some(NO_PROJECTOR)).await;
         let mut c = p.command();
         let out = c.envs(p.arena()).args(["-p", "read shot.png and say what it shows", "-C"]).arg(p.folder.path());
         let out = out.output().expect("runs");
@@ -604,7 +596,7 @@ async fn a_picture_the_model_reads_is_shown_to_it_and_one_its_engine_refuses_cos
 #[tokio::test(flavor = "multi_thread")]
 async fn an_attached_picture_reaches_a_model_arenas_list_is_wrong_of_in_the_windows_way_and_the_pages() {
     use base64::Engine;
-    let p = Place::in_arena(json!({"supports_vision": false}), false).await;
+    let p = Place::in_arena(json!({"supports_vision": false}), None).await;
     let (_ide, mut page) = in_arena(&p, true).await;
     let data = base64::engine::general_purpose::STANDARD.encode(PNG);
     let ways = [("from", json!(p.folder.path().join("shot.png"))), ("data", json!(data))];
@@ -622,7 +614,7 @@ async fn an_attached_picture_reaches_a_model_arenas_list_is_wrong_of_in_the_wind
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_picture_added_in_the_terminal_reaches_a_model_arenas_list_is_wrong_of_and_the_person_is_told_once() {
-    let p = Place::in_arena(json!({"supports_vision": false}), false).await;
+    let p = Place::in_arena(json!({"supports_vision": false}), None).await;
     let mut t = Terminal::new(&p, &p.arena());
     t.until("/help");
     t.press("/image shot.png\r");

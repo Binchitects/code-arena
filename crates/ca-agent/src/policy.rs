@@ -707,6 +707,10 @@ const ELEVATORS: &[&str] = &["sudo", "sudoedit", "sudo-rs", "su", "doas", "pkexe
 /// How deep a command may hold another before it is asked about, or refused by a deny rule, rather than read further.
 const MOST_NESTED: u8 = 8;
 
+/// What a model whose server takes no pictures is told when it asks for one of the screen.
+pub const SCREEN_UNSEEN: &str =
+    "This model cannot see pictures: none was taken of the screen. Say so. The person can choose a model that sees.";
+
 /// What the model is told where a picture of the screen would be asked about and nobody is there.
 pub const SCREEN_REFUSAL: &str = "This run cannot ask, and a picture of the screen is taken only on the person's word: none was taken. Go on without it, and say so. The person can allow it with screenshot under permissions.allow in their own settings.";
 

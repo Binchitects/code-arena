@@ -2218,12 +2218,12 @@ mod tests {
                 "error": {"type": "invalid_request_error", "message": "'old' does not support image input."}})))
             .mount(&server)
             .await;
-        let (p, _) = provider("claude", &server, None);
+        let (p, _) = provider("theirs", &server, None);
         let p = Provider { kind: Kind::Anthropic, ..p };
         let g = Gateway::standalone(vec![(p, Secret::new("k"))], None).expect("gateway");
-        let e = g.complete(&with_picture("claude:old"), &mut Quiet).await.expect_err("refused");
+        let e = g.complete(&with_picture("theirs:old"), &mut Quiet).await.expect_err("refused");
         assert!(e.takes_no_pictures(), "{e}");
-        assert_eq!(g.sees_pictures("claude:old"), Sight::Refused);
+        assert_eq!(g.sees_pictures("theirs:old"), Sight::Refused);
         assert_eq!(g.sees_pictures("old"), Sight::Unsaid, "that server's model of the name, no other");
     }
 
@@ -2249,13 +2249,13 @@ mod tests {
                     "error": {"type": "invalid_request_error", "message": words}})))
                 .mount(&server)
                 .await;
-            let (p, _) = provider("claude", &server, None);
+            let (p, _) = provider("theirs", &server, None);
             let p = Provider { kind: Kind::Anthropic, ..p };
             let g = Gateway::standalone(vec![(p, Secret::new("k"))], None).expect("gateway");
-            let request = Request { model: "claude:old".into(), messages: shown(inside), ..Default::default() };
+            let request = Request { model: "theirs:old".into(), messages: shown(inside), ..Default::default() };
             let e = g.complete(&request, &mut Quiet).await.expect_err("refused");
             assert!(e.refuses_pictures(), "asked again without them either way: {e}");
-            assert_eq!(g.sees_pictures("claude:old"), learned, "{words}");
+            assert_eq!(g.sees_pictures("theirs:old"), learned, "{words}");
         }
         // As OpenAI's shape has it, a step's pictures are a message as a person's are: the words are about them.
         let (server, _) =

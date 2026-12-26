@@ -180,6 +180,7 @@ it, a hook's "allow" does not spare the question, and Configure Tools cannot let
   and never allow it.
 - A run with nobody at it (`-p`, a schedule) takes a picture only by such a rule, in `yolo` too. `--allow-once` is your word
   for one.
+- For a model whose server refused pictures you are not asked, and none is taken.
 - While it is taken, the call's row says so, and counts the seconds of a delay. Stop ends it, and nothing is taken later.
 - The desktop may ask you as well. Its no is a no: no other way is tried.
 - The picture goes to the model you use, as an attached one does, and is kept in `.code-arena/media`. Secrets in it are not

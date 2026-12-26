@@ -138,6 +138,27 @@ async fn a_model_that_refuses_pictures_is_given_their_names_and_the_conversation
 }
 
 #[tokio::test]
+async fn a_failure_that_names_an_image_is_no_refusal_of_pictures_the_request_did_not_hold() {
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::write(d.path().join("shot.png"), PNG).expect("write");
+    let answers = vec![reads(&["shot.png"]), say("A cat."), say("Blind.")];
+    let (server, _seen) = a_server_with_a_blind_model(answers).await;
+    let mut a = agent(&server, d.path(), file_tools(), large(), Mode::Ask, "You are a coding agent.");
+    a.turn("What is in it?", &mut Quiet).await.expect("a turn");
+    a.model = "blind".into();
+    a.turn("And you?", &mut Quiet).await.expect("a turn");
+    server.reset().await;
+    let said = json!({"error": {"message": "This key may not use the group of image models"}});
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(said))
+        .expect(1)
+        .mount(&server)
+        .await;
+    a.turn("And now?", &mut Quiet).await.expect_err("it failed, and was asked once");
+    assert_eq!(results(&a.history)[0].images.len(), 1, "the conversation keeps its picture");
+}
+
+#[tokio::test]
 async fn one_picture_of_a_tools_that_is_refused_for_itself_is_left_out_and_the_turn_goes_on() {
     let d = tempfile::tempdir().expect("temp");
     std::fs::write(d.path().join("shot.png"), PNG).expect("write");

@@ -102,6 +102,34 @@ async fn the_person_is_asked_what_is_taken_and_the_model_is_shown_it() {
     }
 }
 
+/// Its server refused a picture already.
+#[tokio::test]
+async fn none_is_taken_nor_asked_about_for_a_model_that_takes_no_pictures() {
+    let d = tempfile::tempdir().expect("temp");
+    let (server, _seen) = model(vec![call(1, "screenshot", json!({})), say("I cannot.")], "").await;
+    let refusal = json!({"error": {"message": "m is not a multimodal model"}});
+    wiremock::Mock::given(wiremock::matchers::body_string_contains("image_url"))
+        .respond_with(wiremock::ResponseTemplate::new(400).set_body_json(refusal))
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (desk, person) = (Desk::new(), Person::new(Some(Answer::Yes)));
+    let mut tools = file_tools();
+    tools.push(desk.tool());
+    let window = Window::new(Some(131_000), Some(32_768), Some(80), 25);
+    let mut a = agent(&server, d.path(), tools, window, Mode::Ask, "You are a coding agent.");
+    a.approver = person.clone();
+    let mut shown = ca_llm::Message::user("this?");
+    shown.images = vec![ca_llm::pictures::data_url("image/png", PNG)];
+    let first = ca_llm::Request { model: a.model.clone(), messages: vec![shown], ..Default::default() };
+    a.gateway.complete(&first, &mut ca_llm::Quiet).await.expect_err("refused");
+    a.turn("Take a screenshot and tell me what you see.", &mut Quiet).await.expect("a turn");
+    let result = a.history.iter().find(|m| m.tool_call_id.is_some()).expect("a result").content.clone();
+    assert!(result.contains("none was taken of the screen"), "{result}");
+    assert_eq!((desk.taken(), person.asked().len()), (0, 0));
+}
+
 #[tokio::test]
 async fn a_no_takes_nothing() {
     let (desk, person) = (Desk::new(), Person::new(Some(Answer::No)));
