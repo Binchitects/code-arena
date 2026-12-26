@@ -55,7 +55,7 @@ fn subject(call: &ToolCall) -> String {
 }
 
 /// The same as it was sent, whole.
-pub(super) fn whole_subject(call: &ToolCall) -> String {
+pub(crate) fn whole_subject(call: &ToolCall) -> String {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
     let asks = if call.name == ca_agent::ask_person::NAME { ca_agent::ask_person::about(&args) } else { String::new() };
     if !asks.is_empty() {

@@ -1303,7 +1303,7 @@ pub static ALL: &[&Setting] = &[
         "false",
         Scope::User,
         "Code Arena",
-        "Whether paired phones can connect to this computer with the Android app. Not there yet: in this version it does nothing, and nothing listens for a phone.",
+        "Whether paired phones can connect to this computer with the Android app. Off: nothing listens for a phone. code-arena phone on switches it on and starts what answers them.",
     ),
     &row(
         "phone.listen",
@@ -1311,7 +1311,7 @@ pub static ALL: &[&Setting] = &[
         "[]",
         Scope::User,
         "Code Arena",
-        "The addresses of this computer phones are answered on. Empty: its private ones, at home and in a VPN. Not there yet: in this version it does nothing.",
+        "The addresses of this computer phones are answered on, or the names of its networks (eth0). Empty: its private ones, at home and in a VPN. A public address is never answered on.",
     ),
     &row(
         "phone.atLogin",
@@ -1319,7 +1319,7 @@ pub static ALL: &[&Setting] = &[
         "true",
         Scope::User,
         "Code Arena",
-        "With phone.enabled: phones are answered from the moment you log in, whether the IDE is open or not. Not there yet: in this version it does nothing.",
+        "With phone.enabled: phones are answered from the moment you log in, whether the IDE is open or not.",
     ),
     &row(
         "codeArena.scenes.show",
