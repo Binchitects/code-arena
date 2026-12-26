@@ -39,12 +39,17 @@ export const [more, setMore] = createSignal(false);
 /** Sentences for the person that belong to nothing on the screen, the newest last. */
 export const [notes, setNotes] = createSignal<{ id: number; text: string }[]>([]);
 let noted = 0;
+const leaving = new Map<number, ReturnType<typeof setTimeout>>();
 export function note(text: string): void {
   const id = ++noted;
   setNotes((l) => [...l.filter((n) => n.text !== text), { id, text }].slice(-3));
-  setTimeout(() => unnote(id), 9000);
+  leaving.set(id, setTimeout(() => unnote(id), 9000));
 }
-export const unnote = (id: number): void => void setNotes((l) => l.filter((n) => n.id !== id));
+export function unnote(id: number): void {
+  clearTimeout(leaving.get(id));
+  leaving.delete(id);
+  setNotes((l) => l.filter((n) => n.id !== id));
+}
 
 // ---- the screens ----
 
@@ -419,8 +424,11 @@ function takeApp(m: Line): void {
     setThere(true);
   });
   // The line was away and is back: what was followed on it is not any more.
-  if (wasAway !== false && app.computer.away === false) epoch++;
-  else if (arenaWas === true && app.arena.away === false && open()?.how !== "followed") epoch++;
+  if (wasAway !== false && app.computer.away === false) {
+    epoch++;
+    // The list says next which rows go through it: a chat open through Arena is not asked for there once more before.
+    if (open() && list.there && openRow()?.way !== "computer") return void setTimeout(look, 1500);
+  } else if (arenaWas === true && app.arena.away === false && open()?.how !== "followed") epoch++;
   look();
 }
 
