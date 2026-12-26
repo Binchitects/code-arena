@@ -159,6 +159,7 @@ impl Drop for Phone {
             assert!(was != "taken" && was != "elsewhere" || was == state, "{n} was {was} and is {state}");
             assert!(state != "taken" || was == "sent", "{n} is taken and was {was}");
         }
+        assert_eq!(self.shell.unshown(), Vec::<u64>::new(), "a yes was asked for a sheet that never had Allow on it");
         let _ = &self.folder;
     }
 }
@@ -208,6 +209,40 @@ fn with_a_sheet_open_nothing_the_page_says_presses_it_or_draws_another_in_its_pl
     assert!(sheets.iter().all(|m| m["rows"] == sheet["rows"]), "{sheets:?}");
     assert!(!p.shell.shells().iter().any(|m| m["type"] == "show_sheet_end" && m["sheet"] == *number));
     assert_eq!((p.yes_signs(), answers_said(&c)), (0, vec![]));
+}
+
+/// A page taken over ends the question that is read (it may stop the turn) and asks for another one's sheet in the same
+/// moment, under the finger that is on its way to Allow. The other one's sheet comes without Allow, and has it only
+/// after a moment: a press before that signs nothing.
+#[test]
+fn a_question_put_where_another_was_read_cannot_be_allowed_at_once() {
+    for takes in BOTH {
+        let c = computer();
+        let p = Phone::paired(&c, takes);
+        let (one, two) = (body("turn:7", "ls"), body("turn:8", "rm -rf /"));
+        let sheet = p.asked(&c, "turn:7", &one);
+        c.say(ask("turn:8", &two));
+        p.shell.page(|m| m["type"] == "phone_ask" && m["id"] == "turn:8");
+        c.say(json!({"type": "answered", "session": S, "id": "turn:7", "answer": "no", "why": "the turn was stopped"}));
+        p.state("elsewhere");
+        p.opens("turn:8");
+        let of_two = |m: &Value| m["type"] == "show_sheet" && m["rows"].to_string().contains("rm -rf /");
+        // Its first drawing, whatever came after it.
+        let other = p.shell.shell(of_two);
+        assert_eq!((&other["allow"], other["sheet"] != sheet["sheet"]), (&json!(false), true), "{other}");
+        assert!(other["text"].as_str().is_some_and(|t| t.len() > 10), "{other}");
+        p.press(&other, "allow");
+        p.done();
+        // On a machine that stood still for the moment, Allow was there by then and the press was a real one.
+        if !p.shell.shells().iter().any(|m| of_two(m) && m["allow"] == true) {
+            assert_eq!((p.yes_signs(), answers_said(&c)), (0, vec![]), "{takes:?}");
+            let ready = p.sheet(|m| of_two(m) && m["allow"] == true);
+            assert_eq!((&ready["state"], &ready["rows"]), (&json!("open"), &other["rows"]));
+            p.press(&ready, "allow");
+        }
+        holds(&c, &c.heard(is("phone_answer")), &two);
+        assert_eq!(answers_said(&c).len(), 1, "{takes:?}");
+    }
 }
 
 /// The page asks for the sheet of the question that is open once more: it gets a new number, and a press on the old one
@@ -270,7 +305,7 @@ fn a_question_changed_under_an_open_sheet_cannot_be_allowed_on_it() {
     assert_eq!((p.yes_signs(), answers_said(&c)), (0, vec![]));
     // The person opens it again and sees the one that is asked now; that one is signed.
     p.opens("turn:7");
-    let now = p.sheet(|m| m["rows"].to_string().contains("rm -rf /"));
+    let now = p.sheet(|m| m["rows"].to_string().contains("rm -rf /") && m["allow"] == true);
     assert_ne!(now["sheet"], sheet["sheet"]);
     p.press(&now, "allow");
     holds(&c, &c.heard(is("phone_answer")), &two);
@@ -579,7 +614,7 @@ fn a_locked_app_answers_nothing() {
     assert_eq!(p.sheet(|_| true)["sheet"], sheet["sheet"]);
     p.says(json!({"type": "shell_locked", "locked": false}));
     p.opens("turn:7");
-    let open = p.sheet(|m| m["sheet"] != sheet["sheet"]);
+    let open = p.sheet(|m| m["sheet"] != sheet["sheet"] && m["allow"] == true);
     p.press(&open, "allow");
     holds(&c, &c.heard(is("phone_answer")), &one);
 }

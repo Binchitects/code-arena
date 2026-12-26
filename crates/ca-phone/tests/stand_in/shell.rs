@@ -50,6 +50,9 @@ struct Seen {
     finger: Option<Finger>,
     /// Signatures the person was asked for and did not decide about: what each was asked by, and its text.
     asked: Vec<(u64, Vec<u8>)>,
+    /// The sheets that were drawn with Allow on them, and those a yes was asked for though they never were.
+    allowable: Vec<u64>,
+    unshown: Vec<u64>,
 }
 
 pub struct StandIn {
@@ -169,6 +172,14 @@ impl StandIn {
         if gone {
             seen.pressed = None;
         }
+        if let (Some("show_sheet"), Some(number), true) = (line["type"].as_str(), number, line["allow"] == true) {
+            seen.allowable.push(number);
+        }
+    }
+
+    /// The sheets the key "yes" was asked for though no drawing of them had Allow on it.
+    pub fn unshown(&self) -> Vec<u64> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner).unshown.clone()
     }
 
     /// The person presses on the open sheet: the shell notes an Allow, then says it to the engine.
@@ -256,6 +267,9 @@ impl Shell for StandIn {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner).signs.push((key, sheet));
         if key == Key::Yes {
             let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            if !seen.allowable.contains(&sheet) {
+                seen.unshown.push(sheet);
+            }
             if sheet == 0 || seen.pressed.take_if(|p| *p == sheet).is_none() {
                 drop(seen);
                 return self.give(ask, None, "person");

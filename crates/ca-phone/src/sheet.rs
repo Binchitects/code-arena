@@ -7,6 +7,9 @@
 //!   and the bytes that are signed are one [`Question`], put there when the sheet is drawn. Another string under the
 //!   same id ends it. Only how far the answer is changes under a number, which is why the shell may keep a press then.
 //!   A sheet is never put in the place of another question's that the person has open.
+//! - **Read before it is allowed.** A question's sheet comes without Allow and has it a moment later ([`READ`]). The
+//!   page may ask for a sheet whenever it likes, and may end the question that is read by stopping its turn: a finger
+//!   on its way to the Allow of the one before must not meet the Allow of this one.
 //! - **Signed only from a press.** The keystore is asked as the direct work of an Allow just pressed on the open sheet,
 //!   once for each press. A press that cannot be used now is spent: the sheet gets a new number, and nothing is
 //!   signed for it later. The keystore is asked before the sheet is drawn as `signing`, so that a shell which takes a
@@ -37,6 +40,8 @@ pub(crate) use question::Question;
 
 /// How long a sheet that is over says so before it closes.
 const TOLD: Duration = Duration::from_secs(3);
+/// How long a question's sheet is there before it can be allowed.
+const READ: Duration = Duration::from_secs(1);
 /// The questions that are remembered: enough to show the last ones while the computer is away.
 const KEPT: usize = 8;
 
@@ -53,6 +58,8 @@ pub(crate) struct Ask {
     /// The number the answer had on the line, and until when it is waited for.
     n: u64,
     until: Option<Instant>,
+    /// From when on it can be allowed: a moment after its words were first there.
+    ready: Instant,
     /// What the shell was told last.
     told: Value,
 }
@@ -126,14 +133,16 @@ fn draw(core: &Core, state: &mut State) {
     let q = &ask.of;
     let not_now = || not_now(state, q, true);
     let name = || state.name_of(&q.of);
+    let read = Instant::now() >= ask.ready;
     let (word, allow, text) = match &ask.how {
-        How::Open => {
-            let why = not_now();
-            ("open", why.is_none(), why.unwrap_or_default())
-        }
+        How::Open => match not_now() {
+            Some(why) => ("open", false, why),
+            None if !read => ("open", false, words::line::READ_FIRST.into()),
+            None => ("open", true, String::new()),
+        },
         How::NotSent(why_not) => match not_now() {
             Some(why) => ("not_sent", false, format!("{why_not} {why}")),
-            None => ("not_sent", true, why_not.clone()),
+            None => ("not_sent", read, why_not.clone()),
         },
         How::Signing => ("signing", false, words::line::SIGNING.into()),
         How::Sent { yes: true } => ("sent", false, words::line::sent(&name())),
@@ -160,10 +169,17 @@ fn anew(core: &Core, state: &mut State) {
     draw(core, state);
 }
 
-fn show(core: &Core, state: &mut State, q: Arc<Question>) {
-    let ask = Ask { of: q, how: How::Open, n: 0, until: None, told: Value::Null };
+fn show(core: &Arc<Core>, state: &mut State, q: Arc<Question>) {
+    let ready = Instant::now() + READ;
+    let ask = Ask { of: q, how: How::Open, n: 0, until: None, ready, told: Value::Null };
     state.open = Some((number(), Open::Ask(Box::new(ask))));
     draw(core, state);
+    // Allow comes by itself once the moment is over, on whatever sheet is open then: each is drawn as it stands.
+    let own = core.clone();
+    core.run(async move {
+        tokio::time::sleep_until(ready).await;
+        draw(&own, &mut own.line.held());
+    });
 }
 
 /// The open sheet of a question, whatever became of it.
@@ -298,8 +314,8 @@ fn allow(core: &Arc<Core>, state: &mut State) {
     if !matches!(ask.how, How::Open | How::NotSent(_)) {
         return;
     }
-    let (number, q) = (*number, ask.of.clone());
-    let text = if state.locked || not_now(state, &q, true).is_some() { None } else { bytes(state, &q) };
+    let (number, q, read) = (*number, ask.of.clone(), Instant::now() >= ask.ready);
+    let text = if state.locked || !read || not_now(state, &q, true).is_some() { None } else { bytes(state, &q) };
     let Some(text) = text else { return anew(core, state) };
     let own = core.clone();
     let mut signing: Pin<Box<dyn Future<Output = _> + Send>> =

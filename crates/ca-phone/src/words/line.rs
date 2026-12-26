@@ -37,6 +37,7 @@ pub const BY_A_JOB: &str = "Work in the background asks this.";
 pub const BY_A_RUN: &str = "A schedule's run asks this.";
 pub const TIMELESS: &str = "It runs with no time limit.";
 pub const BACKGROUND: &str = "It runs in the background.";
+pub const READ_FIRST: &str = "Read it first. Allow is here in a moment.";
 pub const SIGNING: &str = "Confirm with your fingerprint or the screen lock. Nothing is sent before that.";
 pub const TRY_AGAIN: &str = "Not sent. Try again.";
 pub const NOT_CONFIRMED: &str = "Not confirmed, so nothing was sent.";
