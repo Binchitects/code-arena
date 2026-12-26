@@ -244,6 +244,35 @@ test("a chat at rest goes on through Arena when the computer is away", () => {
   assert.equal(of("phone_follow").length, 2);
 });
 
+test("a run the computer does not tell of any more is not shown as working, and is followed again when the list tells of it", () => {
+  followed("s:1", { running: true, turn_started_at: 100, now: 200 });
+  assert.equal(session.running, true);
+  hear({ type: "phone_leave", row: "s:1", why: "It was closed on SHOP-PC." });
+  assert.deepEqual([p.open()!.how, p.open()!.why, session.running, p.turn()], ["read", "It was closed on SHOP-PC.", false, undefined]);
+  assert.equal(of("phone_follow").length, 1);
+  hear({ type: "phone_list", part: "change", rows: [row("s:1", { state: "working", open: "window" })], at: 9 });
+  assert.equal(of("phone_follow").length, 2);
+});
+
+test("words whose line broke are in the box with why; a late word that they arrived takes them out, and a late no changes nothing", () => {
+  followed();
+  p.write("s:1", "Once");
+  p.sendTo("s:1", "now");
+  const { key } = of("phone_send")[0];
+  hear({ type: "app_note", row: "s:1", key, of: "phone_send", text: "The line to SHOP-PC broke before it answered: it is not known whether this was done." });
+  assert.deepEqual([p.boxFor("s:1").text, p.boxFor("s:1").sent], ["Once", undefined]);
+  assert.match(p.boxFor("s:1").said!, /not known/);
+  // Sent again, the same words go under the same name: the session takes them once.
+  p.sendTo("s:1", "now");
+  assert.deepEqual(of("phone_send").map((m) => m.key), [key, key]);
+  hear({ type: "took", row: "s:1", key }, { type: "took", row: "s:1", key });
+  assert.deepEqual([p.boxFor("s:1").text, p.boxFor("s:1").said], ["", undefined]);
+  p.write("s:1", "Another");
+  hear({ type: "refused", row: "s:1", of: "phone_send", key, reason: "Too late." });
+  assert.deepEqual([p.boxFor("s:1").text, p.boxFor("s:1").said], ["Another", undefined]);
+  assert.deepEqual(p.notes(), []);
+});
+
 test("Stop names the turn that runs", () => {
   followed("s:1", { running: true, turn_started_at: 1798230300000 });
   p.stop();

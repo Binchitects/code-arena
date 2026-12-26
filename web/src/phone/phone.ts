@@ -524,8 +524,16 @@ function ofRow(m: Line): void {
     }
     case "phone_leave":
       // Asked for by the page itself, it says nothing.
-      if (m.why) setOpen({ ...o, how: "read", write: false, why: str(m.why) });
-      return;
+      if (!m.why) return;
+      // The computer tells no more of it: nothing here knows when its turn ends, so none is shown as running. When
+      // the list tells of the row again it is asked for anew.
+      asked = "";
+      return batch(() => {
+        setTurn(undefined);
+        setStopping(undefined);
+        onMessage({ type: "status", running: false });
+        setOpen({ ...o, how: "read", write: false, why: str(m.why) });
+      });
     case "state":
       if (at_ !== undefined) return;
       return takeState(m);
