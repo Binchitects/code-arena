@@ -455,8 +455,7 @@ any other file is.
 A paired phone can see your sessions and, as far as you allowed it, answer questions and write in chats. Off until you switch it
 on, in the window (the Phones dialog) or with `code-arena phone on`, and with it off nothing listens. What holds a phone:
 
-- It is let in by you, on the computer, after you compared six digits. One that was away for 30 days is let in by you again, and
-  gets no more than it had. The computer answers on private addresses only, and
+- It is let in by you, on the computer, after you compared six digits. One that was away for 30 days is let in by you again. The computer answers on private addresses only, and
   says nothing to who has no paired key.
 - A list says what a phone may say, with each of the three rights. No right lets it say "always", change a mode, a permission
   or a setting, trust a folder, run a `/` or `!` command, use a terminal, or see a key. A session in `yolo` takes no words

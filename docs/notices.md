@@ -35,8 +35,8 @@ In your own `settings.json`:
 
 What a push is: a POST to the address, the words as its body, the headers `Title: Code Arena` and `Priority` (4 when it
 waits for you, else 3), and `Authorization: Bearer` with the token. While [phones](phone.md) are switched on it has one header more,
-`Click: codearena://waiting`: a press on the notice in the ntfy app opens Code Arena's Android app on what waits. It is the same for
-every notice and names no session.
+`Click: codearena://waiting`: a press on the notice in the ntfy app opens Code Arena's Android app on what waits (not tried on a phone
+yet). It is the same for every notice and names no session.
 
 ## On the desktop
 

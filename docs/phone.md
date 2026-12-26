@@ -68,8 +68,9 @@ Closing the digits on the phone, or a line that breaks while the computer asks, 
 phones that come with one code; neither is let in. At the very moment you press Allow while the phone closes the digits,
 the computer can end up with a phone in its list that is not paired on the phone's side. It can do nothing there: remove it.
 
-A phone that was not here for 30 days is asked about again on the computer before it is let in. Each open window of Code Arena
-tells of it, also one in which you never opened the Phones dialog, and there it gets no more than it was allowed before.
+A phone that was not here for 30 days is asked about again on the computer before it is let in, in the Phones dialog or where
+`code-arena phone add --again` runs; a notice on the desktop or in the window tells of it. The dialog offers it what it was allowed
+before and no more: more you can give it in the list afterwards.
 
 ### What runs on the computer
 
