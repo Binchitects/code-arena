@@ -387,6 +387,27 @@ fn words_for_a_chat_of_arenas_say_that_arena_is_away() {
     assert!(!c.names().iter().any(|n| n == "phone_send"));
 }
 
+/// One session is followed at a time. A chat of Arena's that is opened and cannot be followed, whatever the reason, is
+/// the one the page shows from then on: what was followed until then is not any more, and the computer is told, so
+/// that it tells nothing more of it.
+#[test]
+fn a_chat_of_arenas_that_cannot_be_followed_ends_what_was_followed_on_the_computer() {
+    let c = Computer::start();
+    let p = Phone::new();
+    p.pairs(&c, 1);
+    p.page(json!({"type": "page_ready"}));
+    tells(&c, 1, "a1");
+    p.lists("s:a1");
+    p.page(json!({"type": "phone_follow", "row": "s:a1", "n": 2}));
+    c.heard(is("phone_follow"));
+    // Nobody is signed in to Arena on this phone.
+    p.page(json!({"type": "phone_follow", "row": "c:00000000-0000-4000-8000-000000000002", "n": 3}));
+    let note = p.shell.page(|m| m["type"] == "app_note" && m["n"] == 3);
+    assert_eq!(note["text"], arena_words::NOT_SIGNED_IN, "{note}");
+    c.heard(is("phone_leave"));
+    assert_eq!(c.names().iter().filter(|n| *n == "phone_follow").count(), 1);
+}
+
 // ---- what is kept of what was followed ----
 
 /// The session that is followed is kept as one that was opened is: with the computer away its last turns are read.

@@ -62,6 +62,12 @@ pub(crate) async fn heard(core: &Arc<Core>, bytes: &[u8]) {
         }
         // A chat that is in Arena alone, and Arena is not there: no word of it is the computer's.
         n if ARENA_TOO.contains(&n) && m["row"].as_str().is_some_and(|r| core.list.is_arenas(r)) => {
+            if n == "phone_follow" {
+                // The page shows this chat now, though nothing new of it comes: what it followed until now, here or
+                // on the computer, it follows no more.
+                arena::left(core);
+                line::leaves(core);
+            }
             core.note(&m, arena::why_not(core).await);
         }
         n => {
