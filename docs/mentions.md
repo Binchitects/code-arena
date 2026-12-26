@@ -35,7 +35,12 @@ drop or a paste in the window, `/image` in the terminal, or a mention anywhere. 
 - `/image PATH` adds a picture to your next message, `/image` says what waits, `/image clear` lets it go.
 - A picture may hold 5 MB. A message carries ten pictures at most, of 20 MB together. A larger one is refused with its
   size; it is not made smaller for you. You are told which pictures of a message were too many.
-- When the provider's list says that the model does not see pictures, you are told, and the model is given the name only.
+- A model is sent pictures whatever its provider's list, or Arena's, says of it: the list may be wrong, or know nothing
+  of a model. When the list says that the model does not see, you are told so once, and the pictures are sent to find out.
+- When the server says that the model takes no pictures, the question is asked again at once without them, and you are
+  told. From then on that model gets the names of your pictures only. Code Arena finds out anew when it is started again,
+  when the model list changes, and when you ask for it anew (`/model` in the terminal).
+- One picture that is refused for itself (too large, or broken) changes nothing for the next one.
   When it says nothing, the picture is sent. If the provider then refuses it, you are told, and the message is sent
   again once without it.
 - A picture counts as about a thousand tokens in the context's estimate. When older messages are summarized, their

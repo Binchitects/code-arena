@@ -123,8 +123,8 @@ impl Learned {
     /// started anew, and what was learned of it is forgotten.
     pub fn list(&self, server: String, mut models: Vec<ModelInfo>) {
         for m in &mut models {
-            // Arena says its levels of thinking after its models: they are no other list.
-            (m.thinking_levels, m.default_thinking) = (None, None);
+            // Arena says its levels of thinking after its models, and a model comes and goes in memory: no other list.
+            (m.thinking_levels, m.default_thinking, m.loaded) = (None, None, None);
         }
         models.sort_by(|a, b| a.id.cmp(&b.id));
         let mut f = self.facts();
@@ -336,8 +336,8 @@ mod tests {
         l.clone().learn(of("x"), false);
         l.learn(("http://b".into(), "x".into()), true);
         assert!(l.tell(of("x")) && !l.tell(of("x")), "once");
-        // The same models, in another order and with levels of thinking said since.
-        let levels = ModelInfo { thinking_levels: Some(vec![]), ..model("x", false) };
+        // The same models, in another order, one with levels of thinking said since and out of memory now.
+        let levels = ModelInfo { thinking_levels: Some(vec![]), loaded: Some(false), ..model("x", false) };
         l.list("http://a".into(), vec![model("y", true), levels]);
         assert_eq!((l.took(&of("x")), l.took(&of("y"))), (Some(false), None));
         // The engine was started anew with something else.

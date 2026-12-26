@@ -41,7 +41,7 @@ fn code_arena(home: &Path) -> Command {
 }
 
 /// A provider that answers "Seen." and keeps every request, and a home that names it. Its list says nothing of what
-/// `m` sees, and that `blind` takes words alone.
+/// `m` sees, and that `listed` and `blind` take words alone: `blind`'s engine says so too.
 async fn provider() -> (MockServer, Arc<Mutex<Vec<Value>>>, tempfile::TempDir) {
     let server = MockServer::start().await;
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -49,14 +49,23 @@ async fn provider() -> (MockServer, Arc<Mutex<Vec<Value>>>, tempfile::TempDir) {
     let event = json!({"choices": [{"delta": {"content": "Seen."}, "finish_reason": "stop"}]});
     Mock::given(wiremock::matchers::path("/v1/chat/completions"))
         .respond_with(move |r: &Request| {
-            to.lock().expect("seen").push(serde_json::from_slice(&r.body).unwrap_or_default());
+            let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            let blind = body["model"] == "blind" && !pictures(&body).is_empty();
+            to.lock().expect("seen").push(body);
+            if blind {
+                let words =
+                    "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj";
+                return ResponseTemplate::new(500).set_body_json(json!({"error": {"code": 500, "message": words}}));
+            }
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
                 .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
         })
         .mount(&server)
         .await;
-    let list = json!({"data": [{"id": "m"}, {"id": "blind", "architecture": {"input_modalities": ["text"]}}]});
+    let words = json!({"input_modalities": ["text"]});
+    let list =
+        json!({"data": [{"id": "m"}, {"id": "listed", "architecture": words}, {"id": "blind", "architecture": words}]});
     Mock::given(wiremock::matchers::path("/v1/models"))
         .respond_with(ResponseTemplate::new(200).set_body_json(list))
         .mount(&server)
@@ -188,14 +197,42 @@ async fn the_window_attaches_pictures_without_arena_and_says_that_other_files_ne
     until(&mut page, |v| v["type"] == "turn_end").await;
     assert_eq!(pictures(&asked("m")), [url(), url()]);
 
-    // Asked again of a model that takes words alone: it is that model's list that counts, and the person is told.
+    // What was learned of the model is told: it took them.
+    say(&mut page, json!({"type": "state"})).await;
+    let state = until(&mut page, |v| v["type"] == "state" && v["model_info"].is_array()).await;
+    let info = |v: &Value, id: &str| {
+        let rows = v["model_info"].as_array().expect("rows");
+        rows.iter().find(|m| m["id"] == id).cloned().unwrap_or_else(|| panic!("no {id}: {v}"))
+    };
+    let sight = |m: &Value| ["vision", "vision_unsaid", "vision_listed", "vision_learned"].map(|k| m[k].as_bool());
+    assert_eq!(sight(&info(&state, "gpu:m")), [Some(true), None, None, Some(true)]);
+    for m in ["gpu:listed", "gpu:blind"] {
+        assert_eq!(sight(&info(&state, m)), [Some(false), Some(true), Some(false), None], "{m}");
+    }
+
+    // Asked again of a model whose list says that it takes words alone: it is sent them, and the person is told.
+    say(&mut page, json!({"type": "again", "q": 1, "model": "gpu:listed"})).await;
+    until(&mut page, |v| v.to_string().contains("gpu:listed's list says it does not see images. They are sent")).await;
+    let learned = until(&mut page, |v| v["type"] == "settings_changed").await;
+    assert_eq!(sight(&info(&learned, "gpu:listed")), [Some(true), None, None, Some(true)]);
+    assert_eq!(pictures(&asked("listed")), [url(), url()]);
+
+    // One that takes none: its refusal costs one request, and the question is answered.
+    let before = seen.lock().expect("seen").len();
     say(&mut page, json!({"type": "again", "q": 1, "model": "gpu:blind"})).await;
-    let told = until(&mut page, |v| v.to_string().contains("does not see pictures")).await;
-    assert!(told.to_string().contains("gpu:blind"), "{told}");
-    until(&mut page, |v| v["type"] == "turn_end").await;
+    until(&mut page, |v| v.to_string().contains("gpu:blind refused the pictures")).await;
+    let learned = until(&mut page, |v| v["type"] == "settings_changed").await;
+    assert_eq!(sight(&info(&learned, "gpu:blind")), [Some(false), None, None, Some(false)]);
+    assert_eq!(seen.lock().expect("seen").iter().skip(before).filter(|b| b["model"] == "blind").count(), 2);
     let again = asked("blind");
     assert!(pictures(&again).is_empty() && again.to_string().contains("shot.dat"), "{again}");
-    assert!(again.to_string().contains(ca_agent::pictures::UNSEEN), "{again}");
+    // From then on it is given the names, and the person is told that.
+    say(&mut page, json!({"type": "again", "q": 1, "model": "gpu:blind"})).await;
+    until(&mut page, |v| v.to_string().contains("gpu:blind cannot see images: it gets their names only")).await;
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    let again = asked("blind");
+    assert!(pictures(&again).is_empty() && again.to_string().contains(ca_agent::pictures::UNSEEN), "{again}");
+    assert_eq!(seen.lock().expect("seen").iter().skip(before).filter(|b| b["model"] == "blind").count(), 3);
 
     // What goes with the words is not the person's words: a mention in it sends nothing.
     std::fs::write(project.path().join("kept.txt"), "the secret line").expect("write");
