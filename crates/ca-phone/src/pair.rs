@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use crate::line::{self, As, Given};
+use crate::line::{self, As};
 use crate::wire::code::{ADDRESSES, Code, CodeError};
 use crate::wire::{keys, texts};
 use crate::{Core, list, page, sheet, words};
@@ -33,6 +33,10 @@ pub(crate) struct Paired {
     /// The id of the one whose rows are shown.
     pub shown: Option<String>,
     pub computers: Vec<Computer>,
+    /// Computers that were taken off and whose rows, threads and words are not all off the disk yet: written with their
+    /// going, so that a phone killed in the middle goes on with it at the next start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forgets: Vec<String>,
 }
 
 /// A computer this phone is paired with.
@@ -111,7 +115,7 @@ impl Computer {
     }
 }
 
-fn id_of(computer: &[u8; 32]) -> String {
+pub(crate) fn id_of(computer: &[u8; 32]) -> String {
     computer.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -240,10 +244,12 @@ async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys, stopp
         _ = ended.changed() => return,
         entered = line::enter(core, code.computer, &code.addresses, code.port, As::New(&own, &secret), asks) => entered,
     };
-    let (wire, welcome, worked) = match entered {
+    let (given, worked) = match entered {
         Ok(in_) => in_,
         Err(e) => return show("failed", None, &words::line::not_paired(&e, &name)),
     };
+    // What is left of a computer taken off before goes first: it may be this one.
+    finish(core).await;
     let (id, now) = (id_of(&code.computer), core.clock.now());
     let mut computer = Computer {
         id: id.clone(),
@@ -254,7 +260,7 @@ async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys, stopp
         seen: None,
         said: None,
     };
-    computer.learns(&welcome, worked, now);
+    computer.learns(&given.welcome, worked, now);
     let name = words::line::named(&computer.name);
     {
         let mut state = core.line.held();
@@ -272,46 +278,76 @@ async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys, stopp
     let text = if kept { words::line::paired(&name) } else { words::NOT_KEPT.into() };
     core.calls.shell(&json!({"type": "show_pairing", "state": "paired", "computer": name, "text": text}));
     page::settings(core).await;
-    core.line.held().given = Some(Given { id, wire, welcome });
+    core.line.held().given = Some(given);
     line::anew(core);
 }
 
 /// A computer taken off this phone, or all of them (`shell_forget`): its line ends and nothing of it is kept.
 pub async fn forget(core: &Arc<Core>, id: Option<&str>) {
     known(core);
-    let gone = {
+    {
         let mut state = core.line.held();
         if id.is_none() {
             state.pairing = None;
-            state.open = None;
+            state.open.take_if(|(_, open)| matches!(open, sheet::Open::Pair(_)));
             state.given = None;
         }
         let paired = state.paired.get_or_insert_default();
-        let (gone, stay) =
+        let (gone, stay): (Vec<Computer>, _) =
             std::mem::take(&mut paired.computers).into_iter().partition(|c| id.is_none_or(|i| i == c.id));
         paired.computers = stay;
         if paired.shown().is_none() {
             paired.shown = paired.computers.first().map(|c| c.id.clone());
         }
-        let gone: Vec<Computer> = gone;
-        gone
-    };
+        paired.forgets.extend(gone.into_iter().map(|c| c.id));
+    }
+    sheet::forget(core, id);
+    line::let_go(core, id);
     if !save(core).await {
         core.note(&Value::Null, words::NOT_KEPT);
     }
-    // What a line still tells would be kept after it was forgotten: first the line ends.
     line::anew(core);
-    line::over(core, &gone.iter().map(|c| c.id.as_str()).collect::<Vec<_>>()).await;
-    for c in &gone {
-        // What was kept of its rows and threads, off the disk and off the screen.
-        list::forget(core, Some(&c.id)).await;
-    }
+    finish(core).await;
     // The list shows the one the line goes to from now on, not one of its own choosing.
     if let Some(id) = line::shown(core) {
         list::show(core, &id).await;
     }
     page::state(core);
     page::settings(core).await;
+}
+
+/// The computer itself said, on a line that was signed in to, that this phone is removed there: everything kept of it
+/// goes, as if the person had taken it off here, and it is said. A refusal at the door or a line that broke never comes
+/// here: anybody can cut a line, and a computer that was set up anew may know the phone again tomorrow.
+pub(crate) async fn removed(core: &Arc<Core>, id: &str) {
+    let name = core.line.held().name_of(id);
+    forget(core, Some(id)).await;
+    core.note(&Value::Null, &words::line::removed(&name));
+}
+
+/// What was kept of the computers that were taken off goes, off the screen and off the disk. Each is done with once the
+/// disk has nothing of it: until then `paired.json` names it, and it is gone on with at the next start.
+pub(crate) async fn finish(core: &Arc<Core>) {
+    known(core);
+    let gone = core.line.held().paired.as_ref().map(|p| p.forgets.clone()).unwrap_or_default();
+    if gone.is_empty() {
+        return;
+    }
+    // What a line still tells would be kept after it was forgotten: first the line ends, and who writes down what it
+    // told.
+    line::over(core, &gone.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let mut done = Vec::new();
+    for id in gone {
+        list::forget(core, Some(&id)).await;
+        // Once more, when nothing is under way any more: whether it is gone is known by this one.
+        if core.keep.forget(Some(&id)).await.is_ok() {
+            done.push(id);
+        }
+    }
+    if let Some(paired) = core.line.held().paired.as_mut() {
+        paired.forgets.retain(|id| !done.contains(id));
+    }
+    save(core).await;
 }
 
 #[cfg(test)]
@@ -352,7 +388,8 @@ mod tests {
         std::fs::write(&file, "{\"computers\": 7}").unwrap();
         assert_eq!(Paired::read(&file), Paired::default());
         let bad = Computer { id: "zz".repeat(32), ..computer(&["10.0.0.1"]) };
-        let all = Paired { shown: Some(bad.id.clone()), computers: vec![bad, computer(&["10.0.0.1"])] };
+        let all =
+            Paired { shown: Some(bad.id.clone()), computers: vec![bad, computer(&["10.0.0.1"])], forgets: vec![] };
         std::fs::write(&file, serde_json::to_vec(&all).unwrap()).unwrap();
         let read = Paired::read(&file);
         assert_eq!((read.computers.len(), read.shown().unwrap().pin()), (1, Some([15; 32])));

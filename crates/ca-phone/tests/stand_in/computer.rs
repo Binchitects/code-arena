@@ -319,6 +319,11 @@ impl Computer {
         self.shared.seen().nonce
     }
 
+    /// The key "yes" the phone gave when it was paired.
+    pub fn yes(&self) -> Vec<u8> {
+        self.shared.seen().yes.clone()
+    }
+
     /// Waits until at least `n` messages were heard that `is` holds for.
     pub fn heard_so_many(&self, n: usize, is: impl Fn(&Value) -> bool) {
         self.wait(&format!("{n} messages"), |s| (s.heard.iter().filter(|(_, m)| is(m)).count() >= n).then_some(()));

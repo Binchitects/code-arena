@@ -385,6 +385,13 @@ impl App {
         app
     }
 
+    /// Whether any file of the engine's holds these words.
+    fn keeps(&self, words: &str) -> bool {
+        let files = std::fs::read_dir(self.folder.path().join("engine")).expect("its folder");
+        let read = files.filter_map(|f| std::fs::read(f.expect("a file").path()).ok());
+        read.into_iter().any(|bytes| bytes.windows(words.len()).any(|w| w == words.as_bytes()))
+    }
+
     /// The page is told that the computer answers.
     fn up(&self) -> Value {
         self.shell.page(|m| m["type"] == "app_state" && m["computer"]["away"] == false)
@@ -952,26 +959,28 @@ fn two_phones_are_served_at_once_each_by_its_own_rights_and_one_taken_away_is_ou
     }
 
     home.says(&["remove", "Pixel 8"]);
-    let state = one.away();
-    assert!(plain(&state["top"]).contains("does not know this phone any more"), "{state}");
-    assert_eq!((&state["can"], &state["rights"]), (&json!([]), &json!([])));
-    // It gets nothing more of the computer's: what it had read stays readable on it, dated, and nothing newer is.
+    // It is told so on its line, and nothing it had read of that computer is on it any more.
+    let state = one.shell.page(|m| m["type"] == "app_state" && m["computer"]["known"] == false);
+    assert_eq!((&state["can"], &state["rights"], &state["computers"]), (&json!([]), &json!([]), &json!([])));
+    let note = one.shell.page(|m| m["type"] == "app_note" && m["text"].as_str().is_some_and(|t| t.contains("removed")));
+    assert!(plain(&note["text"]).contains("Everything kept of it was taken off this phone"), "{note}");
+    let gone = one.thread(&row(&id), Value::Null);
+    assert_eq!((texts(&gone), &gone["error"]), (vec![], &json!(words::NOT_KEPT_HERE)), "{gone}");
+    assert_eq!(one.asks(json!({"type": "phone_list"}))["rows"], json!([]));
+    assert!(!one.keeps("The basket") && !one.keeps("It is well.") && !one.keeps("Is the shop open"));
     let later = row(&home.session("What is the till's code?", "It is on the note."));
     assert_eq!(two.lists(&later)["part"], "change");
-    let kept = one.thread(&row(&id), Value::Null);
-    assert_eq!((&kept["way"], texts(&kept)), (&json!("kept"), vec!["The basket".to_string(), "It is well.".into()]));
-    assert_eq!(one.asks(json!({"type": "phone_list"}))["old"], true);
     assert!(!one.shell.pages().iter().any(|m| find(m, &later).is_some()));
     let kept = home.kept();
     assert_eq!((kept.len(), &kept[0]["name"]), (1, &json!("Tablet")));
-    // Asked once more as the person comes back to it, and the answer is the same.
+    // The person comes back to it: it knows of no computer to dial. The other phone is served on, with all it has.
     one.shell.forget();
     one.shell.front(&one.engine, true);
     home.here(1);
     assert_eq!(two.read_there(&row(&id))["title"], "The basket");
 
-    // It does not dial by itself any more. Somebody else listens at the port now and would see it. This can only be
-    // waited for: it can miss a fault and cannot invent one.
+    // It does not dial any more. Somebody else listens at the port now and would see it. This can only be waited for:
+    // it can miss a fault and cannot invent one.
     home.says(&["off"]);
     drop(two);
     let door = wait("the port is free", || TcpListener::bind(("127.0.0.1", port)).ok());
@@ -981,15 +990,9 @@ fn two_phones_are_served_at_once_each_by_its_own_rights_and_one_taken_away_is_ou
         assert!(door.accept().is_err(), "it dialled");
         std::thread::sleep(Duration::from_millis(20));
     }
-    one.shell.front(&one.engine, true);
-    wait("that it dials would be seen here", || door.accept().ok());
     drop(door);
 
-    // Taken off the phone too, nothing of it is left there. Paired anew it is a phone as any.
-    one.says(json!({"type": "shell_forget", "what": "computer", "id": state["computers"][0]["id"]}));
-    one.shell.page(|m| m["type"] == "app_state" && m["computer"]["known"] == false);
-    let gone = one.thread(&row(&id), Value::Null);
-    assert_eq!((texts(&gone), &gone["error"]), (vec![], &json!(words::NOT_KEPT_HERE)), "{gone}");
+    // Paired anew it is a phone as any.
     home.says(&["on"]);
     let mut person = Person::at(&home);
     let code = person.code();

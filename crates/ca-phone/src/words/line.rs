@@ -19,6 +19,135 @@ pub const PAIR_WHAT: &str =
     "This phone will then see that computer's chats and work, and do there what you allow on the computer.";
 pub const PAIR_HOW: &str = "The next screen shows six digits: compare them with the computer's.";
 
+// ---- a question's sheet ----
+
+pub const ASKS_WHAT: &str = "The computer asks something this app cannot read";
+pub const AS_IT_CAME: &str = "As it came";
+pub const NOT_READ: &str =
+    "This app cannot read this question, so it cannot be allowed here. Allow it on the computer, or deny it.";
+pub const CUT: &str = "This question is too long for a phone and is not here whole. It can be denied here and allowed on \
+     the computer alone.";
+pub const NOT_WHOLE: &str = "This question cannot be shown whole here, so it cannot be allowed here. Allow it on the \
+     computer, or deny it.";
+pub const HIDDEN: &str = "There are signs in this that nobody sees or that turn the order of what is read. They are \
+     written out below the row that has them.";
+pub const WRITTEN_OUT: &str = "The same, with its hidden signs written out";
+pub const THIS_TOOL: &str = "this tool";
+pub const ALSO: &str = "The computer also says";
+pub const BY_A_JOB: &str = "Work in the background asks this.";
+pub const BY_A_RUN: &str = "A schedule's run asks this.";
+pub const TIMELESS: &str = "It runs with no time limit.";
+pub const BACKGROUND: &str = "It runs in the background.";
+pub const READ_FIRST: &str = "Read it first. Allow is here in a moment.";
+pub const SIGNING: &str = "Confirm with your fingerprint or the screen lock. Nothing is sent before that.";
+pub const TRY_AGAIN: &str = "Not sent. Try again.";
+pub const NOT_CONFIRMED: &str = "Not confirmed, so nothing was sent.";
+pub const YES_KEY_GONE: &str =
+    "Not sent: this phone's key for a yes is gone, as its screen lock was changed. Pair the phone again.";
+pub const NO_YES_KEY: &str = "This phone has no screen lock, so nothing can be allowed on it. It can be denied.";
+pub const TAKEN: &str = "Taken. This one call runs, and nothing else was allowed.";
+pub const NOT_ASKED: &str = "This is not asked any more: it was answered, or the work ended.";
+pub const CHANGED: &str = "Something else is asked in its place by now. Close this and open the question again.";
+pub const ANOTHER_OPEN: &str = "Something else is open already. Close that first.";
+pub const LOCKED: &str = "The app is locked. Open it first.";
+
+/// "SHOP-PC asks: run a command?"
+pub fn asks_title(name: &str, title: &str) -> String {
+    let mut letters = title.trim().chars();
+    let begins = letters.next().unwrap_or_default();
+    // A word of capitals stays one.
+    let small = !letters.clone().next().is_some_and(char::is_uppercase);
+    let begins = if small { begins.to_lowercase().to_string() } else { begins.to_string() };
+    format!("{} asks: {begins}{}", first(name), letters.as_str())
+}
+
+pub fn asks_tool(name: &str, tool: &str) -> String {
+    format!("{} asks: may {tool} run?", first(name))
+}
+
+pub fn more_lines(n: u64) -> String {
+    format!("… {n} more changed line{}", if n == 1 { "" } else { "s" })
+}
+
+/// "High risk".
+pub fn level(level: &str) -> String {
+    let mut letters = level.chars();
+    let begins = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    format!("{begins}{} risk", letters.as_str())
+}
+
+/// How likely a command does what cannot be taken back, by the reading the window shows.
+pub fn risk(destructive: u32, outside: u32, network: u32) -> String {
+    format!("How the computer reads it: destructive {destructive}%, outside the folder {outside}%, network {network}%.")
+}
+
+pub fn sent(name: &str) -> String {
+    format!("Sent. {} has not taken it yet.", first(name))
+}
+
+pub fn sent_no(name: &str) -> String {
+    format!("Your no was sent. {} has not taken it yet.", first(name))
+}
+
+pub fn away_now(name: &str) -> String {
+    format!("{} is away: it cannot be answered now.", first(name))
+}
+
+pub fn asking_again(name: &str) -> String {
+    format!("{name} is asked whether this still waits.")
+}
+
+pub fn no_answers(name: &str) -> String {
+    format!("Code Arena on {name} cannot take an answer from a phone yet. Answer it there.")
+}
+
+pub fn no_right(name: &str) -> String {
+    format!("{} does not allow this phone to answer. It can be changed there.", first(name))
+}
+
+/// Answered by somebody else, or by this phone on another line. `by`: the phone it was allowed on.
+pub fn answered(answer: &str, by: Option<&str>, why: Option<&str>, name: &str) -> String {
+    match (answer, by) {
+        ("yes" | "always", Some(by)) => format!("It was allowed on {by} already."),
+        ("yes" | "always", None) => format!("It was allowed on {name} already."),
+        ("no", Some(by)) => format!("It was denied on {by} already."),
+        ("no", None) => "It was denied already.".into(),
+        _ => match why {
+            Some(why) => format!("This is not asked any more: {why}."),
+            None => NOT_ASKED.into(),
+        },
+    }
+}
+
+pub fn refused_answer(why: &LineError, name: &str) -> String {
+    let said = match why {
+        LineError::Refused(why, _) if why == "wrong" => {
+            format!("{} could not check this phone's signature. Pair the phone again if it stays so.", first(name))
+        }
+        why => not_done(why, name),
+    };
+    format!("Not taken: {said}")
+}
+
+// ---- removed, watching, words on their way ----
+
+/// The computer said that this phone is removed: what was kept of it is gone.
+pub fn removed(name: &str) -> String {
+    format!(
+        "This phone was removed on {name}. Everything kept of it was taken off this phone. Chats in Arena are as they \
+         were."
+    )
+}
+
+/// The lasting notice. Android shows it to whoever holds the phone: nobody's words are in it.
+pub const WATCHING: &str = "Code Arena watches a run";
+pub const NOTHING_TO_WATCH: &str = "Nothing works there now, so there is nothing to watch.";
+
+/// Words for a session of which the computer said nothing.
+pub fn no_word(name: &str) -> String {
+    format!("{} has not said that it has these words. Look at the chat before you send them again.", first(name))
+}
+
 /// A computer's name in a sentence.
 pub fn named(name: &str) -> String {
     let name = name.trim();

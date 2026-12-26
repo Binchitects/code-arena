@@ -15,6 +15,8 @@ use ca_phone::keep::{Answer, KeptThread, Queue, Stage, Waiting};
 use ca_phone::{Engine, Keep};
 use serde_json::{Value, json};
 
+#[path = "stand_in/computer.rs"]
+mod computer;
 #[path = "stand_in/shell.rs"]
 mod shell;
 
@@ -279,6 +281,250 @@ async fn what_was_forgotten_does_not_come_back() {
     }
     let k = keep(dir.path());
     assert!(k.answers().await.unwrap().is_empty() && k.rows("aa11").await.unwrap().is_empty());
+}
+
+// ---- a yes ----
+
+const COMMAND: &str = "npm publish --a-mark-of-the-command";
+
+fn question() -> Value {
+    let body = json!({"v": 1, "id": "turn:7", "session": "a1", "computer": "SHOP-PC", "folder": "/shop", "from": "turn",
+        "tool": "run_shell", "arguments": {"command": COMMAND}, "asked": 5});
+    json!({"type": "phone_ask", "session": "a1", "id": "turn:7", "body": body.to_string()})
+}
+
+fn engine(at: &Path, s: &std::sync::Arc<shell::StandIn>) -> std::sync::Arc<Engine> {
+    let setup = json!({"folder": at, "name": "Pixel 8", "app": "2.13.0"}).to_string();
+    let e = std::sync::Arc::new(Engine::start(setup.as_bytes(), s.clone()).unwrap());
+    s.give_to(&e);
+    s.say_keys(&e);
+    s.front(&e, true);
+    e
+}
+
+/// Comes to the step the file `step` names: the sheet open, the fingerprint asked for, or the yes sent.
+#[test]
+#[ignore = "run by the test beside it, which kills it"]
+fn child_allows() {
+    let Some(folder) = folder() else { return };
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+    let s = shell::StandIn::kept(&folder.join("keystore"));
+    let e = engine(&folder.join("engine"), &s);
+    e.shell(json!({"type": "shell_code", "text": read("code")}).to_string().as_bytes(), None);
+    let sheet = s.shell(|m| m["type"] == "show_sheet")["sheet"].as_u64().unwrap();
+    s.press(&e, sheet, "allow");
+    s.page(|m| m["type"] == "app_state" && m["computer"]["away"] == false);
+    e.page(br#"{"type": "phone_follow", "row": "s:a1"}"#);
+    s.page(|m| m["type"] == "phone_ask");
+    e.page(br#"{"type": "page_open", "what": "ask", "row": "s:a1", "id": "turn:7"}"#);
+    let sheet = s.shell(|m| m["kind"] == "ask" && m["allow"] == true)["sheet"].as_u64().unwrap();
+    let step = read("step");
+    if step != "open" {
+        s.finger(if step == "signing" { shell::Finger::Waits } else { shell::Finger::Given });
+        s.press(&e, sheet, "allow");
+        s.shell(|m| m["state"] == step.as_str());
+    }
+    stay();
+}
+
+/// Killed with a question's sheet open, with the fingerprint asked for, or with the yes on its way: nothing of the
+/// question is on the phone, no yes is said at the next start or after it, and the question is among what waits.
+#[test]
+fn a_kill_with_a_sheet_open_is_no_yes_and_leaves_nothing_of_the_question() {
+    for step in ["open", "signing", "sent"] {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["engine", "keystore"] {
+            std::fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        let c = computer::Computer::start();
+        c.welcome(json!({"can": ["find", "follow", "send", "answer"]}));
+        std::fs::write(dir.path().join("code"), c.code()).unwrap();
+        std::fs::write(dir.path().join("step"), step).unwrap();
+        let answers = || c.names().iter().filter(|n| *n == "phone_answer").count();
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                c.heard(|m| m["type"] == "phone_follow");
+                c.say(question());
+            });
+            killed("child_allows", dir.path(), 1);
+        });
+        c.ended(1);
+        assert_eq!(answers(), usize::from(step == "sent"), "{step}");
+        let at = dir.path().join("engine");
+        assert!(!holds(&at, "a-mark-of-the-command"), "{step}");
+
+        let s = shell::StandIn::kept(&dir.path().join("keystore"));
+        let e = engine(&at, &s);
+        c.signed_in(2);
+        e.page(br#"{"type": "page_ready"}"#);
+        let row = json!({"id": "a1", "session": "a1", "kind": "chat", "state": "waiting", "ask": "turn:7",
+            "title": "A chat", "updated": 5, "follow": true, "write": true});
+        c.say(json!({"type": "phone_list", "part": "first", "rows": [row], "at": 5}));
+        let list = s.page(|m| m["type"] == "phone_list" && m.to_string().contains("turn:7"));
+        assert_eq!((&list["rows"][0]["state"], &list["rows"][0]["ask"]), (&json!("waiting"), &json!("turn:7")));
+        // Opened again it is fetched whole and can be allowed; nothing was before the person did.
+        e.page(br#"{"type": "page_open", "what": "ask", "row": "s:a1", "id": "turn:7"}"#);
+        let n = c.heard(|m| m["type"] == "phone_question")["n"].clone();
+        let mut again = question();
+        again["n"] = n;
+        c.say(again);
+        s.shell(|m| m["kind"] == "ask" && m["allow"] == true && m["state"] == "open");
+        assert_eq!(answers(), usize::from(step == "sent"), "{step}");
+        assert!(s.signs().iter().all(|(key, _)| *key == ca_phone::Key::Who));
+    }
+}
+
+// ---- the computer works ----
+
+/// Pairs, follows a session, and has heard half of its answer.
+#[test]
+#[ignore = "run by the test beside it, which kills it"]
+fn child_follows() {
+    let Some(folder) = folder() else { return };
+    let s = shell::StandIn::kept(&folder.join("keystore"));
+    let e = engine(&folder.join("engine"), &s);
+    let code = std::fs::read_to_string(folder.join("code")).unwrap();
+    e.shell(json!({"type": "shell_code", "text": code}).to_string().as_bytes(), None);
+    let sheet = s.shell(|m| m["type"] == "show_sheet")["sheet"].as_u64().unwrap();
+    s.press(&e, sheet, "allow");
+    s.page(|m| m["type"] == "app_state" && m["computer"]["away"] == false);
+    e.page(br#"{"type": "phone_follow", "row": "s:a1"}"#);
+    s.page(|m| m["type"] == "text" && m["delta"] == "The coupon ");
+    stay();
+}
+
+/// Killed while the computer works on an answer: it goes on there. The phone says nothing by itself at the next start,
+/// neither a Stop nor the words, and gets the turn so far whole once the chat is opened.
+#[test]
+fn a_kill_while_the_computer_works_stops_nothing_and_the_turn_comes_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    for sub in ["engine", "keystore"] {
+        std::fs::create_dir(dir.path().join(sub)).unwrap();
+    }
+    let c = computer::Computer::start();
+    std::fs::write(dir.path().join("code"), c.code()).unwrap();
+    let half = |text: &str| {
+        c.say(json!({"type": "turn_start", "session": "a1", "at": 7}));
+        c.say(json!({"type": "text", "session": "a1", "delta": text}));
+    };
+    std::thread::scope(|all| {
+        all.spawn(|| {
+            c.heard(|m| m["type"] == "phone_follow");
+            half("The coupon ");
+        });
+        killed("child_follows", dir.path(), 1);
+    });
+    c.ended(1);
+    let s = shell::StandIn::kept(&dir.path().join("keystore"));
+    let e = engine(&dir.path().join("engine"), &s);
+    c.signed_in(2);
+    e.page(br#"{"type": "phone_follow", "row": "s:a1"}"#);
+    c.heard_so_many(2, |m| m["type"] == "phone_follow");
+    c.say(json!({"type": "state", "session": "a1", "mode": "ask", "running": true, "turn_started_at": 7, "earlier": 0,
+        "first_turn": 1, "messages": [{"role": "user", "text": "Why?", "turn": 1, "q": 1}]}));
+    half("The coupon was taken off twice.");
+    s.page(|m| m["type"] == "text" && m["delta"] == "The coupon was taken off twice.");
+    assert!(!c.names().iter().any(|n| n == "phone_stop" || n == "phone_send"));
+}
+
+// ---- removed at the computer ----
+
+/// What the phone had of the computer that removed it, by what each is.
+const OF_IT: [&str; 4] = ["The till's code", "It is on the note", "A word for the till", "Words on their way"];
+
+fn holds(folder: &Path, mark: &str) -> bool {
+    let files = std::fs::read_dir(folder).unwrap().filter_map(|f| std::fs::read(f.unwrap().path()).ok());
+    files.into_iter().any(|bytes| bytes.windows(mark.len()).any(|w| w == mark.as_bytes()))
+}
+
+/// Is told that it is removed while somebody else writes in the kept copy, so that it comes to the first step (the
+/// computer is off `paired.json`) and not over the second (its rows and words off the disk).
+#[test]
+#[ignore = "run by the test beside it, which kills it"]
+fn child_is_removed() {
+    let Some(folder) = folder() else { return };
+    let c = computer::Computer::start();
+    let s = shell::StandIn::kept(&folder.join("keystore"));
+    let (at, engine) = (folder.join("engine"), folder.join("engine/kept.db"));
+    let setup = json!({"folder": at, "name": "Pixel 8", "app": "2.13.0"}).to_string();
+    let e = std::sync::Arc::new(Engine::start(setup.as_bytes(), s.clone()).unwrap());
+    let shell = |m: Value| e.shell(m.to_string().as_bytes(), None);
+    let page = |m: Value| e.page(m.to_string().as_bytes());
+    s.give_to(&e);
+    s.say_keys(&e);
+    s.front(&e, true);
+    if folder.join("keep-nothing").exists() {
+        shell(json!({"type": "shell_setting", "name": "keep", "on": false}));
+    }
+    shell(json!({"type": "shell_code", "text": c.code()}));
+    let sheet = s.shell(|m| m["type"] == "show_sheet")["sheet"].as_u64().unwrap();
+    s.press(&e, sheet, "allow");
+    c.signed_in(1);
+    page(json!({"type": "page_ready"}));
+    let row = json!({"id": "a1", "session": "a1", "kind": "chat", "state": "idle", "title": OF_IT[0], "updated": 5,
+        "follow": true, "write": true});
+    c.say(json!({"type": "phone_list", "part": "first", "rows": [row], "at": 5}));
+    s.page(|m| m["type"] == "phone_list" && m.to_string().contains("s:a1"));
+    page(json!({"type": "page_draft", "row": "s:a1", "text": OF_IT[2]}));
+    page(json!({"type": "page_draft", "row": "c:7", "text": "halb"}));
+    page(json!({"type": "phone_send", "row": "s:a1", "key": "k1", "text": OF_IT[3], "when": "now"}));
+    c.heard(|m| m["type"] == "phone_send");
+    c.say(json!({"type": "state", "session": "a1", "mode": "ask", "running": false, "title": OF_IT[0], "earlier": 0,
+        "first_turn": 1, "messages": [{"role": "user", "text": "What is it?", "turn": 1, "q": 1},
+            {"role": "assistant", "text": OF_IT[1], "turn": 1}]}));
+    let there = if folder.join("keep-nothing").exists() { &OF_IT[2..] } else { &OF_IT[..] };
+    while !there.iter().all(|m| holds(&at, m)) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let writes = rusqlite::Connection::open(engine).unwrap();
+    writes.execute_batch("BEGIN IMMEDIATE").unwrap();
+    c.say(json!({"type": "phone_bye", "why": "removed"}));
+    while !std::fs::read_to_string(at.join("paired.json")).unwrap().contains("forgets") {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    stay();
+    drop(writes);
+}
+
+/// Killed in the middle of forgetting a computer that removed this phone: at the next start nothing of it is shown and
+/// the rest goes, with "Keep nothing on this phone" too, when no row on the disk says whose the words are. What belongs
+/// to a chat of Arena's stays.
+#[test]
+fn a_computer_that_removed_this_phone_is_forgotten_to_the_end_after_a_kill() {
+    for nothing in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["engine", "keystore"] {
+            std::fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        if nothing {
+            std::fs::write(dir.path().join("keep-nothing"), "").unwrap();
+        }
+        killed("child_is_removed", dir.path(), 1);
+        let at = dir.path().join("engine");
+        assert!(holds(&at, OF_IT[2]), "it was gone already: nothing was killed in the middle");
+        let paired = || std::fs::read_to_string(at.join("paired.json")).unwrap();
+        assert!(serde_json::from_str::<Value>(&paired()).unwrap()["computers"] == json!([]));
+
+        let s = shell::StandIn::kept(&dir.path().join("keystore"));
+        let setup = json!({"folder": at, "name": "Pixel 8", "app": "2.13.0"}).to_string();
+        let e = std::sync::Arc::new(Engine::start(setup.as_bytes(), s.clone()).unwrap());
+        s.give_to(&e);
+        s.say_keys(&e);
+        e.page(br#"{"type": "page_ready"}"#);
+        let list = s.page(|m| m["type"] == "phone_list" && m["part"] == "first");
+        assert!(!list.to_string().contains("s:a1"), "{list}");
+        assert_eq!(s.page(|m| m["type"] == "app_state")["computer"]["known"], false);
+        let until = std::time::Instant::now() + WAIT;
+        while paired().contains("forgets") {
+            assert!(std::time::Instant::now() < until, "it is not gone on with: {}", paired());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for mark in OF_IT {
+            assert!(!holds(&at, mark), "{mark} is still there (keep nothing: {nothing})");
+        }
+        e.page(br#"{"type": "phone_thread", "row": "c:7", "n": 3}"#);
+        assert_eq!(s.page(|m| m["type"] == "app_draft")["text"], "halb");
+    }
 }
 
 // ---- in the middle of writing ----
