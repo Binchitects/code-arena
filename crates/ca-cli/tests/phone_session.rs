@@ -6,10 +6,10 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use ca_phone::wire::texts;
@@ -176,19 +176,20 @@ impl Place {
             c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("the program runs"),
         );
         let out = BufReader::new(child.0.stdout.take().expect("stdout"));
-        let to = child.0.stdin.take();
-        let (tx, lines) = channel();
-        std::thread::spawn(move || {
-            for l in out.lines().map_while(Result::ok) {
-                if tx.send(serde_json::from_str(&l).unwrap_or_else(|e| panic!("{e}: {l}"))).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut d = Driver { child, to, lines, before: VecDeque::new(), session: String::new() };
+        let to = child.0.stdin.take().expect("stdin");
+        let mut d = Driver::over(Some(child), Box::new(to), out);
         let hello = d.until(|v| v["type"] == "remote_hello");
         d.say(&json!({"type": "remote_hello", "protocol": hello["protocol"], "version": hello["version"],
             "client": client, "can": []}));
+        d
+    }
+
+    /// An editor's extension on the folder, which has the session's state.
+    fn editor(&self) -> Driver {
+        let mut d = self.driver("vscode", &[]);
+        d.say(&json!({"type": "hello"}));
+        let state = d.until(|v| v["type"] == "state");
+        d.session = state["session"].as_str().expect("a session").to_string();
         d
     }
 
@@ -201,6 +202,7 @@ impl Place {
     }
 
     /// The next request to the model.
+    #[track_caller]
     fn asked(&self) -> Asked {
         self.model.recv_timeout(LONG).expect("the model is asked")
     }
@@ -216,10 +218,11 @@ impl Place {
     }
 }
 
-/// A driver, spoken to over its pipes.
+/// A driver, spoken to over its pipes; or the line on which a program lends its session.
 struct Driver {
-    child: Kill,
-    to: Option<ChildStdin>,
+    /// None: the line of a program that lends its session.
+    child: Option<Kill>,
+    to: Option<Box<dyn Write + Send>>,
     lines: Receiver<Value>,
     /// Lines that came while another was waited for.
     before: VecDeque<Value>,
@@ -229,11 +232,42 @@ struct Driver {
 const ALL: [&str; 3] = ["look", "answer", "work"];
 
 impl Driver {
+    fn over(child: Option<Kill>, to: Box<dyn Write + Send>, from: impl BufRead + Send + 'static) -> Driver {
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for l in from.lines().map_while(Result::ok) {
+                if tx.send(serde_json::from_str(&l).unwrap_or_else(|e| panic!("{e}: {l}"))).is_err() {
+                    break;
+                }
+            }
+        });
+        Driver { child, to: Some(to), lines, before: VecDeque::new(), session: String::new() }
+    }
+
+    /// Nothing comes any more: the other end is gone.
+    #[track_caller]
+    fn over_now(&mut self) {
+        let end = Instant::now() + LONG;
+        loop {
+            match self.lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(v) => self.before.push_back(v),
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(e) => panic!("it is still there ({e})"),
+            }
+        }
+    }
+
+    /// Whether the program ended well.
+    fn ended(&mut self) -> bool {
+        self.child.as_mut().expect("a program").0.wait().expect("ended").success()
+    }
+
     fn say(&mut self, m: &Value) {
         writeln!(self.to.as_mut().expect("open"), "{m}").expect("written");
     }
 
     /// The next line that is so, those before it kept for later.
+    #[track_caller]
     fn until(&mut self, is: impl Fn(&Value) -> bool) -> Value {
         if let Some(at) = self.before.iter().position(&is) {
             return self.before.remove(at).expect("there");
@@ -250,10 +284,12 @@ impl Driver {
     }
 
     /// The next message a phone would be told that is so.
+    #[track_caller]
     fn told(&mut self, is: impl Fn(&Value) -> bool) -> Value {
         self.until(|v| v["type"] == "lend" && is(&v["m"]))["m"].take()
     }
 
+    #[track_caller]
     fn named(&mut self, name: &str) -> Value {
         self.told(|m| m["type"] == name)
     }
@@ -264,6 +300,7 @@ impl Driver {
     }
 
     /// Line 1 follows the session: its state.
+    #[track_caller]
     fn follow(&mut self) -> Value {
         let m = json!({"type": "lend_follow", "session": self.session, "to": 1});
         self.say(&m);
@@ -284,6 +321,7 @@ impl Driver {
     }
 
     /// Why a message was refused: the refusal alone goes to the line that said it.
+    #[track_caller]
     fn refused(&mut self, of: &str) -> Value {
         let v = self.until(|v| v["type"] == "lend" && v["m"]["type"] == "phone_refused" && v["m"]["of"] == of);
         assert!(v["to"].is_number(), "{v}");
@@ -293,7 +331,7 @@ impl Driver {
     /// Its pipes let go: it ends by itself.
     fn ends(mut self) {
         drop(self.to.take());
-        assert!(self.child.0.wait().expect("ended").success());
+        assert!(self.ended());
     }
 }
 
@@ -685,4 +723,351 @@ fn a_terminal_holds_what_a_phone_queued_when_it_is_in_yolo() {
     }
     p.not_asked();
     pty.stop();
+}
+
+// ---- a window, a page or an extension lends its session ----
+
+/// The phone process as a program that lends its session finds it: its lock, its file, and what comes to it.
+struct Desk {
+    _lock: std::fs::File,
+    lines: Receiver<(Value, TcpStream)>,
+}
+
+/// The desk's end of a line: let go of, the line is over.
+struct Line(TcpStream);
+
+impl Write for Line {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+impl Desk {
+    fn new(p: &Place) -> Desk {
+        let data = p.home.path().join("data");
+        let mut o = std::fs::OpenOptions::new();
+        let lock = o.write(true).create(true).truncate(false).open(data.join("phone.lock")).expect("the lock's file");
+        lock.try_lock().expect("free");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let file = json!({"format": 1, "port": listener.local_addr().expect("its address").port(), "key": "the-key",
+            "pid": std::process::id(), "version": "9.9.9"});
+        std::fs::write(data.join("phone.instance"), file.to_string()).expect("written");
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for s in listener.incoming().map_while(Result::ok) {
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    // One byte at a time: what comes after the line is its line's.
+                    let (mut s, mut line) = (s, Vec::new());
+                    let mut b = [0];
+                    while s.read(&mut b).is_ok_and(|n| n == 1) && b[0] != b'\n' {
+                        line.push(b[0]);
+                    }
+                    let m: Value = serde_json::from_slice(&line).unwrap_or_default();
+                    if m["key"] != "the-key" {
+                        return;
+                    }
+                    if m["verb"] == "ping" {
+                        let _ = writeln!(s, "{}", json!({"ok": true, "version": "9.9.9", "pid": 1}));
+                    } else {
+                        let _ = tx.send((m, s));
+                    }
+                });
+            }
+        });
+        Desk { _lock: lock, lines }
+    }
+
+    /// The next editor's extension that lends its session: taken.
+    #[track_caller]
+    fn lent(&self) -> Driver {
+        self.lent_by("editor")
+    }
+
+    #[track_caller]
+    fn lent_by(&self, face: &str) -> Driver {
+        let (hello, mut s) = self.lines.recv_timeout(LONG).expect("a program lends its session");
+        assert_eq!((&hello["type"], &hello["lend"], &hello["face"]), (&json!("lend_hello"), &json!(1), &json!(face)));
+        assert!(hello["pid"].is_number() && hello["version"].is_string(), "{hello}");
+        writeln!(s, "{}", json!({"type": "lend_hello", "ok": true, "lend": 1})).expect("said");
+        let from = BufReader::new(s.try_clone().expect("the line"));
+        let mut d = Driver::over(None, Box::new(Line(s)), from);
+        let stands = d.until(|v| v["type"] == "lend_session" && v["session"].is_string());
+        d.session = stands["session"].as_str().expect("a session").to_string();
+        d
+    }
+}
+
+/// Phones on, as a person has them who did not choose that they are answered from login on.
+fn on() -> Value {
+    json!({"phone.enabled": true, "phone.atLogin": false, "phone.listen": ["127.0.0.1"]})
+}
+
+#[test]
+fn an_editor_lends_its_session_and_the_person_and_a_phone_work_in_it_side_by_side() {
+    let p = Place::with(&on());
+    let desk = Desk::new(&p);
+    let mut editor = p.editor();
+    let mut line = desk.lent();
+    // The person's own work is said to nobody while no phone follows: only how the session stands.
+    editor.say(&json!({"type": "send", "text": "mine"}));
+    let asked = p.asked();
+    line.until(|v| v["type"] == "lend_session" && v["state"] == "working");
+    asked.says("Done.");
+    editor.until(|v| v["type"] == "turn_end");
+    line.until(|v| v["type"] == "lend_session" && v["state"] == "done");
+    assert!(!line.before.iter().any(|v| v["type"] == "lend"), "{:#?}", line.before);
+    // A phone follows, and what it says is the session's for every face.
+    let state = line.follow();
+    assert_eq!(state["messages"][0]["text"], "mine");
+    line.phone(&json!({"type": "phone_send", "text": "theirs", "key": "k1", "when": "now"}));
+    let asked = p.asked();
+    assert_eq!(asked.words(), "theirs");
+    editor.until(|v| v["type"] == "user" && v["text"] == "theirs");
+    asked.calls("run_shell", &json!({"command": "echo made > made.txt"}));
+    let ask = line.named("phone_ask");
+    let seen = editor.until(|v| v["type"] == "ask");
+    line.phone(&answer(&ask, true));
+    // The editor's question goes with it, and says who answered.
+    let gone = editor.until(|v| v["type"] == "answered");
+    assert_eq!((&gone["id"], &gone["answer"], &gone["by"]), (&seen["id"], &json!("yes"), &json!("Pixel")));
+    let asked = p.asked();
+    assert!(exists(p.folder.path(), "made.txt"));
+    // The other way round: the person's answer is told to the phone.
+    asked.calls("run_shell", &json!({"command": "echo more > more.txt"}));
+    let ask = line.named("phone_ask");
+    let seen = editor.until(|v| v["type"] == "ask");
+    editor.say(&json!({"type": "answer", "id": seen["id"], "answer": "no"}));
+    line.told(|m| m["type"] == "answered" && m["id"] == ask["id"] && m["answer"] == "no");
+    p.asked().says("Then not.");
+    line.named("turn_end");
+    // Let go of, nothing more is said; and a question can be asked for by its name all the same.
+    line.say(&json!({"type": "lend_leave", "session": line.session}));
+    line.phone(&json!({"type": "phone_question", "id": "turn:99"}));
+    assert_eq!(line.refused("phone_question"), "gone");
+    line.past();
+    editor.say(&json!({"type": "send", "text": "alone again"}));
+    p.asked().calls("run_shell", &json!({"command": "echo last"}));
+    let stands = line.until(|v| v["type"] == "lend_session" && v["state"] == "waiting");
+    line.phone(&json!({"type": "phone_question", "id": stands["ask"]}));
+    let ask = line.named("phone_ask");
+    line.phone(&answer(&ask, false));
+    p.asked().says("Over.");
+    editor.until(|v| v["type"] == "turn_end" && v["ok"] == true);
+    let lent: Vec<_> = line.before.iter().filter(|v| v["type"] == "lend" && v["m"]["type"] != "answered").collect();
+    assert!(lent.is_empty(), "{lent:#?}");
+    editor.ends();
+    line.over_now();
+}
+
+#[test]
+fn the_browsers_page_lends_its_session_the_same_way() {
+    let p = Place::with(&on());
+    let desk = Desk::new(&p);
+    let mut c = p.command();
+    c.args(["ide", "--no-open", "-C"]).arg(p.folder.path());
+    let _page =
+        Kill(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the program runs"));
+    let mut line = desk.lent_by("page");
+    line.follow();
+    line.phone(&json!({"type": "phone_send", "text": "from afar", "key": "k1", "when": "now"}));
+    let asked = p.asked();
+    assert_eq!(asked.words(), "from afar");
+    asked.says("Done.");
+    line.named("turn_end");
+}
+
+#[test]
+fn a_session_that_goes_into_yolo_during_the_turn_holds_what_a_phone_sent_for_it_on_every_face() {
+    let p = Place::with(&on());
+    let desk = Desk::new(&p);
+    let mut editor = p.editor();
+    let mut line = desk.lent();
+    line.follow();
+    line.phone(&json!({"type": "phone_send", "text": "go", "key": "k1", "when": "now"}));
+    let asked = p.asked();
+    line.phone(&json!({"type": "phone_send", "text": "for the step", "key": "k2", "when": "now"}));
+    editor.until(|v| v["type"] == "queued" && v["text"] == "for the step");
+    line.phone(&json!({"type": "phone_send", "text": "for after", "key": "k3", "when": "after"}));
+    editor.until(|v| v["type"] == "queued" && v["text"] == "for after");
+    editor.say(&json!({"type": "mode", "mode": "yolo"}));
+    line.until(|v| v["type"] == "lend_session" && v["mode"] == "yolo");
+    // The next step of the turn is taken in yolo mode: what the phone sent for it is not in it.
+    asked.calls("run_shell", &json!({"command": "echo yes"}));
+    let asked = p.asked();
+    assert!(!asked.body.to_string().contains("for the step"), "{}", asked.body);
+    asked.says("Done.");
+    let held = |v: &Value| {
+        v["type"] == "queue"
+            && v["held"] == "refused"
+            && v["says"].as_str().is_some_and(|s| s.contains("nothing from a phone begins in yolo mode"))
+            && v["items"].as_array().is_some_and(|i| i.len() == 2)
+    };
+    editor.until(held);
+    line.told(held);
+    line.until(|v| v["type"] == "lend_session" && v["state"] == "done");
+    p.not_asked();
+    line.phone(&json!({"type": "queue_continue"}));
+    assert_eq!(line.refused("queue_continue"), "read_only");
+    // Back in a mode that asks, the person lets it go on, in its order.
+    editor.say(&json!({"type": "mode", "mode": "ask"}));
+    editor.say(&json!({"type": "queue_continue"}));
+    for words in ["for the step", "for after"] {
+        let asked = p.asked();
+        assert_eq!(asked.words(), words);
+        asked.says("Done.");
+    }
+    line.until(|v| v["type"] == "lend_session" && v["state"] == "done");
+    editor.ends();
+}
+
+#[test]
+fn phones_switched_on_while_an_ide_is_open_are_lent_its_session_at_once_and_off_ends_it() {
+    let p = Place::with(&json!({"phone.enabled": false}));
+    let file = p.home.path().join("config/settings.json");
+    let set = |yes: bool| {
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("read")).expect("json");
+        v["phone.enabled"] = json!(yes);
+        std::fs::write(&file, v.to_string()).expect("written");
+    };
+    let mut editor = p.editor();
+    let desk = Desk::new(&p);
+    // While a turn runs, too.
+    editor.say(&json!({"type": "send", "text": "work"}));
+    let asked = p.asked();
+    assert!(desk.lines.try_recv().is_err(), "nothing comes while phones are off");
+    set(true);
+    let mut line = desk.lent();
+    assert_eq!(line.follow()["running"], true);
+    set(false);
+    line.over_now();
+    asked.says("Done.");
+    editor.until(|v| v["type"] == "turn_end" && v["ok"] == true);
+    // On once more, and the process broke the line: it is made anew, for the session worked in by then.
+    set(true);
+    let mut line = desk.lent();
+    editor.say(&json!({"type": "session_new"}));
+    let was = line.session.clone();
+    let other = line.until(|v| v["type"] == "lend_session" && v["session"] != json!(was));
+    line.session = other["session"].as_str().expect("a session").to_string();
+    assert_eq!(line.follow()["messages"], json!([]));
+    line.session = was;
+    line.phone(&json!({"type": "phone_send", "text": "to the one before", "key": "k", "when": "now"}));
+    assert_eq!(line.refused("phone_send"), "gone");
+    drop(line);
+    let line = desk.lent();
+    assert_eq!(json!(line.session), other["session"]);
+    p.not_asked();
+    editor.ends();
+}
+
+/// After an update of the program nothing answers phones where that does not come at login.
+#[test]
+fn opening_an_ide_starts_the_process_that_answers_phones_when_they_are_on() {
+    let p = Place::with(&on());
+    let phone = |word: &str| {
+        let out = p.command().args(["phone", word, "--json"]).output().expect("runs");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+    };
+    assert_eq!(phone("status")["process"], Value::Null);
+    let editor = p.editor();
+    // The session does not wait for it.
+    let end = Instant::now() + LONG;
+    while phone("status")["process"] == Value::Null {
+        assert!(Instant::now() < end, "nothing answers phones: {}", p.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    editor.ends();
+    // It stays when the IDE has gone, and goes when phones are switched off.
+    assert!(phone("status")["process"]["pid"].is_number());
+    assert!(p.command().args(["phone", "off"]).output().expect("runs").status.success());
+    assert_eq!(phone("status")["process"], Value::Null);
+}
+
+// ---- two programs on one session ----
+
+#[test]
+fn an_ide_opens_the_session_a_phone_has_between_turns_and_a_turn_of_the_phones_is_never_cut() {
+    let p = Place::new();
+    let mut d = p.phones(&[]);
+    d.follow();
+    d.phone(&json!({"type": "phone_send", "text": "go", "key": "k1", "when": "now"}));
+    let asked = p.asked();
+    d.until(|v| v["type"] == "lend_session" && v["state"] == "working");
+    let session = d.session.clone();
+    // Started on it, and moving to it: told why not, and the turn goes on.
+    let mut no = p.driver("vscode", &["--resume", &session]);
+    let said = no.until(|v| v["type"] == "remote_refused");
+    assert!(said["error"].as_str().is_some_and(|e| e.contains("Your phone works in this chat")), "{said}");
+    let mut editor = p.editor();
+    editor.say(&json!({"type": "session_resume", "id": session}));
+    editor.until(|v| v.to_string().contains("Your phone works in this chat"));
+    asked.says("Done by the phone.");
+    assert_eq!(d.named("turn_end")["ok"], true);
+    d.until(|v| v["type"] == "lend_session" && v["state"] == "done");
+    // Between turns it lets go.
+    editor.say(&json!({"type": "session_resume", "id": session}));
+    let state = editor.until(|v| v["type"] == "state" && v["session"] == json!(session));
+    assert!(state.to_string().contains("Done by the phone."), "{state}");
+    d.until(|v| v["type"] == "remote_refused");
+    assert!(d.ended());
+    editor.ends();
+}
+
+#[test]
+fn a_driver_for_a_phone_never_takes_a_session_another_program_has_open() {
+    let p = Place::new();
+    let mut editor = p.editor();
+    let session = editor.session.clone();
+    editor.say(&json!({"type": "send", "text": "mine"}));
+    let asked = p.asked();
+    for _ in 0..2 {
+        let mut no = p.driver("phone", &["--resume", &session]);
+        let said = no.until(|v| v["type"] == "remote_refused");
+        assert!(said["error"].as_str().is_some_and(|e| e.contains("has it open")), "{said}");
+    }
+    asked.says("Done.");
+    editor.until(|v| v["type"] == "turn_end" && v["ok"] == true);
+    editor.ends();
+    // Closed there, a phone opens it.
+    let mut d = p.phones(&["--resume", &session]);
+    assert_eq!(d.follow()["messages"][0]["text"], "mine");
+    d.ends();
+}
+
+#[test]
+fn a_program_that_lends_asks_the_phone_process_for_a_session_of_its_and_holds_to_its_word() {
+    let p = Place::with(&on());
+    let desk = Desk::new(&p);
+    let mut d = p.phones(&[]);
+    d.phone(&json!({"type": "phone_send", "text": "go", "key": "k1", "when": "now"}));
+    p.asked().says("Done by the phone.");
+    d.until(|v| v["type"] == "lend_session" && v["state"] == "done");
+    let session = d.session.clone();
+    let mut editor = p.editor();
+    let mut line = desk.lent();
+    let want = |line: &mut Driver, editor: &mut Driver| {
+        editor.say(&json!({"type": "session_resume", "id": session}));
+        assert_eq!(line.until(|v| v["type"] == "lend_want")["session"], json!(session));
+    };
+    want(&mut line, &mut editor);
+    line.say(&json!({"type": "lend_have", "session": session, "free": false, "text": "A phone just wrote there."}));
+    editor.until(|v| v.to_string().contains("A phone just wrote there."));
+    want(&mut line, &mut editor);
+    // Free: the process closes its driver's pipes.
+    drop(d.to.take());
+    line.say(&json!({"type": "lend_have", "session": session, "free": true}));
+    editor.until(|v| v["type"] == "state" && v["session"] == json!(session));
+    line.until(|v| v["type"] == "lend_session" && v["session"] == json!(session));
+    assert!(d.ended());
+    editor.ends();
 }

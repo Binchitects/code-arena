@@ -4,8 +4,9 @@
 //! [`Teller`] makes the session's words the phone's: every message of the driver's is looked at by its name first, and
 //! what no phone is told is not read further. It runs on a thread of its own, so that neither the session's loop nor a
 //! window waits for it. [`pipe`] is how a driver the phone process started itself (`ide --stdio --client phone`) says
-//! them, over the pipes it has.
+//! them, over the pipes it has; `lend/line.rs` is how a window, a page and an extension do, over a line of their own.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,6 +23,8 @@ use crate::ide_phone::{FOLLOWED, LEFT, Now, PHONES, Phones, TOLD};
 use crate::remote_face::begins_as;
 
 use super::passes;
+
+pub mod line;
 
 /// This line's own number (`lend_hello.lend`): a program of another version is lent as long as both know it.
 pub const LINE: u64 = 1;
@@ -74,14 +77,25 @@ fn addressed(text: &str) -> Option<Option<u64>> {
     face.checked_sub(PHONES).map(Some)
 }
 
-/// A message's name, read off its beginning.
-fn named(text: &str) -> Option<&str> {
-    const TYPE: &str = "\"type\":\"";
-    // Looked for as bytes: the rest of a long message is not read.
-    let head = &text.as_bytes()[..text.len().min(96)];
-    let at = head.windows(TYPE.len()).position(|w| w == TYPE.as_bytes())? + TYPE.len();
-    let end = head[at..].iter().position(|b| *b == b'"')?;
-    text.get(at..at + end)
+/// A message's name, read off its beginning; one that says it further back is read for it.
+fn named(text: &str) -> Option<Cow<'_, str>> {
+    #[derive(serde::Deserialize)]
+    struct Head<'a> {
+        #[serde(borrow, rename = "type")]
+        kind: Cow<'a, str>,
+    }
+    first(text).map(Cow::Borrowed).or_else(|| serde_json::from_str::<Head>(text).ok().map(|h| h.kind))
+}
+
+fn first(text: &str) -> Option<&str> {
+    let mut rest = text.strip_prefix('{')?;
+    if let Some(to) = rest.strip_prefix("\"to_face\":") {
+        rest = to.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(',')?;
+    }
+    let name = rest.strip_prefix("\"type\":\"")?;
+    // Looked for in a name's length alone: the rest of a long message is not read.
+    let end = name.bytes().take(64).position(|b| b == b'"')?;
+    Some(&name[..end])
 }
 
 /// The session's words made a phone's.
@@ -108,6 +122,12 @@ impl Teller {
         self.sh = sh;
     }
 
+    /// The line went: nobody follows from here on.
+    fn gone(&mut self) {
+        self.followed = None;
+        self.jobs.clear();
+    }
+
     pub fn follows(&self) -> bool {
         self.followed.is_some()
     }
@@ -124,8 +144,8 @@ impl Teller {
             return vec![];
         }
         let Some(name) = named(text) else { return vec![] };
-        let own = matches!(name, FOLLOWED | LEFT | TOLD);
-        if (own && to.is_none()) || (!own && name != "ask" && names::find(Way::ComputerToPhone, name).is_none()) {
+        let own = matches!(&*name, FOLLOWED | LEFT | TOLD);
+        if (own && to.is_none()) || (!own && name != "ask" && names::find(Way::ComputerToPhone, &name).is_none()) {
             return vec![];
         }
         let Ok(mut m) = serde_json::from_str::<Value>(text) else { return vec![] };
@@ -394,9 +414,15 @@ mod tests {
         assert_eq!(addressed(&to(PHONES + 3)), Some(Some(3)));
         assert_eq!(addressed(&to(PHONES)), Some(Some(0)));
         assert_eq!(addressed("{\"type\":\"text\"}"), Some(None));
-        assert_eq!(named(&to(PHONES + 3)), Some("state"));
-        assert_eq!(named(&json!({"type": "text", "delta": "é".repeat(200)}).to_string()), Some("text"));
-        assert_eq!(named(&json!({"delta": "é".repeat(200), "type": "text"}).to_string()), None);
+        assert_eq!(named(&to(PHONES + 3)).as_deref(), Some("state"));
+        for m in [
+            json!({"type": "text", "delta": "é".repeat(200)}),
+            json!({"delta": "é".repeat(200), "type": "text"}),
+            json!({"of": {"type": "state"}, "delta": "x".repeat(200), "type": "text"}),
+        ] {
+            assert_eq!(named(&m.to_string()).as_deref(), Some("text"), "{m}");
+        }
+        assert_eq!(named("{\"type\":7}"), None);
     }
 
     #[test]

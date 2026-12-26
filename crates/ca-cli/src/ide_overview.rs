@@ -78,7 +78,12 @@ fn window(data: &std::path::Path, _folder: &str, current: &str, all: bool, m: &V
         }
         let store = overview::store(data).map_err(|e| e.to_string())?;
         let summary = store.summary(id).map_err(|_| "That session is not there any more.".to_string())?;
-        let row = Running::read(data).row(&store, summary).map_err(|e| e.to_string())?;
+        let mut row = Running::read(data).row(&store, summary).map_err(|e| e.to_string())?;
+        // One a phone's driver has at rest is let go of there for the window that opens it (`phone/lend/line.rs`).
+        if row.state == State::Idle && row.open.as_ref().and_then(|o| o.face.as_deref()) == Some(overview::face::PHONE)
+        {
+            row.open = None;
+        }
         overview::may_open(&row)?;
         if crate::remote_face::serving() {
             let how = overview::resume_command(&row.session);

@@ -20,7 +20,6 @@
 //! there is every face's to say.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ca_phone::wire::names::{CHECKED_ANSWER, Kind, Right, Way};
@@ -43,7 +42,6 @@ pub struct Here;
 impl Area for Here {
     fn start(sh: &Shared) {
         let phones = sh.kept.of::<Phones>();
-        phones.on.store(crate::phone::on(&sh.settings), Ordering::Relaxed);
         let title = title(sh);
         phones.stands.send_modify(|n| {
             *n = Now {
@@ -56,6 +54,7 @@ impl Area for Here {
             };
         });
         lend::begin(sh);
+        set(sh, &sh.settings, true);
     }
 
     async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
@@ -91,6 +90,22 @@ impl Area for Here {
     }
 }
 
+/// The settings as they are now, at a session's start and at each change of them: with phones on, this program lends its
+/// session, and sees to it that there is a process for phones; both on a thread of their own. Nothing at all where
+/// phones are off and were. `now`: `sh` is the session the driver works in.
+pub(crate) fn set(sh: &Shared, settings: &ca_settings::Settings, now: bool) {
+    let on = crate::phone::on(settings);
+    let was = sh.kept.of::<Phones>().on.send_replace(on);
+    if lend::line::is().is_none() {
+        return;
+    }
+    if on {
+        lend::line::lends(sh, now);
+    } else if was {
+        lend::line::off(&sh.paths);
+    }
+}
+
 fn title(sh: &Shared) -> String {
     let store = sh.store.lock().unwrap_or_else(PoisonError::into_inner);
     store.summary(&sh.session).map(|s| s.title).unwrap_or_default()
@@ -121,7 +136,7 @@ pub(crate) struct Now {
 #[derive(Default)]
 pub(crate) struct Phones {
     /// Phones are switched on.
-    on: AtomicBool,
+    on: watch::Sender<bool>,
     stands: watch::Sender<Now>,
     seen: Mutex<Seen>,
 }
@@ -146,7 +161,12 @@ impl Phones {
 
     /// Whether a phone may be asked here at all: what a question would change is worked out for one then.
     pub fn on(&self) -> bool {
-        self.on.load(Ordering::Relaxed) || crate::remote_face::phone()
+        *self.on.borrow() || crate::remote_face::phone()
+    }
+
+    /// Whether phones are switched on, as it changes.
+    pub fn switch(&self) -> watch::Receiver<bool> {
+        self.on.subscribe()
     }
 
     pub fn now(&self) -> Now {
@@ -189,6 +209,9 @@ pub(crate) const PHONE: &str = "_phone";
 /// The messages of the phone process's line as they come to the loop.
 const LENT: [&str; 3] = ["_lend", "_lend_follow", "_lend_leave"];
 
+/// Another program wants the session: it goes there between turns alone. Said in a driver of the phone process' own.
+pub(crate) const WANTED: &str = "_lend_wanted";
+
 /// What the driver tells the teller alone (`phone/lend.rs`), among what it says to the faces: a phone follows this
 /// session from here on, none does, and a question is wanted by its name.
 pub(crate) const FOLLOWED: &str = "_phone_follows";
@@ -206,7 +229,7 @@ pub fn for_driver(m: &Value) -> Option<Value> {
 
 /// Whether a message is a line of the phone process's.
 pub(crate) fn lent(m: &Value) -> bool {
-    LENT.contains(&kind(m))
+    LENT.contains(&kind(m)) || kind(m) == WANTED
 }
 
 /// A face's message as the driver takes it. None: a name of the driver's own, which is not a face's to send. The one
@@ -247,6 +270,17 @@ pub(crate) fn word(sh: &Shared, asks: &Asks, m: &Value, running: bool) -> Option
     let session = m["session"].as_str().unwrap_or("");
     let ours = session == sh.session;
     match kind(m) {
+        WANTED => {
+            // An agent's own task is a turn at work as well.
+            let works = running || crate::ide_agents::jobs(sh).iter().any(|j| !j.state.ended());
+            if works {
+                return None;
+            }
+            crate::log::line("another program opens the session: the phone's driver ends");
+            send(&sh.out, json!({"type": "remote_refused", "error": crate::remote_face::TAKEN_UP_PHONE}));
+            crate::remote_face::ends_soon();
+            Some((0, stamped(json!({"type": "quit"}), 0)))
+        }
         "_lend_leave" => {
             if ours {
                 leave(sh);
