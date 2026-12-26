@@ -863,7 +863,7 @@ fn a_phones_driver_killed_in_the_middle_of_a_turn_leaves_its_waiting_words_marke
     assert_eq!(of, [(Some("for the step"), Some("Pixel")), (Some("for after"), Some("Pixel"))]);
     d.say(&json!({"type": "queue_continue"}));
     d.until(|v| {
-        v["type"] == "queue" && v["held"] == "refused" && v["says"].as_str().is_some_and(|s| s.contains("from a phone"))
+        v["type"] == "queue" && v["held"] == "yolo" && v["says"].as_str().is_some_and(|s| s.contains("from a phone"))
     });
     p.not_asked();
     d.say(&json!({"type": "quit"}));
@@ -900,7 +900,7 @@ fn what_a_phone_queued_in_ask_is_held_once_the_session_is_in_yolo_and_the_mark_o
         d.say(&m);
         let q = d.until(|v| {
             v["type"] == "queue"
-                && v["held"] == "refused"
+                && v["held"] == "yolo"
                 && v["says"].as_str().is_some_and(|s| s.contains("from a phone"))
         });
         assert_eq!(q["items"].as_array().map(Vec::len), Some(2));
@@ -917,7 +917,7 @@ fn what_a_phone_queued_in_ask_is_held_once_the_session_is_in_yolo_and_the_mark_o
     asked.says("Done.");
     d.until(|v| v["type"] == "turn_end");
     // The other one is held as its turn comes, and runs once the person chose a mode that asks and continued.
-    d.until(|v| v["type"] == "queue" && v["held"] == "refused" && v["items"].as_array().is_some_and(|i| i.len() == 1));
+    d.until(|v| v["type"] == "queue" && v["held"] == "yolo" && v["items"].as_array().is_some_and(|i| i.len() == 1));
     p.not_asked();
     d.say(&json!({"type": "mode", "mode": "ask"}));
     d.say(&json!({"type": "queue_continue"}));
@@ -927,6 +927,43 @@ fn what_a_phone_queued_in_ask_is_held_once_the_session_is_in_yolo_and_the_mark_o
     d.until(|v| v["type"] == "turn_end");
     d.say(&json!({"type": "quit"}));
     d.until(|v| v["type"] == "bye");
+}
+
+#[test]
+fn what_a_phone_queued_does_not_begin_once_the_phone_was_taken_away() {
+    let p = Place::new();
+    let mut d = p.phones(&[]);
+    d.follow();
+    d.phone(&json!({"type": "phone_send", "text": "go", "key": "k1", "when": "now"}));
+    let asked = p.asked();
+    d.phone(&json!({"type": "phone_send", "text": "for after", "key": "k2", "when": "after"}));
+    d.named("queued");
+    // Only another phone is left in the list.
+    let phones = p.home.path().join("data").join("phone");
+    std::fs::create_dir_all(&phones).expect("folder");
+    let list = |name: &str, rights: &Value| {
+        let one = json!({"id": "a", "name": name, "who": "", "yes": "", "rights": rights, "added": 1});
+        std::fs::write(phones.join("phones.json"), json!({"format": 1, "port": 0, "phones": [one]}).to_string())
+            .expect("list");
+    };
+    list("Other", &json!(["look", "answer", "work"]));
+    asked.says("Done.");
+    let gone = |v: &Value| v["type"] == "queue" && v["says"].as_str().is_some_and(|s| s.contains("taken away"));
+    let q = d.told(gone);
+    assert_eq!((q["held"].as_str(), q["items"].as_array().map(Vec::len)), (Some("refused"), Some(1)));
+    // Continued it is held again, and so it is for one that may only look and answer by now.
+    list("Pixel", &json!(["look", "answer"]));
+    d.phone(&json!({"type": "queue_continue"}));
+    d.told(gone);
+    p.not_asked();
+    // Paired and allowed to write: it begins.
+    list("Pixel", &json!(["look", "answer", "work"]));
+    d.phone(&json!({"type": "queue_continue"}));
+    let asked = p.asked();
+    assert_eq!(asked.words(), "for after");
+    asked.says("Done.");
+    d.named("turn_end");
+    d.ends();
 }
 
 #[test]
@@ -1224,7 +1261,7 @@ fn a_session_that_goes_into_yolo_during_the_turn_holds_what_a_phone_sent_for_it_
     asked.says("Done.");
     let held = |v: &Value| {
         v["type"] == "queue"
-            && v["held"] == "refused"
+            && v["held"] == "yolo"
             && v["says"].as_str().is_some_and(|s| s.contains("nothing from a phone begins in yolo mode"))
             && v["items"].as_array().is_some_and(|i| i.len() == 2)
     };

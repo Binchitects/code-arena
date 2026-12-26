@@ -36,6 +36,10 @@ pub const FILES_GONE: &str = "its attached files were lost when Code Arena ended
 pub const FROM_A_PHONE: &str = "it is from a phone, and nothing from a phone begins in yolo mode. Choose another mode \
                                 and continue, change its words to make them yours, or remove it.";
 
+/// Why it does not go on with a message of a phone that was taken away since, or may not write any more.
+pub const PHONE_GONE: &str = "it is from a phone that was taken away since, or that may not write any more. Change its \
+                              words to make them yours, or remove it.";
+
 /// How a queue stands that was held as phones were switched off.
 const PHONES_OFF: &str = "Held, as phones were switched off and a phone's messages wait here: continue to send them all \
                           the same, change them, or remove them.";
@@ -162,6 +166,7 @@ impl Held {
             Held::Stopped => "stopped",
             Held::Failed => "failed",
             Held::Left => "left",
+            Held::Refused(why) if why == FROM_A_PHONE => "yolo",
             Held::Refused(_) | Held::PhonesOff => "refused",
         }
     }
@@ -359,15 +364,21 @@ impl Line {
         lacks
     }
 
-    /// In a session that is in yolo mode: the one that begins next came from a phone, which begins nothing there. The
-    /// queue is held for that, also when the person asked for that one by itself. Whether it is held so now.
-    pub fn phone_held(&mut self) -> bool {
+    /// The one that begins next came from a phone, and nothing from one begins in yolo mode, nor anything from one that
+    /// may not write here any more (`gone`, asked with its name). The queue is held for that, also when the person asked
+    /// for that one by itself. Whether it is held so now.
+    pub fn phone_held(&mut self, yolo: bool, gone: impl FnOnce(&str) -> bool) -> bool {
         let next = self.one.and_then(|id| self.at(id)).unwrap_or(0);
-        let is = self.items.get(next).is_some_and(|i| i.phone.is_some());
-        if is {
-            self.hold_for(Held::Refused(FROM_A_PHONE.into()));
-        }
-        is
+        let Some(phone) = self.items.get(next).and_then(|i| i.phone.as_deref()) else { return false };
+        let why = if yolo {
+            FROM_A_PHONE
+        } else if gone(phone) {
+            PHONE_GONE
+        } else {
+            return false;
+        };
+        self.hold_for(Held::Refused(why.into()));
+        true
     }
 
     /// The next one, whose turn begins now: it is no longer among those that wait. `seq`: the session's last message.
@@ -567,19 +578,24 @@ mod tests {
     fn a_phones_message_begins_nothing_in_yolo_also_when_asked_for_and_changed_here_it_is_the_persons() {
         let mut l = line(&["mine", "theirs"]);
         l.sent_by(2, Some("Pixel"));
-        assert!(!l.phone_held(), "the person's own goes first");
+        assert!(!l.phone_held(true, |_| true), "the person's own goes first");
         assert_eq!(l.items()[1].json()["phone"], "Pixel");
-        assert!(l.now(2) && l.phone_held(), "asked for by itself");
+        assert!(l.now(2) && l.phone_held(true, |_| false), "asked for by itself");
         assert!(!l.ready(None) && l.says(None, false).contains("from a phone"), "{}", l.says(None, false));
         // Continued with nothing else changed, it is held again.
-        assert!(l.go_on() && l.ready(None) && l.phone_held() && !l.ready(None));
+        assert!(l.go_on() && l.ready(None) && l.phone_held(true, |_| false) && !l.ready(None));
+        assert_eq!(l.held().map(Held::name), Some("yolo"));
+        // In a mode that asks, the words of a phone that is paired begin, those of one taken away do not.
+        assert!(l.go_on() && !l.phone_held(false, |name| name != "Pixel"));
+        assert!(l.phone_held(false, |name| name == "Pixel") && !l.ready(None));
+        assert!(l.says(None, false).contains("taken away"), "{}", l.says(None, false));
         let kept = l.kept();
         assert_eq!((kept[0].phone.as_deref(), kept[1].phone.as_deref()), (Some("Pixel"), None));
         let mut next = Line::default();
         next.take_in(kept, || 9);
         assert_eq!(next.items()[0].phone.as_deref(), Some("Pixel"), "in the next run too");
         l.edit(2, "mine now").expect("changed");
-        assert!(l.go_on() && !l.phone_held() && l.ready(None));
+        assert!(l.go_on() && !l.phone_held(true, |_| true) && l.ready(None));
     }
 
     fn texts(l: &Line) -> Vec<&str> {

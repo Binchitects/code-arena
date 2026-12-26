@@ -686,7 +686,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         } else if let Some(failure) = watch.next(&p.agent.window) {
             carry_on = true;
             failure
-        } else if let Some(l) = waiting.next(&p) {
+        } else if let Some(l) = waiting.next(&p, &app.paths.data) {
             ui.say(&format!("{PROMPT}{l}"));
             l
         } else {

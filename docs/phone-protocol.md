@@ -200,7 +200,7 @@ One at a time. `phone_follow` is answered by a `phone_follow` with its `n`. Afte
 of the thread; while a turn runs, what it has said so
 far comes next, as if it were new; then what happens. Every message of it, in both ways, carries `session`: what still
 comes of the one before is told apart by that. A message about a session that is not followed is refused with
-`not_followed`, except `phone_thread`, `phone_question`, and the `phone_answer` to a question the computer has given on this
+`not_followed`, except `phone_thread`, `phone_question`, `agent_task` for a session a program has open, and the `phone_answer` to a question the computer has given on this
 line.
 
 - **Overtaken.** A `phone_follow` whose answer is still to come when another one or a `phone_leave` is said is

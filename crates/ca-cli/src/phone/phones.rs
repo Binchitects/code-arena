@@ -124,6 +124,16 @@ impl Kept {
     }
 }
 
+/// Whether the phone of this name, as it is [`shown`], was taken away since or may not write any more. What cannot be
+/// read lets nothing begin. Where there is no list, no phone was ever taken from it.
+pub fn gone(data: &Path, name: &str) -> bool {
+    match Kept::read(&folder(data)) {
+        Ok(Some(kept)) => !kept.phones.iter().any(|p| shown(&p.name) == name && p.right() >= Right::Work),
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
 /// The folder of the computer's key and the phones, made for the person alone.
 pub fn folder(data: &Path) -> PathBuf {
     data.join(super::FOLDER)

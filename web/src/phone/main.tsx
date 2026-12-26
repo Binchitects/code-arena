@@ -157,7 +157,7 @@ function First() {
           <h2>With your computer</h2>
           <ol>
             <li>Open Code Arena on the computer.</li>
-            <li>Go to Settings, then Phones, and press Add a Phone. It shows a code of black and white squares.</li>
+            <li>Press the gear, then Phones, and press Add a Phone. It shows a code of black and white squares.</li>
             <li>Press the button below, and point this phone at the squares.</li>
           </ol>
           <button type="button" class="primary ph-wide" onClick={() => openShell("pair")}>Connect a computer</button>

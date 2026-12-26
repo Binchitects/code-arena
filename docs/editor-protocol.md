@@ -487,7 +487,8 @@ What the driver says:
 - `queue{items, says?, held?, waits?, id?}` at each change: all that waits, first what waits for the running turn, then the
   queue in its order. An item: `{id, text, later, after?, again?, files_gone?, phone?, quote?, files?, attachments?}`. `again`: its
   turn had begun when Code Arena ended. `phone`: the paired phone that sent it, by its name; the driver alone says so. In yolo
-  mode nothing from a phone begins: the queue is held (`refused`) before it, also after `queue_now`. A `queue_edit` of the
+  mode nothing from a phone begins: the queue is held (`yolo`) before it, also after `queue_now`; and so (`refused`) before a message of a phone
+  that was taken away since, or may not write any more. A `queue_edit` of the
   client's makes the words the person's own. `files_gone`: Code Arena was started again since, and its attachments are lost: the queue
   is held (`refused`) before such a message, and only `queue_now` for it sends it, without them. `says`: how the queue stands, in words to show (left out while it is empty). `held`: nothing of it begins by itself, and why:
   `person` (held by hand), `stopped`, `failed` (the last turn was stopped or failed), `left` (Code Arena ended before),

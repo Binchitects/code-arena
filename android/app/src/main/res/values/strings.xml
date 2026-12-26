@@ -12,7 +12,7 @@
     <string name="try_again">Try again</string>
 
     <string name="pair_title">Connect a computer</string>
-    <string name="pair_how">On the computer, open Settings in Code Arena, then Phones, and press Add a Phone. It shows a code for two minutes.</string>
+    <string name="pair_how">On the computer, press the gear in Code Arena, then Phones, and press Add a Phone. It shows a code for two minutes.</string>
     <string name="pair_camera">Read the code with the camera</string>
     <string name="pair_paste">Or paste the code\'s text here:</string>
     <string name="camera_title">Point the phone at the code on the computer\'s screen</string>

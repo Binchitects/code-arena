@@ -891,10 +891,8 @@ fn stands(is_on: bool, switching: Option<bool>, deferred: bool, link: &Link, sai
     match (switching, is_on, link) {
         (Some(_), ..) if deferred => "The agent works now: this is done when its turn ends.".into(),
         (Some(true), ..) => "Switching on…".into(),
-        (Some(false), ..) => "Switching off… What listens for phones ends within a minute.".into(),
-        (None, false, _) if may_listen => {
-            "Phones are switched off. What listened for them ends within a minute of that.".into()
-        }
+        (Some(false), ..) => "Switching off… What listens for phones ends now.".into(),
+        (None, false, _) if may_listen => "Phones are switched off. What listened for them ends within seconds.".into(),
         (None, false, _) if !said.phones.is_empty() => {
             "Phones cannot connect. Nothing listens for one. Those that are paired stay so for when it is on again."
                 .into()

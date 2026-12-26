@@ -77,7 +77,7 @@ afterwards.
 
 One small process answers the phones, on a port of its own that stays the same. With phones on it is started when you open Code
 Arena (its window, its page in a browser, or an editor with its extension), when you log in (`phone.atLogin`, on), and by
-`code-arena phone on`. It ends when phones are switched off: at once by `phone off`, else within a minute. `code-arena uninstall`
+`code-arena phone on`. It ends when phones are switched off: at once by `phone off` and by the switch, and within seconds of a change in the settings file. `code-arena uninstall`
 ends it and takes it out of the login; the next `code-arena install` puts that back.
 
 It needs Code Arena installed on the computer. The program inside the VS Code extension cannot be that process, as VS Code

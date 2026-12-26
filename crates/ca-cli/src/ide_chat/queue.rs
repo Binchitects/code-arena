@@ -35,8 +35,9 @@ use serde_json::{Map, Value, json};
 
 use crate::ide_ext::{Sent, Shared, kind, send};
 use crate::ide_phone::PHONE;
+use crate::phone::phones;
 use crate::session::left::{self, Words};
-use crate::session::line::{FROM_A_PHONE, Held, Item, Line, Waits};
+use crate::session::line::{FROM_A_PHONE, Held, Item, Line, PHONE_GONE, Waits};
 
 /// One message waiting for the running turn, or its end.
 #[derive(Debug, Clone, PartialEq)]
@@ -305,7 +306,7 @@ pub fn ready(sh: &Shared, hinders: Option<Hinders>) -> bool {
         l.line.hold_for(Held::Refused(why));
         ready = false;
     }
-    if ready && (l.line.lacks_files() || yolo(sh) && l.line.phone_held()) {
+    if ready && (l.line.lacks_files() || l.line.phone_held(yolo(sh), |name| phones::gone(&sh.paths.data, name))) {
         ready = false;
     }
     if !ready && !l.line.is_empty() && l.line.says(waits, false) != l.told {
@@ -334,7 +335,7 @@ pub fn in_yolo(sh: &Shared) {
     }
     let after = sh.store.lock().map(|s| left::last_seq(&s, &sh.session)).unwrap_or(-1);
     let moved = queue.out_of_the_run(&sh.inbox, after);
-    if queue.list().line.phone_held() || moved {
+    if queue.list().line.phone_held(true, |_| false) || moved {
         keep(sh);
         said(sh, None);
     }
@@ -670,6 +671,9 @@ fn now(sh: &Shared, id: u64) -> Result<(), String> {
     }
     if item.phone.is_some() && yolo(sh) {
         return Err(format!("It cannot go into this run: {FROM_A_PHONE}"));
+    }
+    if item.phone.as_deref().is_some_and(|name| phones::gone(&sh.paths.data, name)) {
+        return Err(format!("It cannot go into this run: {PHONE_GONE}"));
     }
     let item = l.line.take(id).ok_or(GONE)?;
     drop(l);

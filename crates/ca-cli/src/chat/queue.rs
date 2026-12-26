@@ -1,11 +1,13 @@
 //! The queue in the terminal's chat (`session::line` says how it goes): what Enter, or Ctrl+O, keeps for when the work
 //! is over, and `/queued`, which works while a turn runs too.
 
+use std::path::Path;
 use std::sync::Mutex;
 
 use ca_session::Store;
 
 use super::Prepared;
+use crate::phone::phones;
 use crate::session::left;
 use crate::session::line::{Item, Line, Waits};
 
@@ -108,9 +110,12 @@ impl Queue {
     /// The next one, when it begins now. It is kept as begun at once, so that a terminal closed during its turn does
     /// not offer it again once the session has its request (`left::was_read`). Nothing else waits where this is called:
     /// what was typed for the turn before went first.
-    pub fn next(&mut self, p: &Prepared) -> Option<String> {
+    pub fn next(&mut self, p: &Prepared, data: &Path) -> Option<String> {
         let yolo = p.agent.policy.mode() == ca_agent::Mode::Yolo;
-        if !self.line.ready(waits(p)) || self.line.lacks_files() || yolo && self.line.phone_held() {
+        if !self.line.ready(waits(p))
+            || self.line.lacks_files()
+            || self.line.phone_held(yolo, |name| phones::gone(data, name))
+        {
             return None;
         }
         let seq = p.store.lock().map(|s| left::last_seq(&s, &p.session)).unwrap_or(-1);
