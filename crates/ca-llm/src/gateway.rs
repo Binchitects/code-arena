@@ -789,7 +789,7 @@ impl Gateway {
                 Kind::Anthropic => (
                     format!("{}/v1/messages", p.url),
                     Auth::Anthropic(key.clone()),
-                    providers::anthropic_body(&request.to_wire(), model, &request.thinking),
+                    providers::anthropic_body(&request.to_wire_in_results(), model, &request.thinking),
                 ),
             },
             None if !self.primary => {
@@ -1243,10 +1243,12 @@ fn listed_window(m: &Value) -> Option<u64> {
     ["max_model_len", "context_length", "context_window"].iter().find_map(|k| m.get(*k)?.as_u64()).filter(|w| *w > 0)
 }
 
-/// Whether a request's body holds a picture, as either kind of provider is sent one.
+/// Whether a request's body holds a picture, as either kind of provider is sent one: a part of a message, or (Anthropic's)
+/// of a tool's result in one.
 fn has_pictures(body: &Value) -> bool {
+    let is = |p: &Value| p["type"] == "image_url" || p["type"] == "image";
     let mut parts = body["messages"].as_array().into_iter().flatten().filter_map(|m| m["content"].as_array()).flatten();
-    parts.any(|p| p["type"] == "image_url" || p["type"] == "image")
+    parts.any(|p| is(p) || p["content"].as_array().is_some_and(|c| c.iter().any(is)))
 }
 
 fn local_engine(p: &Provider) -> bool {
@@ -1911,6 +1913,19 @@ mod tests {
         let e = gateway(&server).complete(&request, &mut Quiet).await.expect_err("refused");
         assert!(e.refuses_pictures(), "{e}");
         assert_eq!(server.received_requests().await.expect("requests").len(), 1);
+    }
+
+    #[test]
+    fn a_picture_in_a_tools_result_is_seen_in_the_body_of_either_kind() {
+        let mut shown = Message::tool("a", "x.png");
+        let holds = |m: &Message| {
+            let r = Request { messages: vec![Message::user("look"), m.clone()], ..Default::default() };
+            let inside = providers::anthropic_body(&r.to_wire_in_results(), "claude-x", &Thinking::Default);
+            [has_pictures(&r.to_wire()), has_pictures(&inside)]
+        };
+        assert_eq!(holds(&shown), [false, false]);
+        shown.images = vec!["data:image/png;base64,AAAA".into()];
+        assert_eq!(holds(&shown), [true, true]);
     }
 
     #[test]

@@ -355,6 +355,14 @@ fn mark_for_dashscope(o: &mut Map<String, Value>) {
     }
 }
 
+/// The pictures of a content's parts (data URLs), as Anthropic's image blocks of the same bytes.
+fn image_blocks(content: &Value) -> Vec<Value> {
+    let urls = content.as_array().into_iter().flatten().filter_map(|p| p["image_url"]["url"].as_str());
+    urls.filter_map(|u| u.strip_prefix("data:")?.split_once(";base64,"))
+        .map(|(kind, data)| json!({"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}}))
+        .collect()
+}
+
 fn text_of(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -399,11 +407,22 @@ pub fn anthropic_body(body: &Value, model: &str, thinking: &crate::Thinking) -> 
                     system.push_str(&s);
                 }
             }
-            "tool" => add(
-                &mut messages,
-                "user",
-                json!({"type": "tool_result", "tool_use_id": m["tool_call_id"].as_str().unwrap_or(""), "content": text_of(&m["content"])}),
-            ),
+            "tool" => {
+                let said = text_of(&m["content"]);
+                let pictures = image_blocks(&m["content"]);
+                // Its words alone as a string; with pictures, as blocks: the words, then each picture.
+                let content = if pictures.is_empty() {
+                    json!(said)
+                } else {
+                    let words = (!said.is_empty()).then(|| json!({"type": "text", "text": said}));
+                    json!(words.into_iter().chain(pictures).collect::<Vec<_>>())
+                };
+                add(
+                    &mut messages,
+                    "user",
+                    json!({"type": "tool_result", "tool_use_id": m["tool_call_id"].as_str().unwrap_or(""), "content": content}),
+                );
+            }
             "assistant" => {
                 let said = text_of(&m["content"]);
                 if !said.is_empty() {
@@ -428,16 +447,8 @@ pub fn anthropic_body(body: &Value, model: &str, thinking: &crate::Thinking) -> 
                     "user",
                     json!({"type": "text", "text": if t.is_empty() { "(nothing)".to_string() } else { t }}),
                 );
-                // A picture as a data URL: Anthropic's image block of the same bytes.
-                for part in m["content"].as_array().into_iter().flatten() {
-                    let url = part["image_url"]["url"].as_str().unwrap_or("");
-                    if let Some((media_type, data)) = url.strip_prefix("data:").and_then(|u| u.split_once(";base64,")) {
-                        add(
-                            &mut messages,
-                            "user",
-                            json!({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}}),
-                        );
-                    }
+                for picture in image_blocks(&m["content"]) {
+                    add(&mut messages, "user", picture);
                 }
             }
         }
@@ -980,6 +991,29 @@ mod tests {
         s.read(r#"{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":900,"cache_creation_input_tokens":40}}}"#)
             .expect("read");
         assert_eq!(s.cached, 900);
+    }
+
+    #[test]
+    fn a_results_pictures_go_to_anthropic_inside_the_result() {
+        let mut asked = crate::Message::assistant("");
+        asked.tool_calls = ["a", "b"]
+            .map(|id| crate::ToolCall { id: id.into(), name: "read_file".into(), arguments: "{}".into() })
+            .to_vec();
+        let mut shown = crate::Message::tool("a", "x.png");
+        shown.images = vec!["data:image/png;base64,AAAA".into()];
+        let messages = vec![crate::Message::user("look"), asked, shown, crate::Message::tool("b", "words")];
+        let r = crate::Request { messages, ..Default::default() };
+        let b = anthropic_body(&r.to_wire_in_results(), "claude-x", &crate::Thinking::Default);
+        let sent = b["messages"].as_array().expect("messages");
+        assert_eq!(sent.len(), 3, "no message of its own: {b}");
+        assert_eq!(
+            sent[2]["content"][0],
+            json!({"type": "tool_result", "tool_use_id": "a", "content": [
+                {"type": "text", "text": "x.png"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+            ]})
+        );
+        assert_eq!(sent[2]["content"][1]["content"], "words");
     }
 
     #[test]
