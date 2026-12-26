@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, beforeEach, test } from "node:test";
 
 // The page as the app runs it: the shell gives it a channel, over which the engine speaks.
@@ -183,6 +184,46 @@ test("after a fault of the engine the page says again that it is there, follows 
   assert.deepEqual([p.boxFor("s:1").text, p.boxFor("s:1").sent], ["On its way", undefined]);
   hear(state(), first(row("s:1"), row("s:2")));
   assert.deepEqual(of("phone_follow").map((m) => m.row), ["s:1"]);
+});
+
+test("an engine that stopped is told that the page is there until it has begun again, and words on their way stand in the box", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  followed();
+  p.write("s:1", "On its way");
+  p.sendTo("s:1", "now");
+  said.length = 0;
+  hear({ type: "app_note", text: p.DOWN });
+  assert.equal(of("page_ready").length, 1);
+  assert.deepEqual([p.boxFor("s:1").text, p.boxFor("s:1").sent], ["On its way", undefined]);
+  // Nothing hears while it is down; "Start again" on the shell's screen tells the page nothing.
+  t.mock.timers.tick(3000);
+  t.mock.timers.tick(3000);
+  assert.equal(of("page_ready").length, 3);
+  hear(state(), first(row("s:1"), row("s:2")));
+  assert.deepEqual(of("phone_follow").map((m) => m.row), ["s:1"]);
+  t.mock.timers.tick(3000);
+  assert.equal(of("page_ready").length, 3);
+  // The same words go under their first name: taken once, if they had arrived.
+  const before = of("phone_send").length;
+  hear({ type: "phone_follow", row: "s:1", write: true }, { type: "state", row: "s:1", mode: "ask", running: false, messages: [], queued: [] });
+  p.sendTo("s:1", "now");
+  assert.equal(of("phone_send").length, before + 1);
+});
+
+test("the two sentences of a fault are the engine's own, letter for letter", () => {
+  const words = readFileSync(new URL("../../../crates/ca-phone/src/words/mod.rs", import.meta.url), "utf8");
+  const of = (name: string) => new RegExp(`pub const ${name}: &str = "([^"]*)";`).exec(words)?.[1];
+  assert.equal(p.FAULT, of("FAULT"));
+  assert.equal(p.DOWN, of("DOWN"));
+});
+
+test("what was asked and did not come says so in words, never with an empty reason", async () => {
+  const asked = p.ask({ type: "phone_find", words: "coupon" });
+  hear({ type: "app_note", text: p.FAULT });
+  const m = await asked;
+  assert.equal(m.type, "app_note");
+  assert.ok(String(m.text).trim().length > 10, JSON.stringify(m));
+  hear(state(), first(row("s:1")));
 });
 
 test("a computer that goes away while it works: the words stay on the screen, and are fetched whole when it is back", () => {

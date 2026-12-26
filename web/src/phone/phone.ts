@@ -17,6 +17,11 @@ import { type List, NONE, type Row, nameOf, taken } from "./rows.ts";
 
 /** The engine's words when it had a fault and began anew: it knows nothing of the page then. */
 export const FAULT = "The app had a fault and started once more. What you wrote is kept.";
+/** Its words when it had another and stopped: it hears nothing until "Start again" was pressed on the shell's screen,
+ * and the page is not told when that was. */
+export const DOWN = "The app had a fault again and stopped. Press Start again; what you wrote is kept.";
+/** What is said of something that was asked for and did not come. */
+export const NOT_COME = "This did not come. Try again.";
 
 /** The row name New's box goes by. */
 export const NEW = "new";
@@ -80,6 +85,8 @@ export type Loop = { id: number; every_words?: string; prompt: string; runs?: nu
 export const [beside, setBeside] = createStore<{ jobs: Job[]; agents: Agent[]; loops: Loop[] }>({ jobs: [], agents: [], loops: [] });
 
 export const nowName = (row: string): string => nameOf(list, row);
+/** Whether a chat is seen to go through Arena: Arena has answered then. */
+export const throughArena = (): boolean => list.rows.some((r) => r.way === "arena");
 export const findRow = (row: string | undefined): Row | undefined => (row === undefined ? undefined : list.rows.find((r) => r.row === nameOf(list, row)));
 export const openRow = (): Row | undefined => findRow(open()?.row);
 
@@ -313,7 +320,7 @@ export function ask(m: Record<string, unknown>): Promise<Line> {
   const n = ++last;
   return new Promise((done) => {
     waits.set(n, done);
-    if (!send({ ...m, n })) answer({ type: "app_note", n, text: "" });
+    if (!send({ ...m, n })) answer({ type: "app_note", n, text: NOT_COME });
   });
 }
 
@@ -326,7 +333,7 @@ function answer(m: Line): boolean {
 }
 
 /** Whatever was asked before will not be answered any more. */
-function dropAsked(text: string): void {
+function dropAsked(text = NOT_COME): void {
   for (const [n, done] of [...waits]) {
     waits.delete(n);
     done({ type: "app_note", n, text });
@@ -370,7 +377,7 @@ function ready(): void {
 function anew(): void {
   epoch++;
   told.clear();
-  dropAsked("");
+  dropAsked();
   batch(() => {
     for (const row of Object.keys(boxes)) putBox(row, unsure(boxes[row]!));
     setMore(false);
@@ -437,7 +444,9 @@ function takeApp(m: Line): void {
 
 function takeNote(m: Line): void {
   const text = str(m.text) ?? "";
-  if (text === FAULT && !m.of) {
+  // It began anew, or stopped: either way it knows nothing of the page any more. One that stopped is told that the
+  // page is there until it hears it, which is when it was started again.
+  if ((text === FAULT || text === DOWN) && !m.of) {
     note(text);
     return anew();
   }
