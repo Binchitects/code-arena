@@ -6,3 +6,5 @@
 {"way": "engine>page", "m": {"type": "phone_follow", "row": "s:7f3a9c1e", "write": false, "why": "It is open in a terminal: it can be read here."}}
 {"way": "computer>phone", "m": {"type": "phone_follow", "session": "7f3a9c1e", "write": false, "error": "This session is not there any more."}}
 {"way": "engine>page", "m": {"type": "phone_follow", "row": "s:7f3a9c1e", "write": false, "error": "This session is not there any more."}}
+{"way": "computer>phone", "m": {"type": "phone_follow", "n": 15, "session": "7f3a9c1e", "write": false, "error": "Another chat was opened, or this one was left, before it was followed."}}
+{"way": "engine>page", "m": {"type": "phone_follow", "n": 15, "row": "s:7f3a9c1e", "write": false, "error": "Another chat was opened, or this one was left, before it was followed."}}

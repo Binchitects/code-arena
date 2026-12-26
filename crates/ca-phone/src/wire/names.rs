@@ -301,8 +301,13 @@ const QUEUED: &[Field] = &[
     note(may("after", Yes), "it is in the queue: it runs once the work is over"),
     note(may("again", Yes), "its turn had begun when the program ended"),
     note(may("files_gone", Yes), "files it was sent with are not there any more"),
+    note(
+        may("phone", Text(code::NAME)),
+        "the name of the paired phone whose words these are; none: the computer's own",
+    ),
 ];
-const HELD: Kind = Word(&["person", "stopped", "failed", "left", "refused"]);
+/// `yolo`: words of a phone's stand first and the session is in that mode, where nothing of a phone's begins.
+const HELD: Kind = Word(&["person", "stopped", "failed", "left", "refused", "yolo"]);
 const WAITS_FOR: Kind = Word(&["goal", "plan", "models"]);
 const QUEUE_HELD: Field = note(may("held", HELD), "nothing of it begins by itself, and why");
 const QUEUE_WAITS: Field = may("waits", WAITS_FOR);
@@ -456,10 +461,15 @@ pub const PHONE_TO_COMPUTER: &[Message] = &[
     session(
         "phone_follow",
         Look,
-        "The session's own messages from now on, its `state` first. One session at a time: another ends the one before.",
+        "The session's own messages from now on, its `state` first. One session at a time: another ends the one before. It has an `n` always, so that the answer to one that was overtaken is told from the answer that counts.",
         &[],
     ),
-    line("phone_leave", Look, "No session is followed any more.", &[]),
+    line(
+        "phone_leave",
+        Look,
+        "No session is followed any more. Answered by `phone_leave` with the session's name, or by `phone_refused`, `not_followed`, when none was.",
+        &[],
+    ),
     line(
         "phone_new",
         Work,
@@ -482,7 +492,7 @@ pub const PHONE_TO_COMPUTER: &[Message] = &[
     driver(
         "phone_answer",
         Answer,
-        "Yes (once, to that one call) or no. A yes needs `sign`: `yes(…)` signed with the key \"yes\" (Signed bytes).",
+        "Yes (once, to that one call) or no. A yes needs `sign`: `yes(…)` signed with the key \"yes\" (Signed bytes). It has an `n` always: what settles it, and what refuses it, holds the same.",
         &[must("id", Text(ID)), must("answer", Word(&["yes", "no"])), may("sign", Bytes(8, SIGNATURE))],
     ),
     driver(
@@ -619,7 +629,7 @@ pub const COMPUTER_TO_PHONE: &[Message] = &[
     line(
         "phone_refused",
         Nobody,
-        "Not done, and why. Before the welcome the line ends after it.",
+        "Not done, and why. Before the welcome the line ends after it. About a `phone_answer` it always holds that one's `session` and `n`.",
         &[
             note(may("of", Text(ID)), "the message it is about"),
             note(may("session", Text(ID)), "as that message had it"),
@@ -726,13 +736,13 @@ pub const COMPUTER_TO_PHONE: &[Message] = &[
     session(
         "phone_follow",
         Look,
-        "The session is followed: its `state` comes next, then what happens in it.",
+        "The session is followed: its `state` comes next, then what happens in it. With `error` it is not: it could not be opened, or another `phone_follow` or a `phone_leave` came before this answer.",
         &[must("write", Yes), note(may("why", Text(LINE)), "why it cannot be written in"), ERROR],
     ),
     session(
         "phone_leave",
         Look,
-        "The session is not followed any more, and why when the phone did not ask: it was closed, or is open where it cannot be followed.",
+        "The session is not followed any more: the answer to the phone's own, with its `n`; or without one, and `why`: it was closed, or is open where it cannot be followed.",
         &[may("why", Text(LINE))],
     ),
     line(
@@ -767,11 +777,14 @@ pub const COMPUTER_TO_PHONE: &[Message] = &[
     driver(
         "answered",
         Look,
-        "A question is settled, here or elsewhere.",
+        "A question is settled, here or elsewhere. On the line whose `phone_answer` settled it, and on no other, it holds that answer's `n`: by it alone the app knows its own.",
         &[
             must("id", Text(ID)),
             note(must("answer", Text(ID)), "`yes`, `no`, `always`, `mode`"),
-            note(may("by", Text(LINE)), "the phone it was allowed on"),
+            note(
+                may("by", Text(LINE)),
+                "the name of the phone it was answered on: to be read, as two phones may have one name",
+            ),
             may("why", Text(LINE)),
         ],
     ),
@@ -1084,12 +1097,13 @@ pub const PAGE_PASSES: &[&str] = &[
 
 const SIDE: &[Field] = &[
     note(must("known", Yes), "it was set up"),
-    note(may("away", Yes), "it does not answer"),
+    note(may("away", Yes), "it does not answer; none: not known yet"),
     note(may("since", Number), "since when, by this phone's clock"),
     may("name", Text(LINE)),
 ];
 const ARENA_SIDE: &[Field] = &[
     note(must("known", Yes), "the phone is signed in to it"),
+    note(may("unheard", Yes), "not known yet: since the engine began it neither answered nor was found away"),
     note(may("away", Yes), "it does not answer"),
     note(may("since", Number), "since when, by this phone's clock"),
     note(may("refused", Yes), "it answers, but does not take this phone's key any more"),
@@ -1101,9 +1115,12 @@ pub const ENGINE_TO_PAGE: &[Message] = &[
     line(
         "app_state",
         Nobody,
-        "How things stand. Said at `page_ready` and at each change.",
+        "How things stand. Said at `page_ready`, at each change, and by itself once the engine's parts have begun anew after `shell_again`.",
         &[
-            note(may("top", Text(LINE)), "the line at the top; none: nothing is wrong"),
+            note(
+                may("top", Text(LINE)),
+                "the line at the top, with the computer's trouble and Arena's; none: nothing is wrong",
+            ),
             must("computer", Object(SIDE)),
             must("arena", Object(ARENA_SIDE)),
             note(
@@ -1331,6 +1348,12 @@ pub const SHELL_TO_ENGINE: &[Message] = &[
     ),
     line("shell_signin_code", Nobody, "The second factor's code (`secret`).", &[]),
     line(
+        "shell_signin_end",
+        Nobody,
+        "The sign-in under way is given up: its screen was left. Nothing of it is kept, a key Arena made for it meanwhile is revoked there, and no `show_signin` or `show_ca` tells of it any more. One that was gone through with already stays.",
+        &[],
+    ),
+    line(
         "shell_key",
         Nobody,
         "A key made in Arena and pasted (`secret`).",
@@ -1367,7 +1390,7 @@ pub const SHELL_TO_ENGINE: &[Message] = &[
     line(
         "shell_forget",
         Nobody,
-        "Taken off this phone: a computer (`id`), Arena (its key is revoked there first), or everything.",
+        "Taken off this phone: a computer (`id`), Arena (its key is revoked there first), or everything. `show_forgotten` says that it is done.",
         &[must("what", Word(&["computer", "arena", "everything"])), may("id", Text(64))],
     ),
     line("shell_again", Nobody, "\"Start again\" pressed, after `show_fault` with `down`.", &[]),
@@ -1378,9 +1401,9 @@ pub const ENGINE_TO_SHELL: &[Message] = &[
     line(
         "show_sheet",
         Nobody,
-        "A sheet is drawn, in the place of one that is open: its words as they are, every sign of them.",
+        "A sheet is drawn, in the place of one that is open: its words as they are, every sign of them. Under one number `title`, `rows` and `warning` never change: `allow`, `state` and `text` do. A question's sheet comes with `allow` false first.",
         &[
-            note(must("sheet", Number), "never used twice"),
+            note(must("sheet", Number), "never used for another sheet"),
             must("kind", Word(&["ask", "pair"])),
             must("title", Text(LINE)),
             note(
@@ -1468,6 +1491,12 @@ pub const ENGINE_TO_SHELL: &[Message] = &[
         ],
     ),
     line(
+        "show_forgotten",
+        Nobody,
+        "What `shell_forget` asked for is done. At `everything` the shell deletes its keys in the keystore now, and not before: Arena's key is opened with one of them to be revoked. Then it makes new ones and says `shell_keys`.",
+        &[must("what", Word(&["computer", "arena", "everything"]))],
+    ),
+    line(
         "show_fault",
         Nobody,
         "The engine had a fault and started once more; with `down` it did not, and waits for `shell_again`.",
@@ -1512,6 +1541,18 @@ pub const LOCAL_TO_COMPUTER: &[Message] = &[
     ),
 ];
 
+/// A phone asks to be let in: said to the dialog, and to a window that never opened it over its lender's line.
+const WANTS: &[Field] = &[
+    must("number", Number),
+    must("name", Text(code::NAME)),
+    must("address", Text(64)),
+    note(may("digits", Text(8)), "none: a paired phone not seen for 30 days"),
+    note(may("seen", Number), "when that was"),
+    note(may("id", Text(32)), "of a paired phone: its id in `phones`"),
+    note(may("rights", RIGHT_WORDS), "of a paired phone: what it may do, which is offered and never more"),
+];
+const WANTS_END: &[Field] = &[must("number", Number)];
+
 /// What the phone process says to them.
 pub const COMPUTER_TO_LOCAL: &[Message] = &[
     line(
@@ -1553,19 +1594,8 @@ pub const COMPUTER_TO_LOCAL: &[Message] = &[
         "The code is over: used, too old, or two phones came with it.",
         &[must("why", Word(&["used", "old", "two_phones", "closed"]))],
     ),
-    line(
-        "phone_wants",
-        Nobody,
-        "A phone asks to be let in. The person compares the digits.",
-        &[
-            must("number", Number),
-            must("name", Text(code::NAME)),
-            must("address", Text(64)),
-            note(may("digits", Text(8)), "none: a paired phone not seen for 30 days"),
-            note(may("seen", Number), "when that was"),
-        ],
-    ),
-    line("phone_wants_end", Nobody, "It is not asked any more: settled, or the phone went.", &[must("number", Number)]),
+    line("phone_wants", Nobody, "A phone asks to be let in. The person compares the digits.", WANTS),
+    line("phone_wants_end", Nobody, "It is not asked any more: settled, or the phone went.", WANTS_END),
     line("phone_error", Nobody, "Not done, and why.", &[must("of", Text(ID)), must("text", Text(WORDS))]),
 ];
 
@@ -1606,7 +1636,13 @@ pub const LENDER_TO_COMPUTER: &[Message] = &[
         "lend",
         Nobody,
         "A message of the followed session, for the phones that follow it: `phone_ask` and the driver's own.",
-        &[LENT, note(may("to", Number), "for the one phone line that asked")],
+        &[
+            LENT,
+            note(
+                may("to", Number),
+                "for this phone's line alone; none: for every line that follows the session and had its own `state` already",
+            ),
+        ],
     ),
     session("lend_want", Nobody, "It wants to open a session the phone process has a driver for.", &[]),
 ];
@@ -1629,7 +1665,7 @@ pub const COMPUTER_TO_LENDER: &[Message] = &[
     session(
         "lend",
         Nobody,
-        "A message of a phone's, checked by its rights already; the driver checks it again. A yes comes as `phone_answer{id, yes, of, by}`.",
+        "A message of a phone's, checked by its rights already; the driver checks it again. A yes or a no comes as `phone_answer{n, id, yes, of, by}`.",
         &[
             LENT,
             note(
@@ -1647,6 +1683,13 @@ pub const COMPUTER_TO_LENDER: &[Message] = &[
         "The answer to `lend_want`: it is free now, or a turn of the phone's runs in it.",
         &[must("free", Yes), may("text", Text(WORDS))],
     ),
+    line(
+        "phone_wants",
+        Nobody,
+        "As to the dialog, said unasked to a lender whose `face` is `window` and to no other: it tells the person. The answer, `phone_allow`, is said on the dialog's own connection alone.",
+        WANTS,
+    ),
+    line("phone_wants_end", Nobody, "It is not asked any more: settled, or the phone went.", WANTS_END),
 ];
 
 /// What the phone process says to a driver once it has checked a yes, or passes on a no, in the place of the phone's
@@ -1673,8 +1716,8 @@ pub const BODY_FIELDS: &[Field] = &[
     may("subject", Text(BODY)),
     note(may("title", Text(WORDS)), "the question in words, as the window has it"),
     note(must("arguments", Json(BODY)), "the call's, whole"),
-    note(may("change", Json(BODY)), "of an edit, what it would change"),
-    note(may("risk", Json(16 * 1024)), "the warning the window shows"),
+    note(may("change", Json(BODY)), "of an edit, what it would change: `{lines: [text]}`"),
+    note(may("risk", Json(16 * 1024)), "the warning the window shows: `{destructive, outside, network, words}`"),
     may("timeless", Yes),
     may("background", Yes),
     must("asked", Number),
