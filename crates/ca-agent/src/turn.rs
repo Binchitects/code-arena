@@ -2049,6 +2049,10 @@ impl Agent {
         request.what = Some("summary");
         request.messages.truncate(1);
         request.messages.extend(prefix.iter().cloned());
+        // As the turn's own requests hold them.
+        if self.sees() == Some(false) {
+            crate::pictures::unseen(&mut request.messages);
+        }
         request.messages.push(Message::user(ask));
         match self.gateway.router.resolve(&mut request) {
             Some(level) if level != Thinking::Off => request.thinking = level,

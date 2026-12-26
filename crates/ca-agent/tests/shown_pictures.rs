@@ -228,3 +228,21 @@ async fn a_small_window_lets_older_pictures_go_before_it_summarizes() {
     let last = &main_requests(&seen)[14];
     assert!(last.to_string().contains("no longer are") && !pictures(last).is_empty());
 }
+
+#[tokio::test]
+async fn a_summary_asked_of_a_model_that_does_not_see_holds_no_picture() {
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::write(d.path().join("shot.png"), PNG).expect("write");
+    let (server, seen) = model(vec![reads(&["shot.png"]), say("A cat."), say("Fine.")], "## Goal\nLook.").await;
+    let mut a = agent(&server, d.path(), file_tools(), large(), Mode::Ask, "You are a coding agent.");
+    a.turn("What is in it?", &mut Quiet).await.expect("a turn");
+    a.turn("Good.", &mut Quiet).await.expect("a turn");
+    let blind = ModelInfo { id: "blind".into(), ..Default::default() };
+    a.gateway.with_levels(vec![blind]);
+    a.model = "blind".into();
+    a.compact(&mut Quiet, true).await.expect("compacted").expect("something older");
+    let seen = seen.lock().expect("lock");
+    let all: Vec<Value> = seen.iter().map(|r| serde_json::to_value(r).expect("json")).collect();
+    let summary = all.last().expect("a summary").to_string();
+    assert!(summary.contains("this model cannot see pictures") && !summary.contains("data:image/png"), "{summary}");
+}
