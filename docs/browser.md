@@ -71,7 +71,7 @@ reset link's `token`), as `browser_network` shows its requests; the question and
 | `browser_open {url?, new_page?}` | acts | Opens an address (and starts the browser). Without a url, the newest local address a command printed (a dev server started with `run_shell` in the background) is opened; a local address is waited for while a command still starts it. |
 | `browser_navigate {url \| action, ignore_cache?}` | acts | Goes to an address, `back`, `forward` (within the site) or `reload`, and waits for the load. |
 | `browser_snapshot` | looks | The page's accessibility tree, a line a node, each with a uid (`uid=e3 button "Sign up"`). uids end when the page goes elsewhere. |
-| `browser_screenshot {full_page?, uid?}` | looks | A PNG of the viewport, the whole page or one element, shown to the model and saved in `.code-arena/media` (the IDE shows it). |
+| `browser_screenshot {full_page?, uid?}` | looks | A PNG of the viewport, the whole page or one element, shown to the model and saved in `.code-arena/media` (the IDE shows it). For your own screen: `screenshot` ([mentions.md](mentions.md#a-picture-of-your-screen)). |
 | `browser_click {uid \| x, y, double?, button?}` | acts | Clicks as the mouse does; says where the page went if it went elsewhere. |
 | `browser_fill {uid, value}`, `browser_fill_form {elements}` | acts | Sets fields as typing would (inputs, text areas, selects, checkboxes, editable elements), with their events. |
 | `browser_type {text, uid?, submit?}` | acts | Types into the focused element (or the uid's), Enter after it with `submit`. |

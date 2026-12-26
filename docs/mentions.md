@@ -50,6 +50,7 @@ The model is shown the pictures its tools make, with Arena and without, when it 
 | Tool | What is shown |
 |---|---|
 | `read_file` | a PNG, JPEG, GIF or WebP, known by its first bytes. A command's or a program's picture is shown this way: the model reads the file they made |
+| `screenshot` | your screen, or one window: [below](#a-picture-of-your-screen) |
 | `browser_screenshot` | the page, or the part of it asked for |
 | `vm_screenshot`, `vm_test` | the virtual machine's screen |
 | an MCP server's tool | the pictures in what it returns |
@@ -66,3 +67,36 @@ were saved.
 - A model that does not see pictures is told so in the result. When you change to such a model, it is given the
   pictures' names, and they are shown again to one that sees.
 - The session keeps the pictures with the results they came with.
+
+## A picture of your screen
+
+Say "take a screenshot and tell me what you see", and the model takes one with its tool `screenshot`. You are asked each
+time ([trust.md](trust.md#a-picture-of-your-screen)). To give it one yourself, type `/screenshot`:
+
+| Typed | What it does |
+|---|---|
+| `/screenshot` | a picture of the whole screen, for your next message |
+| `/screenshot window` | one window: the one you pick where your desktop lets you, else the active one |
+| `/screenshot 5` | after 5 seconds (10 at most), to open a menu or bring up another window |
+| `/screenshot full` | in its full size, for small text |
+| `/screenshot clear` | lets go of what waits |
+
+It works in the terminal, the window, the page and the VS Code extension. The words can be put together:
+`/screenshot window 5 full`. A command or a skill of your own named `screenshot` goes before it.
+
+- **Size.** A picture is brought down to 1,568 pixels on its longer side, which models read well. `full` keeps its size;
+  the limits above hold for it.
+- **Where it is kept.** In `.code-arena/media` of the project, for you alone to read, and out of git's sight.
+- **Linux.** Your desktop is asked over its own portal (GNOME and KDE, Wayland too). It may ask you itself, and may keep a
+  file of its own in your Pictures folder: that one stays, and you are told where it is. A desktop with no portal for it
+  is served by the first of these programs that is installed: `grim` (Wayland), `spectacle`, `gnome-screenshot`, and
+  under X11 `maim`, `scrot` or ImageMagick's `import`.
+- **macOS.** `screencapture` takes the main screen. macOS shows a program only the desktop's background until you allow
+  it: System Settings, Privacy & Security, Screen & System Audio Recording, there your terminal or Code Arena, which you
+  then start again.
+- **Windows.** PowerShell takes every screen in one picture, or the active window.
+- **Where there is none.** Over SSH, in WSL, on a server or in a container, in a window that works on another computer, in
+  a session opened from a phone, and while the folder is open in Code Studio too (`ide --connect`), the screen would not
+  be the one in front of you: the model is not offered the tool, and `/screenshot` says why.
+
+For a web page it opened itself the model uses `browser_screenshot`.
