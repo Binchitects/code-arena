@@ -7,9 +7,12 @@
 //!
 //! - nothing is said before the dialog is opened, nothing while `phone.enabled` is off, and nothing in a window on
 //!   another computer, where nobody takes the words off;
+//! - a window whose dialog was never opened is told of a phone that asks all the same, unasked: `phone_wants` and
+//!   `phone_wants_end` come over the line on which its session is lent to that process, and the driver hands them on.
+//!   Its answer goes the way of the dialog's words, which begin with the dialog;
 //! - once the dialog was opened in a window, that window is told of each change and of each phone that asks for its
 //!   life, with the dialog open or closed: `phones` is said again when phones went off and on, and once when the
-//!   process went (a newer program takes its place);
+//!   process went (a newer program takes its place). It hears of a phone twice then, under one number, and shows it once;
 //! - `phone.enabled` is a setting like others: `set_setting`, and what counts is what `settings` says then.
 //!
 //! Letting a phone in takes two acts, so that haste lets nobody in: the person says that the digits are those the phone
@@ -211,6 +214,9 @@ pub struct Want {
     digits: Option<String>,
     /// When that one was here last.
     seen: i64,
+    /// That one's id in the list, and what it may do. None: a program of before does not say it.
+    id: Option<String>,
+    right: Option<Right>,
 }
 
 impl Want {
@@ -221,14 +227,30 @@ impl Want {
             address: plain(&m["address"]),
             digits: m["digits"].as_str().map(spaced),
             seen: m["seen"].as_i64().unwrap_or(0),
+            id: m["id"].as_str().map(str::to_string),
+            right: Right::of(&m["rights"]),
         })
     }
 
-    /// What it may do at first in the question. A new phone: all three, each to be switched off there. One that was away:
-    /// what it had, for the answer sets it anew; one that is not known by its name and time gets the least.
+    /// The same phone's question, told on the other way too: what one of them leaves out is no difference.
+    fn same(&self, other: &Want) -> bool {
+        let who = |w: &Want| (w.number, w.name.clone(), w.address.clone(), w.digits.clone(), w.seen);
+        who(self) == who(other) && (self.id.is_none() || other.id.is_none() || self.id == other.id)
+    }
+
+    /// What it is offered in the question, and the most it can be given there. A new phone: all three, each to be
+    /// switched off. One that was away: what it had, for the answer sets it anew, and what was taken from it meanwhile
+    /// does not come back; one that is not known by its id, nor by its name and time, gets the least.
     fn offered(&self, said: &Said) -> Right {
         if self.digits.is_some() {
             return Right::Work;
+        }
+        if let Some(id) = &self.id {
+            let now = said.phones.iter().find(|p| p.id == *id).map(|p| p.right.unwrap_or(Right::Look));
+            return match (self.right, now) {
+                (Some(had), Some(now)) => had.min(now),
+                (had, now) => had.or(now).unwrap_or(Right::Look),
+            };
         }
         let mut same = said.phones.iter().filter(|p| p.name == self.name && p.seen.max(p.added) == self.seen);
         match (same.next(), same.next()) {
@@ -359,7 +381,7 @@ pub struct Phones {
     deferred: RwSignal<bool>,
     /// What was done, or could not be, and whether it is bad.
     note: RwSignal<Option<(String, bool)>>,
-    /// The dialog was opened in this window: from then on the window is told of phones, with the dialog closed too.
+    /// The dialog was opened in this window: from then on it hears all the process says, with the dialog closed too.
     opened: RwSignal<bool>,
     /// The process was looked for once more by itself since the dialog was opened or phones were switched on.
     retried: RwSignal<bool>,
@@ -373,6 +395,9 @@ pub struct Phones {
     ticking: RwSignal<bool>,
     /// It was there once: the program may hold its line of then, and refuse the first word after it went.
     known: RwSignal<bool>,
+    /// The numbers whose end the process said on the dialog's own line, while that line stands: the other way may
+    /// still tell of one of them, late.
+    ended: RwSignal<Vec<u64>>,
     /// The notice in the window: the phone it is about, and the toast.
     notice: RwSignal<Option<(u64, u64)>>,
     /// The number of the last word said.
@@ -403,6 +428,7 @@ impl crate::ext::State for Phones {
             clock: c.create_rw_signal(0),
             ticking: c.create_rw_signal(false),
             known: c.create_rw_signal(false),
+            ended: c.create_rw_signal(Vec::new()),
             notice: c.create_rw_signal(None),
             last: c.create_rw_signal(0),
             view: c.create_rw_signal(None),
@@ -521,10 +547,11 @@ fn add(ui: Ui, send: &Send, again: bool) {
     }
 }
 
-/// The right the question about this phone stands at. Followed.
+/// The right the question about this phone stands at, never more than it is offered. Followed.
 fn right_for(s: Phones, w: &Want) -> Right {
+    let most = s.said.with(|said| w.offered(said));
     let chosen = s.chosen.get().filter(|(n, _)| *n == w.number).map(|(_, r)| r);
-    chosen.unwrap_or_else(|| s.said.with(|said| w.offered(said)))
+    chosen.unwrap_or(most).min(most)
 }
 
 /// Let in with the right that is shown, or not. A yes counts only after the person said that this phone, by its
@@ -600,18 +627,31 @@ fn settings_came(ui: Ui, send: &Send) {
         if s.open.get_untracked() || anew {
             begin(ui, send);
         }
+        // One that was told of before the settings were.
+        notice(ui);
     } else {
         // Off, and no line whose end would tell this window that nothing listens any more: a minute is given.
         if s.was_on.get_untracked() && s.link.get_untracked() == Link::None {
             s.off_at.set(Some(now()));
         }
         put(s.was_on, false);
+        // No answer goes out any more, and a window with no line of its own hears no end of the question.
+        no_wants(s);
+        notice(ui);
         if s.switching.get_untracked() != Some(true) {
             put(s.deferred, false);
             // What listens looks at the settings by itself, and ends then: until it did, that is what is said.
             put(s.switching, up.then_some(false));
         }
     }
+}
+
+/// No phone asks here any more, and nothing said of one holds.
+fn no_wants(s: Phones) {
+    put(s.wants, Vec::new());
+    put(s.answered, None);
+    put(s.sure, None);
+    put(s.chosen, None);
 }
 
 /// The process went, or phones are off: nothing it said holds any more.
@@ -623,13 +663,11 @@ fn link_gone(ui: Ui, send: &Send, why: String) {
     if !is_on && s.switching.get_untracked() == Some(false) {
         s.switching.set(None);
     }
-    put(s.wants, Vec::new());
-    put(s.answered, None);
     // What was done before is not said beside the word that the process went.
     put(s.note, None);
     // Another process counts from the beginning: nothing said of a number holds for its phones.
-    put(s.sure, None);
-    put(s.chosen, None);
+    no_wants(s);
+    put(s.ended, Vec::new());
     if s.code.with_untracked(Option::is_some) {
         let over = "What answers phones has ended, and this code with it. Show a new one.";
         put(s.code, is_on.then(|| Code::Over(over.into())));
@@ -648,7 +686,7 @@ fn link_gone(ui: Ui, send: &Send, why: String) {
 /// True: a new one.
 fn notice(ui: Ui) -> bool {
     let s = me(ui);
-    let asks = (!s.open.get_untracked()).then(|| s.wants.with_untracked(|w| w.first().cloned())).flatten();
+    let asks = (!s.open.get_untracked() && on(ui)).then(|| s.wants.with_untracked(|w| w.first().cloned())).flatten();
     let shown = s.notice.get_untracked();
     if shown.map(|(number, _)| number) == asks.as_ref().map(|w| w.number) {
         return false;
@@ -671,10 +709,17 @@ fn notice_words(w: &Want) -> String {
     }
 }
 
-/// A phone asks.
+/// A phone asks. A window hears it on one way or on two, under the same number.
 fn want_came(ui: Ui, w: Want) {
     let s = me(ui);
-    if s.wants.with_untracked(|all| all.contains(&w)) {
+    if crate::remote::is_on_host(ui) || s.ended.with_untracked(|all| all.contains(&w.number)) {
+        return;
+    }
+    let known = s.wants.with_untracked(|all| all.iter().find(|x| x.same(&w)).cloned());
+    if let Some(known) = known {
+        if known.id.is_none() && w.id.is_some() {
+            s.wants.update(|all| all.iter_mut().filter(|x| x.number == w.number).for_each(|x| *x = w.clone()));
+        }
         return;
     }
     // What was said of this number was said of another phone.
@@ -688,7 +733,10 @@ fn want_came(ui: Ui, w: Want) {
     if s.open.get_untracked() {
         popup::close(ui);
     }
-    if notice(ui) || s.open.get_untracked() {
+    // The one of whoever shows a code comes to who looks at it, here or in another window or a terminal: only a phone
+    // that comes back by itself is told of on the desktop.
+    let new = notice(ui) && w.digits.is_none();
+    if new || s.open.get_untracked() {
         crate::notify::call(ui, "Code Arena: a phone waits for you", &notice_words(&w));
     }
 }
@@ -696,6 +744,10 @@ fn want_came(ui: Ui, w: Want) {
 /// It does not ask any more.
 fn want_over(ui: Ui, number: u64) {
     let s = me(ui);
+    // Its line tells of everything the other way does, and no number twice.
+    if s.link.get_untracked() == Link::Up && s.ended.with_untracked(|all| !all.contains(&number)) {
+        s.ended.update(|all| all.push(number));
+    }
     let Some(w) = s.wants.with_untracked(|all| all.iter().find(|w| w.number == number).cloned()) else { return };
     let mine = s.answered.get_untracked().filter(|a| a.number == number);
     s.wants.update(|all| all.retain(|w| w.number != number));
@@ -756,8 +808,14 @@ fn failed(ui: Ui, send: &Send, m: &Value) {
         // The dialog may be closed by now: nobody waits for it.
         "phone_code_end" => {}
         of => {
-            if of == "phone_allow" {
+            // Whatever went wrong, the process has settled it, or knows no such phone (any more): where no end was
+            // heard, the question goes with this.
+            if of == "phone_allow"
+                && let Some(a) = s.answered.get_untracked()
+            {
                 put(s.answered, None);
+                s.wants.update(|all| all.retain(|w| w.number != a.number));
+                notice(ui);
             }
             if s.open.get_untracked() {
                 s.note.set(Some((text, true)));
@@ -1382,6 +1440,10 @@ fn ask_page(ui: Ui, send: Send, w: Want) -> AnyView {
         let w = w.clone();
         create_memo(move |_| right_for(s, &w))
     };
+    let most = {
+        let w = w.clone();
+        create_memo(move |_| s.said.with(|said| w.offered(said)))
+    };
     let sure = create_memo(move |_| s.sure.get() == Some(number));
     let answered = create_memo(move |_| s.answered.get().filter(|a| a.number == number));
     let others = create_memo(move |_| s.wants.with(|all| all.len().saturating_sub(1)));
@@ -1437,15 +1499,19 @@ fn ask_page(ui: Ui, send: Send, w: Want) -> AnyView {
             words(ui, move || r.sentence().into()),
         ))
         .style(|s| s.gap(2.0).flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0));
-        tick(
+        let row = tick(
             ui,
             move || right.get() >= r,
             r != Right::Look,
             said,
             move || s.chosen.set(Some((number, pressed(right.get_untracked(), r)))),
-        )
+        );
+        // What this phone did not have is not given here.
+        container(row).style(move |s| s.width_full().apply_if(most.get() < r, |s| s.hide()))
     }))
     .style(|s| s.width_full().gap(look::GAP_SM));
+    let more = words(ui, || "That is what it had. You can give it more in the list, once it is let in.".into())
+        .style(move |s| s.apply_if(most.get() == Right::Work, |s| s.hide()));
     let free = move || answered.get().is_none();
     let able = move || sure.get() && answered.get().is_none();
     let (deny, allow) = (send.clone(), send);
@@ -1476,6 +1542,7 @@ fn ask_page(ui: Ui, send: Send, w: Want) -> AnyView {
         is_sure,
         label(|| "What it may do on this computer").style(|s| s.font_weight(*SEMIBOLD).margin_top(look::GAP_SM)),
         rights,
+        more,
         words(ui, || NEVER.into()),
         noted(ui, || false),
         foot,
@@ -1624,6 +1691,8 @@ mod tests {
 
     const TOLD: &str = "computer>local";
     const SAID: &str = "local>computer";
+    /// What comes over the line a session is lent on, handed on by the driver.
+    const LENT: &str = "computer>lender";
 
     struct Window {
         ui: Ui,
@@ -1775,10 +1844,12 @@ mod tests {
         w.hears(&examples("phone_wants", TOLD)[0]);
         w.state().sure.set(Some(1));
         answer(w.ui, &w.send, 1, true);
-        w.hears(&examples("phone_wants_end", TOLD)[0]);
-        w.hears(&examples("phone_wants", TOLD)[0]);
-        answer(w.ui, &w.send, 1, false);
-        assert_eq!(w.plain_words(), examples("phone_allow", SAID));
+        // The examples have one number for both; the process never gives one twice.
+        let other = Window::up();
+        other.hears(&examples("phone_wants", TOLD)[0]);
+        answer(other.ui, &other.send, 1, false);
+        let said: Vec<Value> = w.plain_words().into_iter().chain(other.plain_words()).collect();
+        assert_eq!(said, examples("phone_allow", SAID));
         say(w.ui, &w.send, json!({"type": "phone_rights", "id": id, "rights": Right::Look.names()}));
         assert_eq!(w.plain_words(), examples("phone_rights", SAID));
         let p = w.state().said.get_untracked().phones[0].clone();
@@ -1844,6 +1915,22 @@ mod tests {
         };
         let away = Want::of(&examples("phone_wants", TOLD)[1]).expect("want");
         assert_eq!((away.digits.clone(), away.seen), (None, 1_795_230_600_000));
+        // Its rights come with the question: no list is needed. What was taken from it since does not come back.
+        assert_eq!((away.id.as_deref(), away.right), (Some("d809597228821beb60cfad38a0412020"), Some(Right::Answer)));
+        assert_eq!(away.offered(&Said::default()), Right::Answer);
+        let with_id = |rights: &[&str]| {
+            let mut all = said(rights, 7);
+            all.phones[0].id = "d809597228821beb60cfad38a0412020".into();
+            all
+        };
+        assert_eq!(away.offered(&with_id(&["look"])), Right::Look);
+        assert_eq!(away.offered(&with_id(&["look", "answer", "work"])), Right::Answer);
+        assert_eq!(Want { right: None, ..away.clone() }.offered(&with_id(&["look", "answer"])), Right::Answer);
+        assert_eq!(Want { right: None, ..away.clone() }.offered(&Said::default()), Right::Look);
+        // Another phone by the same name and time is not taken for it.
+        assert_eq!(away.offered(&said(&["look", "answer", "work"], away.seen)), Right::Answer);
+        // From a program that does not say them: by its name and time.
+        let away = Want { id: None, right: None, ..away };
         assert_eq!(away.offered(&said(&["look", "answer"], away.seen)), Right::Answer);
         assert_eq!(away.offered(&said(&["look", "answer", "work"], away.seen)), Right::Work);
         // Not known by its name and its time, or two like it: the least.
@@ -1991,20 +2078,111 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_told_of_in_a_window_whose_dialog_was_never_opened_is_shown_and_can_be_answered() {
-        // Nothing tells such a window today (it has said nothing). Should the program pass `phone_wants` on unasked,
-        // the window needs no more than this.
+    fn a_window_whose_dialog_was_never_opened_tells_of_a_phone_that_asks_and_can_answer_it() {
         let w = Window::new();
         w.set(true);
         let before = toast::count(w.ui);
-        w.hears(&examples("phone_wants", TOLD)[1]);
-        assert_eq!((toast::count(w.ui), w.words()), (before + 1, Vec::new()));
+        let away = &examples("phone_wants", LENT)[1];
+        w.hears(away);
+        assert_eq!((toast::count(w.ui), w.words()), (before + 1, Vec::new()), "told of, and nothing said");
+        // It went, or was answered elsewhere: the notice goes, and still nothing is said.
+        w.hears(&json!({"type": "phone_wants_end", "number": 2}));
+        assert_eq!((toast::count(w.ui), w.words()), (before, Vec::new()));
+        w.hears(away);
+        assert_eq!(toast::count(w.ui), before + 1);
         open(w.ui, &w.send);
         assert!(matches!(w.page(), Page::Ask(want) if want.number == 2));
+        // The dialog's first word, and with its answer the phone comes a second time, under its number.
         assert_eq!(w.plain_words(), examples("phones", SAID));
         w.state().sure.set(Some(2));
+        w.state().chosen.set(Some((2, Right::Work)));
+        w.hears(&examples("phones", TOLD)[0]);
+        w.hears(&examples("phone_wants", TOLD)[1]);
+        assert_eq!(w.state().wants.with_untracked(Vec::len), 1);
         answer(w.ui, &w.send, 2, true);
-        assert_eq!(w.plain_words(), [json!({"type": "phone_allow", "number": 2, "rights": ["look"]})]);
+        // What it had, though more was pressed.
+        assert_eq!(w.plain_words(), [json!({"type": "phone_allow", "number": 2, "rights": ["look", "answer"]})]);
+        // Its end is told twice too.
+        w.hears(&json!({"type": "phone_wants_end", "number": 2}));
+        w.hears(&json!({"type": "phone_wants_end", "number": 2}));
+        assert_eq!((w.page(), w.note()), (Page::List, Some(("Let in: Pixel 8.".into(), false))));
+        close(w.ui, &w.send);
+        assert_eq!(toast::count(w.ui), before);
+    }
+
+    #[test]
+    fn a_phone_told_of_on_two_ways_is_one_question_whichever_way_is_the_later() {
+        let w = Window::up();
+        let end = json!({"type": "phone_wants_end", "number": 1});
+        let (own, lent) = (&examples("phone_wants", TOLD)[0], &examples("phone_wants", LENT)[0]);
+        w.hears(own);
+        w.state().sure.set(Some(1));
+        w.hears(lent);
+        assert_eq!(w.state().sure.get_untracked(), Some(1), "what was ticked stays");
+        // Ended on the dialog's line: what the other way says of it later changes nothing.
+        answer(w.ui, &w.send, 1, true);
+        w.hears(&end);
+        let note = Some(("Let in: Pixel 8.".to_string(), false));
+        w.hears(lent);
+        assert_eq!((w.page(), w.note()), (Page::List, note.clone()));
+        w.hears(&end);
+        assert_eq!((w.page(), w.note()), (Page::List, note));
+        // Another process counts from the beginning: its first phone asks, told on the other way alone at first.
+        close(w.ui, &w.send);
+        let before = toast::count(w.ui);
+        w.hears(&json!({"type": "phone_error", "n": null, "of": "phones", "text": "Phones are answered no more."}));
+        w.hears(lent);
+        assert_eq!(toast::count(w.ui), before + 1);
+        // One that names the phone after one that did not is the same phone's.
+        let away = &examples("phone_wants", LENT)[1];
+        let mut without = away.clone();
+        without.as_object_mut().expect("fields").retain(|k, _| k != "id" && k != "rights");
+        w.hears(&without);
+        w.state().sure.set(Some(2));
+        w.hears(away);
+        let of = |n: u64| w.state().wants.with_untracked(|all| all.iter().find(|w| w.number == n).cloned());
+        assert_eq!(of(2).expect("asks").right, Some(Right::Answer));
+        w.hears(&without);
+        assert_eq!(of(2).expect("asks").right, Some(Right::Answer));
+        assert_eq!(w.state().sure.get_untracked(), Some(2));
+    }
+
+    #[test]
+    fn with_phones_off_or_on_another_computer_no_phone_is_told_of() {
+        let away = &examples("phone_wants", LENT)[1];
+        // Switched off while one asks, in a window with no line of its own: nobody else says that it is over.
+        let w = Window::new();
+        let before = toast::count(w.ui);
+        w.set(true);
+        w.hears(away);
+        assert_eq!(toast::count(w.ui), before + 1);
+        w.set(false);
+        assert_eq!((toast::count(w.ui), w.state().wants.with_untracked(Vec::len)), (before, 0));
+        // Told of before the settings were: shown once they are there.
+        let w = Window::new();
+        let before = toast::count(w.ui);
+        w.hears(away);
+        assert_eq!(toast::count(w.ui), before);
+        w.set(true);
+        assert_eq!((toast::count(w.ui), w.words()), (before + 1, Vec::new()));
+        // A window on another computer could not answer it.
+        let w = Window::new();
+        let before = toast::count(w.ui);
+        w.set(true);
+        w.hears(&json!({"type": "remote_link", "host": "shop", "state": "up"}));
+        w.hears(away);
+        assert_eq!((toast::count(w.ui), w.words()), (before, Vec::new()));
+    }
+
+    #[test]
+    fn an_answer_to_a_phone_that_asks_no_more_takes_the_question_away() {
+        let w = Window::up();
+        w.hears(&examples("phone_wants", LENT)[1]);
+        answer(w.ui, &w.send, 2, false);
+        assert_eq!(w.words().len(), 1);
+        let why = "That phone does not ask any more.";
+        w.hears(&json!({"type": "phone_error", "n": 2, "of": "phone_allow", "text": why}));
+        assert_eq!((w.page(), w.note()), (Page::List, Some((why.into(), true))));
     }
 
     #[test]
