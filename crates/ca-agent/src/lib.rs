@@ -36,6 +36,7 @@ pub mod review_facts;
 pub mod reviewer;
 pub mod rules;
 mod second_model;
+mod shown;
 pub mod skill_expand;
 pub mod skill_record;
 pub mod skill_transfer;

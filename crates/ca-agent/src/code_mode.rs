@@ -2265,7 +2265,7 @@ impl Agent {
         if let Some(dir) = &scratch {
             text.push_str(&safe_line(dir, &limits, ran.ended && !ran.timed_out && over.is_none()));
         }
-        Output { text: root_hint(text), is_error: !ran.ok, wrote, whole: None }
+        Output { is_error: !ran.ok, wrote, ..Output::ok(root_hint(text)) }
     }
 
     /// A tool a program called: checked as a direct call is (the hooks, the mode, the rules, the question), and run

@@ -1,5 +1,6 @@
-//! Pictures that go with a person's message without Arena: a file known for one by its first bytes, held as the
-//! message sends it, and what the model reads of it in the words (its name, and whether it is shown).
+//! Pictures that go with a person's message without Arena (a tool's are [`crate::shown`]'s): a file known for one by
+//! its first bytes, held as the message sends it, and what the model reads of it in the words (its name, and whether
+//! it is shown).
 
 use std::io::Read;
 use std::path::Path;
@@ -38,7 +39,7 @@ pub struct Picture {
 }
 
 /// A size as people read it: "7.2 MB", "512 KB".
-fn size_text(n: u64) -> String {
+pub(crate) fn size_text(n: u64) -> String {
     match n {
         n if n >= 1 << 20 => format!("{:.1} MB", n as f64 / (1u64 << 20) as f64),
         n if n >= 1 << 10 => format!("{} KB", n >> 10),
@@ -115,14 +116,14 @@ pub(crate) fn no_reading(path: &str, shown: &str, policy: &crate::policy::Policy
 }
 
 /// A name as an attribute holds it: no quotes, no line breaks, no angle brackets.
-fn clean(value: &str) -> String {
+pub(crate) fn clean(value: &str) -> String {
     let text: String =
         value.chars().map(|c| if matches!(c, '"' | '<' | '>') || c.is_control() { '_' } else { c }).collect();
     text.trim().chars().take(200).collect()
 }
 
 /// The bytes of the pictures a message holds already, from their data URLs.
-fn bytes_of(images: &[String]) -> u64 {
+pub(crate) fn bytes_of(images: &[String]) -> u64 {
     images.iter().map(|u| u.len() as u64 * 3 / 4).sum()
 }
 
@@ -187,8 +188,12 @@ pub fn left_out(pictures: &[Picture], sees: Option<bool>, sent: &Attached) -> Op
 pub(crate) fn drop_refused(history: &mut [ca_llm::Message]) -> bool {
     let mut any = false;
     for m in history.iter_mut().filter(|m| !m.images.is_empty()) {
-        m.images.clear();
         any = true;
+        if m.role == ca_llm::Role::Tool {
+            crate::shown::refused(m);
+            continue;
+        }
+        m.images.clear();
         if m.content.contains(SHOWN) {
             m.content = m.content.replace(SHOWN, REFUSED);
         } else {
@@ -196,6 +201,19 @@ pub(crate) fn drop_refused(history: &mut [ca_llm::Message]) -> bool {
         }
     }
     any
+}
+
+/// A request's pictures taken out for a model that does not see them, each named as such where it stood. The
+/// conversation keeps them for one that does.
+pub(crate) fn unseen(messages: &mut [ca_llm::Message]) {
+    for m in messages.iter_mut().filter(|m| !m.images.is_empty()) {
+        if m.role == ca_llm::Role::Tool {
+            crate::shown::unseen(m);
+            continue;
+        }
+        m.images.clear();
+        m.content = m.content.replace(SHOWN, UNSEEN);
+    }
 }
 
 /// A message's words for a provider's app, which is not given its pictures.

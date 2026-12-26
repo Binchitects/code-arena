@@ -627,7 +627,7 @@ impl Profiler {
         let Ok((rows, outside)) = folded else { return Output::error("the recording could not be read") };
         let text = format!("{}\n{output}", said(with, &rows, outside, &raw));
         // A command that failed was measured all the same: its own words say how it ended.
-        Output { text, is_error: false, wrote: vec![], whole: None }
+        Output::ok(text)
     }
 
     /// The program, its arguments and the file it records in.

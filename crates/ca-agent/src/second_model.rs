@@ -169,8 +169,7 @@ impl Agent {
     ) -> Option<Thinking> {
         let router = &self.gateway.router;
         // Where the session's own model does not see either, no other is kept from its work for them.
-        let pictures = request.messages.iter().any(|m| !m.images.is_empty())
-            && self.gateway.sees_pictures(&self.model) != Some(false);
+        let pictures = request.messages.iter().any(|m| !m.images.is_empty()) && self.sees() != Some(false);
         let blind = |model: &str| {
             pictures
                 && model != self.model

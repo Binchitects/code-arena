@@ -415,6 +415,7 @@ dependencies = [
  "ca-workspace",
  "dirs",
  "futures-util",
+ "image",
  "regex",
  "serde",
  "serde_json",

@@ -78,14 +78,18 @@ pub struct Output {
     /// the middle past what a command shows): kept aside whole by the turn, whose view of it lists the lines it leaves
     /// out that look like errors. Only the turn's store takes it; what is shown and the hooks get `text`.
     pub whole: Option<String>,
+    /// Pictures it made or read for the model to see, as files (PNG, JPEG, GIF, WebP). `text` only names them: the turn
+    /// reads them, holds them to its limits and says in the result whether each is shown. A program that called the
+    /// tool gets the text alone.
+    pub pictures: Vec<PathBuf>,
 }
 
 impl Output {
     pub fn ok(text: impl Into<String>) -> Self {
-        Self { text: text.into(), is_error: false, wrote: vec![], whole: None }
+        Self { text: text.into(), is_error: false, wrote: vec![], whole: None, pictures: vec![] }
     }
     pub fn error(text: impl Into<String>) -> Self {
-        Self { text: text.into(), is_error: true, wrote: vec![], whole: None }
+        Self { text: text.into(), is_error: true, wrote: vec![], whole: None, pictures: vec![] }
     }
 }
 

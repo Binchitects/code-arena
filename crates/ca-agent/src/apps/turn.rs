@@ -350,7 +350,7 @@ impl crate::Agent {
                         continue;
                     }
                     let Some(tool) = tools.get(&id) else { continue };
-                    let o = Output { text: self.ctx.secrets.hide(text), is_error, wrote: wrote.clone(), whole: None };
+                    let o = Output { is_error, wrote: wrote.clone(), ..Output::ok(self.ctx.secrets.hide(text)) };
                     events.tool_end(&call_of(tool), &o, std::time::Duration::ZERO);
                     for w in wrote {
                         if wrote_all.insert(w.clone()) {

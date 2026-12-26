@@ -1023,6 +1023,7 @@ impl Agent {
             // rewrite next is kept here): only where there is pressure, which is where they rewrite.
             let sent =
                 (self.context_used() * 100 > self.window.threshold() * CONDENSE_FROM).then(|| self.history.clone());
+            crate::shown::within_budget(&mut self.history);
             self.condense_used_results();
             self.make_room(events, false, &mut pressure, sent.as_deref()).await;
             let defs = self.defs();
@@ -1111,7 +1112,7 @@ impl Agent {
                         && request.routed_from.is_some()
                         && !request.plan
                         && !routes.refused_pictures
-                        && self.gateway.sees_pictures(&self.model) != Some(false)
+                        && self.sees() != Some(false)
                         && self.history.iter().any(|m| !m.images.is_empty()) =>
                 {
                     routes.refused_pictures = true;
@@ -1811,6 +1812,10 @@ impl Agent {
         let mut messages = Vec::with_capacity(self.history.len() + 1);
         messages.push(Message::system(self.system.clone()));
         messages.extend(self.history.iter().cloned());
+        // A model that takes no pictures (chosen since they came) is sent their names; the conversation keeps them.
+        if self.sees() == Some(false) {
+            crate::pictures::unseen(&mut messages);
+        }
         Request {
             model: self.model.clone(),
             messages,
@@ -2180,7 +2185,7 @@ impl Agent {
     }
 
     /// Results older than the person's last two messages (past 1,000 characters) are kept aside and replaced by a
-    /// line saying how to read them again. Gives the characters freed.
+    /// line saying how to read them again; their pictures are no longer shown. Gives the characters freed.
     fn clear_old_results(&mut self) -> usize {
         let mut persons = 0;
         let mut cut_at = None;
@@ -2197,6 +2202,7 @@ impl Agent {
         let reads = self.reads_shown();
         let mut freed = 0;
         for i in 0..cut {
+            freed += crate::shown::let_go(&mut self.history[i]);
             let m = &self.history[i];
             if m.role == ca_llm::Role::Tool && m.content.len() > 1_000 && !m.content.starts_with(context::CLEARED) {
                 freed += self.clear_result(i, &reads);
@@ -2373,10 +2379,14 @@ impl Agent {
         let mut would_free = 0usize;
         for i in superseded.iter().copied().chain(others) {
             let m = &self.history[i];
-            if m.role != ca_llm::Role::Tool || m.content.len() <= 1_000 || m.content.starts_with(context::CLEARED) {
+            let words = m.content.len() > 1_000 && !m.content.starts_with(context::CLEARED);
+            if m.role != ca_llm::Role::Tool || !(words || !m.images.is_empty()) {
                 continue;
             }
-            let freed = m.content.len().saturating_sub(context::cleared(m.content.len(), Some("r999")).len());
+            let mut freed = m.images.len() * context::PICTURE_CHARS;
+            if words {
+                freed += m.content.len().saturating_sub(context::cleared(m.content.len(), Some("r999")).len());
+            }
             pick.push(i);
             would_free += freed;
             if used.saturating_sub(self.window.tokens(would_free)) <= target {
@@ -2390,7 +2400,10 @@ impl Agent {
         pick.sort_unstable();
         let mut freed = 0;
         for i in pick {
-            freed += self.clear_result(i, &reads);
+            freed += crate::shown::let_go(&mut self.history[i]);
+            if self.history[i].content.len() > 1_000 && !self.history[i].content.starts_with(context::CLEARED) {
+                freed += self.clear_result(i, &reads);
+            }
         }
         freed
     }
@@ -3032,15 +3045,14 @@ impl Agent {
         calls
             .iter()
             .map(|c| {
-                let result = results
-                    .iter()
-                    .find(|m| m.tool_call_id.as_deref() == Some(c.id.as_str()))
-                    .map_or("", |m| m.content.as_str());
+                let result = results.iter().find(|m| m.tool_call_id.as_deref() == Some(c.id.as_str()));
+                // A picture is what it shows: the same words of another one are another result.
+                let result = result.map_or_else(String::new, |m| format!("{}{}", m.content, m.images.concat()));
                 let did = ran.iter().find(|r| r.call == c.id);
                 crate::repeats::Made::new(
                     &c.name,
                     &c.arguments,
-                    result,
+                    &result,
                     did.is_some_and(|r| r.ran && r.error),
                     did.is_some_and(|r| r.wrote),
                 )
@@ -3185,7 +3197,7 @@ impl Agent {
                     if crate::task::HANDS_ON.contains(&m.name.as_str()) {
                         out.has_written(&o.wrote);
                     }
-                    self.push_result(&calls[idx], o, &words, mend::note(&m));
+                    self.push_shown(&calls[idx], &m.name, o, &words, mend::note(&m)).await;
                 }
                 self.ctx.result_chars = budget;
                 i = j;
@@ -3311,7 +3323,7 @@ impl Agent {
                                 + &self.rules_for(&m.args, &o)
                                 + &checked;
                             out.has_written(&o.wrote);
-                            self.push_result(call, o, &words, mend::note(&m));
+                            self.push_shown(call, &m.name, o, &words, mend::note(&m)).await;
                         }
                     }
                 }
@@ -4079,6 +4091,21 @@ impl Agent {
     /// whole, and the view is of the whole, with the lines it leaves out that look like errors. The size is the
     /// tool's own: a hook's `words`, then `note`, follow what it gives.
     fn push_result(&mut self, call: &ToolCall, o: Output, words: &str, note: Option<String>) {
+        self.push(call, o, words, note, crate::shown::Shown::default());
+    }
+
+    /// [`Agent::push_result`] of a call that ran, with the pictures `tool` made for the model to see: shown with the
+    /// result, or said in it why not.
+    async fn push_shown(&mut self, call: &ToolCall, tool: &str, o: Output, words: &str, note: Option<String>) {
+        let shown = self.shown(&o.pictures).await;
+        // A page's picture, or a server's, holds what strangers wrote as their text does.
+        if !shown.images.is_empty() && self.tool(tool).is_some_and(|t| t.outside()) {
+            self.policy.outside_text();
+        }
+        self.push(call, o, words, note, shown);
+    }
+
+    fn push(&mut self, call: &ToolCall, o: Output, words: &str, note: Option<String>, shown: crate::shown::Shown) {
         if ca_tools::untrusted::is_marked(&o.text) {
             self.policy.outside_text();
         } else if call.name == "ask_person" && o.text.starts_with(crate::ask_person::ANSWERED) {
@@ -4095,24 +4122,27 @@ impl Agent {
         } else {
             ca_tools::text::cut_middle(&o.text, most)
         };
+        text.push_str(&shown.lines);
         text.push_str(words);
         if let Some(n) = note {
             text.push_str("\n\n");
             text.push_str(&n);
         }
-        self.add(Message::tool(call.id.clone(), text), false);
+        let mut result = Message::tool(call.id.clone(), text);
+        result.images = shown.images;
+        self.add(result, false);
     }
 }
 
 /// `messages` as the last request held them: where the same message (its place, its kind and the call it answers)
-/// was sent as `sent` has it, its words, which condensing or clearing may have rewritten since.
+/// was sent as `sent` has it, its words and pictures, which condensing or clearing may have changed since.
 fn as_sent(messages: &[Message], sent: &[Message]) -> Vec<Message> {
     messages
         .iter()
         .enumerate()
         .map(|(i, m)| match sent.get(i) {
             Some(old) if old.role == m.role && old.tool_call_id == m.tool_call_id => {
-                Message { content: old.content.clone(), ..m.clone() }
+                Message { content: old.content.clone(), images: old.images.clone(), ..m.clone() }
             }
             _ => m.clone(),
         })
@@ -5350,7 +5380,7 @@ pub(crate) mod tests {
         let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
         a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
         std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
-        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
+        a.window = Window::new(Some(3_100), Some(200), Some(80), 25);
         let out = a.turn("what do the notes say?", &mut Quiet).await.expect("asked again with a plain summary");
         assert_eq!(out.answer, "It is 42.");
         let seen = seen.lock().expect("seen");
@@ -5750,7 +5780,7 @@ pub(crate) mod tests {
         let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
         a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
         std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
-        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
+        a.window = Window::new(Some(3_100), Some(200), Some(80), 25);
         a.ctx.plan.set(ca_tools::plan::Plan { title: "Read the notes".into(), ..Default::default() });
         let done = Arc::new(std::sync::Mutex::new(vec![]));
         a.recorder = Some(Box::new(Compactions(done.clone())));
@@ -5783,7 +5813,7 @@ pub(crate) mod tests {
         let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
         a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
         std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
-        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
+        a.window = Window::new(Some(3_100), Some(200), Some(80), 25);
         let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
         a.recorder = Some(Box::new(Records(kept.clone())));
         assert_eq!(a.turn("what do the notes say?", &mut Quiet).await.expect("turn").answer, "It is 42.");
@@ -5834,7 +5864,7 @@ pub(crate) mod tests {
         let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
         a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
         std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
-        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
+        a.window = Window::new(Some(3_100), Some(200), Some(80), 25);
         a.note(format!(
             "{EARLIER_PART}, messages 1 to 4, is summarized here; every message is kept.)\n\nThey said hi.{PLAN_HEADING}Plan: An old plan"
         ));

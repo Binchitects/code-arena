@@ -231,7 +231,7 @@ impl Agent {
                 None => events.notice(&format!("@{url} was sent as typed: the window has no room for the page.")),
             }
         }
-        let sees = self.gateway.sees_pictures(&self.model);
+        let sees = self.sees();
         if !found.pictures.is_empty() && sees == Some(false) {
             let names: Vec<&str> = found.pictures.iter().map(|p| p.name.as_str()).collect();
             events.notice(&blind(&self.model, &names.join(", ")));
