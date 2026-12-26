@@ -109,12 +109,13 @@ export async function world(settings = {}) {
     await touch("[data-touched]");
   };
   page.tap = (selector, nth = 0) => page.tapOn(`document.querySelectorAll(${JSON.stringify(selector)})[${nth}]`);
-  // A button's words without the sign beside them; what is on the screen that is shown.
-  await page.evaluate("window.__named = (b, text) => (b.innerText.replace(/[\\ue000-\\uf8ff]/g, '').trim() || b.getAttribute('aria-label')) === text; window.__shown = () => document.querySelector('.ph-screen:not([hidden])');");
+  // A button by its words without the sign beside them, or by its name for a screen reader; what is on the screen that is
+  // shown. Capitals may be the look's alone.
+  await page.evaluate("window.__named = (b, text) => [b.innerText.replace(/[\\ue000-\\uf8ff]/g, '').trim(), b.getAttribute('aria-label') ?? ''].some((n) => n.toLowerCase() === text.toLowerCase()); window.__has = (text) => document.querySelector('.ph').innerText.toLowerCase().includes(text.toLowerCase()); window.__shown = () => document.querySelector('.ph-screen:not([hidden])');");
 
   /** What the page was told holds these words, where the person sees them. */
-  const has = (text, most) => page.until(`document.querySelector('.ph').innerText.includes(${JSON.stringify(text)})`, most);
-  const hasNot = (text, most) => page.until(`!document.querySelector('.ph').innerText.includes(${JSON.stringify(text)})`, most);
+  const has = (text, most) => page.until(`__has(${JSON.stringify(text)})`, most);
+  const hasNot = (text, most) => page.until(`!__has(${JSON.stringify(text)})`, most);
   const at = () => page.evaluate("location.hash");
   const which = (text) => `[...document.querySelectorAll("button")].find((b) => b.checkVisibility() && !b.disabled && __named(b, ${JSON.stringify(text)}))`;
 
@@ -157,7 +158,11 @@ export async function world(settings = {}) {
     },
     /** The row whose words hold these, on the screen that is shown. */
     async row(words, most, screen = "chat") {
-      await page.tapOn(`[...document.querySelectorAll(".ph-row-open")].find((e) => e.checkVisibility() && e.innerText.includes(${JSON.stringify(words)}))`, most);
+      const one = `[...document.querySelectorAll(".ph-row-open")].find((e) => e.checkVisibility() && e.innerText.includes(${JSON.stringify(words)}))`;
+      await page.until(`!!${one}`, most);
+      // It may stand under the bar.
+      await page.evaluate(`${one}?.scrollIntoView({ block: "nearest" })`);
+      await page.tapOn(one, most);
       await page.until(`location.hash.startsWith('#${screen}/')`);
     },
     /** The chat of that title, from the list. */
