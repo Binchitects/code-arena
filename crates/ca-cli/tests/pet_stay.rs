@@ -343,10 +343,11 @@ fn the_one_that_stays_looks_for_a_newer_code_arena_once_a_day() {
     let mut child = c.spawn().expect("starts");
     home.pids.borrow_mut().push(child.id());
     let log = || std::fs::read_to_string(home.data().join("updates.log")).ok();
-    let said = wait("it looked", || log().filter(|t| t.contains("Nothing was found out")));
-    assert_eq!(said.lines().count(), 1, "once: {said}");
+    wait("it looked", || log().filter(|t| t.contains("Nothing was found out")));
     // There is no desktop to say it on: what there was to tell is left for the next Code Arena that is opened.
     let said = wait("it is left", || log().filter(|t| t.contains("the next Code Arena that is opened says it")));
+    // Counted now, as the second line may be there already when the first one is seen.
+    assert_eq!(said.matches("Nothing was found out").count(), 1, "once: {said}");
     let news = std::fs::read_to_string(home.data().join("updates-news.jsonl")).expect("left");
     assert!(news.contains("update.auto, turns this off"), "{news}");
     // Another one of the same day does not look.
