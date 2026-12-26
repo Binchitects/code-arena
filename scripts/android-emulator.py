@@ -30,7 +30,11 @@ PIN = "1234"
 TITLE = "Count the shelves"
 # What a wait for something that must come gives up after: never what is measured.
 LONG = 60
-PAIR = re.compile(os.environ.get("PAIR_WORDS") or r"connect a computer|pair a computer|add a computer", re.IGNORECASE)
+# How long Android's own movements take, by its settings.
+MOVES = ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
+# How long a phone's lock stays open before the phone counts as open.
+SETTLED = 10
+PAIR = re.compile(os.environ.get("PAIR_WORDS") or r"connect a computer|pair a computer|add a computer|^read the code$", re.IGNORECASE)
 
 
 class Wrong(Exception):
@@ -104,7 +108,7 @@ class Computer:
 
     @property
     def port(self) -> int:
-        """Where phones are answered. The one in the process' own file is another: the dialog's."""
+        """Where phones are answered: another than the port of the dialog's own line."""
         self.says({"type": "phones"})
         return self.hears("phones")["port"]
 
@@ -234,6 +238,11 @@ class Android:
     def begins(self, port: int) -> None:
         if not self.shell("pm", "path", "com.android.systemui", may_fail=True).strip():
             raise Wrong("this Android has no SystemUI: it can ask for no screen lock. Take an image that has it")
+        # On a slow machine Android's own parts are slow to answer, and its box about that would lie over the app. The app's
+        # own silence is read from the log (`fell`).
+        self.shell("settings", "put", "global", "hide_error_dialogs", "1")
+        for moves in MOVES:
+            self.shell("settings", "put", "global", moves, "0")
         self.shell("locksettings", "set-pin", PIN)
         self.locks = True
         self.awake()
@@ -244,6 +253,7 @@ class Android:
         # Android 12 and older know no such permission, and show notices without it.
         self.shell("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS", may_fail=True)
         self.shell("logcat", "-b", "crash", "-c", may_fail=True)
+        self.shell("logcat", "-b", "events", "-c", may_fail=True)
         self.opens()
 
     def awake(self) -> None:
@@ -251,13 +261,22 @@ class Android:
         self.shell("input", "keyevent", "KEYCODE_WAKEUP")
         self.shell("wm", "dismiss-keyguard")
 
+        # A phone that says it has started may lock itself some seconds after: open is what stays open.
+        since = None
+
         def open_() -> bool:
-            if not re.search(r"[Kk]eyguardShowing=true", self.shell("dumpsys", "activity", "activities")):
-                return True
-            self.pin()
-            return False
+            nonlocal since
+            if re.search(r"[Kk]eyguardShowing=true", self.shell("dumpsys", "activity", "activities")):
+                since = None
+                self.pin()
+                return False
+            since = since or time.monotonic()
+            return time.monotonic() - since > SETTLED
 
         wait("the phone's own lock opened", open_, step=2)
+        # Such a box that stood there before.
+        if box := self.named("aerr_wait"):
+            self.tap(box)
 
     def pin(self) -> None:
         self.shell("input", "text", PIN)
@@ -330,7 +349,9 @@ class Android:
 
     def fell(self) -> str:
         said = self.adb("logcat", "-b", "crash", "-d", may_fail=True)
-        return said if APP in said else ""
+        events = self.adb("logcat", "-b", "events", "-d", may_fail=True)
+        silent = [line for line in events.splitlines() if "am_anr" in line and APP in line]
+        return "\n".join(([said] if APP in said else []) + silent)
 
     def leaves(self, out: str | None) -> None:
         """What stood there, said here too: a run is read by its log. No picture: pairing's screens are in none."""
@@ -344,6 +365,8 @@ class Android:
 
     def ends(self) -> None:
         self.adb("uninstall", APP, may_fail=True)
+        for setting in ("hide_error_dialogs", *MOVES):
+            self.shell("settings", "delete", "global", setting, may_fail=True)
         if self.reversed:
             self.adb("reverse", "--remove", f"tcp:{self.reversed}", may_fail=True)
         if self.locks:
