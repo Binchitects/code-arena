@@ -516,17 +516,33 @@ check "the release waits for the app's job" is "$(job release release | sed -n '
 check "  signs before the checksums are made" [ "$(at 'android-sign.sh sign' release)" -lt "$(at 'name: Checksums' release)" ]
 check "  from a folder that is not dist/" is "$(job release release | grep -A 1 'name: android-unsigned' | count 'path: ${{ runner.temp }}/android$')" 1
 check "  into dist/, under its name" is "$(job release release | count 'unsigned.apk" "$version" "dist/$apk"$')" 1
+# The patterns as the download takes them: without the quotes YAML takes off, and not as names of files here.
 apart() {
-  for pattern in $(job release release | sed -n 's/^ *pattern: //p'); do
+  set -f
+  for pattern in $(printf '%s\n' "$1" | sed -n 's/^ *pattern: //p' | tr -d "\"'"); do
     # shellcheck disable=SC2254 # a pattern, as the download takes it
-    case android-unsigned in $pattern) return 1 ;; esac
+    case android-unsigned in $pattern) set +f; return 1 ;; esac
   done
+  set +f
 }
-check "  and no other download brings the unsigned one" apart
+check "  and no other download brings the unsigned one" apart "$(job release release)"
+check "    (one that would is seen, in quotes too)" fails apart '          pattern: "*"'
+# A download that names nothing takes every artifact of the run.
+check "  nor one that names nothing" is \
+  "$(job release release | count 'uses: actions/download-artifact')" "$(job release release | count '^          pattern: \|^          name: android-unsigned$')"
 check "nothing of a try-out reaches a release" is "$(grep -v '^ *#' "$flows/release.yml" | count 'android-debug\|assembleDebug\|app-debug')" 0
 check "  nor has the try-out a secret or leave to write" is "$(grep -v '^ *#' "$flows/android.yml" | count 'secrets\.\|: write\|environment:')" 0
-check "the emulator is for the branch android alone, or by hand" \
-  sh -c 'printf "%s\n" "$1" | grep -q "^    if: github.ref == .refs/heads/android.\( || github.event_name == .workflow_dispatch.\)\{1\}$"' - "$(job android emulator)"
+check "the emulator is for the branch android alone, or by hand" is "$(job android emulator | sed -n 's/^    if: //p')" \
+  "\${{ !cancelled() && needs.build.outputs.apk == 'success' && (github.ref == 'refs/heads/android' || github.event_name == 'workflow_dispatch') }}"
+# The try of the release's signing is the step most likely to fail before a runner has shown it: the try-out APK is kept
+# before it, and the emulator goes by that.
+check "  the try-out APK is kept before the release's signing is tried" [ \
+  "$(job android build | grep -n 'name: android-debug-apk' | cut -d: -f1)" -lt "$(job android build | grep -n 'android-sign.sh sign' | cut -d: -f1)" ]
+check "  and the emulator runs when it was kept" is \
+  "$(job android build | count '^      apk: ${{ steps.kept.outcome }}$\|^        id: kept$')" 2
+# On main the next push may not touch the app: it must not end the run of one that does.
+check "a push to main does not end the app's build of the push before it" is \
+  "$(sed -n '/^concurrency:$/,/^$/p' "$flows/android.yml" | sed -n 's/^  group: //p')" "android-\${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}"
 check "  and gives the script the APK and the program" is "$(job android emulator | \
   count 'android-emulator.sh "$RUNNER_TEMP/code-arena-android-debug.apk" "$PWD/target/debug/code-arena"$')" 1
 # What is first run for a tag there is no trying: it is what android.yml runs for each change.

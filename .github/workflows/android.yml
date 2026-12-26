@@ -14,8 +14,10 @@ on:
     branches: [android, main]
   workflow_dispatch:
 
+# A newer push ends the run of the one before it, but not on main: there the next push may not touch the app, would be
+# given no build (the job "wanted" looks at its own change alone), and the change before it would never have been built.
 concurrency:
-  group: android-${{ github.ref }}
+  group: android-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -55,6 +57,9 @@ jobs:
     if: needs.wanted.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      # Whether the try-out APK is kept with the run: the emulator takes it, also when a later step here failed.
+      apk: ${{ steps.kept.outcome }}
     steps:
       - uses: actions/checkout@v7
 
@@ -122,6 +127,14 @@ jobs:
           unzip -Z1 "$apk" | grep -qx 'assets/page/phone.html'
           cp "$apk" "$RUNNER_TEMP/code-arena-android-debug.apk"
           ls -l "$RUNNER_TEMP/code-arena-android-debug.apk"
+      # Kept before the release's way is tried below: a signing that fails must not take the try-out app with it.
+      - uses: actions/upload-artifact@v7
+        id: kept
+        with:
+          name: android-debug-apk
+          path: ${{ runner.temp }}/code-arena-android-debug.apk
+          if-no-files-found: error
+          retention-days: 14
       # The way of a release, with a key made for this run and gone with it: the owner's script (a stand-in for gh keeps
       # the secret), the release's APK, and Android's own apksigner. The APK is looked at and thrown away.
       - name: The release's APK, signed with a key of this run's
@@ -136,12 +149,6 @@ jobs:
           version=$(sed -n "s/^ *versionName = '\(.*\)'/\1/p" android/app/build.gradle)
           CODE_ARENA_ANDROID_KEY=$(cat "$try/secret") sh scripts/android-sign.sh sign \
             android/app/build/outputs/apk/release/app-release-unsigned.apk "$version" "$try/app.apk" "$try/cert.pem"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: android-debug-apk
-          path: ${{ runner.temp }}/code-arena-android-debug.apk
-          if-no-files-found: error
-          retention-days: 14
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
@@ -151,11 +158,12 @@ jobs:
           retention-days: 7
 
   # The app started and used, which nothing else here does: on the branch android and by hand. It is the engine for
-  # x86_64; the one for phones (arm64) first runs on a phone.
+  # x86_64; the one for phones (arm64) first runs on a phone. It runs whenever the try-out APK was made and kept, also
+  # when the job before it failed afterwards (the try of the release's signing): that run is red all the same.
   emulator:
     name: The app in the emulator
     needs: build
-    if: github.ref == 'refs/heads/android' || github.event_name == 'workflow_dispatch'
+    if: ${{ !cancelled() && needs.build.outputs.apk == 'success' && (github.ref == 'refs/heads/android' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
