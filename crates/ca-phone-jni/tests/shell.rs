@@ -44,13 +44,13 @@ fn the_shell_says_and_hears_what_is_on_the_protocols_lists() {
         said.extend(quoted(&text, " of(\"").into_iter().map(str::to_string));
         heard.extend(quoted(&text, "case \"show_").into_iter().map(|n| format!("show_{n}")));
     }
-    assert!(said.contains("shell_keys") && said.contains("shell_sheet"), "{said:?}");
     for name in &said {
         assert!(find(Way::ShellToEngine, name).is_some(), "the engine knows no {name}");
     }
-    assert!(heard.contains("show_sheet") && heard.contains("show_pairing"), "{heard:?}");
-    let told: BTreeSet<String> = all(Way::EngineToShell).map(str::to_string).collect();
-    assert!(heard.is_subset(&told), "{heard:?} {told:?}");
+    // All of them, both ways: a message nobody says or answers is a screen that does nothing.
+    let names = |way| -> BTreeSet<String> { all(way).map(str::to_string).collect() };
+    assert_eq!(said, names(Way::ShellToEngine));
+    assert_eq!(heard, names(Way::EngineToShell));
 }
 
 /// What another app, a page or a backup could come in by, and what the app asks of the phone.
@@ -58,10 +58,27 @@ fn the_shell_says_and_hears_what_is_on_the_protocols_lists() {
 fn the_manifest_opens_one_screen_and_asks_for_what_is_used() {
     let text = read("AndroidManifest.xml");
     let asked: Vec<&str> = quoted(&text, "<uses-permission android:name=\"android.permission.");
-    assert_eq!(asked, ["INTERNET", "CAMERA", "USE_BIOMETRIC", "POST_NOTIFICATIONS"]);
+    assert_eq!(
+        asked,
+        [
+            "INTERNET",
+            "CAMERA",
+            "USE_BIOMETRIC",
+            "POST_NOTIFICATIONS",
+            "ACCESS_NETWORK_STATE",
+            "FOREGROUND_SERVICE",
+            "FOREGROUND_SERVICE_DATA_SYNC",
+            "WAKE_LOCK",
+            "HIDE_OVERLAY_WINDOWS",
+        ]
+    );
     assert_eq!(text.matches("<activity").count(), 1);
     assert_eq!(text.matches("android:exported=\"true\"").count(), 1);
-    for other in ["<service", "<receiver", "<provider", "android:debuggable", "networkSecurityConfig"] {
+    // The one service keeps the app running while a run is watched. No other app can speak to it.
+    let service = text.split("<service").nth(1).unwrap().split('>').next().unwrap();
+    assert_eq!(text.matches("<service").count(), 1);
+    assert!(service.contains("android:name=\".Stay\"") && service.contains("android:exported=\"false\""), "{service}");
+    for other in ["<receiver", "<provider", "android:debuggable", "networkSecurityConfig"] {
         assert!(!text.contains(other), "{other}");
     }
     assert!(text.contains("android:usesCleartextTraffic=\"false\""));
@@ -105,19 +122,58 @@ fn the_web_view_has_no_way_but_the_channel() {
     }
 }
 
-/// The key "yes" is asked of the person at one place, and only after the rule was asked (`Shown.take`).
+/// The text of a method of Java's, from its name to the end of its body: a brace alone at four blanks.
+fn method<'a>(text: &'a str, name: &str) -> &'a str {
+    text.split(name).nth(1).unwrap_or_else(|| panic!("no {name}")).split("\n    }\n").next().unwrap()
+}
+
+/// The key "yes" is asked of the person at one place, and only after the rule was asked (`Shown.take`). The other
+/// question for the person opens the locked app, and has no key in its hand.
 #[test]
 fn the_fingerprint_is_asked_for_behind_the_rule_alone() {
     let files = java();
+    let text = |name: &str| -> &str { &files.iter().find(|(n, _)| n == name).unwrap().1 };
     let uses = |word: &str| -> Vec<&str> {
         files.iter().flat_map(|(n, t)| std::iter::repeat_n(n.as_str(), t.matches(word).count())).collect()
     };
-    assert_eq!(uses(".authenticate("), ["Keys.java"]);
+    let keys = text("Keys.java");
+    assert_eq!(uses(".authenticate("), ["Keys.java", "Keys.java"]);
+    assert_eq!(uses("new BiometricPrompt.CryptoObject("), ["Keys.java"]);
+    let yes = method(keys, "void yes(");
+    assert!(yes.contains(".authenticate(new BiometricPrompt.CryptoObject(signature)"), "{yes}");
+    let person = method(keys, "void person(");
+    assert!(person.contains(".authenticate("), "{person}");
+    for never in ["Signature", "Crypto", "signature(", "given"] {
+        assert!(!person.contains(never), "{never}: {person}");
+    }
     assert_eq!(uses("keys.yes("), ["App.java"]);
-    let app = &files.iter().find(|(n, _)| n == "App.java").unwrap().1;
-    let sign = app.split("public void sign(").nth(1).unwrap().split("@Override").next().unwrap();
+    assert_eq!(uses("keys.person("), ["App.java"]);
+    let sign = method(text("App.java"), "public void sign(");
     let (rule, asked) = (sign.find("shown.take(sheet)").unwrap(), sign.find("keys.yes(").unwrap());
     assert!(rule < asked, "{sign}");
+    // Nor while the app is locked.
+    assert!(sign.find("away.locked()").unwrap() < asked, "{sign}");
+}
+
+/// Pairing's and sign-in's screens are in no picture; the notice a locked screen may show has words of its own alone;
+/// and where a password goes through nothing is written down.
+#[test]
+fn what_is_secret_is_in_no_picture_no_notice_and_no_log() {
+    let files = java();
+    let text = |name: &str| -> &str { &files.iter().find(|(n, _)| n == name).unwrap().1 };
+    let main = text("Main.java");
+    assert!(method(main, "private void guard(").contains("FLAG_SECURE"));
+    assert!(method(main, "void draw(").contains("app.shown.isSecret()"));
+    let notices = text("Notices.java");
+    assert!(notices.contains("static Notification lasting(Context app)"), "it is given no words");
+    for (_, said) in notices.match_indices("setContent").map(|(i, m)| (m, &notices[i..])) {
+        let said = said.lines().next().unwrap();
+        assert!(said.contains("(app.getString(R.string.") || said.contains("setContentIntent("), "{said}");
+    }
+    assert_eq!(files.iter().filter(|(_, t)| t.contains("Notification.Builder(")).count(), 1);
+    for name in ["Forms.java", "Secret.java", "SignIn.java", "Out.java", "Line.java"] {
+        assert!(!text(name).contains("Log."), "{name}");
+    }
 }
 
 /// What a person reads is in one file, and none of it sends them to a terminal, which a phone has not.
