@@ -275,13 +275,13 @@ impl Tool for ReadFile {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "read_file".into(),
-            description: "Reads a text file of any size, its lines numbered: from offset (else its first line), as many whole lines as fit in one result (2,000 at most, or limit), then the offset to read on from. A big file: outline it, grep it, read around a line. A PNG, JPEG, GIF or WebP is shown to you.".into(),
+            description: "Reads a text file of any size, its lines numbered: from offset (else its first line), as many whole lines as fit in one result (2,000 at most, or limit), then the offset to read on from. A big file: outline it, grep it, read around a line. A picture is shown to you.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": path_schema(),
                     "offset": {"type": "integer", "description": "The first line to read, from 1."},
-                    "limit": {"type": "integer", "description": "How many lines to read (2,000 at most)."},
+                    "limit": {"type": "integer", "description": "How many lines to read."},
                     "tail": {"type": "integer", "description": "Read its last N lines."},
                     "around": {"type": "integer", "description": "Read limit lines (40) about this line."},
                     "outline": {"type": "boolean", "description": "Not its lines: its size, lines and kind, and a log's levels and kinds of line, CSV columns, JSON keys, a diff's files or test failures."}

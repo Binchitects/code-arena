@@ -5380,7 +5380,7 @@ pub(crate) mod tests {
         let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
         a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
         std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
-        a.window = Window::new(Some(3_100), Some(200), Some(80), 25);
+        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
         let out = a.turn("what do the notes say?", &mut Quiet).await.expect("asked again with a plain summary");
         assert_eq!(out.answer, "It is 42.");
         let seen = seen.lock().expect("seen");
@@ -5780,7 +5780,7 @@ pub(crate) mod tests {
         let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
         a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
         std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
-        a.window = Window::new(Some(3_100), Some(200), Some(80), 25);
+        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
         a.ctx.plan.set(ca_tools::plan::Plan { title: "Read the notes".into(), ..Default::default() });
         let done = Arc::new(std::sync::Mutex::new(vec![]));
         a.recorder = Some(Box::new(Compactions(done.clone())));
@@ -5813,7 +5813,7 @@ pub(crate) mod tests {
         let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
         a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
         std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
-        a.window = Window::new(Some(3_100), Some(200), Some(80), 25);
+        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
         let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
         a.recorder = Some(Box::new(Records(kept.clone())));
         assert_eq!(a.turn("what do the notes say?", &mut Quiet).await.expect("turn").answer, "It is 42.");
@@ -5864,7 +5864,7 @@ pub(crate) mod tests {
         let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
         a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
         std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
-        a.window = Window::new(Some(3_100), Some(200), Some(80), 25);
+        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
         a.note(format!(
             "{EARLIER_PART}, messages 1 to 4, is summarized here; every message is kept.)\n\nThey said hi.{PLAN_HEADING}Plan: An old plan"
         ));
