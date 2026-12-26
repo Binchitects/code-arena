@@ -1263,6 +1263,24 @@ fn the_login_starts_it_when_the_setting_wants_that_and_off_takes_the_entry_away(
     assert_ne!(there["pid"], json!(pid));
     assert_eq!(status()["atLogin"], true);
 
+    // The program is taken away: nothing listens and nothing is started any more. Put there again, as an update by a
+    // package manager does, it is as it was.
+    let ours = |args: &[&str]| run(&program, args);
+    let gone = ours(&["uninstall"]);
+    assert!(gone.status.success() && !entry.exists(), "{gone:?}");
+    assert!(String::from_utf8_lossy(&gone.stdout).contains("What answers phones no longer comes"), "{gone:?}");
+    assert!(status()["process"].is_null());
+    let back = ours(&["install"]);
+    assert!(back.status.success() && entry.exists(), "{back:?}");
+    assert!(!status()["process"].is_null());
+    // Switched off meanwhile, nothing of it is put back.
+    ours(&["uninstall"]);
+    phone(&["off"]);
+    let back = ours(&["install"]);
+    assert!(back.status.success() && !entry.exists() && status()["process"].is_null(), "{back:?}");
+    phone(&["on"]);
+    assert!(entry.exists());
+
     let off = phone(&["off"]);
     assert!(off.status.success() && !entry.exists(), "{off:?}");
     // An entry that is left over, with phones off by the settings: started once, it goes.

@@ -179,6 +179,38 @@ fn ends(data: &Path) -> Result<(), String> {
     }
 }
 
+/// That it came at login when the program was taken away: an update by a package manager may be both, a removal and an
+/// install.
+const CAME: &str = "phone.login";
+
+/// The program is taken away: nothing listens for phones any more, and nothing is started at login.
+pub fn leave(data: &Path) {
+    if let Err(e) = ends(data) {
+        eprintln!("{e}");
+    }
+    if pet_login::PHONE.there() == Ok(true) && pet_login::PHONE.set(false).is_ok() {
+        println!("What answers phones no longer comes when you log in.");
+        let _ = std::fs::create_dir_all(data);
+        let _ = std::fs::write(data.join(CAME), "");
+    }
+}
+
+/// The program is there again: so is what [`leave`] took away, if phones are on still.
+pub fn back(paths: &Paths) {
+    if std::fs::remove_file(paths.data.join(CAME)).is_err() {
+        return;
+    }
+    let now = settings(paths);
+    if !phone::on(&now) || now.ide("phone.atLogin", None) != true {
+        return;
+    }
+    at_login_as_set(true);
+    println!("What answers phones comes when you log in, as before.");
+    if let Err(e) = as_set(paths) {
+        eprintln!("{e}");
+    }
+}
+
 /// How the process stands, when there is one. Asked, it looks at the settings and the addresses first.
 fn stands(data: &Path) -> Option<Value> {
     PHONE.there(data)?.say(Verb::Ping).ok().filter(|said| said["ok"] == true && said["over"] != true)
@@ -209,7 +241,6 @@ fn comes(data: &Path) -> Result<Value, String> {
 /// process is started when there is none and phones are on, and one that is there looks at the settings at once. It may
 /// take as long as a program needs to start: never called on a window's or a driver's own thread, and not called at
 /// all while phones are and were off.
-#[allow(dead_code)]
 pub fn as_set(paths: &Paths) -> Result<(), String> {
     if stands(&paths.data).is_some() || !phone::on(&settings(paths)) {
         return Ok(());
