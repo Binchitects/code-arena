@@ -982,8 +982,7 @@ impl Gateway {
             // One that is of a result's pictures alone, or may be, says nothing of a person's.
             let of_results = failed.is_some_and(|e| {
                 e.refuses_tool_pictures()
-                    || e.refuses_pictures()
-                        && crate::pictures::of_a_result(&e.to_string(), pictures_in_results(&body))
+                    || e.refuses_pictures() && crate::pictures::of_a_result(&e.to_string(), pictures_in_results(&body))
             });
             let took = match failed {
                 None if answered.is_ok() => Some(true),
@@ -1274,7 +1273,9 @@ impl Gateway {
                 LlmError::Status { status, message } if results => {
                     LlmError::Status { status, message: format!("{}: {message}", crate::pictures::RESULTS_REFUSED) }
                 }
-                LlmError::Refused(m) if results => LlmError::Refused(format!("{}: {m}", crate::pictures::RESULTS_REFUSED)),
+                LlmError::Refused(m) if results => {
+                    LlmError::Refused(format!("{}: {m}", crate::pictures::RESULTS_REFUSED))
+                }
                 other => other,
             };
             // A server that takes no pictures says so with a 500 (llama.cpp): asked again as it is, it says it again.
@@ -2344,7 +2345,8 @@ mod tests {
         r
     }
 
-    const STRICT: &str = "After the optional system message, conversation roles must alternate user/assistant/user/assistant/...";
+    const STRICT: &str =
+        "After the optional system message, conversation roles must alternate user/assistant/user/assistant/...";
 
     #[tokio::test]
     async fn a_template_that_takes_no_message_after_a_result_is_asked_once_and_keeps_the_persons_pictures() {
