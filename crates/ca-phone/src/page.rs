@@ -55,9 +55,8 @@ pub(crate) async fn heard(core: &Arc<Core>, bytes: &[u8]) {
         n if arena::PAGE.contains(&n) => arena::page(core, &m).await,
         n if ARENA_TOO.contains(&n) && through_arena(core, &m) => {
             if n == "phone_follow" {
-                // One at a time: the session the computer told of until now is not followed any more. With no line
-                // there is nothing to end.
-                let _ = core.line.say(&json!({"type": "phone_leave"}));
+                // One at a time: a session the computer told of until now is not followed any more.
+                line::leaves(core);
             }
             arena::page(core, &m).await;
         }
@@ -127,18 +126,24 @@ async fn draft(core: &Core, m: &Value) {
     if !core.line.held().told.insert(row.to_string()) {
         return;
     }
-    let text = match core.keep.draft(row).await {
-        Ok(Some(text)) => Some(text),
-        // No draft: words that were on their way to the computer when the app ended, and of which it said nothing,
-        // are back in the box. They never go off by themselves.
-        _ => core
-            .keep
-            .sending(row)
-            .await
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(|s| s.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n\n")),
+    let draft = core.keep.draft(row).await.ok().flatten();
+    // Words that were on their way to the computer when the app ended, and of which it said nothing: with no draft
+    // kept, they are the draft from now on, back in the box. They never go off by themselves. Those that are on the
+    // line just now are left: the computer may still say that it has them.
+    let mut left = core.keep.sending(row).await.unwrap_or_default();
+    left.retain(|(key, _)| !core.line.on_its_way(key));
+    let text = match draft {
+        Some(text) => Some(text),
+        None if left.is_empty() => None,
+        None => {
+            let text = left.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n\n");
+            let _ = core.keep.set_draft(row, &text).await;
+            Some(text)
+        }
     };
+    for (key, _) in &left {
+        let _ = core.keep.drop_sending(key).await;
+    }
     if let Some(text) = text {
         core.calls.page(&json!({"type": "app_draft", "row": row, "text": text}));
     }

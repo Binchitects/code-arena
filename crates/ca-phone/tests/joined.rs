@@ -421,9 +421,20 @@ fn a_chat_followed_through_arena_is_read_with_arena_away() {
 // ---- words on their way to the computer ----
 
 /// The words are written down with their key before they go, so that the box has them at the next start though the
-/// page never said a draft; once the computer has them, they are not there any more.
+/// page never said a draft. From then on they are a draft as any other, and go when the page says so. Once the
+/// computer has said that it has words, they are not there at a start.
 #[test]
 fn words_on_their_way_are_in_the_box_at_the_next_start_until_the_computer_has_them() {
+    /// What the box of the row is told at a start: the words, or none.
+    fn box_of(p: &Phone, row: &str) -> Option<Value> {
+        p.page(json!({"type": "page_ready"}));
+        p.page(json!({"type": "phone_thread", "row": row, "n": 1}));
+        // The box is told before anything after it is taken: a line that is answered to the page at once marks
+        // the place.
+        p.page(json!({"type": "page_computer", "id": "ab".repeat(32), "n": 77}));
+        p.shell.page(|m| m["type"] == "app_note" && m["n"] == 77);
+        p.shell.pages().into_iter().find(is("app_draft")).map(|m| json!([m["row"], m["text"]]))
+    }
     let c = Computer::start();
     let p = Phone::new();
     p.pairs(&c, 1);
@@ -433,31 +444,35 @@ fn words_on_their_way_are_in_the_box_at_the_next_start_until_the_computer_has_th
     // The app is closed before the computer said anything of them.
     let p = p.again();
     c.signed_in(2);
-    p.page(json!({"type": "page_ready"}));
-    p.page(json!({"type": "phone_thread", "row": "s:a1", "n": 1}));
-    let box_ = p.shell.page(is("app_draft"));
-    assert_eq!((&box_["row"], &box_["text"]), (&json!("s:a1"), &json!(words)));
+    assert_eq!(box_of(&p, "s:a1"), Some(json!(["s:a1", words])));
     // Nothing went off by itself.
     assert_eq!(c.names().iter().filter(|n| *n == "phone_send").count(), 1);
-    // The computer says that it has them.
-    c.say(json!({"type": "took", "session": "a1", "key": "k7"}));
-    p.shell.page(|m| m["type"] == "took" && m["key"] == "k7");
-    // Their line is taken off the disk beside the line: looked for at a start until it is gone.
-    let until = Instant::now() + shell::WAIT;
-    let mut p = p;
-    loop {
-        p = p.again();
-        p.page(json!({"type": "page_ready"}));
-        p.page(json!({"type": "phone_thread", "row": "s:a1", "n": 1}));
-        // The box is told before anything after it is taken.
-        p.page(json!({"type": "page_open", "what": "about"}));
-        p.shell.shell(is("show_settings"));
-        if !p.shell.pages().iter().any(is("app_draft")) {
-            break;
-        }
-        assert!(Instant::now() < until, "the words stayed in the box");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    // They are a draft now: there at the next start too, and gone once the page says that the box is empty.
+    let p = p.again();
+    assert_eq!(box_of(&p, "s:a1"), Some(json!(["s:a1", words])));
+    p.page(json!({"type": "page_draft", "row": "s:a1", "text": ""}));
+    // Taken before the app is closed.
+    p.page(json!({"type": "page_computer", "id": "ab".repeat(32), "n": 78}));
+    p.shell.page(|m| m["type"] == "app_note" && m["n"] == 78);
+    let p = p.again();
+    assert_eq!(box_of(&p, "s:a1"), None);
+
+    // Words the computer said that it has are not in the box at the next start.
+    p.shown(&c);
+    p.page(json!({"type": "phone_send", "row": "s:a1", "text": "And the full one?", "key": "k8", "when": "now"}));
+    c.heard(|m| m["type"] == "phone_send" && m["key"] == "k8");
+    c.say(json!({"type": "took", "session": "a1", "key": "k8"}));
+    p.shell.page(|m| m["type"] == "took" && m["key"] == "k8");
+    let p = p.again();
+    assert_eq!(box_of(&p, "s:a1"), None);
+
+    // Words that are on the line just now are not put into the box when the page comes anew.
+    p.page(json!({"type": "page_ready"}));
+    p.shown(&c);
+    p.page(json!({"type": "phone_send", "row": "s:a1", "text": "And half of it?", "key": "k9", "when": "now"}));
+    c.heard(|m| m["type"] == "phone_send" && m["key"] == "k9");
+    p.shell.forget();
+    assert_eq!(box_of(&p, "s:a1"), None);
 }
 
 // ---- where the key is not, and what a page that was taken over cannot do ----

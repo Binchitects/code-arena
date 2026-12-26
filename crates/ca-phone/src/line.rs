@@ -123,6 +123,8 @@ struct Up {
     rights: Vec<String>,
     out: mpsc::Sender<Vec<u8>>,
     waits: HashMap<u64, Waits>,
+    /// The page follows a session on it.
+    follows: bool,
 }
 
 /// Who said something that is not answered yet.
@@ -181,6 +183,13 @@ impl Line {
     /// Whether the line to the shown computer is up.
     pub fn up(&self) -> bool {
         self.held().way().is_some()
+    }
+
+    /// Whether words the page sent under this key are on the line that is up, with nothing said of them yet.
+    pub(crate) fn on_its_way(&self, key: &str) -> bool {
+        let state = self.held();
+        let waits = state.up.as_ref().map(|u| u.waits.values());
+        waits.into_iter().flatten().any(|w| matches!(w, Waits::Page(said, _) if said["key"] == key))
     }
 
     /// The shown computer's name, for a sentence.
@@ -802,7 +811,7 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
             return Ended::LetGo;
         }
         let (can, rights) = (strings("can"), strings("rights"));
-        state.up = Some(Up { of: id.clone(), can, rights, out, waits: HashMap::new() });
+        state.up = Some(Up { of: id.clone(), can, rights, out, waits: HashMap::new(), follows: false });
         state.stands = Stands::Up;
     }
     page::state(core);
@@ -839,7 +848,7 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
                     }
                     lost = Instant::now() + limits::LOST;
                     if let Some((name, m)) = read(&line)
-                        && let Some(ended) = heard(core, &id, name, m, &rows)
+                        && let Some(ended) = heard(core, &id, name, m, &rows).await
                     {
                         return ended;
                     }
@@ -932,12 +941,12 @@ fn unanswered(core: &Core, m: &Value, why: &LineError) {
 }
 
 /// One message on a line that is in. Some: the line is over.
-fn heard(core: &Arc<Core>, id: &str, name: &str, m: Value, rows: &mpsc::UnboundedSender<Value>) -> Option<Ended> {
+async fn heard(core: &Arc<Core>, id: &str, name: &str, m: Value, rows: &mpsc::UnboundedSender<Value>) -> Option<Ended> {
     let waits = answers(core, &m);
     if let Some(key) = m["key"].as_str() {
         // Whatever the computer says of words by their key (`took`, `user`, `queued`, `deferred`, a refusal), it has
-        // heard them: they are not on their way any more.
-        settled(core, key);
+        // heard them: they are not on their way any more. Before the page is told, so that a start after it finds none.
+        let _ = core.keep.drop_sending(key).await;
     }
     match (name, waits) {
         (_, Some(Waits::Engine(tx))) => {
@@ -1048,14 +1057,6 @@ pub async fn page(core: &Arc<Core>, m: &Value) {
     }
 }
 
-/// The computer has said what became of the words with this key: they are not kept as on their way any more.
-fn settled(core: &Arc<Core>, key: &str) {
-    let (own, key) = (core.clone(), key.to_string());
-    core.run(async move {
-        let _ = own.keep.drop_sending(&key).await;
-    });
-}
-
 fn pass(core: &Core, m: &Value) -> Result<(), LineError> {
     let name = m["type"].as_str().unwrap_or("");
     // Looked at once more at the last step before the line: these words and no others.
@@ -1070,7 +1071,22 @@ fn pass(core: &Core, m: &Value) -> Result<(), LineError> {
     };
     let turned =
         turned(Way::PhoneToComputer, name, m.clone(), "row", "session", &session).ok_or(LineError::NotThere)?;
-    core.line.put(&turned, Some(Waits::Page(m.clone(), Instant::now() + ANSWER))).map(|_| ())
+    core.line.put(&turned, Some(Waits::Page(m.clone(), Instant::now() + ANSWER)))?;
+    if (name == "phone_follow" || name == "phone_leave")
+        && let Some(up) = core.line.held().up.as_mut()
+    {
+        up.follows = name == "phone_follow";
+    }
+    Ok(())
+}
+
+/// The page follows something that is not the computer's from now on: a session followed there is let go. With none
+/// followed nothing is said, and with no line there is nothing to end.
+pub(crate) fn leaves(core: &Core) {
+    let follows = core.line.held().up.as_mut().is_some_and(|up| std::mem::take(&mut up.follows));
+    if follows {
+        let _ = core.line.say(&json!({"type": "phone_leave"}));
+    }
 }
 
 /// A message `name` of the list `way` with the name `from` of its session's fields, at every depth, made `to`, and their
