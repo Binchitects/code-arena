@@ -289,11 +289,26 @@ impl Line {
         Line::open(TcpStream::connect(("127.0.0.1", port)).expect("connects")).expect("TLS")
     }
 
-    /// Up to the random bytes.
+    /// Up to the random bytes. Told that too many sign in at once it dials again, as the app does: a line that was
+    /// refused a moment ago holds its place there until the computer has seen its end.
     fn greeted(port: u16) -> Line {
-        let mut line = Line::at(port);
-        line.say(&json!({"type": "phone_hello", "low": 1, "high": 1, "app": "2.13.0"}));
-        let challenge = line.next("phone_challenge");
+        let end = Instant::now() + LONG;
+        let (mut line, challenge) = loop {
+            let mut line = Line::at(port);
+            line.say(&json!({"type": "phone_hello", "low": 1, "high": 1, "app": "2.13.0"}));
+            let first = loop {
+                let m = line.read().expect("the line ended before a word");
+                if m["type"] != "alive" {
+                    break m;
+                }
+            };
+            if first["type"] != "phone_refused" || first["why"] != "full" {
+                assert_eq!(first["type"], "phone_challenge", "{first}");
+                break (line, first);
+            }
+            assert!(Instant::now() < end, "there is never room: {first}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert_eq!(challenge["phone"], 1);
         let nonce = STANDARD.decode(challenge["nonce"].as_str().expect("nonce")).expect("base64");
         line.nonce = nonce.try_into().expect("32 bytes");
