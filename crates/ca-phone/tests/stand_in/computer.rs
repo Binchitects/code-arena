@@ -124,6 +124,11 @@ impl Computer {
         Computer::with("other-name", "other-name", at)
     }
 
+    /// A third one, with a key of its own again.
+    pub fn third() -> Computer {
+        Computer::with("other-ca-arena", "other-ca-arena", (Ipv4Addr::LOCALHOST, 0).into())
+    }
+
     /// One that shows the certificate of [`Computer::start`]'s and does not hold its key.
     pub fn copied() -> Computer {
         Computer::with("arena", "other-name", (Ipv4Addr::LOCALHOST, 0).into())

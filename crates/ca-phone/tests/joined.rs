@@ -63,6 +63,8 @@ struct Phone {
     shell: Arc<StandIn>,
     hears: Arc<Hears>,
     folder: Arc<tempfile::TempDir>,
+    /// Where the stand-in keystore has the phone's two keys, so that it is the same phone after a start.
+    keystore: Arc<tempfile::TempDir>,
     certs: Arc<tempfile::TempDir>,
 }
 
@@ -75,11 +77,12 @@ fn certs() -> Arc<tempfile::TempDir> {
 
 impl Phone {
     fn new() -> Phone {
-        Phone::on(Arc::new(tempfile::tempdir().unwrap()), StandIn::new(), certs())
+        Phone::on(Arc::new(tempfile::tempdir().unwrap()), Arc::new(tempfile::tempdir().unwrap()), certs())
     }
 
     /// An engine on this folder with this keystore, in front.
-    fn on(folder: Arc<tempfile::TempDir>, shell: Arc<StandIn>, certs: Arc<tempfile::TempDir>) -> Phone {
+    fn on(folder: Arc<tempfile::TempDir>, keystore: Arc<tempfile::TempDir>, certs: Arc<tempfile::TempDir>) -> Phone {
+        let shell = StandIn::kept(keystore.path());
         let setup: Setup = serde_json::from_value(json!({
             "folder": folder.path(), "certs": [certs.path()], "name": "Pixel 8", "app": "2.13.0", "android": "16",
         }))
@@ -90,15 +93,14 @@ impl Phone {
         shell.give_to(&engine);
         shell.say_keys(&engine);
         shell.front(&engine, true);
-        Phone { engine, shell, hears, folder, certs }
+        Phone { engine, shell, hears, folder, keystore, certs }
     }
 
     /// The app is closed and opened: another engine on the same folder, with the same keystore.
     fn again(self) -> Phone {
-        let Phone { engine, shell, folder, certs, .. } = self;
+        let Phone { engine, folder, keystore, certs, .. } = self;
         drop(engine);
-        shell.forget();
-        Phone::on(folder, shell, certs)
+        Phone::on(folder, keystore, certs)
     }
 
     fn page(&self, m: Value) {
@@ -241,7 +243,7 @@ fn the_rows_are_those_of_the_computer_the_line_goes_to() {
 /// The computer shown is taken off the phone: the line and the list go on with the same one of those that are left.
 #[test]
 fn with_the_shown_computer_taken_off_line_and_list_show_the_same_other_one() {
-    let all = [Computer::start(), Computer::other(([127, 0, 0, 1], 0).into()), Computer::other(([127, 0, 0, 1], 0).into())];
+    let all = [Computer::start(), Computer::other(([127, 0, 0, 1], 0).into()), Computer::third()];
     let p = Phone::new();
     p.page(json!({"type": "page_ready"}));
     for (n, c) in all.iter().enumerate() {
