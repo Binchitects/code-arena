@@ -190,11 +190,12 @@ fn shown(cert: &Cert) -> Value {
     })
 }
 
-/// Address, gateway and certificate of a place for the shell; `from` when a computer brought something of it, and
+/// Address, gateway and certificate of a place for the shell; `from` when a computer brought all of it that is there, and
 /// `offer` when that computer has a certificate that is not used.
 pub(super) fn told(place: &Place, computer: Option<&Place>) -> Value {
     let cert = place.cert();
-    let theirs = (!place.mine_address && place.address.is_some()) || (!place.mine_cert && cert.is_some());
+    let (address, theirs) = (place.address.is_some(), !place.mine_cert || cert.is_none());
+    let theirs = (address || cert.is_some()) && theirs && !(address && place.mine_address);
     let offer = match computer.filter(|k| k.host() == place.host()) {
         Some(k) => k.cert().filter(|c| Some(c) != cert.as_ref()).and(k.from.as_ref()),
         // It does not answer now, and what it brought was taken away: it is asked when the person wants it back.
@@ -484,6 +485,9 @@ mod tests {
         assert_eq!(told(&p, Some(&k))["offer"], "SHOP-PC");
         assert_eq!(told(&p, None)["offer"], "SHOP-PC");
         assert_eq!((&told(&k, Some(&k))["offer"], &told(&k, Some(&k))["from"]), (&Value::Null, &json!("SHOP-PC")));
+        assert_eq!(told(&p, Some(&k))["from"], "SHOP-PC", "the address is still its");
+        let own = with(&json!({"cert": cert("own.pem").sha256()}), Some(&k), None, Some(&cert("own.pem")));
+        assert_eq!(told(&own, Some(&k))["from"], Value::Null, "the certificate is not");
         let back = with(&json!({"cert": "theirs"}), Some(&k), Some(&p), None);
         assert_eq!((back.ca, back.mine_cert), (k.ca.clone(), false));
         let silent = merged(&p, &json!({"cert": "theirs"}), None, Some(&p), None);

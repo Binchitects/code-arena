@@ -1441,7 +1441,7 @@ const CERT: &[Field] = &[
     note(must("kind", Word(&["ca", "own"])), "a CA, or a server's own that counts as exactly itself"),
     note(must("der", Bytes(1, 64 * 1024)), "the certificate, for Android's own reader"),
 ];
-const FROM: &str = "the computer that brought the address or the certificate, by its name";
+const FROM: &str = "the computer that brought what is there of address and certificate, by its name; none: the person gave some of it";
 const OFFER: &str = "a computer whose certificate for this Arena is not used, by its name: `theirs` takes it";
 
 /// What the engine says to the shell.
