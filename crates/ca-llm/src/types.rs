@@ -451,6 +451,14 @@ mod tests {
         for (a, b) in begun.iter().zip(sent) {
             assert_eq!(a.to_string(), b.to_string());
         }
+        // A note for the model that follows the results stays a message of its own, after the pictures.
+        let mut noted = all.clone();
+        noted.messages.insert(6, Message::user("(Code Arena: a note.)"));
+        let wire = noted.to_wire();
+        assert_eq!(
+            (&wire["messages"][6], &wire["messages"][7]["content"]),
+            (&sent[6], &json!("(Code Arena: a note.)"))
+        );
         // With no picture among them nothing is put after the results.
         let mut plain = all.clone();
         plain.messages.iter_mut().for_each(|m| m.images.clear());

@@ -4154,6 +4154,57 @@ mod tests {
         assert_eq!(history.last().map(|m| m.content.as_str()), Some("It is 42."));
     }
 
+    /// A model that reads shot.png, then answers.
+    struct ReadsAPicture(Arc<Mutex<Vec<serde_json::Value>>>);
+    impl wiremock::Respond for ReadsAPicture {
+        fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let mut seen = self.0.lock().expect("lock");
+            seen.push(serde_json::from_slice(&r.body).unwrap_or_default());
+            let ev = if seen.len() == 1 {
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "read_file", "arguments": "{\"path\":\"shot.png\"}"}}]}, "finish_reason": "tool_calls"}]})
+            } else {
+                json!({"choices": [{"delta": {"content": "A dot."}, "finish_reason": "stop"}]})
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picture_a_tool_showed_is_sent_as_it_was_by_the_session_taken_up_again() {
+        let server = wiremock::MockServer::start().await;
+        let seen = Arc::new(Mutex::new(vec![]));
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(ReadsAPicture(seen.clone()))
+            .mount(&server)
+            .await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89]);
+        png.extend(
+            b"\0\0\0\rIDAT\x78\x9c\x63\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99\x3d\x1d\0\0\0\0IEND\xaeB`\x82",
+        );
+        std::fs::write(dir.path().join("shot.png"), png).expect("picture");
+        let window = || ca_agent::Window::new(Some(131_000), Some(32_768), Some(80), 25);
+        let mut agent = kept_agent(&server.uri(), &store, &id, dir.path(), window());
+        agent.turn("What is in shot.png?", &mut Quiet).await.expect("turn");
+        let (history, _) = model_history(&store.lock().expect("lock"), &id).expect("history");
+        assert_eq!(history.iter().map(|m| m.images.len()).collect::<Vec<_>>(), [0, 0, 1, 0]);
+        let mut again = kept_agent(&server.uri(), &store, &id, dir.path(), window());
+        again.history = history;
+        again.turn("Sure?", &mut Quiet).await.expect("turn");
+        let seen = seen.lock().expect("lock");
+        let bytes = |r: &serde_json::Value, n: usize| {
+            r["messages"].as_array().expect("messages")[..n].iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        let n = seen[1]["messages"].as_array().map_or(0, Vec::len);
+        assert!(seen[1].to_string().contains("data:image/png;base64,"));
+        assert_eq!(bytes(&seen[1], n), bytes(&seen[2], n), "what was sent before begins what is sent now");
+    }
+
     /// A model that calls read_file as `c1`, the id its first call had, then answers.
     #[cfg(unix)]
     struct CallsC1Again(std::sync::atomic::AtomicUsize);

@@ -326,7 +326,7 @@ deny rules, and your own look at what is asked.
   that Arena's `web_fetch` or `web_search` brings was written by strangers as well.
 - The markers are for the model: the window, the editor and the terminal show you a result without them, and so does a
   session exported to read (Markdown, HTML).
-- Pictures and files a server returns are saved as before, and their lines stand after the markers. Your hooks and
+- Pictures and files a server returns are saved, and their lines stand after the markers. Your hooks and
   programs in `run_code` get a result as the server gave it, without the markers.
 
 **"Always" asks once more.** Once such text came into a session (or into one of its sub-agents), an "always" you had
