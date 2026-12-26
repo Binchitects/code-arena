@@ -406,7 +406,7 @@ fn put<T: PartialEq + 'static>(signal: RwSignal<T>, value: T) {
 
 /// Whether phones are on, as the session said the settings last.
 fn on(ui: Ui) -> bool {
-    crate::settings::now(ui, ENABLED, None) == true
+    crate::settings::now(ui, "phone.enabled", None) == true
 }
 
 /// Says a word to the process, with a number of its own: that number. Every word goes through here, and none goes
@@ -864,7 +864,7 @@ fn noted(ui: Ui, keeps: impl Fn() -> bool + 'static) -> impl IntoView {
 fn the_switch(ui: Ui, send: Send) -> impl IntoView {
     let (s, t) = (me(ui), ui.colors);
     // Where it is to be stands at once, before the session has written it.
-    let on = crate::settings::memo(ui, ENABLED, || None);
+    let on = crate::settings::memo(ui, "phone.enabled", || None);
     let lit = create_memo(move |_| s.switching.get().unwrap_or(on.get() == true));
     // While it goes off it can be switched on again.
     let able = create_memo(move |_| s.switching.get() != Some(true) && !s.deferred.get() && fixed(ui).is_none());
@@ -1054,7 +1054,7 @@ fn always() -> bool {
 
 fn list_page(ui: Ui, send: Send) -> AnyView {
     let s = me(ui);
-    let is_on = crate::settings::memo(ui, ENABLED, || None);
+    let is_on = crate::settings::memo(ui, "phone.enabled", || None);
     let state = create_memo(move |_| {
         let link = s.link.get();
         s.said.with(|said| stands(is_on.get() == true, s.switching.get(), s.deferred.get(), &link, said))
