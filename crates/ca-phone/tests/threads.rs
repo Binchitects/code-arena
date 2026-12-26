@@ -30,7 +30,15 @@ fn its_threads_are_there_from_start_to_stop() {
     s.give_to(&e);
     e.page(br#"{"type":"page_ready"}"#);
     s.page(|m| m["type"] == "app_state");
-    assert_eq!(ours(), ["phone-1", "phone-2", "phone-calls", "phone-keep"]);
+    // The four that stay. Beside them the runtime may have a thread for a moment, numbered on, for something that
+    // blocks (a file read at the start): whether one is there just now depends on the machine, and it ends by itself.
+    let there = ours();
+    for name in ["phone-1", "phone-2", "phone-calls", "phone-keep"] {
+        assert!(there.iter().any(|t| t == name), "{name} is not among {there:?}");
+    }
+    let numbered = |t: &String| t.strip_prefix("phone-").is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 2));
+    let others: Vec<&String> = there.iter().filter(|t| !numbered(t)).collect();
+    assert_eq!(others, ["phone-1", "phone-2", "phone-calls", "phone-keep"]);
     Arc::into_inner(e).unwrap().stop();
     let until = Instant::now() + shell::WAIT;
     while !ours().is_empty() {
