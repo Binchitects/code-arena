@@ -105,10 +105,9 @@ class Computer:
 
     @property
     def port(self) -> int:
-        there = self.instance()
-        if not there:
-            raise Wrong("the phone process is not there")
-        return there["port"]
+        """Where phones are answered: another than the port of the dialog's own line."""
+        self.says({"type": "phones"})
+        return self.hears("phones")["port"]
 
     def speaks(self) -> None:
         """As the window's dialog does: `code-arena phone add` wants a terminal."""
