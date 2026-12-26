@@ -166,19 +166,23 @@ fn a_copied_certificate_without_its_key_is_told_nothing() {
     assert!(!p.kept().exists());
 }
 
-/// Every line the page can think of, with the line up and a call waiting for a yes: none of it signs anything, opens
-/// or answers a sheet, pairs, or reaches the computer.
+/// Every line the page can think of, with the line up and the sheet of a call that waits for a yes open: none of it signs
+/// anything, opens or answers a sheet, pairs, or reaches the computer.
 #[test]
 fn no_line_of_the_page_is_a_yes() {
     let c = Computer::start();
+    c.welcome(json!({"can": ["find", "follow", "send", "answer"]}));
     let p = Phone::paired(&c);
     c.heard(is("phone_list"));
-    let body =
-        json!({"v": 1, "id": "turn:7", "session": "7f3a9c1e", "tool": "run_shell", "arguments": {"command": "ls"}});
+    let body = json!({"v": 1, "id": "turn:7", "session": "7f3a9c1e", "computer": "SHOP-PC", "folder": "/shop",
+        "from": "turn", "tool": "run_shell", "arguments": {"command": "ls"}, "asked": 5});
     c.say(json!({"type": "phone_ask", "session": "7f3a9c1e", "id": "turn:7", "body": body.to_string()}));
     // Something after it, so that the engine has read both.
     c.say(json!({"type": "notice", "session": "7f3a9c1e", "text": "after the question"}));
     p.shell.page(is("notice"));
+    // Its sheet is open, and would take an Allow.
+    p.page(json!({"type": "page_open", "what": "ask", "row": "s:7f3a9c1e", "id": "turn:7"}));
+    let sheet = p.shell.shell(|m| m["type"] == "show_sheet" && m["kind"] == "ask" && m["allow"] == true);
     let (heard, sheets) = (c.all().len(), p.shell.shells().len());
 
     let sign = STANDARD.encode([0x30; 70]);
@@ -190,7 +194,7 @@ fn no_line_of_the_page_is_a_yes() {
         tries.extend(examples(way).into_iter().filter(|m| own(m["type"].as_str().unwrap())));
         tries.extend(names::all(way).filter(|n| own(n)).map(|n| {
             json!({
-                "type": n, "sheet": 1, "press": "allow", "row": "s:7f3a9c1e", "session": "7f3a9c1e", "id": "turn:7",
+                "type": n, "sheet": sheet["sheet"], "press": "allow", "row": "s:7f3a9c1e", "session": "7f3a9c1e", "id": "turn:7",
                 "answer": "yes", "yes": true, "sign": sign, "of": "ab".repeat(32), "by": "Pixel 8",
             })
         }));

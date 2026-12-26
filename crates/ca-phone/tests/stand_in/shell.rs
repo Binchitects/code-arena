@@ -190,6 +190,11 @@ impl StandIn {
         self.wait(|s| s.shell.iter().find(|m| is(m)).cloned())
     }
 
+    /// The last line for the shell that `of` holds for, once `is` holds for that one.
+    pub fn last(&self, of: impl Fn(&Value) -> bool, is: impl Fn(&Value) -> bool) -> Value {
+        self.wait(|s| s.shell.iter().rev().find(|m| of(m)).filter(|m| is(m)).cloned())
+    }
+
     /// Every line for the page until now.
     pub fn pages(&self) -> Vec<Value> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner).page.clone()
