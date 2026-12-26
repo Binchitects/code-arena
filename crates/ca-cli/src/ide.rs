@@ -25,6 +25,9 @@ use crate::ide_chat::replay::Replay;
 use crate::ide_chat::times::{Times, TurnTimes};
 use crate::ide_ext::{self, Ctx, Driver, Kept, Later, Rule, Sent, Shared, TurnEnd, send};
 use crate::ide_files::Side;
+use crate::ide_phone::question::{From, Whole};
+use crate::ide_phone::{self, Phones};
+use crate::phone::passes::Refused;
 use crate::session::{self, Opts, Prepared, Resume};
 
 /// The driver's own messages, each with what becomes of it while a turn runs (`ide_ext`'s turn rules). Those
@@ -69,12 +72,16 @@ const SHOWN_RESULT: usize = 4000;
 pub(crate) struct Asks {
     waiting: Mutex<HashMap<u64, Waits>>,
     next: AtomicU64,
+    /// The oldest that waits, by the name a phone knows it by.
+    first: tokio::sync::watch::Sender<Option<String>>,
 }
 
 /// A question that waits: where its answer goes, and for a job's, the job and what it asks.
 struct Waits {
     tx: oneshot::Sender<Answer>,
     job: Option<JobQuestion>,
+    /// What is asked, with nothing left out: for a phone, which allows that and nothing else.
+    whole: Arc<Whole>,
 }
 
 /// What a job waits to be told: the job's id, its question (with Laya's reading of a command), and the arguments
@@ -99,11 +106,68 @@ impl Asks {
     }
 
     /// A question put, the turn's or a job's: its number, and where its answer comes.
-    pub(crate) fn put(&self, job: Option<JobQuestion>) -> (u64, oneshot::Receiver<Answer>) {
+    pub(crate) fn put(&self, job: Option<JobQuestion>, whole: Arc<Whole>) -> (u64, oneshot::Receiver<Answer>) {
         let id = self.number();
         let (tx, rx) = oneshot::channel();
-        self.held().insert(id, Waits { tx, job });
+        self.held().insert(id, Waits { tx, job, whole });
+        self.changed();
         (id, rx)
+    }
+
+    /// Another question may be the oldest that waits now: who watches is told when it is.
+    fn changed(&self) {
+        let held = self.held();
+        let first = held.iter().min_by_key(|(n, _)| **n).map(|(n, w)| w.whole.id(*n));
+        self.first.send_if_modified(|was| {
+            let other = *was != first;
+            if other {
+                *was = first;
+            }
+            other
+        });
+    }
+
+    pub(crate) fn watch(&self) -> tokio::sync::watch::Receiver<Option<String>> {
+        self.first.subscribe()
+    }
+
+    /// The question that waits by the name a phone knows it by, and its number.
+    pub(crate) fn whole(&self, id: &str) -> Option<(u64, Arc<Whole>)> {
+        let n = id.rsplit_once(':')?.1.parse().ok()?;
+        self.held().get(&n).filter(|w| w.whole.id(n) == id).map(|w| (n, w.whole.clone()))
+    }
+
+    /// The jobs' questions that wait, the oldest first: each by its number and the name a phone knows it by.
+    pub(crate) fn jobs(&self) -> Vec<(u64, String)> {
+        let held = self.held();
+        let mut all: Vec<_> = held.iter().filter(|(_, w)| w.job.is_some()).map(|(n, w)| (*n, w.whole.id(*n))).collect();
+        all.sort_unstable();
+        all
+    }
+
+    /// A phone's answer to the question it knows as `id`, whose string had the SHA-256 `of`: taken when that is the
+    /// question that waits under this name now, looked at and settled in one step. Its number, and its job's id.
+    pub(crate) fn answered(&self, id: &str, yes: bool, of: &str) -> Result<(u64, Option<String>), Refused> {
+        let gone = || Refused::new("gone", "It is not asked any more.");
+        let n = id.rsplit_once(':').and_then(|(_, n)| n.parse().ok()).ok_or_else(gone)?;
+        let mut held = self.held();
+        let w = held.get(&n).filter(|w| w.whole.id(n) == id).ok_or_else(gone)?;
+        match w.whole.was_told() {
+            Some(told) if told.of == of => {
+                if yes && told.cut {
+                    return Err(Refused::new(
+                        "too_long",
+                        "The phone was not shown all of it: allow it on the computer.",
+                    ));
+                }
+            }
+            _ => return Err(Refused::new("changed", "Another question waits by that name now.")),
+        }
+        let w = held.remove(&n).ok_or_else(gone)?;
+        drop(held);
+        self.changed();
+        w.tx.send(if yes { Answer::Yes } else { Answer::No }).map_err(|_| gone())?;
+        Ok((n, w.job.map(|q| q.job)))
     }
 
     /// The turn's question `id` answered; false when none of the turn's waits by that number.
@@ -112,7 +176,10 @@ impl Asks {
         if held.get(&id).is_none_or(|w| w.job.is_some()) {
             return false;
         }
-        held.remove(&id).is_some_and(|w| w.tx.send(answer).is_ok())
+        let w = held.remove(&id);
+        drop(held);
+        self.changed();
+        w.is_some_and(|w| w.tx.send(answer).is_ok())
     }
 
     /// Job `job`'s question `id` answered: what it asked. None when the job waits on no question by that number (a
@@ -123,6 +190,8 @@ impl Asks {
             return None;
         }
         let w = held.remove(&id)?;
+        drop(held);
+        self.changed();
         w.tx.send(answer).ok()?;
         w.job.map(|q| q.question)
     }
@@ -130,11 +199,13 @@ impl Asks {
     /// Question `id` let go: its asking ended another way.
     pub(crate) fn forget(&self, id: u64) {
         self.held().remove(&id);
+        self.changed();
     }
 
     /// The turn's questions let go (each reads no); the jobs' wait on.
     fn end_turn(&self) {
         self.held().retain(|_, w| w.job.is_some());
+        self.changed();
     }
 
     /// What job `job` waits to be told while it waits, and the question's number to answer it by.
@@ -153,12 +224,13 @@ struct PageApprover {
     times: Arc<TurnTimes>,
     /// Tells a person who is away that a question waits.
     notices: Arc<crate::ide_notify::Notices>,
+    phones: Arc<Phones>,
 }
 
 #[async_trait::async_trait]
 impl Approver for PageApprover {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
-        let (id, rx) = self.asks.put(None);
+        let (id, rx) = self.asks.put(None, Whole::of(q, From::Turn, self.phones.on()));
         // The running turn's own question (not a background sub-agent's): its time is the person's.
         let turns = crate::ide_chat::times::turns_own();
         if turns {
@@ -176,6 +248,7 @@ impl Approver for PageApprover {
     async fn question(&self, q: &ca_agent::ask_person::Asking<'_>) -> ca_agent::ask_person::Reply {
         let id = self.asks.number();
         let _told = self.notices.waits();
+        let _asking = self.phones.asking();
         self.questions.ask(id, q, &self.out, &self.times).await
     }
 
@@ -1760,6 +1833,7 @@ fn settled(sh: &mut Shared, p: &Prepared, app: &App, drv: &Driver, side: &Arc<Si
     let was = std::mem::replace(sh, Shared::of(p, app, drv, side));
     if was.session != sh.session {
         crate::ide_chat::queue::moved(&was, sh);
+        ide_phone::moved(&was);
     }
     if another {
         send(&drv.out, state(p, app, sh, false));
@@ -1804,6 +1878,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         questions: kept.of(),
         times: kept.of::<TurnTimes>(),
         notices: kept.of(),
+        phones: kept.of(),
     });
     let opts = Opts { interactive: true, modelless: true, kept_account: true, ..args.opts.clone() };
     let mut p = session::prepare(app, &opts, approver.clone(), args.resume).await?;
@@ -1931,12 +2006,13 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             tokio::select! {
                 biased;
                 m = w.from_page.recv() => match m {
-                    // A name of the driver's own is not a face's to send.
-                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => {
-                        face = Some(f);
-                        ide_ext::stamped(m, f)
-                    }
-                    Some(_) => continue,
+                    Some((f, m)) => match ide_phone::of_face(f, m) {
+                        Some(m) => {
+                            face = Some(f);
+                            m
+                        }
+                        None => continue,
+                    },
                     None => break,
                 },
                 Some(m) = w.own.recv() => m,
@@ -1958,6 +2034,11 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             }
         };
         let mut msg = msg;
+        // A phone's word, made the driver's own as things stand now.
+        if ide_phone::lent(&msg) {
+            let Some((f, m)) = ide_phone::word(&sh, &w.pending, &msg, false) else { continue };
+            (face, msg) = (Some(f), m);
+        }
         // Why a message of the queue was not sent after all.
         let mut refused = None;
         crate::ide_root::seen(&sh, face, &mut msg);
@@ -2233,6 +2314,7 @@ async fn turn(
         send(&out, json!({"type": "project_needed", "text": why}));
         ide_ext::say(&out, &why);
         crate::ide_pr_watch::not_begun(sh, &sent.model, "Pick the project first.");
+        sh.kept.of::<Phones>().forget(&sent.msg["key"]);
         return Some(why);
     }
     // `/NAME words`: a command or a skill of the project's or yours (`/one /two words`: each of them).
@@ -2342,8 +2424,10 @@ async fn turn(
             let (face, m) = tokio::select! {
                 r = &mut running => break Some(r),
                 m = w.from_page.recv() => match m {
-                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => (Some(f), ide_ext::stamped(m, f)),
-                    Some(_) => continue,
+                    Some((f, m)) => match ide_phone::of_face(f, m) {
+                        Some(m) => (Some(f), m),
+                        None => continue,
+                    },
                     // The faces are gone: the IDE ends, the turn first.
                     None => {
                         w.quit = true;
@@ -2358,7 +2442,11 @@ async fn turn(
                     continue;
                 }
             };
-            let mut m = m;
+            let (mut face, mut m) = (face, m);
+            if ide_phone::lent(&m) {
+                let Some((f, own)) = ide_phone::word(sh, &w.pending, &m, true) else { continue };
+                (face, m) = (Some(f), own);
+            }
             crate::ide_root::seen(sh, face, &mut m);
             crate::ide_notify::seen(sh, face, &m);
             // `state{running: true}` with the thread before the turn, then the turn so far, in one go: the face that
@@ -2560,8 +2648,10 @@ async fn check_goal(
             let (face, m) = tokio::select! {
                 said = &mut running => break Some(Some(said)),
                 m = w.from_page.recv() => match m {
-                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => (Some(f), ide_ext::stamped(m, f)),
-                    Some(_) => continue,
+                    Some((f, m)) => match ide_phone::of_face(f, m) {
+                        Some(m) => (Some(f), m),
+                        None => continue,
+                    },
                     None => {
                         w.quit = true;
                         break None;
@@ -2574,7 +2664,11 @@ async fn check_goal(
                     continue;
                 }
             };
-            let mut m = m;
+            let (mut face, mut m) = (face, m);
+            if ide_phone::lent(&m) {
+                let Some((f, own)) = ide_phone::word(sh, &w.pending, &m, true) else { continue };
+                (face, m) = (Some(f), own);
+            }
             crate::ide_root::seen(sh, face, &mut m);
             crate::ide_notify::seen(sh, face, &m);
             // The turn is kept: a face that comes now is shown the thread as it is, the turn still running, and what
@@ -2659,8 +2753,11 @@ mod tests {
             arguments: json!({}),
             change: vec![],
         };
-        let (task, mut task_rx) = asks.put(Some(q("sub-agent:s1/yours-1")));
-        let (turns, mut turn_rx) = asks.put(None);
+        let args = json!({});
+        let whole = |from| Whole::of(&Question::new("run_shell", "ls", "Run it?", &args), from, false);
+        let job = "sub-agent:s1/yours-1";
+        let (task, mut task_rx) = asks.put(Some(q(job)), whole(From::Job(job.into())));
+        let (turns, mut turn_rx) = asks.put(None, whole(From::Turn));
         // The turn's answer (an "always" among them) does not reach a job's question.
         assert!(!asks.settle(task, Answer::Always), "a turn's answer, by a job's number");
         assert_eq!(task_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty));
@@ -2678,6 +2775,40 @@ mod tests {
             Some("Run it? sub-agent:s1/yours-1")
         );
         assert_eq!(task_rx.try_recv(), Ok(Answer::Yes));
+    }
+
+    #[test]
+    fn a_phones_answer_settles_the_question_it_was_shown_and_no_other() {
+        let asks = Asks::default();
+        let place = crate::ide_phone::question::Place { session: "s", folder: "/w", chat: None, computer: "PC" };
+        let ask = |command: &str, from| {
+            Whole::of(&Question::new("run_shell", command, "Run it?", &json!({"command": command})), from, false)
+        };
+        let why = |r: Result<(u64, Option<String>), Refused>| r.expect_err("not taken").why;
+        let job = JobQuestion { job: "loop:2".into(), question: "?".into(), arguments: json!({}), change: vec![] };
+        let (n, mut rx) = asks.put(Some(job), ask("ls", From::Job("loop:2".into())));
+        let id = format!("job:loop:2:{n}");
+        assert_eq!(asks.watch().borrow().as_deref(), Some(id.as_str()));
+        // Nobody was told what it asks yet, so no answer is one to it.
+        assert_eq!(why(asks.answered(&id, true, "")), "changed");
+        let (_, whole) = asks.whole(&id).expect("it waits");
+        let of = whole.told(n, &place, None).of.clone();
+        for other in [format!("turn:{n}"), format!("job:loop:3:{n}"), format!("job:loop:2:{}", n + 1), "7".into()] {
+            assert!(asks.whole(&other).is_none());
+            assert_eq!(why(asks.answered(&other, true, &of)), "gone", "{other}");
+        }
+        assert!(rx.try_recv().is_err(), "it waits still");
+        assert_eq!(asks.answered(&id, true, &of), Ok((n, Some("loop:2".into()))));
+        assert_eq!(rx.try_recv(), Ok(Answer::Yes), "once, never always");
+        assert_eq!(why(asks.answered(&id, true, &of)), "gone");
+        assert_eq!(*asks.watch().borrow(), None);
+        // One the phone was not shown whole can be denied there, and nothing else.
+        let (n, mut rx) = asks.put(None, ask(&"x".repeat(300 * 1024), From::Turn));
+        let id = format!("turn:{n}");
+        let of = asks.whole(&id).expect("it waits").1.told(n, &place, None).of.clone();
+        assert_eq!(why(asks.answered(&id, true, &of)), "too_long");
+        assert_eq!(asks.answered(&id, false, &of), Ok((n, None)));
+        assert_eq!(rx.try_recv(), Ok(Answer::No));
     }
 
     #[test]

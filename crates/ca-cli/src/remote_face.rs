@@ -1032,6 +1032,18 @@ pub async fn serve(
         }
         #[cfg(not(unix))]
         Some(never) => match never {},
+        // The phone process hears a session in a phone's words (`phone/lend.rs`), from when it stands.
+        None if client == Client::Phone => {
+            let to = to_driver.clone();
+            std::thread::spawn(move || lines_in(input, to, |v| crate::ide_phone::for_driver(&v)));
+            let quit = to_driver.clone();
+            crate::phone::lend::pipe(recv, output, follow_session(data, held.clone()), move |broke| {
+                if broke {
+                    let _ = quit.send((0, json!({"type": "quit"})));
+                }
+                let _ = wrote.send(());
+            });
+        }
         None => {
             let quit = to_driver.clone();
             let passes = move |v: Value| match client {

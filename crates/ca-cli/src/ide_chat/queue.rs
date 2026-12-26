@@ -350,6 +350,7 @@ pub fn after(sh: &Shared, m: &Value, text: String) -> bool {
     if let Err(why) = l.line.add(item) {
         drop(l);
         crate::ide_ext::refuse(&sh.out, m, &why);
+        sh.kept.of::<crate::ide_phone::Phones>().forget(&m["key"]);
         return false;
     }
     drop(l);
