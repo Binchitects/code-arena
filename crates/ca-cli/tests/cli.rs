@@ -375,6 +375,8 @@ async fn echoed(trust: bool, more: &[&str]) -> (String, String) {
         .args(["-p", "shout hello", "--output", "json", "-C"])
         .arg(folder.path())
         .args(more)
+        // No screen of the person's: a picture of one would be text of strangers too.
+        .env("SSH_CONNECTION", "x")
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_PROJECT", "p-test")
