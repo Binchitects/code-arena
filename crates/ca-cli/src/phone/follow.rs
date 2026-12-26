@@ -957,6 +957,12 @@ impl Follow {
                 if now.saturating_duration_since(own.began) >= LENDS_WITHIN {
                     stuck.push(*n);
                 }
+            } else if own.new.as_ref().is_some_and(|new| !own.open.contains_key(&new.name.1))
+                && l.has.as_ref().is_some_and(|h| !h.works)
+            {
+                // It has the first words of a new one, says nothing of them and does nothing: it would count as at
+                // work for ever, and its phone would wait as long.
+                stuck.push(*n);
             } else if !rests {
                 own.rests = None;
             } else if now.saturating_duration_since(*own.rests.get_or_insert(now)) >= RESTS {
@@ -1158,6 +1164,37 @@ mod tests {
         f.gone(n);
         f.follows(1, &json!({"type": "phone_follow", "session": "s1"}));
         assert!(matches!(&f.does()[..], [Do::Open(s)] if s == "s1"));
+    }
+
+    #[test]
+    fn one_that_never_says_what_became_of_the_first_words_of_a_new_chat_is_let_go_and_the_phone_is_told() {
+        let mut f = Follow::default();
+        f.comes(1, Who { id: "p".into(), ..Who::default() });
+        let new = json!({"type": "phone_new", "n": 5, "kind": "chat", "folder": "/w", "text": "x", "key": "k"});
+        assert!(f.is_new(1, &new));
+        let number = Rc::new(RefCell::new(0));
+        let its = number.clone();
+        f.new_one(1, Right::Work, &new, Ok(Command::new("nothing")), move |n, _| {
+            *its.borrow_mut() = n;
+            Ok(Box::new(|_| true))
+        });
+        let n = *number.borrow();
+        lends(&mut f, n, "new1", "idle");
+        let now = Instant::now();
+        f.tick(now + TAKES_WITHIN - Duration::from_secs(5));
+        assert!(f.works() && told(&mut f).is_empty());
+        // While a turn runs in it nothing is cut, however long it says nothing of the words.
+        lends(&mut f, n, "new1", "working");
+        f.tick(now + Duration::from_secs(3600));
+        assert!(f.lenders.contains_key(&n) && told(&mut f).is_empty());
+        lends(&mut f, n, "new1", "idle");
+        f.tick(now + Duration::from_secs(3600));
+        let said = told(&mut f);
+        assert_eq!(
+            (&said[0]["type"], &said[0]["n"], &said[0]["error"]),
+            (&json!("phone_new"), &json!(5), &json!(NOT_OPENED))
+        );
+        assert!(!f.works() && f.lenders.is_empty() && f.news.is_empty(), "the words may be said again");
     }
 
     #[test]
