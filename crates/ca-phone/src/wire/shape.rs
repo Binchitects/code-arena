@@ -48,6 +48,25 @@ pub fn line(way: Way, line: &[u8]) -> Result<(&'static Message, Value), Wrong> {
     read(way, &m)
 }
 
+/// Whether a message that is known the way `way` holds a text longer than it may be, at any depth: what [`read`] refuses
+/// it for, where the words in it may be a person's.
+pub fn too_long(way: Way, m: &Value) -> bool {
+    fn long<'a>(way: Way, fields: impl Iterator<Item = &'a Field>, m: &Value) -> bool {
+        let mut fields = fields;
+        fields.any(|f| m.get(names::said(way, f)).is_some_and(|v| long_one(way, &f.kind, v)))
+    }
+    fn long_one(way: Way, kind: &Kind, v: &Value) -> bool {
+        match kind {
+            Kind::Text(most) => v.as_str().is_some_and(|s| s.len() > *most),
+            Kind::List(of, _) => v.as_array().is_some_and(|all| all.iter().any(|v| long_one(way, of, v))),
+            Kind::Object(fields) => long(way, fields.iter(), v),
+            _ => false,
+        }
+    }
+    let Some(what) = m["type"].as_str().and_then(|name| names::find(way, name)) else { return false };
+    long(way, names::head(way, what).chain(what.fields), m)
+}
+
 /// A message to be sent the way `way`, made anew from `m`: its known fields alone, texts and lists cut to their
 /// longest. None: no such message goes that way, or a field it must have is not there.
 pub fn tell(way: Way, m: &Value) -> Option<Value> {

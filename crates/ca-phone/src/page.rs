@@ -1,6 +1,6 @@
 //! What comes in, taken apart: the page's lines by the page's list, the shell's by the shell's, each given to its part.
 //! A line that is not on its list is dropped and counted: the page has no word for a yes, for pairing, for a password or
-//! for forgetting.
+//! for forgetting. One that is on it and holds words too long for it is dropped too, and the page is told so.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -33,6 +33,14 @@ pub const ARENA_TOO: &[&str] = &[
 pub(crate) async fn heard(core: &Arc<Core>, bytes: &[u8]) {
     let Ok((what, m)) = shape::line(Way::PageToEngine, bytes) else {
         core.dropped.fetch_add(1, Ordering::Relaxed);
+        // Words longer than a message holds are a person's all the same: that they did not go is said, with their key.
+        // The note is made anew from the list as every line for the page is, so nothing of the line passes that is
+        // not a number, a row or a key.
+        if let Ok(m) = serde_json::from_slice::<Value>(bytes)
+            && shape::too_long(Way::PageToEngine, &m)
+        {
+            core.note(&m, words::TOO_LONG);
+        }
         return;
     };
     if what.name == "phone_thread" || what.name == "phone_follow" {
