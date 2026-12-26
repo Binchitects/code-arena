@@ -2041,7 +2041,7 @@ mod tests {
         let mut shown = Message::tool("a", "x.png");
         let holds = |m: &Message| {
             let r = Request { messages: vec![Message::user("look"), m.clone()], ..Default::default() };
-            let inside = providers::anthropic_body(&r.to_wire_in_results(), "claude-x", &Thinking::Default);
+            let inside = providers::anthropic_body(&r.to_wire_in_results(), "m", &Thinking::Default);
             [has_pictures(&r.to_wire()), has_pictures(&inside)]
         };
         assert_eq!(holds(&shown), [false, false]);

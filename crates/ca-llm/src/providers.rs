@@ -1003,7 +1003,7 @@ mod tests {
         shown.images = vec!["data:image/png;base64,AAAA".into()];
         let messages = vec![crate::Message::user("look"), asked, shown, crate::Message::tool("b", "words")];
         let r = crate::Request { messages, ..Default::default() };
-        let b = anthropic_body(&r.to_wire_in_results(), "claude-x", &crate::Thinking::Default);
+        let b = anthropic_body(&r.to_wire_in_results(), "m", &crate::Thinking::Default);
         let sent = b["messages"].as_array().expect("messages");
         assert_eq!(sent.len(), 3, "no message of its own: {b}");
         assert_eq!(
