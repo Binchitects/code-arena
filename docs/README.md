@@ -28,7 +28,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, `/resolve` for merge conflicts, exporting a session as Markdown or HTML, `/share`, and rules by path |
 | [catalogue.md](catalogue.md) | Plugins and skills from a git repository or a folder: adding one, reading what an entry holds, installing and updating it |
 | [notices.md](notices.md) | Being told when a run waits for you, ends or fails: a push to your own server, a notice from the terminal's chat |
-| [phone.md](phone.md) | The Android app: the way through your computer and the way through Arena, pairing, what a phone may do and never may, Arena's sign-in, what is kept on the phone, a lost phone |
+| [phone.md](phone.md) | The Android app: the way through your computer and the way through Arena, pairing, what a phone may do and never may, Arena's sign-in, what the app asks Android for, what is kept on the phone, a lost phone |
 | [sessions.md](sessions.md) | All sessions in one list: `code-arena sessions`, All Folders in the window, and how a session is known to work, wait or be interrupted; `code-arena trace`, a page of where a session's time went |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [telemetry.md](telemetry.md) | `telemetry.otlp`: numbers about your turns sent to a collector of your own, off until you name one |
