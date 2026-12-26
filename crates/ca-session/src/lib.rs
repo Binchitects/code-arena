@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 mod across;
+mod desk;
 mod kept;
 pub mod legacy;
 pub mod live;
@@ -12,6 +13,7 @@ mod recover;
 mod spill;
 mod undo;
 pub use across::{Cost, Standing};
+pub use desk::{Files, Hit, LastTurn, Stop};
 pub use recover::{alone, heard, maintain, recovered, snapshot_to, snapshots};
 pub use spill::{SpillPolicy, SpillReport};
 pub use undo::{ACCEPTED, APART, Undo, UndoBefore, UndoChange, UndoCopy, UndoGiven, UndoPolicy, UndoReport, undo_file};
@@ -37,6 +39,8 @@ pub enum SessionError {
         how = ca_core::inside::update_words()
     )]
     Newer { found: i64 },
+    #[error("the search was stopped")]
+    Stopped,
 }
 
 impl SessionError {
