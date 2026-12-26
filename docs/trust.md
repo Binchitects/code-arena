@@ -450,6 +450,24 @@ copies of a session not used for 30 days are removed. What is left out, and the 
 What it does not cover: a secret whose file has an ordinary name and whose text does not look like a key is copied as
 any other file is.
 
+## Phones
+
+A paired phone can see your sessions and, as far as you allowed it, answer questions and write in chats. Off until
+`code-arena phone on`, and with it off nothing listens. What holds a phone:
+
+- It is let in by you, on the computer, after you compared six digits. The computer answers on private addresses only, and
+  says nothing to who has no paired key.
+- A list says what a phone may say, with each of the three rights. No right lets it say "always", change a mode, a permission
+  or a setting, trust a folder, run a `/` or `!` command, use a terminal, or see a key. A session in `yolo` takes no words
+  from a phone.
+- An Allow needs the phone's fingerprint or screen lock and is signed for that one question, whole; the computer checks it. It
+  counts once.
+- `phone.*` is read from your own settings only. A project cannot switch it on, and an administrator can keep it off (above).
+
+What it does not cover: who has the phone and its screen lock is you, to Code Arena. The phone keeps copies of chats until it
+hears that it was removed. A phone that signed in to Arena has a key of Arena's, which is taken back in Arena and not by removing
+the phone here. All of it, with what to do when a phone is lost, is in [phone.md](phone.md).
+
 ## Where API keys are kept
 
 Read from the code, not from your files:
@@ -481,24 +499,6 @@ Arena may give Core Intel an address with a name of its own under Arena's host, 
 connects to Arena's own address and asks for Core Intel there by its name. Your key is sent only once the server has
 shown a certificate for that name which this computer trusts, never over http, and an address you set yourself
 (`ARENA_CORE_INTEL_URL`) is used only as you wrote it. `code-arena doctor`, `/mcp` and the log say when it is so.
-
-## Phones
-
-A paired phone can see your sessions and, as far as you allowed it, answer questions and write in chats. Off until
-`code-arena phone on`, and with it off nothing listens. What holds a phone:
-
-- It is let in by you, on the computer, after you compared six digits. The computer answers on private addresses only, and
-  says nothing to who has no paired key.
-- A list says what a phone may say, with each of the three rights. No right lets it say "always", change a mode, a permission
-  or a setting, trust a folder, run a `/` or `!` command, use a terminal, or see a key. A session in `yolo` takes no words
-  from a phone.
-- An Allow needs the phone's fingerprint or screen lock and is signed for that one question, whole; the computer checks it. It
-  counts once.
-- `phone.*` is read from your own settings only. A project cannot switch it on, and an administrator can keep it off (above).
-
-What it does not cover: who has the phone and its screen lock is you, to Code Arena. The phone keeps copies of chats until it
-hears that it was removed. A phone that signed in to Arena has a key of Arena's, which is taken back in Arena and not by removing
-the phone here. All of it, with what to do when a phone is lost, is in [phone.md](phone.md).
 
 ### What stays on this machine
 

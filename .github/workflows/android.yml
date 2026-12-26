@@ -44,7 +44,7 @@ jobs:
           if [ "$PUSHED_TO_MAIN" = true ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             # The crates are those scripts/phone-tree.sh finds in the app's library.
             git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -qE \
-              '^(android/|web/|scripts/(android-[a-z]+|phone-tree)\.sh$|crates/ca-(phone|phone-jni|arena|core|llm|net|settings)/|crates/ca-cli/tests/fixtures/phone(_qr)?/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/android\.yml$)' ||
+              '^(android/|web/|scripts/(android-[a-z]+\.(sh|py)|phone-tree\.sh)$|crates/ca-(phone|phone-jni|arena|core|llm|net|settings)/|crates/ca-cli/tests/fixtures/phone(_qr)?/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/android\.yml$)' ||
               build=false
           fi
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
@@ -149,31 +149,6 @@ jobs:
           path: android/app/build/reports
           if-no-files-found: ignore
           retention-days: 7
-
-  # The engine's tests on Windows and macOS, for the branch android alone: elsewhere ci.yml runs them with the rest of
-  # the workspace, and it does not run on that branch.
-  elsewhere:
-    name: The engine's tests (${{ matrix.os }})
-    needs: wanted
-    if: github.ref == 'refs/heads/android'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2025, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - name: Toolchain (rust-toolchain.toml)
-        shell: bash
-        run: |
-          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          rustup toolchain install "$toolchain" --profile minimal --no-self-update
-          rustup default "$toolchain"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: android-${{ matrix.os }}
-      - run: cargo test --locked --no-fail-fast -p ca-phone -p ca-phone-jni
 
   # The app started and used, which nothing else here does: on the branch android and by hand. It is the engine for
   # x86_64; the one for phones (arm64) first runs on a phone.

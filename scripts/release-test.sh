@@ -521,12 +521,17 @@ apart() {
 check "  and no other download brings the unsigned one" apart
 check "nothing of a try-out reaches a release" is "$(grep -v '^ *#' "$flows/release.yml" | count 'android-debug\|assembleDebug\|app-debug')" 0
 check "  nor has the try-out a secret or leave to write" is "$(grep -v '^ *#' "$flows/android.yml" | count 'secrets\.\|: write\|environment:')" 0
-for j in elsewhere emulator; do
-  check "the job \"$j\" is for the branch android alone, or by hand" \
-    sh -c 'printf "%s\n" "$1" | grep -q "^    if: github.ref == .refs/heads/android.\( || github.event_name == .workflow_dispatch.\)\{0,1\}$"' - "$(job android "$j")"
-done
+check "the emulator is for the branch android alone, or by hand" \
+  sh -c 'printf "%s\n" "$1" | grep -q "^    if: github.ref == .refs/heads/android.\( || github.event_name == .workflow_dispatch.\)\{1\}$"' - "$(job android emulator)"
 check "  and gives the script the APK and the program" is "$(job android emulator | \
   count 'android-emulator.sh "$RUNNER_TEMP/code-arena-android-debug.apk" "$PWD/target/debug/code-arena"$')" 1
+# What is first run for a tag there is no trying: it is what android.yml runs for each change.
+check "the app's page is built for a release as it is tried" is "$(job release android | grep -o 'npx vite build.*')" "$(job android build | grep -o 'npx vite build.*')"
+check "  and its engine by the same script" is "$(job release android | count 'phone-tree.sh && sh scripts/android-engine.sh arm64$')$(job android build | count 'scripts/android-engine.sh arm64')" 11
+for name in applicationId versionName buildToolsVersion; do
+  check "  $name is in build.gradle as android-sign.sh reads it" is \
+    "$(sed -n "s/^ *$name = '\([^']*\)'.*/\1/p" "$root/android/app/build.gradle" | grep -c '^[a-z0-9.]\{3,\}$')" 1
+done
 # A change to one of the app's own crates, or to a script of its build, is one android.yml builds for on main.
 touched=$(sed -n "s/^ *'\(\^(android.*)\)' ||\$/\1/p" "$flows/android.yml")
 builds_for() { printf '%s\n' "$1" | grep -qE "$touched"; }
@@ -548,7 +553,7 @@ own() {
 app_crates=$(own)
 check "the app's own crates are found" is "$(printf '%s\n' $app_crates | count '^ca-phone$\|^ca-net$\|^ca-core$')" 3
 for f in $(printf 'crates/%s/src/lib.rs\n' $app_crates) android/app/build.gradle web/src/main.ts Cargo.lock \
-  scripts/android-engine.sh scripts/android-sign.sh scripts/android-key.sh scripts/android-gradle.sh scripts/phone-tree.sh; do
+  scripts/android-engine.sh scripts/android-sign.sh scripts/android-key.sh scripts/android-gradle.sh scripts/phone-tree.sh scripts/android-licences.py; do
   check "a change to $f builds the app" builds_for "$f"
 done
 for f in crates/ca-cli/src/main.rs crates/ca-agent/src/lib.rs docs/phone.md README.md scripts/install.sh keys/android-cert.pem; do

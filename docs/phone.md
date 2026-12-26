@@ -83,7 +83,7 @@ They are read from your own `settings.json` only: a project cannot set them.
 
 **A server where nobody logs in** needs a service of your own. In place of `code-arena phone on`, set `phone.enabled` to `true`
 and `phone.atLogin` to `false` in your `settings.json`, and write `~/.config/systemd/user/code-arena-phone.service` with the
-program's full path (`command -v code-arena`):
+program's full path (`command -v code-arena`). It is written from what the program does and was not run on a server yet:
 
     [Unit]
     Description=Code Arena answers paired phones
@@ -198,8 +198,7 @@ there under Your account, API keys.
 - On a locked screen a notice of the app says only that something waits.
 - When the computer is off nobody tells you anything, not that it went off either.
 
-Phone makers stop apps in the background in ways of their own. Where notices come late, take Code Arena and ntfy out of the
-battery savings in Android's settings.
+Phone makers stop apps in the background in ways of their own, and how yours does was not tried: a notice may come late.
 
 ## What is kept on the phone
 

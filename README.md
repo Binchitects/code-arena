@@ -99,7 +99,7 @@ says so once, the first time. How it goes depends on how Code Arena was installe
 A running Code Arena goes on as it is: nothing is restarted, no answer, job or schedule is stopped, and "2.x is installed:
 restart to use it" is said. An older version or a pre-release is never installed by itself. The new program is started
 once with `--version` before it counts; if that fails, the one before is put back and that version is not tried again by itself. The one
-before stays beside it as `code-arena.old`. A version you put back by hand is updated again, unless `update.auto` is off. Code Arena never asks for, sees or keeps an administrator's password. In a
+before stays beside it as `code-arena.old`. A version you put back by hand is updated again, unless `update.auto` is off or the package manager was told to keep it. Code Arena never asks for, sees or keeps an administrator's password. In a
 container, in a folder you cannot write, or in one that other users of the computer can write, it only says that there is
 a newer one. Started before the network is there, it looks again within the hours. `code-arena update --check` and
 `code-arena doctor` say what is on, which way applies, when it last looked and why something did not work; what was

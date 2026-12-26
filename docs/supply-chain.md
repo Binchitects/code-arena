@@ -51,7 +51,7 @@ nobody can read). In the app are, beside our own code:
   shown in the app. `android.yml` fails when the app has any other library, or this one in another version.
 
 The Android plugin for Gradle and JUnit take part in the build and the tests and are not in the app. Gradle fetches these from Google's
-and Maven Central's repositories by their versions; their hashes are not kept in the repository, and Dependabot is not told of them.
+and Maven Central's repositories and its own plugin portal, by their versions; their hashes are not kept in the repository, and Dependabot is not told of them.
 
 ### Dependabot
 
