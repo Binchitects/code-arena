@@ -257,6 +257,35 @@ async fn a_strict_template_costs_one_request_and_never_the_persons_picture() {
     assert_eq!(sent[5..].iter().map(|r| pictures(r).len()).collect::<Vec<_>>(), [2, 1]);
 }
 
+/// A server that says of every request what others say only of a picture: nothing is learned of the pictures from it.
+#[tokio::test]
+async fn a_turn_that_is_refused_without_the_pictures_too_leaves_nothing_learned_of_them() {
+    let strict =
+        "After the optional system message, conversation roles must alternate user/assistant/user/assistant/...";
+    for words in ["messages[1].content must be a string", strict] {
+        let d = tempfile::tempdir().expect("temp");
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {"message": words}})))
+            .mount(&server)
+            .await;
+        let mut a = agent(&server, d.path(), file_tools(), large(), Mode::Ask, "You are a coding agent.");
+        // A conversation in which a tool showed a picture, and the person another.
+        let url = ca_llm::pictures::data_url("image/png", PNG);
+        let mut asked = Message::assistant("");
+        asked.tool_calls = vec![ca_llm::ToolCall { id: "c1".into(), name: "read_file".into(), arguments: "{}".into() }];
+        let mut shown = Message::tool("c1", format!("shot.png is a picture.\n(shot.png, 1×1, 70 bytes: {SHOWN}"));
+        shown.images = vec![url.clone()];
+        a.history = vec![Message::user("Read shot.png."), asked, shown, Message::assistant("A dot.")];
+        a.attached = ca_agent::Attached { section: String::new(), images: vec![url] };
+        a.turn("And this one?", &mut Quiet).await.expect_err("the server refuses all");
+        let asked = server.received_requests().await.expect("kept").len();
+        assert!((2..=4).contains(&asked), "asked again without them, and not on and on: {asked}");
+        assert!(a.gateway.sees_pictures("m").sent(), "{words}");
+        assert!(a.gateway.takes_tool_pictures("m"), "{words}");
+    }
+}
+
 #[tokio::test]
 async fn a_step_shows_as_many_pictures_as_a_message_carries() {
     let d = tempfile::tempdir().expect("temp");

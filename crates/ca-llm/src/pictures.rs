@@ -299,6 +299,11 @@ pub(crate) fn after_results(words: &str, held: bool) -> bool {
     held && words.to_ascii_lowercase().contains("must alternate")
 }
 
+/// Whether a refusal's words are of one picture, or of how many: another may be taken.
+pub(crate) fn of_one(words: &str) -> bool {
+    ONE_PICTURE.is_match(&words.to_ascii_lowercase())
+}
+
 /// Whether a refusal may be of a picture inside a tool's result alone (Anthropic's shape, `in_results`: the request held
 /// one there): some servers take only words in a result, from a model that sees a person's pictures.
 pub(crate) fn of_a_result(words: &str, in_results: bool) -> bool {

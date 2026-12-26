@@ -869,17 +869,17 @@ impl Gateway {
         }
         let named;
         let mut request = request;
-        // Whether pictures were left out for what was learned: refused all the same, they were not why.
-        let mut left_out = false;
+        // What was learned of it before this request: refused all the same without them, the pictures were not why.
+        let sees = self.sees_pictures(&request.model);
+        let (none_taken, no_results) = (sees == Sight::Refused, !self.takes_tool_pictures(&request.model));
         if request.messages.iter().any(|m| !m.images.is_empty()) {
-            let sees = self.sees_pictures(&request.model);
-            if sees == Sight::Refused || !self.takes_tool_pictures(&request.model) {
+            if none_taken || no_results {
                 // Its server takes none, or none of a tool's: what is still in the conversation is not sent to be
-                // refused again.
+                // refused again (the turn names them itself; this is for every other request).
                 let mut r = request.clone();
-                left_out = match sees {
-                    Sight::Refused => crate::pictures::leave_out(&mut r.messages),
-                    _ => crate::pictures::leave_out_results(&mut r.messages),
+                match none_taken {
+                    true => crate::pictures::leave_out(&mut r.messages),
+                    false => crate::pictures::leave_out_results(&mut r.messages),
                 };
                 named = r;
                 request = &named;
@@ -984,21 +984,27 @@ impl Gateway {
                 e.refuses_tool_pictures()
                     || e.refuses_pictures() && crate::pictures::of_a_result(&e.to_string(), pictures_in_results(&body))
             });
+            // Nor, where its words are of one picture (too large, broken), of the next result's.
+            let no_results_now = of_results && !failed.is_some_and(|e| crate::pictures::of_one(&e.to_string()));
+            // The same words for a request that held none of what was taken for their cause.
+            let not_why = failed.is_some_and(|e| {
+                let pictures = !has_pictures(&body) && e.refuses_pictures();
+                none_taken && pictures
+                    || no_results
+                        && !(step_pictures(&body) || pictures_in_results(&body))
+                        && (pictures || crate::pictures::after_results(&e.to_string(), true))
+            });
             let took = match failed {
                 None if answered.is_ok() => Some(true),
                 Some(e) if e.takes_no_pictures() && !of_results => Some(false),
                 _ => None,
             };
             let of = || self.server_of(&request.model);
-            if of_results {
+            if no_results_now {
                 self.learned.learn_results_refused(of());
             } else if let Some(took) = took.filter(|_| has_pictures(&body)) {
                 self.learned.learn(of(), took);
-            } else if left_out
-                && failed.is_some_and(|e| {
-                    !has_pictures(&body) && e.refuses_pictures() || crate::pictures::after_results(&e.to_string(), true)
-                })
-            {
+            } else if not_why {
                 // Refused in such words without them too (a template's, with no message of a step's pictures): the
                 // pictures were not why, and nothing is known of them.
                 self.learned.unlearn(&of());
@@ -2303,11 +2309,14 @@ mod tests {
             holds.images = vec!["data:image/png;base64,AAAA".into()];
             vec![person, asked, result]
         };
-        for (words, inside, learned) in [
-            ("messages.2.content.0.tool_result.content must be a string", true, Sight::Unsaid),
-            ("tool_result does not support image content", true, Sight::Unsaid),
-            ("'old' does not support image input.", true, Sight::Refused),
-            ("messages.0.content must be a string", false, Sight::Refused),
+        let large = "messages.2.content.0.tool_result.content.1.image.source.base64: image exceeds 5 MB maximum";
+        for (words, inside, learned, results) in [
+            ("messages.2.content.0.tool_result.content must be a string", true, Sight::Unsaid, false),
+            ("tool_result does not support image content", true, Sight::Unsaid, false),
+            // One picture's fault says nothing of the next result's.
+            (large, true, Sight::Unsaid, true),
+            ("'old' does not support image input.", true, Sight::Refused, true),
+            ("messages.0.content must be a string", false, Sight::Refused, true),
         ] {
             let server = MockServer::start().await;
             Mock::given(path("/v1/messages"))
@@ -2323,8 +2332,7 @@ mod tests {
             assert!(e.refuses_pictures(), "asked again without them either way: {e}");
             assert_eq!(g.sees_pictures("theirs:old"), learned, "{words}");
             // What is of a result's alone is known of the results from then on, and the person's are sent.
-            let of_results = inside && learned == Sight::Unsaid;
-            assert_eq!(g.takes_tool_pictures("theirs:old"), !of_results, "{words}");
+            assert_eq!(g.takes_tool_pictures("theirs:old"), results, "{words}");
         }
         // As OpenAI's shape has it, a step's pictures are a message as a person's are: the words are about them.
         let (server, _) =
@@ -2386,12 +2394,21 @@ mod tests {
     #[tokio::test]
     async fn what_is_refused_without_the_pictures_too_was_not_refused_for_them() {
         // A server that says of every request what others say of a picture.
-        for words in ["messages[1].content must be a string", STRICT] {
+        // Asked again as it was, or as the turn asks again: with the pictures named already.
+        for (words, named) in [("messages[1].content must be a string", false), (STRICT, false), (STRICT, true)]
+            .into_iter()
+            .chain([("messages[1].content must be a string", true)])
+        {
             let (server, _) = sighted(move |_, _| refusal(400, words)).await;
             let g = gateway(&server);
-            let request = with_a_tools_picture("m");
+            let mut request = with_a_tools_picture("m");
             g.complete(&request, &mut Quiet).await.expect_err("refused");
             assert!(!g.sees_pictures("m").sent() || !g.takes_tool_pictures("m"), "taken for the pictures: {words}");
+            if named && g.sees_pictures("m").sent() {
+                crate::pictures::leave_out_results(&mut request.messages);
+            } else if named {
+                crate::pictures::leave_out(&mut request.messages);
+            }
             g.complete(&request, &mut Quiet).await.expect_err("refused again");
             let sent = server.received_requests().await.expect("kept");
             let last = sent[1].body_json::<Value>().expect("json");
