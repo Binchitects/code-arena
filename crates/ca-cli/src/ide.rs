@@ -1852,6 +1852,20 @@ const STOP_ASKED_QUIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// and the wait for the session after it (15 s).
 const STOP_ASKED_END: std::time::Duration = std::time::Duration::from_secs(25);
 
+/// What a window opens: what it was asked to, unless a phone works in it just now; a new session then, and why.
+async fn phones_have(app: &App, opts: &Opts, resume: session::Resume) -> (session::Resume, Option<String>) {
+    let id = match &resume {
+        session::Resume::Id(id) => Some(id.clone()),
+        session::Resume::Latest => crate::remote_face::latest(app, opts),
+        _ => None,
+    };
+    let Some(id) = id else { return (resume, None) };
+    match crate::phone::lend::line::yields_here(&app.paths.data, &id).await {
+        Ok(()) => (resume, None),
+        Err(why) => (session::Resume::New, Some(why)),
+    }
+}
+
 pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     let ui = app.ui;
     // The face's messages in, the session's out: the same for the native window and a browser's page.
@@ -1885,7 +1899,16 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         phones: kept.of(),
     });
     let opts = Opts { interactive: true, modelless: true, kept_account: true, ..args.opts.clone() };
-    let mut p = session::prepare(app, &opts, approver.clone(), args.resume).await?;
+    // A window that cannot have the session it was opened on says why in a new one: it has no other place to say it.
+    let (resume, not_opened) = if native && !crate::remote_face::serving() {
+        phones_have(app, &opts, args.resume).await
+    } else {
+        (args.resume, None)
+    };
+    let mut p = session::prepare(app, &opts, approver.clone(), resume).await?;
+    if let (Some(why), Ok(mut n)) = (not_opened, p.notices.lock()) {
+        n.push((true, format!("The session was not opened, and a new one began. {why}")));
+    }
     let inbox = Arc::new(Mutex::new(Vec::<String>::new()));
     p.agent.inbox = Some(inbox.clone());
     let side = crate::ide_files::Side::new(

@@ -1038,6 +1038,16 @@ fn a_driver_for_a_phone_never_takes_a_session_another_program_has_open() {
     asked.says("Done.");
     editor.until(|v| v["type"] == "turn_end" && v["ok"] == true);
     editor.ends();
+    // Neither a run with nobody at it, whose turn goes on as well.
+    let mut c = p.command();
+    c.args(["-p", "alone", "--resume", &session, "-C"]).arg(p.folder.path());
+    let mut run = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("it runs");
+    let asked = p.asked();
+    let mut no = p.driver("phone", &["--resume", &session]);
+    let said = no.until(|v| v["type"] == "remote_refused");
+    assert!(said["error"].as_str().is_some_and(|e| e.contains("has it open (run")), "{said}");
+    asked.says("Done alone.");
+    assert!(run.wait().expect("ended").success());
     // Closed there, a phone opens it.
     let mut d = p.phones(&["--resume", &session]);
     assert_eq!(d.follow()["messages"][0]["text"], "mine");

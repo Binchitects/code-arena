@@ -1163,7 +1163,7 @@ fn stopped_by(_: &std::path::Path, _: &str, _: &Value) -> Value {
 }
 
 /// The folder's latest session on this host (`--continue`), as the session's preparing finds it.
-fn latest(app: &crate::app::App, opts: &crate::session::Opts) -> Option<String> {
+pub(crate) fn latest(app: &crate::app::App, opts: &crate::session::Opts) -> Option<String> {
     let cwd = match &opts.cwd {
         Some(c) => c.clone(),
         None => std::env::current_dir().ok()?,
