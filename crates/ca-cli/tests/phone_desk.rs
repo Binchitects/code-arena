@@ -795,6 +795,21 @@ async fn a_turn_the_program_ran_is_told_with_what_it_did_and_a_run_at_work_is_on
         let row = list["rows"].as_array().into_iter().flatten().find(|r| r["session"] == run["session"]);
         assert_eq!(row.map(|r| &r["state"]), Some(&json!("working")), "{list}");
     }
+    // Followed, the real run is read alone and says why, at once: no driver is begun beside the one that works in it,
+    // and words for it are refused.
+    let f = desk.ask(1, json!({"type": "phone_follow", "session": run["session"]}));
+    assert_eq!((&f["write"], &f["error"]), (&json!(false), &Value::Null), "{f}");
+    assert!(f["why"].as_str().is_some_and(|w| w.contains("nobody at it")), "{f}");
+    let words = json!({"type": "phone_send", "session": run["session"], "text": "Go on", "key": "k", "when": "now"});
+    let no = desk.ask(1, words);
+    assert_eq!((&no["why"], &no["text"]), (&json!("read_only"), &f["why"]), "{no}");
+    let live = std::fs::read_dir(home.data().join("live")).expect("live").flatten();
+    let faces: Vec<Value> = live
+        .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
+        .filter_map(|f| serde_json::from_slice::<Value>(&std::fs::read(f.path()).ok()?).ok())
+        .map(|r| r["face"].clone())
+        .collect();
+    assert!(!faces.contains(&json!("phone")), "no driver of the phones' own: {faces:?}");
     assert!(at_work.0.try_wait().expect("asked").is_none(), "the run goes on");
 }
 
