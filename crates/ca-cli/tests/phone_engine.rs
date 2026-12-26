@@ -27,6 +27,8 @@ use shell::StandIn;
 
 /// What a wait for something that must come gives up after: never what a test measures.
 const LONG: Duration = Duration::from_secs(60);
+/// What the computer serves.
+const CAN: [&str; 10] = ["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"];
 const LOOK: [&str; 1] = ["look"];
 const ALL: [&str; 3] = ["look", "answer", "work"];
 
@@ -455,7 +457,7 @@ fn a_phone_is_paired_by_the_codes_text_with_the_same_digits_on_both_sides_and_an
     assert_eq!(app.pairing("paired")["computer"], name);
     let state = app.up();
     assert_eq!((&state["computer"]["name"], &state["rights"]), (&json!(name), &json!(["look"])));
-    assert_eq!(state["can"], json!(["find"]));
+    assert_eq!(state["can"], json!(CAN));
     let listed = app.lists(&row(&id));
     let there = find(&listed, &row(&id)).expect("listed");
     assert_eq!((&there["title"], &there["way"]), (&json!("Why is the basket's total wrong?"), &json!("computer")));
@@ -723,13 +725,13 @@ fn rights_taken_back_while_the_phone_is_connected_hold_at_once() {
     let app = App::paired(&home, "Pixel 8", &ALL);
     app.lists(&row(&id));
     let send = |key: &str| json!({"type": "phone_send", "row": row(&id), "text": "Go on", "key": key, "when": "now"});
-    // With its right to work the words are let through, as far as this computer goes with them yet.
-    assert!(plain(&app.asks(send("k1"))["text"]).contains("cannot do this yet"));
+    // With its right to work the words are let through, as far as a session goes that this phone does not follow.
+    assert!(plain(&app.asks(send("k1"))["text"]).contains("Open it again"));
     app.shell.forget();
     let mut person = Person::at(&home);
     person.says(json!({"type": "phone_rights", "id": app.id(), "rights": LOOK}));
     let state = app.shell.page(|m| m["type"] == "app_state" && m["rights"] == json!(LOOK));
-    assert_eq!(state["can"], json!(["find"]), "{state}");
+    assert_eq!(state["can"], json!(CAN), "{state}");
     let note = app.asks(send("k2"));
     assert!(plain(&note["text"]).contains("does not allow this phone to do that"), "{note}");
     assert_eq!(home.status()["process"]["here"], 1, "the same line");
@@ -746,8 +748,7 @@ fn the_longest_line_and_the_longest_words_of_the_page_are_taken_by_the_computer(
     let id = home.session("The basket", "It is well.");
     let app = App::paired(&home, "Pixel 8", &ALL);
     app.lists(&row(&id));
-    let name = app.up()["computer"]["name"].as_str().expect("name").to_string();
-    let not_yet = format!("Code Arena on {name} cannot do this yet.");
+    let not_open = "This chat is not open on the phone any more. Open it again.";
     let picked = vec!["x".repeat(512); 20];
     let answer = |text: usize| json!({"picked": picked, "text": "y".repeat(text)});
     let with = |last: usize| {
@@ -761,12 +762,12 @@ fn the_longest_line_and_the_longest_words_of_the_page_are_taken_by_the_computer(
     let note = app.shell.page(|m| m["n"] == 77);
     assert_eq!(
         (&note["type"], &note["of"], plain(&note["text"])),
-        (&json!("app_note"), &json!("question_answer"), &*not_yet)
+        (&json!("app_note"), &json!("question_answer"), not_open)
     );
 
     let words = "\u{1}".repeat(limits::TEXT);
     let note = app.asks(json!({"type": "phone_send", "row": row(&id), "text": words, "key": "k1", "when": "now"}));
-    assert_eq!((&note["of"], &note["key"], plain(&note["text"])), (&json!("phone_send"), &json!("k1"), &*not_yet));
+    assert_eq!((&note["of"], &note["key"], plain(&note["text"])), (&json!("phone_send"), &json!("k1"), not_open));
     // One letter more is not sent at all, and that is said.
     let more = format!("{words}a");
     let note = app.asks(json!({"type": "phone_send", "row": row(&id), "text": more, "key": "k2", "when": "now"}));
@@ -775,15 +776,14 @@ fn the_longest_line_and_the_longest_words_of_the_page_are_taken_by_the_computer(
     assert_eq!(texts(&app.read_there(&row(&id))), ["The basket", "It is well."]);
 }
 
-/// Everything the page can say and this computer does not do yet is answered in a sentence, never with silence, a word of
-/// the protocol's or a line that ends.
+/// Everything the page can say is answered: by its own answer, or in a sentence, never with silence, a word of the
+/// protocol's or a line that ends.
 #[test]
-fn what_is_not_there_yet_reaches_the_page_as_plain_words() {
+fn whatever_the_page_says_is_answered_and_what_is_not_done_in_plain_words() {
     let home = Home::on();
     let id = home.session("The basket", "It is well.");
     let app = App::paired(&home, "Pixel 8", &ALL);
     app.lists(&row(&id));
-    let name = app.up()["computer"]["name"].as_str().expect("name").to_string();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/phone");
     let mut tried = BTreeSet::new();
     for file in std::fs::read_dir(examples).expect("the examples") {
@@ -798,9 +798,13 @@ fn what_is_not_there_yet_reaches_the_page_as_plain_words() {
             if m["row"].is_string() {
                 m["row"] = json!(row(&id));
             }
-            let note = app.asks(m);
-            assert_eq!((&note["type"], &note["of"]), (&json!("app_note"), &json!(kind)), "{note}");
-            assert_eq!(plain(&note["text"]), format!("Code Arena on {name} cannot do this yet."), "{kind}");
+            let a = app.asks(m);
+            if a["type"] == "app_note" {
+                assert_eq!(a["of"], json!(kind), "{a}");
+                assert!(!plain(&a["text"]).contains("cannot do this yet"), "{kind}: {a}");
+            } else {
+                assert_eq!(a["type"], json!(kind), "{a}");
+            }
             tried.insert(kind);
         }
     }

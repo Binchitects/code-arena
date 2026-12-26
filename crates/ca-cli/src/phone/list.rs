@@ -6,6 +6,7 @@
 //! It is read a page at a time, so thousands of sessions cost no more than those shown; and it is read again only when
 //! something of it changed ([`Lists::look`]).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
@@ -20,7 +21,8 @@ use ca_session::{Store, Summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::serve::CAN;
+use super::flows;
+use super::follow::Lent;
 use crate::overview::{self, Running, State, face};
 use crate::schedules::{self, Outcome, Proc, Run};
 
@@ -91,6 +93,7 @@ struct Seen {
     store: i64,
     running: Running,
     jobs: Vec<Value>,
+    lent: HashMap<String, Lent>,
     /// Rows leave the top, or say less, as time passes.
     minute: i64,
 }
@@ -100,6 +103,32 @@ struct Seen {
 pub struct Lists {
     last: Option<(Seen, Arc<Look>)>,
     number: u64,
+    /// The sessions lent now, as the desk has them.
+    pub lent: HashMap<String, Lent>,
+}
+
+/// What a row says that the store does not: who has its session open, who lends it, and whether its folder is trusted.
+struct Around<'a> {
+    running: &'a Running,
+    lent: &'a HashMap<String, Lent>,
+    data: &'a Path,
+    /// Looked up once for each folder.
+    trusted: RefCell<HashMap<String, bool>>,
+}
+
+impl<'a> Around<'a> {
+    fn new(running: &'a Running, lent: &'a HashMap<String, Lent>, paths: &'a Paths) -> Around<'a> {
+        Around { running, lent, data: &paths.data, trusted: RefCell::default() }
+    }
+
+    fn trusts(&self, folder: &str) -> bool {
+        if let Some(it) = self.trusted.borrow().get(folder) {
+            return *it;
+        }
+        let it = crate::ide_trust::trusted(self.data, Path::new(folder));
+        self.trusted.borrow_mut().insert(folder.into(), it);
+        it
+    }
 }
 
 type Read<T> = ca_session::Result<T>;
@@ -109,14 +138,16 @@ impl Lists {
     pub fn look(&mut self, store: &Store, paths: &Paths, now: i64) -> Read<Arc<Look>> {
         let running = Running::read(&paths.data);
         let (jobs, covered) = jobs(paths, now);
-        let seen = Seen { store: store.version()?, running, jobs, minute: now / 60_000 };
+        let lent = self.lent.clone();
+        let seen = Seen { store: store.version()?, running, jobs, lent, minute: now / 60_000 };
         if let Some((last, look)) = &self.last
             && *last == seen
         {
             return Ok(look.clone());
         }
         self.number += 1;
-        let look = Arc::new(Look { number: self.number, ..look(store, &seen.running, &seen.jobs, covered, now)? });
+        let around = Around::new(&seen.running, &seen.lent, paths);
+        let look = Arc::new(Look { number: self.number, ..look(store, &around, &seen.jobs, covered, now)? });
         self.last = Some((seen, look.clone()));
         Ok(look)
     }
@@ -145,6 +176,7 @@ impl Lists {
         let Some((updated, id)) = place(after) else { return Ok(None) };
         let look = self.look(store, paths, now)?;
         let running = Running::read(&paths.data);
+        let around = Around::new(&running, &self.lent, paths);
         let mut page = Page::default();
         // Who has the list was told of those at the top, or is with its next change.
         let listed = told.is_some();
@@ -153,7 +185,7 @@ impl Lists {
                 return Ok(true);
             }
             let place = place_of(&s);
-            Ok(page.takes(row(store, &running, s, now)?, place))
+            Ok(page.takes(row(store, &around, s, now)?, place))
         })?;
         if let Some(told) = told {
             page.rows.iter().for_each(|r| told.row(r));
@@ -180,11 +212,12 @@ impl Lists {
         }
         // What is not looked after any more: how it was left.
         let running = Running::read(&paths.data);
+        let around = Around::new(&running, &self.lent, paths);
         for id in told.watched.difference(&here).filter(|id| told.rows.contains_key(*id)) {
             let summary = if look.covered.contains(id) { None } else { store.summary(id).ok() };
             match summary.filter(|s| s.messages > 0) {
                 Some(s) => {
-                    let r = row(store, &running, s, now)?;
+                    let r = row(store, &around, s, now)?;
                     if told.rows.get(id) != Some(&hash_of(&r)) {
                         rows.push(r);
                     }
@@ -261,13 +294,13 @@ fn place(after: &str) -> Option<(i64, &str)> {
 }
 
 /// The first page, read anew.
-fn look(store: &Store, running: &Running, jobs: &[Value], covered: HashSet<String>, now: i64) -> Read<Look> {
+fn look(store: &Store, around: &Around<'_>, jobs: &[Value], covered: HashSet<String>, now: i64) -> Read<Look> {
     let mut have: HashSet<String> = covered.clone();
     let (mut top, mut beside) = (Vec::new(), Vec::new());
-    for id in running.sessions() {
+    for id in around.running.sessions() {
         // One with nothing said in it is not there to be shown.
         let Some(s) = store.summary(id).ok().filter(|s| s.messages > 0 && !covered.contains(id)) else { continue };
-        let r = row(store, running, s, now)?;
+        let r = row(store, around, s, now)?;
         if rank(&r) < AT_REST {
             have.insert(id.to_string());
             top.push(r);
@@ -277,7 +310,7 @@ fn look(store: &Store, running: &Running, jobs: &[Value], covered: HashSet<Strin
     }
     for s in store.went_wrong(now - WRONG_FOR, WRONG)? {
         if have.insert(s.id.clone()) {
-            let r = row(store, running, s, now)?;
+            let r = row(store, around, s, now)?;
             if rank(&r) < AT_REST {
                 top.push(r);
             } else {
@@ -302,7 +335,7 @@ fn look(store: &Store, running: &Running, jobs: &[Value], covered: HashSet<Strin
                 return Ok(true);
             }
             let place = place_of(&s);
-            Ok(page.takes(row(store, running, s, now)?, place))
+            Ok(page.takes(row(store, around, s, now)?, place))
         })?;
     }
     let after = page.after().map(str::to_string);
@@ -331,17 +364,20 @@ fn told(row: &Value) -> Value {
 }
 
 /// A session's row.
-fn row(store: &Store, running: &Running, s: Summary, now: i64) -> Read<Value> {
+fn row(store: &Store, around: &Around<'_>, s: Summary, now: i64) -> Read<Value> {
     let link = store.chat_link(&s.id)?;
-    let r = running.row(store, s)?;
+    let r = around.running.row(store, s)?;
     let s = &r.session;
     let state = stands(&r);
-    let (open, why) = reach(r.open.as_ref().map(|o| o.face.as_deref()), &s.mode);
+    let lent = around.lent.get(&s.id);
+    let (open, why) = reach(r.open.as_ref().map(|o| o.face.as_deref()), &s.mode, lent.is_some());
+    // A driver is begun in a trusted folder alone. One that is open already runs with what its program was told.
+    let why = if open.is_none() && !around.trusts(&s.folder) { Some(UNTRUSTED) } else { why };
     let mut v = json!({
         "id": s.id, "kind": "chat", "state": state, "session": s.id, "title": s.title,
         "folder": overview::shown(&s.folder), "since": r.since, "updated": s.updated, "open": open,
-        "follow": CAN.contains(&"follow") && why.is_none_or(|w| w == YOLO),
-        "write": CAN.contains(&"send") && why.is_none(), "why": why,
+        "follow": why.is_none_or(|w| w == YOLO), "write": why.is_none(), "why": why,
+        "ask": lent.and_then(|l| l.ask.as_deref()), "now": lent.and_then(|l| l.now.as_deref()),
     });
     if let Some(chat) = link.chat.filter(|_| !link.off) {
         v["chat"] = json!(chat);
@@ -378,18 +414,22 @@ fn stands(r: &overview::Row) -> &'static str {
     }
 }
 
-const YOLO: &str =
+pub const YOLO: &str =
     "Its mode is yolo, where nobody is asked before a command: words are sent to it on the computer alone.";
+
+pub const UNTRUSTED: &str =
+    "Its folder is not trusted on the computer: here it can be read. Trust it there to go on from a phone.";
+const NOT_LENT: &str = "It is open in a program that has not joined your phones: here it can be read. If it stays so, restart that program.";
 
 /// Where a session is open (`face`: none for one nobody has open, and none within for a program that does not say), and
 /// why it cannot be followed or written in from a phone, when it cannot.
-fn reach(face: Option<Option<&str>>, mode: &str) -> (Option<&'static str>, Option<&'static str>) {
+fn reach(face: Option<Option<&str>>, mode: &str, lent: bool) -> (Option<&'static str>, Option<&'static str>) {
     let yolo = (mode == "yolo").then_some(YOLO);
     let Some(face) = face else { return (None, yolo) };
     let (open, why) = match face {
-        Some(face::WINDOW) => ("window", None),
-        Some(face::BROWSER) => ("page", None),
-        Some(face::EDITOR) => ("editor", None),
+        Some(face::WINDOW) => ("window", (!lent).then_some(NOT_LENT)),
+        Some(face::BROWSER) => ("page", (!lent).then_some(NOT_LENT)),
+        Some(face::EDITOR) => ("editor", (!lent).then_some(NOT_LENT)),
         Some(face::PHONE) => ("phone", None),
         Some(face::TERMINAL) => ("terminal", Some("It is open in a terminal on the computer: here it can be read.")),
         Some(face::RUN) => ("run", Some("It is a run with nobody at it: here it can be read.")),
@@ -428,17 +468,23 @@ fn jobs(paths: &Paths, now: i64) -> (Vec<Value>, HashSet<String>) {
     (all, covered)
 }
 
-/// A run of a schedule's; none for one that was allowed, as the run that took it up stands for it.
-fn run_row(s: &schedules::Schedule, r: &Run, now: i64) -> Option<Value> {
-    let state = match r.outcome {
-        Outcome::Running if r.live(now / 1000) => "working",
+/// How a schedule's run stands at `now` (seconds since 1970), in the protocol's words; none for one that was allowed, as
+/// the run that took it up stands for it.
+pub fn stood(r: &Run, now: i64) -> Option<&'static str> {
+    Some(match r.outcome {
+        Outcome::Running if r.live(now) => "working",
         Outcome::Running | Outcome::Interrupted => "interrupted",
         Outcome::Waiting => "waiting",
         Outcome::Ok => "done",
         Outcome::Failed { .. } | Outcome::Denied => "failed",
         Outcome::Stopped => "stopped",
         Outcome::Allowed => return None,
-    };
+    })
+}
+
+/// A run of a schedule's; none for one that was allowed, as the run that took it up stands for it.
+fn run_row(s: &schedules::Schedule, r: &Run, now: i64) -> Option<Value> {
+    let state = stood(r, now / 1000)?;
     let folder = r.folder.as_ref().unwrap_or(&s.folder).display().to_string();
     let said = r.stats.as_ref().map(|s| s.summary.as_str()).filter(|s| !s.trim().is_empty());
     let first = match state {
@@ -450,7 +496,7 @@ fn run_row(s: &schedules::Schedule, r: &Run, now: i64) -> Option<Value> {
         "id": format!("schedule:{}:{}", s.name, r.id), "kind": "schedule", "state": state, "session": r.session,
         "title": s.name, "folder": overview::shown(&folder), "since": r.ended.unwrap_or(r.started) * 1000,
         "updated": r.ended.unwrap_or(r.started) * 1000, "first": first, "follow": false, "write": false,
-        "why": "A schedule's run: its output can be read.",
+        "ask": flows::question_of(&s.name, r), "why": "A schedule's run: its output can be read.",
     })))
 }
 
@@ -489,15 +535,47 @@ fn job_row(k: Kept) -> Option<Value> {
     };
     let folder = Some(&j.scope.folder).filter(|f| !f.is_empty()).map(|f| overview::shown(f));
     Some(told(&json!({
-        "id": j.id, "kind": kind, "state": state, "session": j.owner, "title": j.title, "folder": folder,
+        "id": j.id, "kind": kind, "state": state, "session": j.owner.filter(|o| !o.is_empty()), "title": j.title, "folder": folder,
         "since": j.started_ms, "updated": j.ended_ms.or(j.started_ms).unwrap_or(0), "first": j.result,
         "follow": false, "write": false,
     })))
 }
 
+/// The titles of the Arena agents' runs that go on, as they are kept here: an agent's name, then what it was given.
+pub fn arena_runs(jobs: &Path) -> Vec<String> {
+    let all = kept(jobs).into_iter().map(|k| k.job).filter(|j| j.kind == job::Kind::Arena && !j.state.ended());
+    all.map(|j| j.title).collect()
+}
+
 /// Whether some program has the session open.
 pub fn live(paths: &Paths, session: &str) -> bool {
     Running::read(&paths.data).sessions().any(|s| s == session)
+}
+
+/// Why a phone can only read a session that nobody lends; none where a driver of its own may be begun for it: nobody has
+/// it open, its folder is trusted, and no run of a schedule's is at work in it or waits for an answer.
+pub fn only_read(store: &Store, paths: &Paths, s: Summary) -> Read<Option<String>> {
+    let (session, folder) = (s.id.clone(), s.folder.clone());
+    let r = Running::read(&paths.data).row(store, s)?;
+    let (_, why) = reach(r.open.as_ref().map(|o| o.face.as_deref()), "", false);
+    if let Some(why) = why {
+        return Ok(Some(why.into()));
+    }
+    let why = if r.open.is_some() {
+        // A driver of a phone process' that ended a moment ago, or of another's: gone in a moment.
+        "Another program is about to end with it: open it again in a moment."
+    } else if schedules::running_as(&paths.config, &session).is_some() {
+        "A schedule's run works in it: here it can be read."
+    } else if flows::waits_in(paths, &session) {
+        "Its schedule's run waits for an answer: allow or deny that first."
+    } else if !Path::new(&folder).is_dir() {
+        "Its folder is not there: here it can be read."
+    } else if !crate::ide_trust::trusted(&paths.data, Path::new(&folder)) {
+        UNTRUSTED
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(why.into()))
 }
 
 #[cfg(test)]
@@ -658,7 +736,10 @@ mod tests {
         s.append(&id, &Message::tool("c", "ok"), false).expect("result");
         let d = json!({"diff": {"path": "a.rs", "added": 3, "removed": 1}});
         s.merge_details(&id, 2, d.as_object().expect("object")).expect("kept");
-        let read = |now: i64| row(&s, &Running::default(), s.summary(&id).expect("s"), now).expect("row");
+        let (_d, p) = paths();
+        let (running, lent) = (Running::default(), HashMap::new());
+        let around = Around::new(&running, &lent, &p);
+        let read = |now: i64| row(&s, &around, s.summary(&id).expect("s"), now).expect("row");
         s.set_usage(&id, 0, &json!({"cost": 0.42, "currency": "$", "cost_approx": true})).expect("cost");
         let r = read(now());
         assert_eq!((&r["chat"], &r["upto"]), (&json!("chat-1"), &json!("5512")));

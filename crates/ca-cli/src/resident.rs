@@ -18,7 +18,7 @@
 //! has neither an icon nor a card. A tray that goes (a screen that is locked turns some desktops' off) ends nothing.
 
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
-mod children;
+pub mod children;
 #[cfg(feature = "native")]
 mod desk;
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
