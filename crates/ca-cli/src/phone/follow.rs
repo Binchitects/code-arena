@@ -977,6 +977,7 @@ mod tests {
         f.tick(later + RESTS);
         assert!(!f.lenders.contains_key(&n) && f.ending.contains_key(&n));
         // Followed again before it has ended: nobody else opens the session until then.
+        f.does();
         f.follows(1, &json!({"type": "phone_follow", "session": "s1"}));
         assert!(f.does().is_empty());
         f.gone(n);

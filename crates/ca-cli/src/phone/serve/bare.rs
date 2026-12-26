@@ -64,6 +64,14 @@ pub fn fault(paths: &Paths, m: &Value) {
     }
 }
 
+/// Waits until the desk has taken what was sent there: what comes over the other way is heard after it, in the order of
+/// the lines.
+fn taken<T>(to: &mpsc::Sender<T>) {
+    while to.capacity() < to.max_capacity() && !to.is_closed() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 fn who(v: &Value) -> Who {
     let bytes = |k: &str| STANDARD.decode(v[k].as_str().unwrap_or("")).unwrap_or_default();
     let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
@@ -103,6 +111,7 @@ pub fn run(paths: &Paths) -> Option<i32> {
             let Some(v) = line.ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()) else { return };
             // Above those of the process' own drivers.
             if let Some(n) = v["lender"].as_u64() {
+                taken(&event);
                 let number = n + (1 << 32);
                 if v["gone"] == true {
                     lenders.remove(&n);
@@ -144,6 +153,7 @@ pub fn run(paths: &Paths) -> Option<i32> {
                     }
                 }
             };
+            taken(&lender);
             if event.blocking_send(e).is_err() {
                 return;
             }
