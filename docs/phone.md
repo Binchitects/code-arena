@@ -11,6 +11,7 @@ listens for a phone.
 - [What a phone may do, and what it never may](#what-a-phone-may-do-and-what-it-never-may)
 - [Arena on the phone](#arena-on-the-phone)
 - [Notices](#notices)
+- [What the app asks Android for](#what-the-app-asks-android-for)
 - [What is kept on the phone](#what-is-kept-on-the-phone)
 - [A lost or stolen phone, and taking back](#a-lost-or-stolen-phone-and-taking-back)
 
@@ -46,7 +47,8 @@ phone and press the file; Android asks once whether the browser may install apps
 
 ## Switching it on, and pairing
 
-On the computer, in the window: Settings, **Phones**. Or in a terminal, on any computer:
+On the computer, in the window: **Phones...** in the gear's menu, or the command `Code Arena: Phones…`. The
+switch at its top is the setting `phone.enabled`. Or in a terminal:
 
     code-arena phone on          # paired phones can connect from now on
     code-arena phone add         # shows a code, and asks you about the phone that reads it
@@ -57,27 +59,33 @@ On the computer, in the window: Settings, **Phones**. Or in a terminal, on any c
 
 1. The computer shows a code to photograph, with the same thing as text for a phone without a camera. It is good for one
    phone and two minutes.
-2. Read it with the app, or paste the text there. The phone shows six digits.
+2. In the app, choose **Connect a computer**, and read the code with the camera or paste its text there. The phone shows six digits.
 3. The computer shows the phone's name and six digits too, and asks what the phone may do. **Compare the digits**: if they
-   are not the same, somebody else read your code first; do not let that phone in. If they are, press Allow on the computer.
+   are not the same, somebody else read your code first; do not let that phone in. If they are, say so in the dialog and press
+   Allow on the computer.
 
 Closing the digits on the phone, or a line that breaks while the computer asks, uses the code up: make a new one. So do two
 phones that come with one code; neither is let in. At the very moment you press Allow while the phone closes the digits,
 the computer can end up with a phone in its list that is not paired on the phone's side. It can do nothing there: remove it.
 
-A phone that was not here for 30 days is asked about again on the computer before it is let in.
+A phone that was not here for 30 days is asked about again on the computer before it is let in. Each open window of Code Arena
+tells of it, also one in which you never opened the Phones dialog, and there it gets no more than it was allowed before.
 
 ### What runs on the computer
 
-One small process answers the phones, on a port of its own that stays the same. It is started by `phone on`, by the IDE, and
-when you log in (`phone.atLogin`, on). It ends with `phone off`. `code-arena uninstall` ends it and takes it out of the login;
-the next `code-arena install` puts that back.
+One small process answers the phones, on a port of its own that stays the same. With phones on it is started when you open Code
+Arena (its window, its page in a browser, or an editor with its extension), when you log in (`phone.atLogin`, on), and by
+`code-arena phone on`. It ends when phones are switched off: at once by `phone off`, else within a minute. `code-arena uninstall`
+ends it and takes it out of the login; the next `code-arena install` puts that back.
+
+It needs Code Arena installed on the computer. The program inside the VS Code extension cannot be that process, as VS Code
+deletes its folder at an update; its sessions are there on the phone all the same while an installed Code Arena answers phones.
 
 | Setting | At first | |
 |---|---|---|
 | `phone.enabled` | `false` | whether paired phones can connect. An administrator can keep it off ([trust.md](trust.md)) |
 | `phone.listen` | `[]` | the addresses or networks to answer on; empty: the private ones |
-| `phone.atLogin` | `true` | started when you log in, while `phone.enabled` is on |
+| `phone.atLogin` | `true` | phones are answered from your login on, while `phone.enabled` is on |
 
 They are read from your own `settings.json` only: a project cannot set them.
 
@@ -128,16 +136,25 @@ You choose on the computer when you allow a phone. Each right holds the ones abo
 |---|---|
 | Look | the list of sessions and work, history, search, following a run, the changed files, schedules and what they printed |
 | Answer | also: allow a question once, deny it, choose one of the agent's options, stop |
-| Work | also: write in a chat and see what waits there, a new chat or task in a folder you trust, pause or end a goal, stop a loop, run a schedule or an Arena agent that exists |
+| Work | also: write in a chat, answer the agent in your own words, see and change what waits there, a new chat or task in a folder you trust, pause or end a goal, stop a loop, run a schedule or an Arena agent that exists |
 
 **A yes asks for your fingerprint or the screen lock, each time.** The sheet with the question is drawn by the app itself and
 shows the whole command or change, not the model's words for it. The yes is signed for this very question: it is good for
-no other. A question longer than 256 KB can only be denied on the phone. There is no Allow on a notice.
+no other. Allow is there a second after the question is, so that nothing comes under your finger while you press. A question
+longer than 256 KB can only be denied on the phone. There is no Allow on a notice.
 
-A new chat or task from the phone is always in the mode `ask`. A session in `yolo` can be read, followed and stopped from a
-phone and not written in, since there every command would run with nobody asked. In `auto-edit` files are changed without a
-question, as on the computer. A chat that is open in a terminal, a `-p` run, a task another agent gave and a window on
-another computer can be read only.
+A new chat from the phone is always in the mode `ask`, and a new task only reads unless you say that it may change files. A
+session in `yolo` can be read, followed and stopped from a phone and not written in, since there every command would run with
+nobody asked; a message of a phone's that waits when a session goes into `yolo` is held. In `auto-edit` files are changed
+without a question, as on the computer. A chat that is open in a terminal, a `-p` run, a task another agent gave, a schedule's
+run at work, a window on another computer and a session of a folder you do not trust can be read only, and the phone says why.
+
+A session nobody has open on the computer is opened for the phone by the process that answers it, three at most at one time. When
+you open it on the computer meanwhile it goes on there and the phone stays with it; while a turn of the phone's runs, it is not
+cut off for that: Code Arena says so, and you wait or stop it on the phone.
+
+When you switch phones off, what a phone left waiting in a session does not begin: it is held until you continue or remove it at
+the computer.
 
 **Never, whatever you allowed:**
 
@@ -192,13 +209,31 @@ there under Your account, API keys.
 ## Notices
 
 - With [`notify.push`](notices.md) and the ntfy app on the phone you are told when a run waits, ends or fails. A press on such
-  a notice opens Code Arena on what waits. The link says `codearena://waiting` and no more: not which session, no words.
-- **Keep watching** on a run keeps the app's own line to the computer open until the run ends, six hours at most, with a
-  lasting notice that says none of your words. No server is needed for it.
-- On a locked screen a notice of the app says only that something waits.
+  a notice opens Code Arena on what waits. The link says `codearena://waiting` and no more: not which session, no words. That the
+  ntfy app opens it was not tried on a phone yet.
+- **The app itself does not tell you when a run waits or ends.** Half a minute after you leave it, it lets its line to the computer
+  go, and it comes back when you open it.
+- While an answer of Arena's comes, the app goes on behind other apps with a lasting notice, six hours at most. It says "Something of
+  yours is running" and never what, also on a locked screen. Wiped away (Android 13 and later), the app goes on no longer: what
+  came of the answer is kept.
 - When the computer is off nobody tells you anything, not that it went off either.
 
 Phone makers stop apps in the background in ways of their own, and how yours does was not tried: a notice may come late.
+
+## What the app asks Android for
+
+| Permission | What for |
+|---|---|
+| Internet, and to see whether there is a network | the computer and your Arena, and to look for the computer again at once when the network changes |
+| Camera | to read a pairing code; asked for when you first do that, and not needed if you paste the code |
+| Fingerprint, face or screen lock | for each yes, and to open the app after it locked itself |
+| Notices | the lasting one above |
+| A foreground service (for data), and to keep the phone awake | to go on behind other apps while something of yours runs, with that notice; at no other time |
+| To hide what other apps draw over it (Android 12 and later) | so that none lies over a question, the digits or a password. On Android 11 the app takes no touch there while another app is drawn over it |
+
+In Android's own names: `INTERNET`, `ACCESS_NETWORK_STATE`, `CAMERA`, `USE_BIOMETRIC`, `POST_NOTIFICATIONS`,
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `WAKE_LOCK`, `HIDE_OVERLAY_WINDOWS`. It does not ask for your files, your
+place, your contacts or the microphone.
 
 ## What is kept on the phone
 
@@ -217,14 +252,21 @@ new phone: pair the new one, and sign in there. The app sends nothing to us, and
 
 Do both, as soon as you can:
 
-1. On the computer: `code-arena phone remove NAME`, or Settings, Phones. Its line ends at once, and it cannot connect again.
+1. On the computer: `code-arena phone remove NAME`, or the bin beside its name in the Phones dialog. Its line ends at once, and it
+   cannot connect again.
 2. In Arena, if the phone was signed in there: Your account, API keys, delete `Code Arena on NAME xxxx (phone)`. **The first
    step does not do this**: Arena's keys are not the computer's to take back.
 
-`code-arena phone remove --all` takes every phone away and gives the computer a new key, so that no old code or pairing holds.
+A phone that was removed wipes what it kept of that computer as soon as it hears of it, and **not before**: at once when it is
+connected, else when it next reaches the computer. Its chats in Arena stay. **One that never comes online again keeps its copies**,
+behind the phone's screen lock and the app's own.
 
-A phone that was removed wipes what it kept of that computer as soon as it hears of it, and **not before**. It hears of it when
-it next reaches the computer. A phone that is off, or in no network, still has its copies.
+**Remove a lost phone by its name, and not with `--all`.** `code-arena phone remove --all` takes every phone away and gives the
+computer a new key, so that no old code or pairing holds. A phone that is connected then hears it and wipes. One that is away meets
+a computer with another key later, which is a stranger to it: it says nothing there, is told nothing it could believe, and wipes
+nothing. So remove the lost one by its name first, and wait with `--all` until it is no longer needed.
+
+The other way round, a phone also wipes, and is paired anew, when the computer it is paired with has lost its list of phones.
 
 What somebody with the phone can do until then:
 

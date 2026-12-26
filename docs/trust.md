@@ -452,20 +452,27 @@ any other file is.
 
 ## Phones
 
-A paired phone can see your sessions and, as far as you allowed it, answer questions and write in chats. Off until
-`code-arena phone on`, and with it off nothing listens. What holds a phone:
+A paired phone can see your sessions and, as far as you allowed it, answer questions and write in chats. Off until you switch it
+on, in the window (the Phones dialog) or with `code-arena phone on`, and with it off nothing listens. What holds a phone:
 
-- It is let in by you, on the computer, after you compared six digits. The computer answers on private addresses only, and
+- It is let in by you, on the computer, after you compared six digits. One that was away for 30 days is let in by you again, and
+  gets no more than it had. The computer answers on private addresses only, and
   says nothing to who has no paired key.
 - A list says what a phone may say, with each of the three rights. No right lets it say "always", change a mode, a permission
   or a setting, trust a folder, run a `/` or `!` command, use a terminal, or see a key. A session in `yolo` takes no words
-  from a phone.
+  from a phone, and one of a folder you do not trust can only be read.
+- Words of a phone's reach the agent as yours, so a phone that may only answer can choose among the agent's options and write no
+  words of its own. What a phone left waiting does not begin once you switched phones off: you decide about it.
 - An Allow needs the phone's fingerprint or screen lock and is signed for that one question, whole; the computer checks it. It
   counts once.
 - `phone.*` is read from your own settings only. A project cannot switch it on, and an administrator can keep it off (above).
 
 What it does not cover: who has the phone and its screen lock is you, to Code Arena. The phone keeps copies of chats until it
-hears that it was removed. A phone that signed in to Arena has a key of Arena's, which is taken back in Arena and not by removing
+hears that it was removed, which is when it next reaches this computer: one that never does keeps them, behind its screen lock.
+After `code-arena phone remove --all` the computer has a new key and is a stranger to a phone that was away, which then wipes
+nothing: remove a lost phone by its name. The app asks Android for nine permissions, each named with its reason in
+[phone.md](phone.md#what-the-app-asks-android-for), and goes on in the background, as a foreground service with a notice, only while
+something of yours runs. A phone that signed in to Arena has a key of Arena's, which is taken back in Arena and not by removing
 the phone here. All of it, with what to do when a phone is lost, is in [phone.md](phone.md).
 
 ## Where API keys are kept

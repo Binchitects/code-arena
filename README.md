@@ -124,12 +124,15 @@ and [sdk/](sdk/README.md) has two small clients to copy, for TypeScript and Pyth
 
 An Android app (Android 11 or later) shows what runs and what waits on your computer, answers its questions with your
 fingerprint, and goes on with your chats, through Arena too when the computer is off. The APK is in the
-[release](https://github.com/Binchitects/code-arena/releases/latest). It is off until you switch it on:
+[release](https://github.com/Binchitects/code-arena/releases/latest). It is off until you switch it on, in the window (**Phones...** in
+the gear's menu) or in a terminal:
 
 ```bash
 code-arena phone on       # let paired phones connect, in your own network or VPN
 code-arena phone add      # a code for the app to read; you compare six digits and allow it
 ```
+
+In the app, choose **Connect a computer** and read that code.
 
 What a phone may do and never may, and what to do when it is lost: [docs/phone.md](docs/phone.md).
 

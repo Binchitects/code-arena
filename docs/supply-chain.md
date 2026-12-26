@@ -133,11 +133,13 @@ A program that replaces itself with nobody looking is worth attacking, so:
   makes the key is in `docs/releasing.md`.
 - **The Android app has no key yet.** `keys/android-cert.pem` is empty, and until the owner has made the key (`docs/releasing.md`) no
   release from 2.13.0 on can be published.
+- **What builds the Android app is not checked by hash.** Gradle and the SDK are the runner's own, and what Gradle fetches is taken
+  by its version.
 - **No SBOM.** No software bill of materials is generated or attached to releases.
 - **No build provenance attestations.** Releases carry no attestation that links an archive to the commit and workflow
   that built it.
-- **Actions are pinned by version tag, not by commit.** A moved tag would change what runs. Pinning by commit hash and
-  automated update pull requests (Dependabot) are not set up.
+- **Actions are pinned by version tag, not by commit.** A moved tag would change what runs. Dependabot asks for
+  newer versions of them (above); pinning by commit hash is not set up.
 - **The release does not wait for tests.** See step 2 above.
 - **Windows and macOS packages are not signed** with Authenticode or an Apple developer identity.
 - **No reproducibility claim.** Two builds of the same tag have not been compared byte for byte.
