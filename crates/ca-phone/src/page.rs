@@ -105,33 +105,39 @@ async fn leave(core: &Arc<Core>, m: &Value) {
 }
 
 async fn ready(core: &Arc<Core>) {
-    pair::known(core);
-    {
+    known(core).await;
+    let removed = {
         let mut line = core.line.held();
         line.told.clear();
         // The page knows nothing yet: how things stand is said even if it is as it was.
         line.said = None;
-    }
+        line.page = true;
+        line.removed.take()
+    };
     state(core);
+    if let Some(removed) = removed {
+        core.note(&Value::Null, &removed);
+    }
     list::page(core, &json!({"type": "phone_list"})).await;
+}
+
+/// Who this phone is paired with and signed in as is read, if it was not yet: before that nobody can say how things
+/// stand.
+pub(crate) async fn known(core: &Arc<Core>) {
+    pair::known(core);
+    arena::signin::account(core).await;
 }
 
 /// How things stand, told to the page when it is not what it was told last.
 pub(crate) fn state(core: &Core) {
     // Arena's own lock is let go before the line's is taken.
-    let (arena, wrong) = (arena::standing(core), arena::wrong(core));
+    let (arena, stands) = arena::standing(core);
     // One look at all of it, held until it is told: of two who tell it at once none tells the older one last.
     let mut line = core.line.held();
     let mut m = json!({
         "type": "app_state", "arena": arena, "can": [], "rights": [], "version": core.setup.app, "newer": line.newer,
     });
-    line.tells(&mut m, core.clock.now());
-    // The computer's trouble is said first: its line at the top stands until it is over.
-    if m["top"].is_null()
-        && let Some(wrong) = wrong
-    {
-        m["top"] = json!(wrong);
-    }
+    line.tells(&mut m, stands, core.clock.now());
     if line.said.as_ref() != Some(&m) {
         core.calls.page(&m);
         line.said = Some(m);

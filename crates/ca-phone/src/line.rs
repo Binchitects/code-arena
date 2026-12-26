@@ -29,7 +29,7 @@ use crate::pair::{Computer, Keys, Paired};
 use crate::sheet::Question;
 use crate::wire::names::{self, About, Field, Kind, PAGE_PASSES, TO_PAGE_PASSES, Way};
 use crate::wire::{keys, limits, shape, texts};
-use crate::{Core, Key, No, held, list, newer, page, pair, sheet, thread, words};
+use crate::{Core, Key, No, arena, held, list, newer, page, pair, sheet, thread, words};
 
 /// What of the page's this part answers beside [`PAGE_PASSES`].
 pub const PAGE: &[&str] = &["page_watch"];
@@ -63,6 +63,8 @@ pub struct Line {
     pub(crate) saving: tokio::sync::Mutex<()>,
     /// One look for a newer version at a time.
     pub(crate) looking: tokio::sync::Mutex<()>,
+    /// What the shell's lasting notice says now, and none while it is not there.
+    notice: Mutex<Option<&'static str>>,
     /// Held by whoever writes down what a session told: a computer is forgotten once none does any more.
     pub(crate) telling: Arc<tokio::sync::RwLock<()>>,
 }
@@ -101,6 +103,10 @@ pub(crate) struct State {
     pub told: HashSet<String>,
     /// What the page was told of all this last.
     pub said: Option<Value>,
+    /// The page said that it is there.
+    pub page: bool,
+    /// That this phone was removed on a computer, for the page once it is there.
+    pub removed: Option<String>,
     next: u64,
     /// How many lines were in: the number of the last.
     lines: u64,
@@ -340,8 +346,20 @@ impl State {
         self.watch.as_ref().is_some_and(|w| w.of == id && Instant::now() < w.until)
     }
 
-    /// How the computer stands, as `app_state` has it.
-    pub fn tells(&self, m: &mut Value, now: i64) {
+    /// How the computer stands, as `app_state` has it, and the whole line at the top: the computer's trouble first,
+    /// then Arena's.
+    pub fn tells(&self, m: &mut Value, arena: arena::Stands, now: i64) {
+        self.computers(m, arena, now);
+        if m["top"].is_null() {
+            match arena {
+                arena::Stands::Away(since) => m["top"] = json!(words::arena::away(since, now)),
+                arena::Stands::Refuses => m["top"] = json!(words::arena::KEY_REFUSED),
+                arena::Stands::Unknown | arena::Stands::Answers => {}
+            }
+        }
+    }
+
+    fn computers(&self, m: &mut Value, arena: arena::Stands, now: i64) {
         let computers = self.paired.as_ref().map(|p| p.computers.as_slice()).unwrap_or_default();
         let Some(shown) = self.paired.as_ref().and_then(Paired::shown) else {
             m["computer"] = json!({"known": false});
@@ -357,7 +375,14 @@ impl State {
             Stands::Away { since, why } => {
                 side["away"] = json!(true);
                 side["since"] = json!(since);
-                m["top"] = json!(words::line::away(&name, *since, now, why));
+                let away = words::line::away(&name, *since, now, why);
+                // And what is left without it.
+                m["top"] = json!(match arena {
+                    arena::Stands::Unknown => away,
+                    arena::Stands::Answers => format!("{away} {}", words::arena::THROUGH_ARENA),
+                    arena::Stands::Away(_) => format!("{away} {}", words::arena::NEITHER),
+                    arena::Stands::Refuses => format!("{away} {}", words::arena::KEY_REFUSED),
+                });
             }
         }
         m["computer"] = side;
@@ -394,13 +419,17 @@ pub async fn shell(core: &Arc<Core>, m: &Value) {
                 state.front = Front::Behind(Instant::now());
             }
             Some("shell_network") if m["up"] == true => state.moved = true,
-            // The notice is gone with it: the shell, or the person, ended it.
+            // The notice is gone with it: the shell, or the person, ended it. An answer that still comes from Arena
+            // comes on without one.
             Some("shell_watch_ended") => state.watch = None,
             _ => return,
         }
     }
     if m["type"] == "shell_front" {
         in_front(core);
+    }
+    if m["type"] == "shell_watch_ended" {
+        *held(&line.notice) = None;
     }
     line.wake.notify_one();
 }
@@ -1343,12 +1372,22 @@ fn watched_long(core: &Core) {
     }
 }
 
-/// The shell's lasting notice while a run is watched. None: it ends.
-///
-/// There is one notice, and Arena's part says it too while an answer comes (`arena::answer`).
-fn notice(core: &Core) {
-    let text = core.line.held().watch.is_some().then_some(words::line::WATCHING);
-    core.calls.shell(&json!({"type": "show_notice", "text": text}));
+/// The shell's one lasting notice: there while a run is watched or an answer comes from Arena, and ended when neither is
+/// so any more. Called after each change of the two, with neither's lock held. What is so is looked at and said under a
+/// lock of its own, so that of two who say it at once none says the older last.
+pub(crate) fn notice(core: &Core) {
+    let mut there = held(&core.line.notice);
+    let answers = arena::answers(core);
+    let watched = core.line.held().watch.is_some();
+    let text = match (watched, answers) {
+        (true, _) => Some(words::line::WATCHING),
+        (_, true) => Some(words::arena::NOTICE),
+        _ => None,
+    };
+    if *there != text {
+        core.calls.shell(&json!({"type": "show_notice", "text": text}));
+        *there = text;
+    }
 }
 
 // ---- what the page says ----

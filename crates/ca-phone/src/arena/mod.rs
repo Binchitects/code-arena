@@ -155,7 +155,8 @@ impl Arena {
     fn reached(&self, core: &Core, went: Result<(), &ca_arena::ArenaError>) {
         let changed = {
             let mut state = self.state();
-            let before = (state.away, state.refused);
+            let before = (state.away, state.refused, state.heard);
+            state.heard = true;
             match went {
                 Err(ca_arena::ArenaError::Net(_)) => {
                     state.away.get_or_insert_with(|| core.clock.now());
@@ -165,7 +166,7 @@ impl Arena {
                 Ok(()) => (state.away, state.refused) = (None, false),
                 Err(_) => state.away = None,
             }
-            before != (state.away, state.refused)
+            before != (state.away, state.refused, state.heard)
         };
         if changed {
             stands_anew(core);
@@ -179,12 +180,37 @@ impl Arena {
     }
 }
 
-/// How Arena stands, for the page's `app_state.arena`.
-pub fn standing(core: &Core) -> Value {
+/// How Arena stands, for the line at the top.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Stands {
+    /// The phone is not signed in, or nobody knows yet whether Arena answers.
+    Unknown,
+    Answers,
+    Away(i64),
+    /// It does not take this phone's key any more.
+    Refuses,
+}
+
+/// How Arena stands, for the page's `app_state.arena` and for its line at the top.
+pub(crate) fn standing(core: &Core) -> (Value, Stands) {
     let state = core.arena.state();
+    let stands = match (&state.account, state.away) {
+        (Seen::NotYet | Seen::Nobody, _) => Stands::Unknown,
+        _ if state.refused => Stands::Refuses,
+        (_, Some(since)) => Stands::Away(since),
+        _ if state.heard => Stands::Answers,
+        _ => Stands::Unknown,
+    };
+    (told(&state), stands)
+}
+
+fn told(state: &State) -> Value {
     let mut m = json!({"known": matches!(state.account, Seen::In(_))});
     if let Seen::In(a) = &state.account {
         m["name"] = json!(a.place.host());
+        if !state.heard {
+            m["unheard"] = json!(true);
+        }
     }
     if let Some(since) = state.away {
         (m["away"], m["since"]) = (json!(true), json!(since));
@@ -195,7 +221,12 @@ pub fn standing(core: &Core) -> Value {
     m
 }
 
-/// Why nothing goes through Arena though it answers and the phone is signed in, for the line at the top.
+/// Whether an answer comes from Arena now, for the lasting notice.
+pub(crate) fn answers(core: &Core) -> bool {
+    core.arena.state().chats.values().any(chats::Chat::runs)
+}
+
+/// Why nothing goes through Arena though it answers and the phone is signed in.
 pub fn wrong(core: &Core) -> Option<&'static str> {
     core.arena.state().refused.then_some(words::arena::KEY_REFUSED)
 }

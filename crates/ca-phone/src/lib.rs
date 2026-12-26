@@ -182,7 +182,7 @@ impl Engine {
             Inner { setup, clock, calls, running: Mutex::new(None), fault: Mutex::new(None) }
         });
         inner.calls.begun()?;
-        inner.begin()?;
+        inner.begin(false)?;
         Ok(Engine { inner })
     }
 
@@ -252,8 +252,9 @@ impl Inner {
         }
     }
 
-    /// The parts begin: a runtime, the kept copy, and who takes the lines that come.
-    fn begin(self: &Arc<Self>) -> Result<(), StartError> {
+    /// The parts begin: a runtime, the kept copy, and who takes the lines that come. `again`: the shell asked for it
+    /// (`shell_again`), and the page hears of it.
+    fn begin(self: &Arc<Self>, again: bool) -> Result<(), StartError> {
         let n = AtomicUsize::new(0);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -282,7 +283,7 @@ impl Inner {
             dropped: AtomicU64::new(0),
         });
         let (inbox, came) = unbounded_channel();
-        core.run(take(core.clone(), came));
+        core.run(take(core.clone(), came, again));
         *held(&self.running) = Some(Running { inbox, runtime });
         Ok(())
     }
@@ -304,7 +305,9 @@ impl Inner {
             let now = Instant::now();
             let soon = held(&inner.fault).replace(now).is_some_and(|last| now.duration_since(last) < SOON);
             Folder::new(inner.setup.folder.clone()).fault(&inner.setup.app, inner.clock.now());
-            let down = soon || inner.begin().is_err();
+            // Nothing is watched any more and no answer comes: both were the parts'.
+            inner.calls.shell(&json!({"type": "show_notice"}));
+            let down = soon || inner.begin(false).is_err();
             let text = if down { words::DOWN } else { words::FAULT };
             inner.calls.shell(&json!({"type": "show_fault", "text": text, "down": down}));
             inner.calls.page(&json!({"type": "app_note", "text": text}));
@@ -312,7 +315,7 @@ impl Inner {
     }
 
     fn again(self: &Arc<Self>) {
-        if held(&self.running).is_none() && self.begin().is_err() {
+        if held(&self.running).is_none() && self.begin(true).is_err() {
             self.calls.shell(&json!({"type": "show_fault", "text": words::DOWN, "down": true}));
         }
     }
@@ -320,9 +323,14 @@ impl Inner {
 
 /// The lines that come, each after the one before was taken. A part answers a line quickly and does what takes long as
 /// work of its own ([`Core::run`]).
-async fn take(core: Arc<Core>, mut came: UnboundedReceiver<Came>) {
+async fn take(core: Arc<Core>, mut came: UnboundedReceiver<Came>, again: bool) {
     // The kept list first: which way a row goes is asked from the first line on, and by Arena's part as it begins.
     list::begin(&core).await;
+    if again {
+        // To a page that was told that the engine had stopped, this says that it is there.
+        page::known(&core).await;
+        page::state(&core);
+    }
     let own = core.clone();
     core.run(async move { arena::begin(&own).await });
     while let Some(line) = came.recv().await {

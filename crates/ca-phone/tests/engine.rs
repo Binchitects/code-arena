@@ -179,8 +179,10 @@ async fn after_a_fault_it_starts_once_more_and_after_a_second_one_waits_for_the_
     assert_eq!(s.shell(is("show_fault"))["down"], true);
     s.forget();
     e.shell(br#"{"type":"shell_again"}"#, None);
-    say(&e, json!({"type": "page_ready"}));
+    // By itself: a page that was told that the engine stopped is told by this that it is there again.
     s.page(is("app_state"));
+    say(&e, json!({"type": "page_ready"}));
+    s.page(is("phone_list"));
 }
 
 /// The engine writes under its folder and nowhere else. A program of its own, as the home folder is a process's.

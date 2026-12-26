@@ -348,6 +348,133 @@ fn the_page_and_the_settings_are_told_how_arena_stands() {
     assert_eq!(state["arena"]["refused"], Value::Null);
 }
 
+/// The line at the top is made here, whole, with the trouble of both: every row of the document's table, by the way each
+/// comes about. Until Arena was heard nothing says that something goes through it.
+#[test]
+fn the_line_at_the_top_has_the_trouble_of_the_computer_and_of_arena() {
+    let (arena, c) = (Arena::new(), Computer::start());
+    let p = Phone::new();
+    p.page(json!({"type": "page_ready"}));
+    p.pairs(&c, 1);
+    p.signs_in(&arena);
+    let state = |away: bool, arena: &'static str| {
+        // The last one that was told: a line that was right for a moment is not looked at.
+        let until = Instant::now() + shell::WAIT;
+        loop {
+            let last = p.shell.pages().into_iter().rev().find(|m| m["type"] == "app_state");
+            if let Some(m) = last.filter(|m| {
+                let is = |k: &str| m["arena"][k] == true;
+                m["computer"]["away"] == away
+                    && match arena {
+                        "answers" => !is("away") && !is("refused") && !is("unheard"),
+                        k => is(k),
+                    }
+            }) {
+                return m["top"].as_str().map(str::to_string);
+            }
+            assert!(Instant::now() < until, "{away} {arena}: {:?}", p.shell.pages().last());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let since = |top: &str, name: &str| {
+        let rest = top.strip_prefix(&format!("{name} is away since ")).unwrap_or_else(|| panic!("{top}"));
+        let (at, rest) = rest.split_once('.').unwrap();
+        assert!(at.contains(':'), "{top}");
+        rest.trim().to_string()
+    };
+    assert_eq!(state(false, "answers"), None);
+    c.away(true);
+    c.cut();
+    assert_eq!(since(&state(true, "answers").unwrap(), "SHOP-PC"), "Chats go through Arena.");
+    // Arena too.
+    arena.drop_line("GET /", 100_000);
+    arena.drop_line("POST /", 100_000);
+    p.page(json!({"type": "phone_list"}));
+    assert_eq!(since(&state(true, "away").unwrap(), "SHOP-PC"), "Arena does not answer either.");
+    // The computer is back, Arena is not.
+    c.away(false);
+    p.shell.front(&p.engine, true);
+    assert_eq!(since(&state(false, "away").unwrap(), "Arena"), "");
+    // Arena is there again and takes the key no more.
+    arena.world().keys[0].revoked = true;
+    arena.well();
+    p.page(json!({"type": "phone_list"}));
+    assert_eq!(state(false, "refused").unwrap(), arena_words::KEY_REFUSED);
+    c.away(true);
+    c.cut();
+    assert_eq!(since(&state(true, "refused").unwrap(), "SHOP-PC"), arena_words::KEY_REFUSED);
+
+    // After a start, with an Arena that has not said a word: known, unheard, and nothing goes through it.
+    arena.world().keys[0].revoked = false;
+    let (folder, keystore, certs) = (p.folder.clone(), p.keystore.clone(), p.certs.clone());
+    drop(p);
+    for _ in 0..3 {
+        arena.silent("GET /", false);
+    }
+    let p = Phone::on(folder, keystore, certs);
+    p.page(json!({"type": "page_ready"}));
+    let first = p.shell.page(is("app_state"));
+    assert_eq!((&first["arena"]["known"], &first["arena"]["unheard"]), (&json!(true), &json!(true)), "{first}");
+    let away = p.shell.page(|m| m["type"] == "app_state" && m["computer"]["away"] == true);
+    assert_eq!(
+        (&away["arena"]["unheard"], since(away["top"].as_str().unwrap(), "SHOP-PC").as_str()),
+        (&json!(true), "")
+    );
+}
+
+/// The shell has one lasting notice for a run that is watched and for an answer that comes from Arena. Whichever is
+/// over first, it stays for the other; and it ends once, when both are.
+#[test]
+fn the_end_of_one_does_not_end_the_notice_of_the_other() {
+    for watch_first in [true, false] {
+        let (arena, c) = (Arena::new(), Computer::start());
+        let p = Phone::new();
+        p.pairs(&c, 1);
+        p.signs_in(&arena);
+        let chat = arena.give_chat("A shop's name", &[("user", "A name?"), ("assistant", "Three ideas.")]);
+        let row = format!("c:{chat}");
+        p.page(json!({"type": "page_ready"}));
+        p.lists(&row);
+        let run = |state: &str| {
+            json!({"type": "phone_list", "part": "first", "at": 5, "rows": [{"id": "a1", "session": "a1",
+                "kind": "chat", "state": state, "title": "The run", "updated": 5, "follow": true, "write": true}]})
+        };
+        c.say(run("working"));
+        p.lists("s:a1");
+        p.shell.forget();
+        p.page(json!({"type": "page_watch", "row": "s:a1", "on": true}));
+        p.shell.shell(is("show_notice"));
+        arena.answer(vec![arena::Piece::Text("One ".into()), arena::Piece::Wait, arena::Piece::Text("more.".into())]);
+        p.page(json!({"type": "phone_send", "row": row, "text": "And a fourth?", "key": "k1", "when": "now"}));
+        p.shell.page(|m| m["type"] == "text" && m["row"] == row.as_str());
+        let notices = || -> Vec<Value> { p.shell.shells().into_iter().filter(is("show_notice")).collect() };
+        let over = || c.say(run("done"));
+        let answered = || {
+            arena.go();
+            p.shell.page(|m| m["type"] == "turn_end" && m["row"] == row.as_str());
+            p.shell.page(|m| m["type"] == "arena_state" && m["row"] == row.as_str() && m["state"] == "idle");
+        };
+        if watch_first {
+            over();
+            p.shell.shell(|m| m["type"] == "show_notice" && m["text"] == arena_words::NOTICE);
+        } else {
+            answered();
+        }
+        assert!(notices().iter().all(|m| m["text"].is_string()), "{:?}", notices());
+        if watch_first {
+            answered();
+        } else {
+            // Asked and answered after whatever the answer's end still did.
+            p.page(json!({"type": "arena_models", "n": 5}));
+            p.shell.page(|m| m["type"] == "arena_models" && m["n"] == 5);
+            assert!(notices().iter().all(|m| m["text"].is_string()), "{:?}", notices());
+            over();
+        }
+        p.shell.shell(|m| m["type"] == "show_notice" && m["text"].is_null());
+        assert_eq!(notices().iter().filter(|m| m["text"].is_null()).count(), 1, "{:?}", notices());
+    }
+}
+
 /// The form of the sign-in is told what the paired computer knows of its Arena, so that only the password is typed.
 #[test]
 fn the_sign_in_form_has_what_the_computer_knows_of_its_arena() {
