@@ -1303,7 +1303,7 @@ pub static ALL: &[&Setting] = &[
         "false",
         Scope::User,
         "Code Arena",
-        "Whether paired phones can connect to this computer with the Android app. Off: nothing listens for a phone. code-arena phone on switches it on and starts what answers them.",
+        "Whether paired phones can connect to this computer with the Android app. Off: nothing listens for a phone. On: opening Code Arena starts what answers them, and so does logging in (phone.atLogin). A phone is added in the window, in the Phones dialog (the gear's menu), or with code-arena phone add; in the app, choose Connect a computer.",
     ),
     &row(
         "phone.listen",
@@ -1319,7 +1319,7 @@ pub static ALL: &[&Setting] = &[
         "true",
         Scope::User,
         "Code Arena",
-        "With phone.enabled: phones are answered from the moment you log in, whether the IDE is open or not.",
+        "With phone.enabled: phones are answered from the moment you log in to this computer, whether Code Arena is open or not.",
     ),
     &row(
         "codeArena.scenes.show",
