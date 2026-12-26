@@ -1,7 +1,8 @@
 #!/bin/sh
 # Tests what decides that a release is made public (scripts/release-complete.sh, scripts/release-publish.sh) and that
 # one which failed is tried again (scripts/release-retry.sh, scripts/release-again.sh), and that the package
-# repositories follow it once (scripts/packages-due.sh), with made-up releases and a stand-in for gh. Nothing is
+# repositories follow it once (scripts/packages-due.sh), and what signs the Android app (scripts/android-key.sh,
+# scripts/android-sign.sh), with made-up releases and stand-ins for gh and for Android's build tools. Nothing is
 # downloaded, and GitHub is not asked.
 #
 #   sh scripts/release-test.sh
@@ -35,7 +36,7 @@ FILES="code-arena-$V-linux-x64.tar.gz code-arena-$V-linux-arm64.tar.gz code-aren
 code-arena-$V-linux-arm64-static.tar.gz code-arena-$V-osx-x64.tar.gz code-arena-$V-osx-arm64.tar.gz
 code-arena-$V-win-x64.zip code-arena-$V-win-arm64.zip code-arena-vscode-$V.vsix code-arena_${V}_amd64.deb
 code-arena_${V}_arm64.deb code-arena-$V-1.x86_64.rpm code-arena-$V-1.aarch64.rpm code-arena-packaging-$V.tar.gz
-install.sh install.ps1
+code-arena-android-$V.apk install.sh install.ps1
 $(for t in linux-x64 linux-arm64 alpine-x64 alpine-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64; do echo "code-arena-vscode-$V-$t.vsix"; done)"
 
 # A made-up release in a new folder, $d, without the file named (none: with every file).
@@ -82,11 +83,18 @@ pre=$V-rc1
 made_pre() { printf '%s\n' $FILES SHA256SUMS | grep -vE '\.(deb|rpm)$' | sed "s/$V/$pre/"; }
 check "a pre-release does without the packages that are not made of one" \
   sh -c 'printf "%s\n" "$1" | sh "$2/release-complete.sh" "$3" - "$4"' - "$(made_pre)" "$here" "$pre" "$work/no-keys"
-made_as() { printf '%s\n' $FILES SHA256SUMS | grep -v "vscode-$V-" | sed "s/$V/$1/"; }
+made_as() { printf '%s\n' $FILES SHA256SUMS | grep -v "vscode-$V-\|android" | sed "s/$V/$1/"; }
 old_says() { made_as "$1" | sh "$here/release-complete.sh" "$1" - "$work/no-keys" 2>/dev/null || true; }
-check "a release before 2.13.0 has one package of the extension" is "$(old_says 2.12.9)" ""
-check "from 2.13.0 on it has one for each platform too" is "$(old_says 2.13.0 | wc -l | tr -d ' ')" 8
+check "a release before 2.13.0 has one package of the extension, and no Android app" is "$(old_says 2.12.9)" ""
+check "from 2.13.0 on it has one for each platform too" is "$(old_says 2.13.0 | grep -c '^code-arena-vscode-')" 8
+check "and the Android app" is "$(old_says 2.13.0 | grep -v '^code-arena-vscode-')" "code-arena-android-2.13.0.apk: missing"
 check "so has a pre-release of it" is "$(old_says 2.13.0-rc1 | grep -c '^code-arena-vscode-2.13.0-rc1-.*\.vsix: missing$')" 8
+check "one that is named as going out without the app does" sh -c '
+  mkdir -p "$1/without/scripts" && sed "s/^WITHOUT_APP=.*/WITHOUT_APP=\"2.13.4 2.13.0\"/" "$2/release-complete.sh" >"$1/without/scripts/release-complete.sh"
+  list() { sh "$1/without/scripts/release-complete.sh" "$2" --list "$1/no-keys"; }
+  ! list "$1" 2.13.0 | grep -q android && list "$1" 2.13.1 | grep -qx code-arena-android-2.13.1.apk' - "$work" "$here"
+check "the list is told, as release.yml asks for it" is \
+  "$(sh "$here/release-complete.sh" "$V" --list "$work/no-keys" | sort)" "$(printf '%s\n' $FILES SHA256SUMS | sort)"
 check "a version with a v is refused" fails sh "$here/release-complete.sh" "v$V" "$d" 2>/dev/null
 
 # The systems of the build matrix are those of the list.
@@ -358,6 +366,134 @@ cp "$work/owner/keys.pem" "$work/owner/was"
 rm "$work/owner/key.pem"
 check "a second one is not made over it" fails make_key
 check "  and nothing is changed" cmp -s "$work/owner/was" "$work/owner/keys.pem"
+
+# ---- the Android app's key and signature ----
+# The key is made up here and goes with the folder. Android's build tools are stand-ins: an APK here is a zip with what
+# aapt2 would say of it in "badging", and apksigner leaves the certificate's SHA-256 in "signer". What the real ones
+# take is shown by android.yml.
+app=$work/app
+mkdir -p "$app/bin" "$app/repo/scripts" "$app/repo/keys" "$app/repo/android/app"
+cp "$here/android-key.sh" "$here/android-sign.sh" "$app/repo/scripts/"
+cp "$root/android/app/build.gradle" "$app/repo/android/app/"
+cert=$app/repo/keys/android-cert.pem
+: >"$cert"
+cp "$work/owner/gh" "$app/bin/gh"
+cat >"$app/bin/aapt2" <<'SH'
+#!/bin/sh
+[ "$1 $2" = "dump badging" ] && unzip -p "$3" badging
+SH
+cat >"$app/bin/zipalign" <<'SH'
+#!/bin/sh
+[ "$*" = "-c -P 16 4 $5" ] && ! unzip -Z1 "$5" | grep -qx crooked
+SH
+cat >"$app/bin/apksigner" <<'SH'
+#!/bin/sh
+set -eu
+echo "$*" >>"$GH_OWNER/apksigner"
+do=$1
+shift
+if [ "$do" = verify ]; then
+  [ "$1" = --print-certs ]
+  unzip -p "$2" signer | sed 's/^/Signer #1 certificate SHA-256 digest: /'
+  exit
+fi
+for a in "$@"; do last=$a; done
+while [ $# -gt 1 ]; do
+  case $1 in --key) key=$2 ;; --cert) cert=$2 ;; --out) out=$2 ;; --v4-signing-enabled) [ "$2" = false ] ;; *) exit 9 ;; esac
+  shift 2
+done
+openssl pkey -inform DER -in "$key" -noout
+into=$(mktemp -d)
+openssl x509 -in "$cert" -outform DER | openssl dgst -sha256 | sed 's/.*= *//' >"$into/signer"
+[ -z "${ANOTHER_TOO:-}" ] || echo "$ANOTHER_TOO" >>"$into/signer"
+cp "$last" "$out"
+(cd "$into" && zip -qrD "$out" signer)
+rm -rf "$into"
+SH
+chmod 755 "$app"/bin/*
+export GH_OWNER="$app"
+: >"$GH_OWNER/log"
+app_key() { PATH="$app/bin:$PATH" sh "$app/repo/scripts/android-key.sh" "$app/key.pem" >"$app/said" 2>&1; }
+: >"$GH_OWNER/refuses"
+check "an app's key GitHub does not take" fails app_key
+check "  leaves no certificate" is "$(cat "$cert")" ""
+rm -f "$GH_OWNER/refuses" "$app/key.pem"
+check "the app's key is made" app_key
+check "  its private half is the secret of the release's environment, by its name" \
+  grep -q "^secret set CODE_ARENA_ANDROID_KEY .*--env release" "$GH_OWNER/log"
+check "  and a file for the owner alone" is "$(stat -c %a "$app/key.pem" 2>/dev/null || stat -f %Lp "$app/key.pem")" 600
+check "  neither half is printed" fails grep -q "BEGIN" "$app/said"
+secret_again() { openssl pkcs8 -topk8 -nocrypt -outform DER -in "$app/key.pem" | openssl base64 -A | cmp -s - "$app/secret"; }
+check "  that file alone gives the secret again, as docs/releasing.md says" secret_again
+lasts() { openssl x509 -in "$cert" -noout -checkend $((29 * 365 * 86400)) >/dev/null; }
+check "  the certificate holds for 30 years" lasts
+check "  and is public: no private key stands beside it" fails grep -q PRIVATE "$cert"
+cp "$cert" "$app/was"
+rm "$app/key.pem"
+check "a second key is never made over it" fails app_key
+check "  and nothing is changed" cmp -s "$app/was" "$cert"
+
+app_id=$(sed -n "s/^ *applicationId = '\(.*\)'/\1/p" "$root/android/app/build.gradle")
+check "the app's id is said in one place" is "$(git -C "$root" grep -lF "$app_id" -- . ':!docs' ':!CHANGELOG.md')" android/app/build.gradle
+# An APK of version $2 in the file $1, its id with $3 behind it, and with the files named after that.
+apk() {
+  apk_to=$1 apk_version=$2 apk_suffix=$3
+  shift 3
+  rm -rf "$app/in" "$apk_to"
+  mkdir -p "$app/in/lib/arm64-v8a" "$app/in/assets/page"
+  echo engine >"$app/in/lib/arm64-v8a/libca_phone_jni.so"
+  echo page >"$app/in/assets/page/phone.html"
+  apk_code=$(printf '%s\n' "${apk_version%%-*}" | awk -F. '{ printf "%d%03d%03d", $1, $2, $3 }')
+  printf "package: name='%s%s' versionCode='%s' versionName='%s' platformBuildVersionName='17'\n" \
+    "$app_id" "$apk_suffix" "$apk_code" "$apk_version" >"$app/in/badging"
+  for f in "$@"; do
+    mkdir -p "$app/in/$(dirname "$f")"
+    if [ "$f" = debuggable ]; then echo application-debuggable >>"$app/in/badging"; else echo more >"$app/in/$f"; fi
+  done
+  (cd "$app/in" && zip -qrD "$apk_to" .)
+}
+signs() {
+  CODE_ARENA_ANDROID_KEY=$(cat "$app/${1:-secret}") ANDROID_BUILD_TOOLS="$app/bin" \
+    sh "$app/repo/scripts/android-sign.sh" sign "$app/un.apk" 2.13.0 "$app/out.apk" >"$app/said" 2>&1
+}
+because() { grep -q "::error::android-sign: .*$1" "$app/said" || { sed 's/^/      /' "$app/said"; return 1; }; }
+# No app comes of it, also none from before, and these words say why; $2: the secret's file.
+refused() { fails signs "${2:-secret}" && [ ! -e "$app/out.apk" ] && because "$1"; }
+apk "$app/un.apk" 2.13.0 ""
+check "the app is signed with the owner's key" signs
+check "  and is there" test -s "$app/out.apk"
+check "  with no signature in a file of its own beside it" grep -q -- "--v4-signing-enabled false" "$app/apksigner"
+check "  and no word of the key" fails grep -qF "$(cut -c 100-160 "$app/secret")" "$app/said" "$app/apksigner"
+: >"$app/none"
+echo "not a key" >"$app/spoilt"
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER 2>/dev/null | openssl base64 -A >"$app/other"
+echo old >"$app/out.apk"
+check "without the secret there is no app, also none from before" refused "CODE_ARENA_ANDROID_KEY is empty" none
+check "nor with a secret that is no key" refused "not a private key openssl reads" spoilt
+check "nor with another key than the certificate's" refused "not the key of the certificate" other
+ANOTHER_TOO=00ff
+export ANOTHER_TOO
+check "nor when somebody else's signature is on it too" refused "is signed by 00ff"
+unset ANOTHER_TOO
+apk "$app/un.apk" 2.13.0 .debug
+check "a try-out build's id is refused" refused "the app's id is not $app_id"
+apk "$app/un.apk" 2.13.0 "" debuggable
+check "and so is a debug build under the app's own id" refused "a debug build"
+apk "$app/un.apk" 2.12.9 ""
+check "and another version's" refused "the app's version is not 2.13.0"
+apk "$app/un.apk" 2.13.0 "" lib/x86_64/libca_phone_jni.so
+check "and one with the emulator's library in it" refused "not the engine for arm64 alone"
+apk "$app/un.apk" 2.13.0 "" crooked
+check "and one that is not laid out for 16 KB" refused "pages of 16 KB"
+rm "$app/un.apk"
+check "and none at all, when its build failed" refused "is not there, or empty"
+certifies() { sh "$app/repo/scripts/android-sign.sh" cert >"$app/said" 2>&1; }
+check "the owner's certificate is one" certifies
+: >"$cert"
+no_cert() { fails certifies && because "$1"; }
+check "with none in the version there is no app" no_cert "the app has no key yet"
+openssl req -new -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj "/C=US/O=Android/CN=Android Debug" -out "$cert" 2>/dev/null
+check "and a debug key's is none" no_cert "never given out with one"
 
 [ "$failed" -eq 0 ] || { printf '%s checks failed\n' "$failed" >&2; exit 1; }
 echo "All checks passed."
