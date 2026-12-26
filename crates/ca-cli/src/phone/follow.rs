@@ -719,15 +719,15 @@ impl Follow {
         let Some(l) = self.lenders.get_mut(&lender) else { return };
         let Some(own) = &mut l.own else { return };
         let Some(key) = m["key"].as_str() else { return };
-        if own.open.remove(key).is_some() {
-            // The turn they begin is said a moment later.
-            own.stirred = Some(Instant::now() + STIRS);
-        }
         let error = match what.name {
             "refused" => m["reason"].as_str().or(Some(NOT_OPENED)),
             "phone_refused" => m["text"].as_str().or(Some(NOT_OPENED)),
             _ => m["error"].as_str(),
         };
+        if own.open.remove(key).is_some() && error.is_none() {
+            // The turn they begin is said a moment later. Words that were not taken begin none.
+            own.stirred = Some(Instant::now() + STIRS);
+        }
         let Some(new) = own.new.take_if(|n| n.name.1 == key) else { return };
         let session = m["session"].as_str().unwrap_or("").to_string();
         let end = error.map_or(Ok(session), |e| Err(e.to_string()));
@@ -1121,10 +1121,13 @@ mod tests {
         assert_eq!(told(&mut f)[0]["session"], "new1");
         assert!(f.works(), "the words were taken, and their turn is said a moment later");
         // A program that would open it now is told to wait, and it is not let go for another session.
-        f.lends(99, Box::new(|m| {
-            assert_eq!(m["free"], false, "{m}");
-            true
-        }));
+        f.lends(
+            99,
+            Box::new(|m| {
+                assert_eq!(m["free"], false, "{m}");
+                true
+            }),
+        );
         f.heard(99, &json!({"type": "lend_want", "session": "new1"}));
         assert!(f.lenders.contains_key(&n));
     }
