@@ -351,6 +351,9 @@ impl Drop for Open {
 /// process comes back.
 const PORTS: std::ops::Range<u16> = 20_000..32_000;
 
+/// How many of the addresses passed over are named: a computer with containers may have a hundred.
+const LEFT: usize = 5;
+
 impl Doors {
     /// Opens and closes what is needed for `chosen`, and says how it stands.
     async fn look(&mut self, house: &Arc<House>, chosen: &Chosen) {
@@ -377,11 +380,19 @@ impl Doors {
         if addresses.is_empty() && wrong.is_empty() {
             wrong.push("This computer has no address at home or in a VPN: phones cannot reach it.".into());
         }
-        if !chosen.left.is_empty() && (addresses.is_empty() || cfg!(windows)) {
-            wrong.push(format!("Not answered on unless phone.listen names it: {}.", chosen.left.join(", ")));
+        if let Some(one) = chosen.public.first() {
+            wrong = vec![format!(
+                "Phones are not answered yet: this computer's address, {one}, counts as a public one. If that network is \
+                 your own, name the address in the setting phone.listen."
+            )];
+        } else if !chosen.left.is_empty() && (addresses.is_empty() || cfg!(windows)) {
+            let (some, more) = (chosen.left.len().min(LEFT), chosen.left.len().saturating_sub(LEFT));
+            let more = if more == 0 { String::new() } else { format!(", and {more} more") };
+            let some = chosen.left[..some].join(", ");
+            wrong.push(format!("Not answered on unless phone.listen names it: {some}{more}."));
         }
         let text = (!wrong.is_empty()).then(|| wrong.join(" "));
-        house.set_at(house::At { addresses, text });
+        house.set_at(house::At { addresses, public: chosen.public.clone(), text });
     }
 }
 

@@ -42,6 +42,8 @@ impl Own {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct At {
     pub addresses: Vec<IpAddr>,
+    /// This computer's that count as public, where it has no other: answered on once the person names one.
+    pub public: Vec<IpAddr>,
     /// What is wrong with it.
     pub text: Option<String>,
 }
@@ -639,7 +641,8 @@ impl State {
         };
         let addresses: Vec<String> = self.at.addresses.iter().map(IpAddr::to_string).collect();
         json!({"type": "phones", "phones": self.kept.phones.iter().map(row).collect::<Vec<_>>(),
-            "addresses": addresses, "port": self.kept.port, "text": self.at.text})
+            "addresses": addresses, "public": self.at.public.iter().map(IpAddr::to_string).collect::<Vec<_>>(),
+            "port": self.kept.port, "text": self.at.text})
     }
 
     fn to(&self, local: u64, m: &Value) {

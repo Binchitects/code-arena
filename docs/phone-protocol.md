@@ -659,7 +659,7 @@ As from computer to phone, with `row` for `session`: `phone_folders`, `phone_flo
 
 | name | right | about | what | fields |
 |---|---|---|---|---|
-| `phones` |  |  | The paired phones, and where it listens. | **phones** list of up to 100: {**id** text 32; **name** text 64; **rights** list of up to 3: `look` `answer` `work`; **added** number; **seen**? number; **here** yes/no (its line is up)}<br>**addresses** list of up to 64: text 64<br>**port** number<br>**text**? text 4 KB (what is wrong: nothing to listen on, a port taken) |
+| `phones` |  |  | The paired phones, and where it listens. | **phones** list of up to 100: {**id** text 32; **name** text 64; **rights** list of up to 3: `look` `answer` `work`; **added** number; **seen**? number; **here** yes/no (its line is up)}<br>**addresses** list of up to 64: text 64<br>**public**? list of up to 8: text 64 (with no other address: this computer's that count as public, answered on once `phone.listen` names one)<br>**port** number<br>**text**? text 4 KB (what is wrong: nothing to listen on, a port taken) |
 | `phone_code` |  |  | The code. | **text** text 1 KB<br>**ends**? number (how many milliseconds it lives; none: it has no secret) |
 | `phone_code_end` |  |  | The code is over: used, too old, or two phones came with it. | **why** `used` `old` `two_phones` `closed` |
 | `phone_wants` |  |  | A phone asks to be let in. The person compares the digits. | **number** number<br>**name** text 64<br>**address** text 64<br>**digits**? text 8 (none: a paired phone not seen for 30 days)<br>**seen**? number (when that was)<br>**id**? text 32 (of a paired phone: its id in `phones`)<br>**rights**? list of up to 3: `look` `answer` `work` (of a paired phone: what it may do, which is offered and never more) |

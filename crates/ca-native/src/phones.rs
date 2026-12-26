@@ -47,6 +47,7 @@ use crate::widgets::{MONO_FONT, SEMIBOLD, dialog, look, mix, pressable, tip, toa
 pub const PHONES: &str = "codeArena.phones";
 /// The setting it switches.
 const ENABLED: &str = "phone.enabled";
+const LISTEN: &str = "phone.listen";
 
 const WIDTH: f64 = 620.0;
 /// The most room a code's squares take, their white edge with them.
@@ -187,6 +188,8 @@ fn now() -> i64 {
 pub struct Said {
     phones: Vec<Phone>,
     addresses: Vec<String>,
+    /// This computer's that count as public, where it has no other: the person may say that the network is theirs.
+    public: Vec<String>,
     port: u64,
     /// What is wrong with it (no address, a port taken).
     text: String,
@@ -198,6 +201,7 @@ impl Said {
         Said {
             phones: all("phones").iter().filter_map(Phone::of).collect(),
             addresses: all("addresses").iter().map(plain).collect(),
+            public: all("public").iter().map(plain).collect(),
             port: m["port"].as_u64().unwrap_or(0),
             text: m["text"].as_str().unwrap_or("").to_string(),
         }
@@ -589,6 +593,20 @@ fn switch(ui: Ui, send: &Send, to: bool) {
     put(s.deferred, false);
     s.switching.set(Some(to));
     send(json!({"type": "set_setting", "key": ENABLED, "value": to}));
+}
+
+/// The address that is offered where phones are answered on none: it counts as public, and the network may be the
+/// person's own all the same.
+fn offered(ui: Ui) -> Option<String> {
+    me(ui).said.with(|said| if said.addresses.is_empty() { said.public.first().cloned() } else { None })
+}
+
+/// The person said that the network is theirs: the address is named in the setting, and what listens looks again.
+fn answer_there(ui: Ui, send: &Send, address: &str) {
+    if crate::remote::is_on_host(ui) {
+        return;
+    }
+    send(json!({"type": "set_setting", "key": LISTEN, "value": [address]}));
 }
 
 /// Why the switch cannot be pressed: something else than the person's own file says it.
@@ -1212,6 +1230,26 @@ fn list_page(ui: Ui, send: Send) -> AnyView {
     ))
     .style(|s| s.width_full().gap(look::GAP_LG).items_start());
 
+    let offer = create_memo(move |_| if up.get() { offered(ui) } else { None });
+    let mine = send.clone();
+    let offer_row = h_stack((
+        words(ui, || "Only for a network of your own, at home or at work. Not on a server in the internet.".into())
+            .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0)),
+        container(press(
+            ui,
+            move || format!("Answer on {}", offer.get().unwrap_or_default()),
+            true,
+            always,
+            move || {
+                if let Some(address) = offer.get_untracked() {
+                    answer_there(ui, &mine, &address);
+                }
+            },
+        ))
+        .style(|s| s.flex_shrink(0.0_f32)),
+    ))
+    .style(move |s| s.width_full().gap(look::GAP_LG).items_center().apply_if(offer.get().is_none(), |s| s.hide()));
+
     let build = send.clone();
     let phones = dyn_container(
         move || up.get(),
@@ -1239,6 +1277,7 @@ fn list_page(ui: Ui, send: Send) -> AnyView {
                 .into()
         }),
         switch_row,
+        offer_row,
         phones,
         noted(ui, move || any.get()),
         foot,
@@ -2345,6 +2384,19 @@ mod tests {
         for bad in [(json!(25), json!("1")), (json!(3), json!("1".repeat(9))), (json!(21), json!("2".repeat(441)))] {
             assert_eq!(Squares::of(&bad.0, &bad.1), None);
         }
+    }
+
+    #[test]
+    fn an_address_that_counts_as_public_is_offered_and_named_in_the_setting_by_one_press() {
+        let w = Window::up();
+        assert_eq!(offered(w.ui), None, "answered on another one");
+        let m = examples("phones", TOLD).pop().expect("the one with no address");
+        w.hears(&m);
+        assert_eq!(offered(w.ui).as_deref(), Some("172.10.0.225"));
+        assert!(w.stands().contains("counts as a public one"), "{}", w.stands());
+        w.sent.take();
+        answer_there(w.ui, &w.send, "172.10.0.225");
+        assert_eq!(w.sent.take(), [json!({"type": "set_setting", "key": "phone.listen", "value": ["172.10.0.225"]})]);
     }
 
     #[test]

@@ -1575,6 +1575,10 @@ pub const COMPUTER_TO_LOCAL: &[Message] = &[
                 ),
             ),
             must("addresses", List(&Text(64), 64)),
+            note(
+                may("public", List(&Text(64), 8)),
+                "with no other address: this computer's that count as public, answered on once `phone.listen` names one",
+            ),
             must("port", Number),
             note(may("text", Text(WORDS)), "what is wrong: nothing to listen on, a port taken"),
         ],

@@ -1,2 +1,3 @@
 {"way": "local>computer", "m": {"type": "phones"}}
 {"way": "computer>local", "m": {"type": "phones", "phones": [{"id": "d809597228821beb60cfad38a0412020", "name": "Pixel 8", "rights": ["look", "answer", "work"], "added": 1797366600000, "seen": 1798230600000, "here": true}], "addresses": ["192.168.1.20"], "port": 47931, "text": ""}}
+{"way": "computer>local", "m": {"type": "phones", "phones": [], "addresses": [], "public": ["172.10.0.225"], "port": 0, "text": "Phones are not answered yet: this computer's address, 172.10.0.225, counts as a public one. If that network is your own, name the address in the setting phone.listen."}}

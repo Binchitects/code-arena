@@ -54,6 +54,8 @@ pub const PROTOCOL: u64 = 1;
 pub const WAIT: Duration = Duration::from_secs(2);
 /// The most a word may take, its key with it.
 const MOST: u64 = 1024;
+/// The most its answer may take: how phones stand names networks, and a computer with many containers has a hundred.
+const MOST_BACK: u64 = 64 * 1024;
 
 /// What is said to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,7 +179,7 @@ impl There {
 fn answered(mut s: TcpStream, word: &Value) -> std::io::Result<(BufReader<TcpStream>, Value)> {
     s.write_all(format!("{word}\n").as_bytes())?;
     let mut reader = BufReader::new(s);
-    let line = line(&mut reader, MOST)?;
+    let line = line(&mut reader, MOST_BACK)?;
     let v: Value = serde_json::from_str(&line).map_err(|_| std::io::Error::other("it did not take the key"))?;
     Ok((reader, v))
 }
@@ -324,6 +326,20 @@ mod tests {
         // A program that another test starts at this moment has the lock's file too, until it is that program: so it is
         // waited for, as a start does.
         assert!(PET.lock(data.path(), Duration::from_secs(60)).expect("asked").is_some());
+    }
+
+    #[test]
+    fn an_answer_that_names_a_hundred_networks_is_read_whole() {
+        let data = tempfile::tempdir().expect("data");
+        let text = "172.18.0.1 (br-0123456789ab), ".repeat(100);
+        let said = text.clone();
+        let _open = PHONE
+            .open(data.path(), move |_, s| {
+                s.get_ref().write_all(format!("{}\n", json!({"ok": true, "text": said})).as_bytes())
+            })
+            .expect("listens");
+        let there = PHONE.there(data.path()).expect("named");
+        assert_eq!(there.say(Verb::Ping).expect("answered")["text"], text);
     }
 
     #[test]

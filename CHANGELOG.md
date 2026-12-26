@@ -36,8 +36,8 @@ The Android app
 - `code-arena-android-2.13.0.apk` is on the release's page, for Android 11 or later on a 64-bit phone. It is not in Google
   Play. docs/phone.md says how to install it, what a phone may do, and what to do when one is lost.
 - Pair it by a code on the computer's screen and six digits you compare: Phones... in the gear's menu, or
-  `code-arena phone on` and `code-arena phone add`. The phone reaches the computer in your own network or VPN, never on a
-  public address, and no service of ours stands between them.
+  `code-arena phone on` and `code-arena phone add`. The phone reaches the computer in your own network or VPN, on a
+  public address only when you name it, and no service of ours stands between them.
 - What runs, what waits for you, what ended today, the history of all your folders and a search in it. A chat is followed as
   it goes, with the files it changed, and one that is open in a window goes on there at the same time.
 - Write in a chat, see and change what waits in it, stop it, begin a chat or a background task in a folder you trust, and run a

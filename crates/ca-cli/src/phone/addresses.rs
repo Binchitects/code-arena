@@ -2,7 +2,8 @@
 //! home and a VPN's), looked at once a minute while on. `ca_pty::addresses` names them on Linux and macOS.
 //!
 //! - Each address is listened on by itself, never all of them at once: a network that comes later is not answered on by
-//!   accident, and no public address ever is, whoever names it.
+//!   accident. A public address is answered on only when the person names that very address in `phone.listen`: some
+//!   networks at home and at work have numbers that are not theirs (172.10.x), and nothing here can tell those apart.
 //! - The networks between this computer and its containers and virtual machines are left out by their names: who calls
 //!   there is code in a box and never a phone. `phone.listen` may name one (by its name or its address).
 //! - Windows has no list that says which network an address is on. There only the ways out are listened on: the address
@@ -20,9 +21,15 @@ pub struct Chosen {
     pub listen: Vec<IpAddr>,
     /// Private addresses that are not answered on, with their network where it is known.
     pub left: Vec<String>,
+    /// Addresses that count as public, with nothing private beside them: for the person to name one, when the network is
+    /// their own.
+    pub public: Vec<IpAddr>,
     /// What of `phone.listen` cannot be used, in words.
     pub wrong: Vec<String>,
 }
+
+/// The most of them that are told.
+const PUBLIC: usize = 8;
 
 /// The networks that lead into containers and virtual machines, by how their names begin.
 const BOXES: [&str; 12] =
@@ -35,6 +42,17 @@ pub fn private(ip: IpAddr) -> bool {
         IpAddr::V4(a) => a.is_private() || (a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 0x40),
         IpAddr::V6(a) => a.is_unique_local(),
     }
+}
+
+/// Whether an address could be one others reach this computer at, though it is not a private one.
+fn reached(ip: IpAddr) -> bool {
+    !ip.is_unspecified()
+        && !ip.is_loopback()
+        && !ip.is_multicast()
+        && match ip {
+            IpAddr::V4(a) => !a.is_link_local() && !a.is_broadcast(),
+            IpAddr::V6(a) => !a.is_unicast_link_local(),
+        }
 }
 
 /// The addresses chosen from the computer's own (`here`, each with its network's name, empty where that is not known),
@@ -50,6 +68,13 @@ pub fn chosen(here: &[(String, IpAddr)], listen: &[String]) -> Chosen {
                 out.listen.push(*ip);
             }
         }
+        if out.listen.is_empty() {
+            // One of IPv6 is public in every home: naming that one is never what helps.
+            let open = |(network, ip): &&(String, IpAddr)| {
+                ip.is_ipv4() && !private(*ip) && reached(*ip) && !boxed(network) && !network.is_empty()
+            };
+            out.public = here.iter().filter(open).map(|(_, ip)| *ip).take(PUBLIC).collect();
+        }
     }
     for named in listen {
         // An address may be named that is not there now (a VPN that is off): it is tried at each look.
@@ -60,12 +85,20 @@ pub fn chosen(here: &[(String, IpAddr)], listen: &[String]) -> Chosen {
         if found.is_empty() {
             out.wrong.push(format!("phone.listen: {named} is no address, and no network of this computer now."));
         }
-        // The computer itself, when it is named: a line brought here some other way ends there.
-        let good = |ip: &IpAddr| private(*ip) || ip.is_loopback();
+        // The computer itself, when it is named: a line brought here some other way ends there. A public address is the
+        // person's word only when it is named itself and is this computer's: a network's name does not say it.
+        let itself = named.parse::<IpAddr>().is_ok();
+        let good = |ip: &IpAddr| {
+            private(*ip) || ip.is_loopback() || itself && reached(*ip) && here.iter().any(|(_, own)| own == ip)
+        };
         if !found.is_empty() && !found.iter().any(good) {
-            out.wrong.push(format!(
-                "phone.listen: {named} is not a private address. Phones are answered at home and in a VPN alone."
-            ));
+            out.wrong.push(if itself {
+                format!("phone.listen: {named} is not a private address, and not one of this computer's.")
+            } else {
+                format!(
+                    "phone.listen: {named} has no private address. If the network is your own, name the address itself."
+                )
+            });
         }
         out.listen.extend(found.into_iter().filter(good));
     }
@@ -166,7 +199,7 @@ mod tests {
     ];
 
     #[test]
-    fn phones_are_answered_at_home_and_in_a_vpn_and_never_on_a_public_address() {
+    fn phones_are_answered_at_home_and_in_a_vpn_and_on_no_public_address_by_itself() {
         let c = listen(ALL, &[]);
         let want = ["192.168.1.20", "10.8.0.2", "100.101.102.103", "fd7a:115c:a1e0::1"].map(ip);
         assert_eq!(c.listen, want);
@@ -174,20 +207,23 @@ mod tests {
             c.left,
             ["172.17.0.1 (docker0)", "172.18.0.1 (br-1a2b)", "10.0.3.1 (veth12)", "192.168.122.1 (virbr0)"]
         );
-        assert!(c.wrong.is_empty());
+        assert!(c.wrong.is_empty() && c.public.is_empty());
         for no in ["100.63.0.1", "100.128.0.1", "172.32.0.1", "0.0.0.0", "::", "11.0.0.1", "8.8.8.8", "fe80::1"] {
             assert!(!private(ip(no)), "{no}");
         }
     }
 
     #[test]
-    fn the_person_names_fewer_or_others_and_no_public_one() {
+    fn the_person_names_fewer_or_others() {
         assert_eq!(listen(ALL, &["192.168.1.20"]).listen, [ip("192.168.1.20")]);
         assert_eq!(listen(ALL, &["wg0", " docker0 "]).listen, [ip("10.8.0.2"), ip("172.17.0.1")]);
         assert_eq!(listen(ALL, &["127.0.0.1"]).listen, [ip("127.0.0.1")]);
         // Of a network with a public address the private ones alone.
         assert_eq!(listen(&[("e", "8.8.8.8"), ("e", "10.1.1.1")], &["e"]).listen, [ip("10.1.1.1")]);
-        for public in ["203.0.113.7", "0.0.0.0", "::", "eth0", "::ffff:8.8.8.8"] {
+        // A public one is named itself and is this computer's, or it is not listened on.
+        assert_eq!(listen(ALL, &["203.0.113.7"]).listen, [ip("203.0.113.7")]);
+        for public in ["203.0.113.8", "0.0.0.0", "::", "eth0", "::ffff:8.8.8.8", "169.254.3.4", "fe80::1", "224.0.0.1"]
+        {
             let c = listen(ALL, &[public]);
             assert!(c.listen.is_empty() && c.wrong.len() == 1, "{public}: {c:?}");
         }
@@ -195,6 +231,17 @@ mod tests {
         assert!(c.listen.is_empty() && c.wrong[0].contains("wg7"), "{c:?}");
         // A VPN that is off: tried again at each look.
         assert_eq!(listen(&[], &["10.9.9.9"]).listen, [ip("10.9.9.9")]);
+    }
+
+    #[test]
+    fn a_network_at_home_with_numbers_that_count_as_public_is_offered_and_answered_on_once_it_is_named() {
+        let all = [("lo", "127.0.0.1"), ("enp4s0", "172.10.0.225"), ("enp4s0", "2001:db8::7"), ("br-1", "172.18.0.1")];
+        let c = listen(&all, &[]);
+        assert_eq!((c.listen, c.public), (vec![], vec![ip("172.10.0.225")]));
+        let c = listen(&all, &["172.10.0.225"]);
+        assert_eq!((c.listen, c.public, c.wrong), (vec![ip("172.10.0.225")], vec![], vec![]));
+        // With a private address beside it, nothing has to be asked.
+        assert!(listen(&[("e", "172.10.0.225"), ("wg0", "10.8.0.2")], &[]).public.is_empty());
     }
 
     #[test]

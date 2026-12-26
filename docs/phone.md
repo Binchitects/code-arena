@@ -114,7 +114,9 @@ started every half minute and ends at once.
 
 - **The network.** The phone has to be in the computer's network or VPN. The computer answers on its private addresses alone
   (10.x, 172.16 to 172.31, 192.168.x, 100.64 to 100.127, which Tailscale uses, and fc00::/7), each by itself. A public
-  address is never answered on, also when `phone.listen` names it. Nothing is announced in the network. For the way from
+  address is not answered on by itself. Some networks at home or at work use numbers that count as public (172.10.x, say):
+  there the Phones dialog offers the computer's address, and `code-arena phone status` says it; or write it into
+  `phone.listen`. Do that only for a network of your own, never on a server in the internet. Nothing is announced in the network. For the way from
   outside use a VPN; do not forward the port in your router.
 - **The firewall** of the computer may hold the port back: `ufw` or `firewalld` on Linux, the firewall in System Settings
   on macOS, Windows' own. Code Arena changes none of them. `code-arena phone status` names the port (TCP).

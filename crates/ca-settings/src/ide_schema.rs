@@ -1311,7 +1311,7 @@ pub static ALL: &[&Setting] = &[
         "[]",
         Scope::User,
         "Code Arena",
-        "The addresses of this computer phones are answered on, or the names of its networks (eth0). Empty: its private ones, at home and in a VPN. A public address is never answered on.",
+        "The addresses of this computer phones are answered on, or the names of its networks (eth0). Empty: its private ones, at home and in a VPN. A public address is answered on only when it is named here itself.",
     ),
     &row(
         "phone.atLogin",
