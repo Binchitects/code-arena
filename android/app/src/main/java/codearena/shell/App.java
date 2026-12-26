@@ -638,6 +638,8 @@ public final class App extends Application implements Engine.Calls {
     private void sheet(JSONObject m) {
         Answer at = Answer.of(word(m, "state"));
         boolean question = !word(m, "kind").equals("pair");
+        // One the person closed does not come back, and no sign-in and no pairing makes room for it.
+        if (shown.isClosed(m.optLong("sheet"))) return;
         leavesSignIn();
         if (question) leavesDigits();
         // Title, rows and warning are what is asked, and what the person read. An answer on its way changes the state

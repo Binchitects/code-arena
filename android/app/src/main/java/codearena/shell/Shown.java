@@ -107,6 +107,11 @@ final class Shown {
         return true;
     }
 
+    /** Whether the person closed the sheet of that number: what is still said of it changes nothing that stands there. */
+    synchronized boolean isClosed(long number) {
+        return number != 0 && number == closed;
+    }
+
     /** The engine says that a sheet is over; whether it was the open one, which is then closed. */
     synchronized boolean end(long number) {
         if (number == 0 || number != sheet) return false;
