@@ -827,7 +827,8 @@ fn setting_row(ui: Ui, send: Send, key: String) -> AnyView {
         s.margin_top(6.0).color(t.get().warning).font_size(12.0).line_height(1.4).apply_if(quiet, |s| s.hide())
     });
     let bool_row = e.kind == "bool";
-    let body = v_stack((heading, desc.style(move |s| s.apply_if(bool_row, |s| s.hide())), control, warning))
+    let phones = crate::phones::settings_link(ui, &send, &e.key);
+    let body = v_stack((heading, desc.style(move |s| s.apply_if(bool_row, |s| s.hide())), control, phones, warning))
         .style(|s| s.width_full().min_width(0.0));
     let menu_send = send.clone();
     let row = container(h_stack((bar, gear, body)).style(|s| s.width_full()));

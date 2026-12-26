@@ -322,6 +322,19 @@ fn tell(ui: Ui, what: What, title: String, detail: String) {
 /// The window's attention asked for while it is not in front, and the desktop told while it is hidden and the
 /// person has Desktop Notifications on.
 fn tell_desktop(ui: Ui, title: &str, detail: &str) {
+    let on = crate::settings::now(ui, "codeArena.desktopNotifications", None) == true;
+    attention(ui, title, detail, |hidden, _| on && hidden);
+}
+
+/// Somebody waits for the person's answer and nothing else tells them (a phone that asks to be let in): the window's
+/// attention asked for, and the desktop told, whatever Desktop Notifications say, unless the window is in front.
+pub fn call(ui: Ui, title: &str, detail: &str) {
+    attention(ui, title, detail, |hidden, in_front| hidden || !in_front);
+}
+
+/// The window's attention asked for while it is not in front, and the desktop told when `desktop` says so of a window
+/// that is hidden, and that is in front.
+fn attention(ui: Ui, title: &str, detail: &str, desktop: impl Fn(bool, bool) -> bool) {
     let s = ui.state::<Notices>();
     let Some(window) = s.watcher.get_untracked().and_then(|v| v.window_id()) else { return };
     if !s.focused.get_untracked() {
@@ -330,8 +343,7 @@ fn tell_desktop(ui: Ui, title: &str, detail: &str) {
             s.attention.set(true);
         }
     }
-    let on = crate::settings::now(ui, "codeArena.desktopNotifications", None) == true;
-    if !on || !(window.is_minimized() || !window.is_visible()) {
+    if !desktop(window.is_minimized() || !window.is_visible(), s.focused.get_untracked()) {
         return;
     }
     if let Some((program, args)) = desktop_command(std::env::consts::OS, title, detail) {
