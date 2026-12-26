@@ -32,6 +32,10 @@ pub const MOST_BYTES: usize = 2_000_000;
 pub const FILES_GONE: &str = "its attached files were lost when Code Arena ended. Run that one now to send it \
                               without them, or remove it and send it again with them.";
 
+/// Why it does not go on with a message a phone sent, in a session that is in yolo mode by now.
+pub const FROM_A_PHONE: &str = "it is from a phone, and nothing from a phone begins in yolo mode. Choose another mode \
+                                and continue, change its words to make them yours, or remove it.";
+
 /// A name for a message, its own in every run.
 pub fn uid() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -61,6 +65,8 @@ pub struct Item {
     pub again: bool,
     /// Code Arena ended since: the files sent with it are known by their names alone.
     pub files_gone: bool,
+    /// The phone that sent it, by its name: put there by the driver alone, on what came from the phone process.
+    pub phone: Option<String>,
 }
 
 impl Item {
@@ -91,6 +97,9 @@ impl Item {
         if self.files_gone {
             v["files_gone"] = json!(true);
         }
+        if let Some(phone) = &self.phone {
+            v["phone"] = json!(phone);
+        }
         if let Some(o) = v.as_object_mut() {
             for (k, f) in &self.fields {
                 o.entry(k.clone()).or_insert_with(|| f.clone());
@@ -110,6 +119,7 @@ impl Item {
         Queued {
             text: self.text.clone(),
             after: self.after,
+            phone: self.phone.clone(),
             line: Some(InLine {
                 uid: self.uid.clone(),
                 msg: self.msg.clone(),
@@ -223,7 +233,8 @@ impl Line {
         self.items.iter().find(|i| i.id == id)
     }
 
-    /// Changes a message's words: what went with it stays with it. Why not, when it is not changed.
+    /// Changes a message's words: what went with it stays with it. They are the person's own at this computer then,
+    /// also when a phone sent the message ([`Line::sent_by`] says otherwise). Why not, when it is not changed.
     pub fn edit(&mut self, id: u64, text: &str) -> Result<(), String> {
         let text = text.trim();
         let Some(at) = self.at(id) else { return Err("It does not wait any more.".into()) };
@@ -236,10 +247,18 @@ impl Line {
         }
         let item = &mut self.items[at];
         item.text = text.to_string();
+        item.phone = None;
         if item.msg.is_object() {
             item.msg["text"] = json!(text);
         }
         Ok(())
+    }
+
+    /// Whose the words of a message are now: a phone's, or (none) the person's at this computer.
+    pub fn sent_by(&mut self, id: u64, phone: Option<&str>) {
+        if let Some(at) = self.at(id) {
+            self.items[at].phone = phone.map(str::to_string);
+        }
     }
 
     /// Takes a message out. The queue is held no more once nothing waits in it.
@@ -334,6 +353,17 @@ impl Line {
         lacks
     }
 
+    /// In a session that is in yolo mode: the one that begins next came from a phone, which begins nothing there. The
+    /// queue is held for that, also when the person asked for that one by itself. Whether it is held so now.
+    pub fn phone_held(&mut self) -> bool {
+        let next = self.one.and_then(|id| self.at(id)).unwrap_or(0);
+        let is = self.items.get(next).is_some_and(|i| i.phone.is_some());
+        if is {
+            self.hold_for(Held::Refused(FROM_A_PHONE.into()));
+        }
+        is
+    }
+
     /// The next one, whose turn begins now: it is no longer among those that wait. `seq`: the session's last message.
     pub fn begin(&mut self, seq: i64) -> Option<Item> {
         if self.items.is_empty() {
@@ -396,6 +426,7 @@ impl Line {
                 note: line.note,
                 after: q.after,
                 again: line.again,
+                phone: q.phone,
                 ..Default::default()
             };
             item.files_gone = item.has_files();
@@ -416,6 +447,11 @@ impl Line {
 
     pub fn put(&mut self, items: Vec<Item>) {
         self.items.extend(items);
+    }
+
+    /// Messages that wait from now on before all others.
+    pub fn put_first(&mut self, items: Vec<Item>) {
+        self.items.splice(0..0, items);
     }
 
     /// How the queue stands, in words for the person. `busy`: a turn runs.
@@ -499,6 +535,9 @@ impl Line {
             if q.files_gone {
                 with.push_str(" (its files are not at hand any more: send it again with them)");
             }
+            if let Some(phone) = &q.phone {
+                with.push_str(&format!(" (from the phone {phone})"));
+            }
             format!("{}. {}{with}", i + 1, q.text)
         };
         self.items.iter().enumerate().map(line).collect::<Vec<_>>().join("\n")
@@ -515,6 +554,25 @@ mod tests {
             l.add(Item::new(i as u64 + 1, t)).expect("taken");
         }
         l
+    }
+
+    #[test]
+    fn a_phones_message_begins_nothing_in_yolo_also_when_asked_for_and_changed_here_it_is_the_persons() {
+        let mut l = line(&["mine", "theirs"]);
+        l.sent_by(2, Some("Pixel"));
+        assert!(!l.phone_held(), "the person's own goes first");
+        assert_eq!(l.items()[1].json()["phone"], "Pixel");
+        assert!(l.now(2) && l.phone_held(), "asked for by itself");
+        assert!(!l.ready(None) && l.says(None, false).contains("from a phone"), "{}", l.says(None, false));
+        // Continued with nothing else changed, it is held again.
+        assert!(l.go_on() && l.ready(None) && l.phone_held() && !l.ready(None));
+        let kept = l.kept();
+        assert_eq!((kept[0].phone.as_deref(), kept[1].phone.as_deref()), (Some("Pixel"), None));
+        let mut next = Line::default();
+        next.take_in(kept, || 9);
+        assert_eq!(next.items()[0].phone.as_deref(), Some("Pixel"), "in the next run too");
+        l.edit(2, "mine now").expect("changed");
+        assert!(l.go_on() && !l.phone_held() && l.ready(None));
     }
 
     fn texts(l: &Line) -> Vec<&str> {

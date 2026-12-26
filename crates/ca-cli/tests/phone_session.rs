@@ -575,3 +575,114 @@ fn a_yolo_session_is_read_and_stopped_but_nothing_is_written_into_it() {
     p.not_asked();
     d.ends();
 }
+
+// ---- the mode changes while a phone's words wait ----
+
+#[test]
+fn what_a_phone_queued_in_ask_is_held_once_the_session_is_in_yolo_and_the_mark_outlives_the_program() {
+    // A phone queued two messages, one for the running turn's next step and one for after the work, and the program
+    // ended before either was read.
+    let p = Place::new();
+    let mut d = p.phones(&[]);
+    d.follow();
+    d.phone(&json!({"type": "phone_send", "text": "go", "key": "k1", "when": "now"}));
+    let _asked = p.asked();
+    d.phone(&json!({"type": "phone_send", "text": "for the step", "key": "k2", "when": "now"}));
+    d.named("queued");
+    d.phone(&json!({"type": "phone_send", "text": "for after", "key": "k3", "when": "after"}));
+    d.named("queued");
+    let session = d.session.clone();
+    d.ends();
+    // The person opens it in yolo mode: both are there, held, with whose they are.
+    let mut d = p.driver("vscode", &["--resume", &session]);
+    d.say(&json!({"type": "mode", "mode": "yolo"}));
+    d.say(&json!({"type": "hello"}));
+    let state = d.until(|v| v["type"] == "state" && v["mode"] == "yolo");
+    let queued = state["queued"].as_array().expect("queued").clone();
+    let of: Vec<_> = queued.iter().map(|q| (q["text"].as_str(), q["phone"].as_str())).collect();
+    assert_eq!(of, [(Some("for the step"), Some("Pixel")), (Some("for after"), Some("Pixel"))]);
+    // Continued, it is held again, now for that.
+    for m in [json!({"type": "queue_continue"}), json!({"type": "queue_now", "id": queued[1]["id"]})] {
+        d.say(&m);
+        let q = d.until(|v| {
+            v["type"] == "queue"
+                && v["held"] == "refused"
+                && v["says"].as_str().is_some_and(|s| s.contains("from a phone"))
+        });
+        assert_eq!(q["items"].as_array().map(Vec::len), Some(2));
+    }
+    p.not_asked();
+    // Its words changed here are the person's own: they run. A page cannot say that they are a phone's, nor the
+    // other way round.
+    let id = &queued[0]["id"];
+    d.say(&json!({"type": "queue_move", "id": id, "before": queued[1]["id"]}));
+    d.say(&json!({"type": "queue_edit", "id": id, "text": "my own", "_phone": "Pixel"}));
+    d.say(&json!({"type": "queue_continue"}));
+    let asked = p.asked();
+    assert_eq!(asked.words(), "my own");
+    asked.says("Done.");
+    d.until(|v| v["type"] == "turn_end");
+    // The other one is held as its turn comes, and runs once the person chose a mode that asks and continued.
+    d.until(|v| v["type"] == "queue" && v["held"] == "refused" && v["items"].as_array().is_some_and(|i| i.len() == 1));
+    p.not_asked();
+    d.say(&json!({"type": "mode", "mode": "ask"}));
+    d.say(&json!({"type": "queue_continue"}));
+    let asked = p.asked();
+    assert_eq!(asked.words(), "for after");
+    asked.says("Done.");
+    d.until(|v| v["type"] == "turn_end");
+    d.say(&json!({"type": "quit"}));
+    d.until(|v| v["type"] == "bye");
+}
+
+#[test]
+fn a_terminal_holds_what_a_phone_queued_when_it_is_in_yolo() {
+    let p = Place::new();
+    let mut d = p.phones(&[]);
+    d.follow();
+    d.phone(&json!({"type": "phone_send", "text": "go", "key": "k1", "when": "now"}));
+    let _asked = p.asked();
+    d.phone(&json!({"type": "phone_send", "text": "for after", "key": "k3", "when": "after"}));
+    d.named("queued");
+    let session = d.session.clone();
+    d.ends();
+    let env: Vec<(String, String)> = [
+        ("CODE_ARENA_HOME", p.home.path().display().to_string()),
+        ("NO_COLOR", "1".into()),
+        ("NO_PROXY", "127.0.0.1,localhost".into()),
+        ("ARENA_URL", "http://127.0.0.1:9".into()),
+        ("ARENA_API_KEY", "sk-test-only".into()),
+        ("ARENA_PROJECT", "p-test".into()),
+        ("ARENA_GATEWAY_URL", p.gateway.clone()),
+        ("ARENA_MODEL", "qwen".into()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let folder = p.folder.path().display().to_string();
+    let args = ["chat", "/queued send", "--resume", &session, "--mode", "yolo", "-C", &folder].map(str::to_string);
+    let program = Path::new(env!("CARGO_BIN_EXE_code-arena"));
+    let others = &["ARENA_MCP_URL", "CODE_ARENA_MODE"];
+    let mut pty =
+        ca_pty::Pty::spawn_without(program, &args, p.folder.path(), &env, others, 200, 40).expect("a terminal");
+    let mut reader = pty.reader().expect("reader");
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+                break;
+            }
+        }
+    });
+    let (mut shown, end) = (String::new(), Instant::now() + LONG);
+    // Its words may be broken over two lines.
+    while !shown.split_whitespace().collect::<Vec<_>>().join(" ").contains("nothing from a phone begins in yolo mode") {
+        assert!(Instant::now() < end, "{shown}");
+        if let Ok(part) = rx.recv_timeout(Duration::from_millis(200)) {
+            shown.push_str(&part);
+        }
+    }
+    p.not_asked();
+    pty.stop();
+}

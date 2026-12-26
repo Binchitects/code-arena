@@ -1409,6 +1409,10 @@ fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode, 
         send(out, json!({"type": "setting_refused", "key": ca_settings::schema::MODE.key, "error": why}));
         return;
     }
+    // Before it is in force, so that no step of the turn reads in it what a phone sent in the one before.
+    if mode == ca_agent::Mode::Yolo {
+        crate::ide_chat::queue::in_yolo(sh);
+    }
     if let Some(live) = &sh.mode {
         live.set(mode);
     }
@@ -1986,6 +1990,9 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         // What waited for a turn to end comes first, in the order it was asked; then what the session runs next
         // by itself; then what the faces say; and when they say nothing, the next of the queue. Last, so that one taken
         // back, moved or held a moment ago is.
+        if p.agent.policy.mode() == ca_agent::Mode::Yolo {
+            crate::ide_chat::queue::in_yolo(&sh);
+        }
         // Which face said it (none: the driver's own), for a reply that is that face's alone.
         let mut face = None;
         let mut of_queue = false;
@@ -2056,6 +2063,12 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                     ide_ext::send_to(&out, face, state(&p, app, &sh, false));
                     ide_ext::send_to(&out, face, tasks(&sh));
                     crate::ide_left::greet(&out, face, &sh);
+                }
+                // A phone's, which waited whole for a turn that ended in yolo mode: the queue has it, and is held.
+                "send" if msg[ide_phone::PHONE].is_string() && p.agent.policy.mode() == ca_agent::Mode::Yolo => {
+                    if let Some(text) = crate::ide_chat::queue::due(&sh, &msg) {
+                        crate::ide_chat::queue::after(&sh, &msg, text);
+                    }
                 }
                 // For the queue, which waits: after what is in it. With nothing in it there is nothing to wait for.
                 "send" if msg["when"] == "after" && msg["late"] != true && crate::ide_chat::queue::takes(&sh, &msg) => {
