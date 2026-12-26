@@ -94,6 +94,21 @@ export async function world(settings = {}) {
 
   const engine = bridge(join(dir, "phone"));
   const page = await phone(engine, {});
+  // A person touches what stands still: what grows over it or is drawn anew has done so first. `one`: the element.
+  const touch = page.tap;
+  page.tapOn = async (one, most) => {
+    await page.until(`!!(${one})`, most);
+    const at = `(() => { const e = ${one}; if (!e) return ""; const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(" "); })()`;
+    for (let i = 0, was = ""; i < 40; i++) {
+      const now = await page.evaluate(at);
+      if (now && now === was) break;
+      was = now;
+      await sleep(60);
+    }
+    await page.evaluate(`document.querySelectorAll("[data-touched]").forEach((e) => e.removeAttribute("data-touched")); (${one})?.setAttribute("data-touched", "")`);
+    await touch("[data-touched]");
+  };
+  page.tap = (selector, nth = 0) => page.tapOn(`document.querySelectorAll(${JSON.stringify(selector)})[${nth}]`);
   // A button's words without the sign beside them; what is on the screen that is shown.
   await page.evaluate("window.__named = (b, text) => (b.innerText.replace(/[\\ue000-\\uf8ff]/g, '').trim() || b.getAttribute('aria-label')) === text; window.__shown = () => document.querySelector('.ph-screen:not([hidden])');");
 
@@ -101,16 +116,16 @@ export async function world(settings = {}) {
   const has = (text, most) => page.until(`document.querySelector('.ph').innerText.includes(${JSON.stringify(text)})`, most);
   const hasNot = (text, most) => page.until(`!document.querySelector('.ph').innerText.includes(${JSON.stringify(text)})`, most);
   const at = () => page.evaluate("location.hash");
-  const which = (text) => `[...document.querySelectorAll("button")].findIndex((b) => b.checkVisibility() && !b.disabled && __named(b, ${JSON.stringify(text)}))`;
+  const which = (text) => `[...document.querySelectorAll("button")].find((b) => b.checkVisibility() && !b.disabled && __named(b, ${JSON.stringify(text)}))`;
 
   let mark = 0;
   const w = {
     dir, home, work, env, engine, page, run, program, code_arena, instance, has, hasNot, at,
     /** A touch on the button of that name (its words, or its name for a screen reader). */
     async press(text, most) {
-      await page.until(`${which(text)} >= 0`, most);
-      await page.evaluate(`document.querySelectorAll("button")[${which(text)}].scrollIntoView({ block: "nearest" })`);
-      await page.tap("button", await page.evaluate(which(text)));
+      await page.until(`!!${which(text)}`, most);
+      await page.evaluate(`${which(text)}?.scrollIntoView({ block: "nearest" })`);
+      await page.tapOn(which(text), most);
     },
     /** Words written into a box, once the touch on it brought the caret there: what stands over it may just come or go. */
     async writeIn(box, words) {
@@ -141,11 +156,9 @@ export async function world(settings = {}) {
       await page.tap(".ph-bar button", ["Work", "History", "New"].indexOf(name));
     },
     /** The row whose words hold these, on the screen that is shown. */
-    async row(words, most) {
-      const nth = `[...document.querySelectorAll(".ph-row-open")].findIndex((e) => e.checkVisibility() && e.innerText.includes(${JSON.stringify(words)}))`;
-      await page.until(`${nth} >= 0`, most);
-      await page.tap(".ph-row-open", await page.evaluate(nth));
-      await page.until("location.hash.startsWith('#chat/')");
+    async row(words, most, screen = "chat") {
+      await page.tapOn(`[...document.querySelectorAll(".ph-row-open")].find((e) => e.checkVisibility() && e.innerText.includes(${JSON.stringify(words)}))`, most);
+      await page.until(`location.hash.startsWith('#${screen}/')`);
     },
     /** The chat of that title, from the list. */
     async chat(words) {
@@ -180,6 +193,11 @@ export async function world(settings = {}) {
         await w.press("Open the question", 40_000);
         await sleep(300);
       }
+    },
+    /** What waits is unfolded, if the person did not leave it so. */
+    async unfold() {
+      await page.until("document.querySelector('.ph-queue-open')");
+      if (await page.evaluate("document.querySelector('.ph-queue-open').getAttribute('aria-expanded') !== 'true'")) await page.tap(".ph-queue-open");
     },
     /** Opens the question on the screen and answers it, as the shell would once the person pressed. */
     async answer(yes) {

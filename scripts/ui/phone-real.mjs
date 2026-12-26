@@ -218,7 +218,7 @@ const parts = {
   }),
 
   // Work of the phone's own: a driver the computer starts for it. Send, the ways while it runs, what waits, Stop, what changed.
-  works: () => part("works", {}, async ({ page, engine, code_arena, has, hasNot, press, write, send, writeIn, rests, begins, answer, pair, shot, step, say, work }) => {
+  works: () => part("works", {}, async ({ page, unfold, engine, code_arena, has, hasNot, press, write, send, writeIn, rests, begins, answer, pair, shot, step, say, work }) => {
     await code_arena("phone", "on");
     await step("paired with a computer where nothing was done yet", async () => {
       await pair();
@@ -286,7 +286,7 @@ const parts = {
         await page.until("__shown().querySelector('.ph-box > .ph-write textarea').value === ''");
       }
       await has("3 messages wait");
-      await page.tap(".ph-queue-open");
+      await unfold();
       await has("From Pixel 8");
       await shot("queue");
     });
@@ -345,7 +345,7 @@ const parts = {
       await has("Open the question");
       await send("Then good day", "Queue");
       await has("1 message waits");
-      await page.tap(".ph-queue-open");
+      await unfold();
       await page.tap(".ph-wait");
       await page.tap(".ph-wait-tools button");
       await page.until("!document.querySelector('.ph-queue')");
@@ -368,7 +368,7 @@ const parts = {
         await send(words, "Queue");
       }
       await has("2 messages wait");
-      await page.tap(".ph-queue-open");
+      await unfold();
       await press("Remove all");
       await press("Really remove them all?");
       await page.until("!document.querySelector('.ph-queue')");
@@ -416,8 +416,11 @@ const parts = {
       await shot("about-agents");
       await page.tap(".ph-item-row .ph-item-words");
       await page.until("location.hash.startsWith('#task/')");
-      await has("Survey src/main.rs");
+      await has("Survey the tests");
       await shot("agent");
+      // As it ends, what it found is there without a touch.
+      await has("prints a greeting and nothing else", 60_000);
+      await shot("agent-done");
       const one = engine.told.findLast((m) => m.type === "agent_task");
       must(one && !engine.told.some((m) => m.type === "app_note" && m.of === "agent_task"), "the task was not answered in time");
       await page.back();
@@ -457,7 +460,7 @@ const parts = {
   }),
 
   // An editor on the computer lends its session: both sides see one chat.
-  lent: () => part("lent", {}, async ({ page, engine, code_arena, has, hasNot, press, write, send, tab, row, rests, begins, answer, asks, sheet, ide, pair, shot, step, say }) => {
+  lent: () => part("lent", {}, async ({ page, unfold, engine, code_arena, has, hasNot, press, write, send, tab, row, rests, begins, answer, asks, sheet, ide, pair, shot, step, say }) => {
     await code_arena("phone", "on");
     await step("paired", pair, true);
     let editor;
@@ -485,7 +488,7 @@ const parts = {
       editor.say({ type: "send", text: "Desk words after it", when: "after" });
       await send("Phone words after it", "Queue");
       await has("2 messages wait", 5000).catch(() => {});
-      await page.tap(".ph-queue-open");
+      await unfold();
       await has("From Pixel 8");
       const rows = await page.evaluate("[...document.querySelectorAll('.ph-wait')].map((e) => e.innerText.replace(/\\n+/g, ' / '))");
       say(`     what waits: ${rows.join(" | ")}`);
@@ -553,9 +556,7 @@ const parts = {
     await step("paired", pair, true);
     const card = (name) => `[...document.querySelectorAll('.ph-flow')].find((e) => e.innerText.startsWith(${JSON.stringify(name)}))`;
     const press_in = async (name, words) => {
-      const nth = `[...document.querySelectorAll('button')].findIndex((b) => ${card(name)}?.contains(b) && !b.disabled && __named(b, ${JSON.stringify(words)}))`;
-      await page.until(`${nth} >= 0`, 40_000);
-      await page.tap("button", await page.evaluate(nth));
+      await page.tapOn(`[...document.querySelectorAll('button')].find((b) => ${card(name)}?.contains(b) && !b.disabled && __named(b, ${JSON.stringify(words)}))`, 40_000);
     };
     await step("the schedules are listed, with when each runs next", async () => {
       await press("Schedules");
@@ -617,9 +618,9 @@ const parts = {
       }
       await page.until("[...__shown().querySelectorAll('.ph-row')].some((e) => e.innerText.includes('Please edit the greeting') && e.dataset.state === 'done')", 60_000);
       await shot("task-done");
-      await row("Please edit the greeting");
-      await page.until("document.querySelector('.ph-thread .ph-item')");
-      await shot("task-chat");
+      await row("Please edit the greeting", undefined, "task");
+      await has("Done.");
+      await shot("task-report");
     });
   }),
 };
