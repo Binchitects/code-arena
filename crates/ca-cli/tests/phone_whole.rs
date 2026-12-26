@@ -634,6 +634,43 @@ fn the_word_stop_with_phones_on_waits_for_the_phones_work() {
     wait("it ends by itself", || (p.pid() != was).then_some(()));
 }
 
+/// An update by a package manager is both: the word `stop` as the old program is taken away, then another program in its
+/// place. The process that stayed for the phone's work makes room for the newer one once that is over, as it does with no
+/// word said: else nothing would answer phones after such an update until the next login.
+#[test]
+fn a_stop_and_then_another_program_is_an_update_and_the_newer_one_takes_over() {
+    let mut p = Place::off();
+    p.program = p.copied(if cfg!(windows) { "own.exe" } else { "own" });
+    p.phone(&["on"]);
+    let at = row(&p.session("The basket", "It is well."));
+    let app = App::paired(&p, &ALL, None);
+    app.follows(&at);
+    app.sends(&at, "work", "k1", "now");
+    let asked = p.asked();
+    app.listed(&at, |r| r["state"] == "working");
+    let was = p.pid();
+    let said = Person::line(&p, json!({"verb": "stop"})).expect("it is there").read();
+    assert_eq!(said["works"], true, "{said}");
+    let newer = p.copied("newer");
+    let file = std::fs::File::options().read(true).append(cfg!(windows)).open(&newer).expect("opened");
+    file.set_modified(SystemTime::now() + Duration::from_secs(3600)).expect("another time");
+    drop(file);
+    if cfg!(windows) {
+        std::fs::rename(&p.program, p.home.path().join("old.exe")).expect("moved away");
+    }
+    std::fs::rename(&newer, &p.program).expect("in its place");
+    p.status();
+    assert_eq!(p.pid(), was, "it stays for the turn");
+    app.shell.forget();
+    asked.says("Done.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+    // Nobody starts it here: the old one does, as it goes.
+    wait("the newer one is there", || p.pid().filter(|pid| Some(*pid) != was));
+    app.shell.forget();
+    app.shell.front(&app.engine, true);
+    app.told(|m| m["type"] == "state" && m["row"] == at);
+}
+
 /// The setting written by hand, with nobody to say it to the process: it finds that by itself, nothing listens any more,
 /// and what the phone had at work ends with it. How soon it looks is held in `phone/door/stay.rs`.
 #[test]

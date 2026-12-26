@@ -193,8 +193,11 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
             crate::log::line("Code Arena's program is gone: phones are answered no more");
             break (End::Over, "newer");
         }
-        if (leaves || program.replaced()) && !house.desk().works() {
-            break (if leaves { End::Over } else { End::Newer }, "newer");
+        // Told to stop and replaced is an update by a package manager, which says the one and then does the other: the
+        // newer program takes over then too, or nothing would answer phones after it.
+        let replaced = program.replaced();
+        if (leaves || replaced) && !house.desk().works() {
+            break (if replaced { End::Newer } else { End::Over }, "newer");
         }
         if let Some(line) = last.take() {
             answer(&line, &house.status());
