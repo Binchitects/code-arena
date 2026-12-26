@@ -295,27 +295,29 @@ fn a_card_that_dies_is_started_once_more_and_then_it_is_said() {
     assert_eq!(home.cards().len(), 2);
 }
 
+/// The program under another name, written by a process of its own: open for writing in this one, it would be so in
+/// whatever another test starts at that moment too, and a file somebody writes to cannot be run.
+fn copied(to: &Path) {
+    let done = std::process::Command::new("cp").arg(env!("CARGO_BIN_EXE_code-arena")).arg(to).status();
+    assert!(done.expect("cp runs").success());
+}
+
 #[test]
 fn a_new_program_in_its_place_is_started_once_it_is_asked_for_anything_and_with_none_there_it_ends() {
     let home = Home::new(json!({}));
     let at = home.at("bin/code-arena");
     std::fs::create_dir_all(at.parent().expect("bin")).expect("bin");
-    let program = Path::new(env!("CARGO_BIN_EXE_code-arena"));
     // The name it has in PATH stays, another file is under it.
-    std::fs::copy(program, home.at("bin/one")).expect("copied");
+    copied(&home.at("bin/one"));
     std::fs::hard_link(home.at("bin/one"), &at).expect("linked");
     let mut c = home.program_at(&at);
     c.args(["pet", "stay"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = c.spawn().expect("starts");
     let first = wait("it answers", || home.status());
     let next = home.at("bin/next");
-    std::fs::copy(program, &next).expect("copied");
+    copied(&next);
     let old = std::fs::metadata(&at).expect("there").modified().expect("a time");
-    std::fs::File::options()
-        .write(true)
-        .open(&next)
-        .and_then(|f| f.set_modified(old + Duration::from_secs(5)))
-        .expect("a time of its own");
+    std::fs::File::open(&next).and_then(|f| f.set_modified(old + Duration::from_secs(5))).expect("a time of its own");
     std::fs::rename(&next, &at).expect("replaced");
     // The word that finds it out is answered by the first still.
     let other = wait("the next", || home.status().filter(|s| s["pid"] != first["pid"]));
@@ -337,14 +339,14 @@ fn the_one_that_stays_looks_for_a_newer_code_arena_once_a_day() {
     let home = Home::new(json!({}));
     let at = home.at("bin/code-arena");
     std::fs::create_dir_all(at.parent().expect("bin")).expect("bin");
-    std::fs::copy(Path::new(env!("CARGO_BIN_EXE_code-arena")), &at).expect("copied");
+    copied(&at);
     let mut c = home.program_at(&at);
     c.args(["pet", "stay"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = c.spawn().expect("starts");
     home.pids.borrow_mut().push(child.id());
     let log = || std::fs::read_to_string(home.data().join("updates.log")).ok();
     let said = wait("it looked", || log().filter(|t| t.contains("Nothing was found out")));
-    assert_eq!(said.lines().count(), 1, "once: {said}");
+    assert_eq!(said.matches("Nothing was found out").count(), 1, "once: {said}");
     // There is no desktop to say it on: what there was to tell is left for the next Code Arena that is opened.
     let said = wait("it is left", || log().filter(|t| t.contains("the next Code Arena that is opened says it")));
     let news = std::fs::read_to_string(home.data().join("updates-news.jsonl")).expect("left");

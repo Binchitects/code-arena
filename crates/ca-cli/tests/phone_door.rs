@@ -1192,12 +1192,22 @@ fn a_spoilt_file_is_said_and_neither_written_over_nor_taken_for_an_empty_one() {
     home.says(&["on"]);
 }
 
+/// The program `built` under another name. A process of its own writes it: open for writing in this one, it would be so in
+/// whatever another test starts at that moment too, and on Linux a file somebody writes to cannot be run.
+fn copied(built: &str, to: &Path) {
+    if cfg!(windows) {
+        std::fs::copy(built, to).expect("copied");
+    } else {
+        assert!(Command::new("cp").arg(built).arg(to).status().expect("cp runs").success());
+    }
+}
+
 #[test]
 fn a_newer_program_in_its_place_takes_over_and_the_phones_dial_again() {
     let mut home = Home::new();
     let program = home.dir.path().join(if cfg!(windows) { "own.exe" } else { "own" });
-    let built = Path::new(env!("CARGO_BIN_EXE_code-arena"));
-    std::fs::copy(built, &program).expect("copied");
+    let built = env!("CARGO_BIN_EXE_code-arena");
+    copied(built, &program);
     home.program = program.clone();
     home.says(&["on"]);
     let phone = home.paired("Pixel 8", &ALL);
@@ -1205,8 +1215,9 @@ fn a_newer_program_in_its_place_takes_over_and_the_phones_dial_again() {
     let (port, pid) = (home.port(), home.instance().expect("there")["pid"].clone());
     // Put in place as an update does: beside it, then over it. On Windows the one that runs is moved out of the way.
     let newer = home.dir.path().join("newer");
-    std::fs::copy(built, &newer).expect("copied");
-    let file = std::fs::File::options().append(true).open(&newer).expect("opened");
+    copied(built, &newer);
+    // Windows alone wants it open for writing to give it another time.
+    let file = std::fs::File::options().read(true).append(cfg!(windows)).open(&newer).expect("opened");
     file.set_modified(SystemTime::now() + Duration::from_secs(3600)).expect("another time");
     drop(file);
     if cfg!(windows) {
@@ -1235,7 +1246,7 @@ fn the_login_starts_it_when_the_setting_wants_that_and_off_takes_the_entry_away(
     for (built, name) in
         [(env!("CARGO_BIN_EXE_code-arena"), "code-arena"), (env!("CARGO_BIN_EXE_code-arena-ide"), "code-arena-ide")]
     {
-        std::fs::copy(built, bins.join(name)).expect("copied");
+        copied(built, &bins.join(name));
     }
     let run = |program: &str, args: &[&str]| {
         let mut c = Command::new(program);

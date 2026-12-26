@@ -818,21 +818,32 @@ fn with_the_process_stopped_the_kept_copy_is_shown_with_its_time_and_started_aga
     app.up();
 }
 
+/// The program `built` under another name. A process of its own writes it: open for writing in this one, it would be so in
+/// whatever another test starts at that moment too, and on Linux a file somebody writes to cannot be run.
+fn copied(built: &str, to: &Path) {
+    if cfg!(windows) {
+        std::fs::copy(built, to).expect("copied");
+    } else {
+        assert!(Command::new("cp").arg(built).arg(to).status().expect("cp runs").success());
+    }
+}
+
 #[test]
 fn a_program_put_in_the_place_of_the_one_that_runs_takes_over_and_the_phone_is_back_by_itself() {
     let mut home = Home::new();
     let id = home.session("The basket", "It is well.");
     let program = home.dir.path().join(if cfg!(windows) { "own.exe" } else { "own" });
-    let built = Path::new(env!("CARGO_BIN_EXE_code-arena"));
-    std::fs::copy(built, &program).expect("copied");
+    let built = env!("CARGO_BIN_EXE_code-arena");
+    copied(built, &program);
     home.program = program.clone();
     home.says(&["on"]);
     let app = App::paired(&home, "Pixel 8", &LOOK);
     let pid = home.instance().expect("there")["pid"].clone();
     // As an update does it: beside it, then over it. On Windows the one that runs is moved out of the way.
     let newer = home.dir.path().join("newer");
-    std::fs::copy(built, &newer).expect("copied");
-    let file = std::fs::File::options().append(true).open(&newer).expect("opened");
+    copied(built, &newer);
+    // Windows alone wants it open for writing to give it another time.
+    let file = std::fs::File::options().read(true).append(cfg!(windows)).open(&newer).expect("opened");
     file.set_modified(SystemTime::now() + Duration::from_secs(3600)).expect("another time");
     drop(file);
     if cfg!(windows) {
