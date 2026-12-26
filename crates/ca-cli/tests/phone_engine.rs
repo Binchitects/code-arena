@@ -49,6 +49,13 @@ fn is(name: &'static str) -> impl Fn(&Value) -> bool {
 
 // ---- the computer ----
 
+/// The process `pid` ended with no word to it.
+fn ended(pid: u64) -> std::io::Result<Output> {
+    let kill = if cfg!(windows) { format!("taskkill /F /PID {pid}") } else { format!("kill -9 {pid}") };
+    let (shell, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
+    Command::new(shell).args([flag, &kill]).output()
+}
+
 /// A computer of its own: its settings, its sessions and the process that answers phones.
 struct Home {
     dir: tempfile::TempDir,
@@ -60,8 +67,8 @@ impl Drop for Home {
         // The process ends by its own word; one that hangs is not left behind either.
         let pid = self.instance().and_then(|i| i["pid"].as_u64());
         let _ = self.phone(&["off"]);
-        if pid.is_some() && self.instance().is_some() {
-            self.kill();
+        if let Some(pid) = pid.filter(|_| self.instance().is_some()) {
+            let _ = ended(pid);
         }
     }
 }
@@ -113,9 +120,7 @@ impl Home {
     /// The process gone from one moment to the next, as with a computer that lost its current.
     fn kill(&self) {
         let pid = self.instance().expect("it is there")["pid"].as_u64().expect("pid");
-        let kill = if cfg!(windows) { format!("taskkill /F /PID {pid}") } else { format!("kill -9 {pid}") };
-        let (shell, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
-        assert!(Command::new(shell).args([flag, &kill]).output().expect("runs").status.success());
+        assert!(ended(pid).expect("runs").status.success());
     }
 
     fn port(&self) -> u16 {
@@ -153,9 +158,9 @@ impl Home {
 fn turn(store: &Store, id: &str, asked: &str, answer: &str) {
     let seq = store.append(id, &Message::user(asked), true).expect("user");
     store.append(id, &Message::assistant(answer), false).expect("assistant");
-    let mut ended = serde_json::Map::new();
-    ended.insert("ended".into(), json!("ok"));
-    store.merge_details(id, seq, &ended).expect("ended");
+    let mut how = serde_json::Map::new();
+    how.insert("ended".into(), json!("ok"));
+    store.merge_details(id, seq, &how).expect("ended");
 }
 
 fn row(session: &str) -> String {
