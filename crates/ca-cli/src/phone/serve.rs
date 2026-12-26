@@ -101,6 +101,8 @@ pub fn run() -> i32 {
 /// which would else take this one for alive.
 fn anew(began: Instant) -> ! {
     crate::log::line("the desk phones are answered at stopped by a fault: the process ends and is started anew");
+    // What it began is stopped and recorded, as at any end of it: no run goes on that nobody waits for.
+    flows::over();
     // One that ends at once again and again takes its time over it.
     if began.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(ANEW);

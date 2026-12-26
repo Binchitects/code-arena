@@ -17,8 +17,9 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use super::follow::until;
 use super::*;
 
-/// A folder of Code Arena's own with phones switched on, answered on 127.0.0.1 alone.
-struct On(tempfile::TempDir);
+/// A folder of Code Arena's own with phones switched on, answered on 127.0.0.1 alone; and what the environment of its
+/// programs holds beside their own.
+struct On(tempfile::TempDir, Vec<(String, String)>);
 
 impl Drop for On {
     fn drop(&mut self) {
@@ -28,7 +29,11 @@ impl Drop for On {
 
 impl On {
     fn new() -> On {
-        let on = On(tempfile::tempdir().expect("home"));
+        On::with(Vec::new())
+    }
+
+    fn with(vars: Vec<(String, String)>) -> On {
+        let on = On(tempfile::tempdir().expect("home"), vars);
         std::fs::create_dir_all(on.0.path().join("config")).expect("config");
         std::fs::write(on.0.path().join("config/settings.json"), r#"{"phone.listen": ["127.0.0.1"]}"#).expect("set");
         let out = on.phone("on");
@@ -39,6 +44,7 @@ impl On {
     fn phone(&self, word: &str) -> std::process::Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
         c.args(["phone", word]).current_dir(self.0.path()).env("CODE_ARENA_HOME", self.0.path());
+        c.envs(self.1.iter().map(|(k, v)| (k, v)));
         c.stdin(Stdio::null()).output().expect("runs")
     }
 
@@ -221,16 +227,26 @@ fn key() -> (Vec<u8>, EcdsaKeyPair) {
     (keys::spki_of(pair.public_key().as_ref()).expect("a point"), pair)
 }
 
-/// From the code on the screen to the yes in the window that asked: every part of the way is the program's own.
-#[test]
-fn a_paired_phones_yes_reaches_the_window_that_asked_through_the_door() {
-    let on = On::new();
+/// A phone that read the code and was allowed with `rights`: its line, signed in.
+struct Paired {
+    phone: Tls,
+    code: Code,
+    nonce: [u8; 32],
+    who: (Vec<u8>, EcdsaKeyPair),
+    yes: (Vec<u8>, EcdsaKeyPair),
+    can: Value,
+}
+
+fn signed(k: &EcdsaKeyPair, t: &[u8]) -> String {
+    STANDARD.encode(k.sign(&SystemRandom::new(), t).expect("signed").as_ref())
+}
+
+fn paired(on: &On, rights: &[&str]) -> Paired {
+    let sign = signed;
     let mut person = on.line(json!({"verb": "words"})).expect("it is there");
     person.say(&json!({"type": "phone_code"}));
     let code = person.next("phone_code")["text"].as_str().map(Code::read).expect("text").expect("a code");
     let (who, yes) = (key(), key());
-    let sign = |k: &EcdsaKeyPair, t: &[u8]| STANDARD.encode(k.sign(&SystemRandom::new(), t).expect("signed").as_ref());
-
     let mut phone = Tls::dial(code.port);
     phone.say(&json!({"type": "phone_hello", "low": 1, "high": 1, "app": "x"}));
     let nonce = phone.next("phone_challenge")["nonce"].as_str().map(|n| STANDARD.decode(n).expect("base64"));
@@ -240,8 +256,17 @@ fn a_paired_phones_yes_reaches_the_window_that_asked_through_the_door() {
     phone.say(&json!({"type": "phone_pair", "secret": STANDARD.encode(secret), "name": "Pixel 8",
         "who": STANDARD.encode(&who.0), "yes": STANDARD.encode(&yes.0), "proof": sign(&who.1, &proof)}));
     let wants = person.next("phone_wants");
-    person.say(&json!({"type": "phone_allow", "number": wants["number"], "rights": ["look", "answer"]}));
+    person.say(&json!({"type": "phone_allow", "number": wants["number"], "rights": rights}));
     let can = phone.next("phone_welcome")["can"].clone();
+    Paired { phone, code, nonce, who, yes, can }
+}
+
+/// From the code on the screen to the yes in the window that asked: every part of the way is the program's own.
+#[test]
+fn a_paired_phones_yes_reaches_the_window_that_asked_through_the_door() {
+    let on = On::new();
+    let Paired { mut phone, code, nonce, who, yes, can } = paired(&on, &["look", "answer"]);
+    let sign = signed;
     for word in ["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"] {
         assert!(can.as_array().is_some_and(|c| c.contains(&json!(word))), "{word}: {can}");
     }
@@ -273,4 +298,61 @@ fn a_paired_phones_yes_reaches_the_window_that_asked_through_the_door() {
     // A right it was not given is not there for anything of the session's.
     phone.say(&json!({"type": "phone_send", "session": "s1", "text": "Go on", "key": "k", "when": "now"}));
     assert_eq!(phone.next("phone_refused")["why"], "rights");
+}
+
+/// A schedule's run begun by a paired phone through the door, against a model that never answers: the phone's line, the
+/// process that answers phones, and the run's own process.
+fn runs_through_the_door(on: &On) -> (Tls, u64, u64) {
+    let folder = on.0.path().join("shop");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let folder = std::fs::canonicalize(folder).expect("real").display().to_string();
+    flows::adds_notes_in(on.0.path(), &folder);
+    let mut phone = paired(on, &follow::ALL).phone;
+    phone.say(&json!({"type": "phone_flow_run", "n": 1, "id": "schedule:notes"}));
+    let began = phone.next("phone_flow_run");
+    assert!(began["run"].is_string(), "{began}");
+    let run = until("its record", || flows::records_in(on.0.path()).pop()?["pid"]["pid"].as_u64());
+    let process = on.instance().expect("there")["pid"].as_u64().expect("its process");
+    (phone, process, run)
+}
+
+/// The run's record says that it does not run any more, and on Linux neither process is there.
+fn nothing_runs_on(on: &On, gone: &[u64]) {
+    let last = until("its end is recorded", || {
+        flows::records_in(on.0.path()).pop().filter(|r| r["outcome"]["state"] != "running")
+    });
+    assert!(last["ended"].is_number(), "{last}");
+    #[cfg(target_os = "linux")]
+    for pid in gone {
+        until("the process is gone", || (!Path::new(&format!("/proc/{pid}/exe")).exists()).then_some(()));
+    }
+    let _ = gone;
+}
+
+/// The process is asked to end while it has work: the run it began is stopped and recorded, and nothing of it stays.
+#[test]
+fn phones_switched_off_while_a_run_begun_from_one_works_stop_the_run_and_record_it() {
+    let slow = flows::never_answers();
+    let on = On::with(flows::vars(&slow));
+    let (mut phone, process, run) = runs_through_the_door(&on);
+    until("the model is asked", || (!slow.asked().is_empty()).then_some(()));
+    let out = on.phone("off");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(phone.next("phone_bye")["why"], "off");
+    nothing_runs_on(&on, &[process, run]);
+}
+
+/// A fault of the desk's ends the process, and with it the run it began: no run goes on that nobody waits for.
+#[test]
+fn a_fault_of_the_desks_stops_the_run_a_phone_began_before_the_process_is_started_anew() {
+    let slow = flows::never_answers();
+    let on = On::with(flows::vars(&slow));
+    let (_phone, process, run) = runs_through_the_door(&on);
+    until("the model is asked", || (!slow.asked().is_empty()).then_some(()));
+    std::fs::write(on.0.path().join("data/phone/fault"), "").expect("written");
+    let mut lender = on.lends().expect("it is there");
+    lender.say(&session("s1", "a fault for a test"));
+    assert_eq!(lender.read(), None, "its line ended with the process");
+    nothing_runs_on(&on, &[process, run]);
+    until("another process", || on.instance().filter(|i| i["pid"] != json!(process) && i["port"].is_number()));
 }

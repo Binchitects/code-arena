@@ -10,7 +10,7 @@ use super::follow::{ALL, Phone, no, until};
 use super::*;
 
 /// A server of the test's, and the runtime it was asked for from.
-struct Served(tokio::runtime::Runtime, MockServer);
+pub struct Served(tokio::runtime::Runtime, MockServer);
 
 impl Served {
     fn new() -> Served {
@@ -23,7 +23,7 @@ impl Served {
         self.0.block_on(Mock::given(method(how)).and(path(at)).respond_with(with).mount(&self.1));
     }
 
-    fn asked(&self) -> Vec<Request> {
+    pub fn asked(&self) -> Vec<Request> {
         let all = self.0.block_on(self.1.received_requests()).expect("requests");
         all.into_iter().filter(|r| r.url.path() == CHAT).collect()
     }
@@ -67,27 +67,42 @@ fn model(answers: Vec<String>) -> Served {
 
 /// The schedule `notes`, in ask mode in `folder`.
 fn adds_notes(home: &Home, folder: &str) {
+    adds_notes_in(&home.0.path().join("own"), folder);
+}
+
+/// The same, in that folder of Code Arena's own.
+pub fn adds_notes_in(own: &Path, folder: &str) {
     let out = Command::new(env!("CARGO_BIN_EXE_code-arena"))
         .args(["schedule", "add", "notes", "--every", "2h", "--mode", "ask", "-C", folder, "write", "x.txt"])
-        .env("CODE_ARENA_HOME", home.0.path().join("own"))
+        .env("CODE_ARENA_HOME", own)
         .output()
         .expect("runs");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// What the environment of a program holds that asks this model.
+pub fn vars(model: &Served) -> Vec<(String, String)> {
+    let all = [
+        ("ARENA_URL", "http://127.0.0.1:1".to_string()),
+        ("ARENA_API_KEY", "sk-test-only".to_string()),
+        ("ARENA_PROJECT", "p-test".to_string()),
+        ("ARENA_GATEWAY_URL", model.1.uri()),
+        ("ARENA_MODEL", "qwen".to_string()),
+        ("NO_PROXY", "127.0.0.1,localhost".to_string()),
+    ];
+    all.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+}
+
 fn desk(home: &Home, model: &Served) -> Desk {
-    let gateway = model.1.uri();
-    Desk::with(
-        home,
-        &[
-            ("ARENA_URL", "http://127.0.0.1:1"),
-            ("ARENA_API_KEY", "sk-test-only"),
-            ("ARENA_PROJECT", "p-test"),
-            ("ARENA_GATEWAY_URL", &gateway),
-            ("ARENA_MODEL", "qwen"),
-            ("NO_PROXY", "127.0.0.1,localhost"),
-        ],
-    )
+    let vars = vars(model);
+    Desk::with(home, &vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>())
+}
+
+/// A model that does not answer: a run that asks it goes on until it is stopped.
+pub fn never_answers() -> Served {
+    let slow = Served::new();
+    slow.answers("POST", CHAT, ResponseTemplate::new(200).set_delay(Duration::from_secs(3600)));
+    slow
 }
 
 fn notes(desk: &mut Desk) -> Value {
@@ -106,7 +121,11 @@ fn runs_now(desk: &mut Desk) -> String {
 }
 
 fn records(home: &Home) -> Vec<Value> {
-    let at = home.0.path().join("own/config/schedules/notes");
+    records_in(&home.0.path().join("own"))
+}
+
+pub fn records_in(own: &Path) -> Vec<Value> {
+    let at = own.join("config/schedules/notes");
     let mut files: Vec<PathBuf> = std::fs::read_dir(at).expect("runs").flatten().map(|e| e.path()).collect();
     files.retain(|f| f.extension().is_some_and(|e| e == "json"));
     files.sort();
@@ -242,8 +261,7 @@ fn a_run_that_is_not_allowed_from_a_phone_ends_and_nothing_more_of_it_runs() {
 /// A model that does not answer: the run goes on until it is stopped, or the process ends.
 #[test]
 fn a_run_begun_from_a_phone_is_stopped_from_there_and_with_the_process() {
-    let slow = Served::new();
-    slow.answers("POST", CHAT, ResponseTemplate::new(200).set_delay(Duration::from_secs(3600)));
+    let slow = never_answers();
     let home = Home::new();
     adds_notes(&home, &home.trusted("shop"));
     let mut desk = desk(&home, &slow);
