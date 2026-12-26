@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.res.TypedArray;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.text.LineBreaker;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Layout;
@@ -92,7 +93,7 @@ abstract class Parts {
     final TextView whole(LinearLayout in, String words, boolean code) {
         TextView view = text(in, Signs.seen(words));
         view.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
-        view.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+        view.setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE);
         view.setTextIsSelectable(true);
         if (code) {
             view.setTypeface(Typeface.MONOSPACE);
