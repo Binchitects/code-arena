@@ -646,7 +646,7 @@ enum Command {
         #[command(subcommand)]
         what: Option<pet_cli::PetSub>,
     },
-    /// Phones that connect to this computer with the Android app: not there yet in this version.
+    /// Phones that connect to this computer with the Android app: on, off, add, list, remove NAME, status. Off until you switch it on
     Phone {
         #[command(subcommand)]
         what: phone_cli::PhoneSub,
