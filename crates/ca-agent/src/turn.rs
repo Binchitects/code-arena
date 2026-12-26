@@ -1112,7 +1112,7 @@ impl Agent {
                         && request.routed_from.is_some()
                         && !request.plan
                         && !routes.refused_pictures
-                        && self.sees() != Some(false)
+                        && self.sees().sent()
                         && self.history.iter().any(|m| !m.images.is_empty()) =>
                 {
                     routes.refused_pictures = true;
@@ -1122,9 +1122,14 @@ impl Agent {
                     ));
                     continue;
                 }
-                // The model or its server takes no pictures (nothing said so before), or not these: asked again once
-                // without them, each named as refused where it stood. With none left, it is not come to again.
-                Err(e) if e.refuses_pictures() && crate::pictures::drop_refused(&mut self.history) => {
+                // The model or its server takes no pictures, which the gateway has learned now: asked again once with
+                // their names (`Agent::request`), and the conversation keeps them for a model that sees. Or not these:
+                // each is named as refused where it stood. With none left, it is not come to again.
+                Err(e)
+                    if e.refuses_pictures()
+                        && (request.messages.iter().any(|m| !m.images.is_empty()) && !self.sees().sent()
+                            || ca_llm::pictures::leave_out(&mut self.history)) =>
+                {
                     events.notice(&format!(
                         "{} refused the pictures ({e}): asking again without them. It is given their names only.",
                         request.model
@@ -1813,7 +1818,7 @@ impl Agent {
         messages.push(Message::system(self.system.clone()));
         messages.extend(self.history.iter().cloned());
         // A model that takes no pictures (chosen since they came) is sent their names; the conversation keeps them.
-        if self.sees() == Some(false) {
+        if !self.sees().sent() {
             crate::pictures::unseen(&mut messages);
         }
         Request {
@@ -2050,7 +2055,7 @@ impl Agent {
         request.messages.truncate(1);
         request.messages.extend(prefix.iter().cloned());
         // As the turn's own requests hold them.
-        if self.sees() == Some(false) {
+        if !self.sees().sent() {
             crate::pictures::unseen(&mut request.messages);
         }
         request.messages.push(Message::user(ask));
@@ -2076,8 +2081,7 @@ impl Agent {
             first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
         }
         // A summary may go to a model that takes no pictures: it is asked again once with their names alone.
-        if first.as_ref().is_err_and(LlmError::refuses_pictures) && crate::pictures::drop_refused(&mut request.messages)
-        {
+        if first.as_ref().is_err_and(LlmError::refuses_pictures) && ca_llm::pictures::leave_out(&mut request.messages) {
             first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
         }
         let mut first = first?;
@@ -6075,7 +6079,7 @@ pub(crate) mod tests {
             ];
             a.notes = vec![false; 4];
             if refused {
-                crate::pictures::drop_refused(&mut a.history);
+                ca_llm::pictures::leave_out(&mut a.history);
             }
             for _ in 0..2 {
                 a.restart_context(&[crate::pictures::words_alone(&words)], &[], "why", "advice");

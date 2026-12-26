@@ -669,10 +669,9 @@ async fn a_file_sent_and_a_command_of_the_projects_reach_the_model_and_the_plan_
     );
     assert_eq!(c.answer(p)["result"]["stopReason"], "end_turn");
     let sent = sent(&gw).await;
-    for words in ["Look closely at it", "linked words", "embedded words", "this model cannot see pictures"] {
+    for words in ["Look closely at it", "linked words", "embedded words", "data:image/png;base64,AAAA"] {
         assert!(sent.contains(words), "{words}: {sent}");
     }
-    assert!(!sent.contains("base64,AAAA"), "a model that sees no pictures is sent none");
     let commands = c.updates("available_commands_update");
     let look = commands[0]["availableCommands"].as_array().and_then(|a| a.iter().find(|x| x["name"] == "look"));
     assert_eq!(look.expect("listed")["description"], "Looks closely");

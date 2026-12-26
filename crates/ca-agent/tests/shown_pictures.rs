@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use ca_agent::Window;
 use ca_agent::policy::Mode;
-use ca_llm::{Message, ModelInfo, Role, ToolDef};
+use ca_llm::{Message, ModelInfo, Request, Role, ToolDef};
 use ca_tools::browser::fake::PNG;
 use ca_tools::{Context, Kind, Output, Tool};
 use common::{Quiet, agent, call, file_tools, main_requests, model, say};
@@ -90,57 +90,84 @@ async fn a_picture_read_is_shown_after_the_steps_results_and_kept_with_its_own()
     assert!(!a.policy.has_outside_text(), "a file of the project's");
 }
 
+/// A server whose models each answer in their turn (`answers`, over all of them), but for a request that shows a picture
+/// to `blind`, which it refuses as llama.cpp without a projector does; and what it was sent.
+async fn a_server_with_a_blind_model(answers: Vec<String>) -> (MockServer, Arc<Mutex<Vec<Value>>>) {
+    let server = MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (to, answers) = (seen.clone(), Mutex::new(answers.into_iter()));
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(move |r: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&r.body).expect("json");
+            let refused = body["model"] == "blind" && !pictures(&body).is_empty();
+            to.lock().expect("lock").push(body);
+            if refused {
+                let said =
+                    "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj";
+                return ResponseTemplate::new(500).set_body_json(json!({"error": {"code": 500, "message": said}}));
+            }
+            ResponseTemplate::new(200).set_body_string(answers.lock().expect("lock").next().expect("an answer"))
+        })
+        .mount(&server)
+        .await;
+    (server, seen)
+}
+
 #[tokio::test]
-async fn a_model_that_does_not_see_is_told_so_and_one_chosen_later_is_sent_the_names() {
+async fn a_model_that_refuses_pictures_is_given_their_names_and_the_conversation_keeps_them_for_one_that_sees() {
     let d = tempfile::tempdir().expect("temp");
     std::fs::write(d.path().join("shot.png"), PNG).expect("write");
     let answers =
         vec![reads(&["shot.png"]), say("A cat."), say("Blind."), reads(&["shot.png"]), say("No."), say("Yes.")];
-    let (server, seen) = model(answers, "").await;
+    let (server, seen) = a_server_with_a_blind_model(answers).await;
     let mut a = agent(&server, d.path(), file_tools(), large(), Mode::Ask, "You are a coding agent.");
     a.turn("What is in it?", &mut Quiet).await.expect("a turn");
-    let blind = ModelInfo { id: "blind".into(), ..Default::default() };
-    a.gateway.with_levels(vec![blind]);
+    // Its list says that it does not see: it is sent the picture all the same, once.
+    a.gateway.with_levels(vec![ModelInfo { id: "blind".into(), ..Default::default() }]);
     a.model = "blind".into();
     a.turn("And you?", &mut Quiet).await.expect("a turn");
     a.turn("Look again.", &mut Quiet).await.expect("a turn");
     a.model = "m".into();
     a.turn("And you, again?", &mut Quiet).await.expect("a turn");
-    let sent = main_requests(&seen);
+    let sent = seen.lock().expect("lock").clone();
     let counts: Vec<usize> = sent.iter().map(|r| pictures(r).len()).collect();
-    assert_eq!(counts, [0, 1, 0, 0, 0, 1], "it is shown again to a model that sees");
-    assert!(sent[2].to_string().contains("this model cannot see pictures"));
+    assert_eq!(counts, [0, 1, 1, 0, 0, 0, 1], "refused once, and shown again to a model that sees");
+    assert!(sent[3].to_string().contains("this model cannot see pictures") && !sent[3].to_string().contains(SHOWN));
     let last = results(&a.history)[1];
     assert!(last.images.is_empty() && last.content.contains("a picture you are not shown"), "{}", last.content);
 }
 
 #[tokio::test]
-async fn a_tools_picture_the_provider_refuses_is_left_out_and_the_turn_goes_on() {
+async fn one_picture_of_a_tools_that_is_refused_for_itself_is_left_out_and_the_turn_goes_on() {
     let d = tempfile::tempdir().expect("temp");
     std::fs::write(d.path().join("shot.png"), PNG).expect("write");
-    let server = MockServer::start().await;
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let to = seen.clone();
-    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
-        .respond_with(move |r: &wiremock::Request| {
-            let body: Value = serde_json::from_slice(&r.body).expect("json");
-            let mut all = to.lock().expect("lock");
-            all.push(body.clone());
-            if !pictures(&body).is_empty() {
-                let said = json!({"error": {"message": "m is not a multimodal model"}});
-                return ResponseTemplate::new(400).set_body_json(said);
-            }
-            let first = all.len() == 1;
-            ResponseTemplate::new(200).set_body_string(if first { reads(&["shot.png"]) } else { say("Not shown.") })
-        })
-        .mount(&server)
-        .await;
-    let mut a = agent(&server, d.path(), file_tools(), large(), Mode::Ask, "You are a coding agent.");
-    let out = a.turn("What is in it?", &mut Quiet).await.expect("the turn goes on");
-    assert_eq!(out.answer.trim(), "Not shown.");
-    assert_eq!(seen.lock().expect("lock").len(), 3, "asked again once");
-    let result = results(&a.history)[0];
-    assert!(result.content.ends_with("a picture you are not shown: the model refused it.)"), "{}", result.content);
+    // The second is a strict chat template's: the pictures of a step's results are a message after them.
+    for words in ["messages.3.content.1.image: Could not process image", "conversation roles must alternate"] {
+        let server = MockServer::start().await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let to = seen.clone();
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(move |r: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&r.body).expect("json");
+                let mut all = to.lock().expect("lock");
+                all.push(body.clone());
+                if !pictures(&body).is_empty() {
+                    return ResponseTemplate::new(400).set_body_json(json!({"error": {"message": words}}));
+                }
+                let first = all.len() == 1;
+                ResponseTemplate::new(200).set_body_string(if first { reads(&["shot.png"]) } else { say("Not shown.") })
+            })
+            .mount(&server)
+            .await;
+        let mut a = agent(&server, d.path(), file_tools(), large(), Mode::Ask, "You are a coding agent.");
+        let out = a.turn("What is in it?", &mut Quiet).await.expect("the turn goes on");
+        assert_eq!(out.answer.trim(), "Not shown.");
+        assert_eq!(seen.lock().expect("lock").len(), 3, "asked again once");
+        let result = results(&a.history)[0];
+        assert!(result.images.is_empty() && !result.content.contains(SHOWN));
+        assert!(result.content.ends_with("a picture you are not shown: the model refused it.)"), "{}", result.content);
+        assert!(a.gateway.sees_pictures("m").sent(), "the next one is sent");
+    }
 }
 
 #[tokio::test]
@@ -233,12 +260,16 @@ async fn a_small_window_lets_older_pictures_go_before_it_summarizes() {
 async fn a_summary_asked_of_a_model_that_does_not_see_holds_no_picture() {
     let d = tempfile::tempdir().expect("temp");
     std::fs::write(d.path().join("shot.png"), PNG).expect("write");
-    let (server, seen) = model(vec![reads(&["shot.png"]), say("A cat."), say("Fine.")], "## Goal\nLook.").await;
+    let answers = vec![reads(&["shot.png"]), say("A cat."), say("Fine."), say("## Goal\nLook.")];
+    let (server, seen) = a_server_with_a_blind_model(answers).await;
     let mut a = agent(&server, d.path(), file_tools(), large(), Mode::Ask, "You are a coding agent.");
     a.turn("What is in it?", &mut Quiet).await.expect("a turn");
     a.turn("Good.", &mut Quiet).await.expect("a turn");
-    let blind = ModelInfo { id: "blind".into(), ..Default::default() };
-    a.gateway.with_levels(vec![blind]);
+    // Another session found out that it takes none.
+    let mut shown = Message::user("this?");
+    shown.images = vec![ca_llm::pictures::data_url("image/png", PNG)];
+    let asked = Request { model: "blind".into(), messages: vec![shown], ..Default::default() };
+    a.gateway.complete(&asked, &mut ca_llm::Quiet).await.expect_err("refused");
     a.model = "blind".into();
     a.compact(&mut Quiet, true).await.expect("compacted").expect("something older");
     let seen = seen.lock().expect("lock");

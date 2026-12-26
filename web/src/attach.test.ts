@@ -12,13 +12,13 @@ import {
   limitsOf,
   lineOf,
   offered,
+  sightOf,
   sizeText,
   sizes,
   uploadsAfter,
   uploadsLost,
   uploadsOf,
   withPictures,
-  isBlind,
 } from "./attach.ts";
 import { fromStored, request } from "./thread.ts";
 
@@ -92,11 +92,12 @@ test("a size is said short", () => {
   assert.deepEqual([512, 2458, 20 * 1024 * 1024].map(sizeText), ["512 B", "2.4 KB", "20 MB"]);
 });
 
-test("only a model said not to see pictures is blind, not one of which nothing is said", () => {
+test("a line is said of a model that takes no pictures, and of one whose list says so, and of no other", () => {
   assert.deepEqual(
-    [{ vision: false }, { vision: false, vision_unsaid: true }, { vision: true }, {}, undefined].map(isBlind),
-    [true, false, false, false, false],
+    [{ id: "m", vision: false }, { id: "m", vision: false, vision_unsaid: true, vision_listed: false }].map(sightOf),
+    ["m cannot see images: it gets their names only.", "m's list says it does not see images. They are sent to find out."],
   );
+  assert.deepEqual([{ id: "m", vision: false, vision_unsaid: true }, { id: "m", vision: true }, { id: "m" }, undefined].map(sightOf), ["", "", "", ""]);
 });
 
 test("a question's files go back in the box as the session has them, to be sent with its words changed", () => {

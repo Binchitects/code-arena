@@ -6,18 +6,21 @@
 //!   is still the list). `levels: [{level, label?}]` are the levels of thinking the model offers beside `default`
 //!   (from its provider's report, Arena's presets, or its family; empty: none reaches it), `default_thinking` the
 //!   level `default` sends it (Arena's default level).
-//!   `vision_unsaid: true` with `vision: false`: nothing says whether it sees pictures, and it is sent them (a model of
-//!   the person's own, or any where there is no Arena).
+//!   What becomes of pictures is the gateway's to decide (`Gateway::sees_pictures`). `vision`: its list says that it
+//!   sees them, or it took some. `vision_unsaid: true` with `vision: false`: nothing tells yet, and it is sent them;
+//!   `vision_listed: false` beside it: its list says that it does not see. `vision: false` alone: its server refused
+//!   them, and it is given their names. `vision_learned: true|false`: what came of the pictures it was sent in this
+//!   process. When that changes, `settings_changed{models, model_info}` is said ([`tell_sight`]).
 //! - `thinking_levels: [name]`: the levels for a model with no `levels` of its own, `default` (the model's own) and
 //!   `off` first.
 //! - `modes: [{name, description}]`: the four of `ca_agent::Mode`, in the order a picker shows them.
 
 use std::sync::Mutex;
 
-use ca_llm::ModelInfo;
+use ca_llm::{ModelInfo, Sight};
 use serde_json::{Value, json};
 
-use crate::ide_ext::Shared;
+use crate::ide_ext::{Shared, send};
 
 /// The levels a face offers, as Arena's web chat sends them (`reasoning_effort`).
 pub const THINKING_LEVELS: &[&str] = &["default", "off", "low", "medium", "high", "xhigh"];
@@ -47,27 +50,35 @@ pub const MODES: &[(&str, &str)] = &[
 
 /// The models as the gateway described them when the driver asked, kept for the driver's life.
 #[derive(Default)]
-pub struct Infos(Mutex<Vec<ModelInfo>>);
+pub struct Infos {
+    models: Mutex<Vec<ModelInfo>>,
+    /// What the faces were last told that was learned of the models' sight.
+    told: Mutex<Vec<(String, bool)>>,
+}
 
 impl Infos {
     /// Keeps what the gateway said of its models (in place of what was kept).
     pub fn set(&self, all: Vec<ModelInfo>) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = all;
+        *self.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = all;
     }
 
     pub fn all(&self) -> Vec<ModelInfo> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
-    }
-
-    /// The gateway said the model sees pictures (one it did not describe does not).
-    pub fn sees(&self, model: &str) -> bool {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|m| m.id == model && m.vision)
+        self.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 }
 
-/// One model's row, as a face reads it.
-fn row(m: &ModelInfo) -> Value {
-    let mut v = json!({"id": m.id, "tools": m.tools, "thinking": m.thinking, "vision": m.vision});
+/// One model's row, as a face reads it: `sees` and `took` are the gateway's word on pictures.
+fn row(m: &ModelInfo, sees: Sight, took: Option<bool>) -> Value {
+    let mut v = json!({"id": m.id, "tools": m.tools, "thinking": m.thinking, "vision": sees == Sight::Sees});
+    if matches!(sees, Sight::Unsaid | Sight::ListedNot) {
+        v["vision_unsaid"] = json!(true);
+    }
+    if sees == Sight::ListedNot {
+        v["vision_listed"] = json!(false);
+    }
+    if let Some(took) = took {
+        v["vision_learned"] = json!(took);
+    }
     if let Some(c) = m.context {
         v["context"] = json!(c);
     }
@@ -89,16 +100,31 @@ pub fn state(sh: &Shared, v: &mut Value) {
     v["model_info"] = infos
         .iter()
         .filter(|m| sh.models.contains(&m.id))
-        .map(|m| {
-            let mut v = row(m);
-            if m.vision_unsaid && (sh.arena.is_none() || sh.gateway.is_providers(&m.id)) {
-                v["vision_unsaid"] = json!(true);
-            }
-            v
-        })
+        .map(|m| row(m, sh.gateway.sees_pictures(&m.id), sh.gateway.took_pictures(&m.id)))
         .collect();
     v["thinking_levels"] = json!(THINKING_LEVELS);
     v["modes"] = MODES.iter().map(|(name, description)| json!({"name": name, "description": description})).collect();
+}
+
+/// Tells the faces the models again where something was learned of their sight since they were told, or forgotten.
+pub fn tell_sight(sh: &Shared) {
+    let infos = sh.kept.of::<Infos>();
+    let now: Vec<(String, bool)> = infos
+        .all()
+        .into_iter()
+        .filter_map(|m| Some((sh.gateway.took_pictures(&m.id)?, m.id)))
+        .map(|(t, m)| (m, t))
+        .collect();
+    let mut told = infos.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *told == now {
+        return;
+    }
+    *told = now;
+    drop(told);
+    let mut v = json!({});
+    state(sh, &mut v);
+    let models = sh.models.as_slice();
+    send(&sh.out, json!({"type": "settings_changed", "models": models, "model_info": v["model_info"]}));
 }
 
 #[cfg(test)]
@@ -117,11 +143,22 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            row(&full),
+            row(&full, Sight::Sees, None),
             json!({"id": "m", "context": 131072, "max_output": 16384, "tools": true, "thinking": false, "vision": true})
         );
         let bare = ModelInfo { id: "n".into(), tools: true, thinking: true, ..Default::default() };
-        assert_eq!(row(&bare), json!({"id": "n", "tools": true, "thinking": true, "vision": false}));
+        let plain = json!({"id": "n", "tools": true, "thinking": true, "vision": false});
+        let with = |more: Value| {
+            let mut v = plain.clone();
+            v.as_object_mut().expect("a row").extend(more.as_object().expect("fields").clone());
+            v
+        };
+        // What an older face warns of (`vision` false with nothing beside it) is said only of one that refused them.
+        assert_eq!(row(&bare, Sight::Refused, Some(false)), with(json!({"vision_learned": false})));
+        assert_eq!(row(&bare, Sight::Unsaid, None), with(json!({"vision_unsaid": true})));
+        assert_eq!(row(&bare, Sight::ListedNot, None), with(json!({"vision_unsaid": true, "vision_listed": false})));
+        assert_eq!(row(&bare, Sight::Sees, Some(true)), with(json!({"vision": true, "vision_learned": true})));
+        let row = |m: &ModelInfo| row(m, Sight::Unsaid, None);
         let levels = vec![
             ca_llm::thinking::Level { level: "xhigh".into(), label: "Deep think".into() },
             ca_llm::thinking::Level::new("off"),

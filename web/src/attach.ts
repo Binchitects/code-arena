@@ -131,6 +131,10 @@ export function base64(bytes: Uint8Array): string {
   return out;
 }
 
-/** Whether a model is said not to see pictures. One of which nothing is said (`vision_unsaid`) is sent them. */
-export const isBlind = (m: { vision?: boolean; vision_unsaid?: boolean } | undefined): boolean =>
-  m?.vision === false && !m.vision_unsaid;
+/** What is said of a model while pictures wait for it: that it takes none, or that its list says so and they are sent to
+ * find out. Nothing of one that sees them, or of which nothing is said. */
+export function sightOf(m: { id: string; vision?: boolean; vision_unsaid?: boolean; vision_listed?: boolean } | undefined): string {
+  if (!m || m.vision !== false) return "";
+  if (!m.vision_unsaid) return `${m.id} cannot see images: it gets their names only.`;
+  return m.vision_listed === false ? `${m.id}'s list says it does not see images. They are sent to find out.` : "";
+}

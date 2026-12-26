@@ -83,8 +83,12 @@ pub struct ModelRow {
     pub tools: bool,
     pub thinking: bool,
     pub vision: bool,
-    /// Nothing says whether it sees pictures: it is sent them, and what it says of them is told.
+    /// It is sent pictures though nothing tells that it sees them, and what comes of it is told.
     pub vision_unsaid: bool,
+    /// Beside it: its list says that it does not see them.
+    pub vision_doubted: bool,
+    /// What came of the pictures it was sent: taken, or refused (none: it was sent none yet).
+    pub vision_learned: Option<bool>,
     /// Whether it is loaded now (none: not said), and whether it is loaded when asked for.
     pub loaded: Option<bool>,
     pub on_request: bool,
@@ -105,6 +109,8 @@ impl ModelRow {
             thinking: flag("thinking", true),
             vision: flag("vision", false),
             vision_unsaid: flag("vision_unsaid", false),
+            vision_doubted: !flag("vision_listed", true),
+            vision_learned: v["vision_learned"].as_bool(),
             loaded: v["loaded"].as_bool(),
             on_request: flag("on_request", false),
             levels: v["levels"].as_array().map(|a| {
@@ -133,13 +139,32 @@ impl ModelRow {
         self.loaded != Some(false) || self.on_request
     }
 
-    /// The line under its name in the menu: what the session says of it, else why it cannot be chosen now.
+    /// The line under its name in the menu: what the session says of it, else why it cannot be chosen now; then what
+    /// was learned of its sight.
     fn note(&self) -> String {
-        match (self.description.as_deref(), self.loaded) {
-            (Some(d), _) if !d.is_empty() => d.to_string(),
-            (_, Some(false)) if self.on_request => "Loads when asked".to_string(),
-            (_, Some(false)) => "Not loaded now".to_string(),
-            _ => String::new(),
+        let said = match (self.description.as_deref(), self.loaded) {
+            (Some(d), _) if !d.is_empty() => d,
+            (_, Some(false)) if self.on_request => "Loads when asked",
+            (_, Some(false)) => "Not loaded now",
+            _ => "",
+        };
+        let sees = match self.vision_learned {
+            Some(true) => "Sees images",
+            Some(false) => "Cannot see images",
+            None => "",
+        };
+        let dot = if said.is_empty() || sees.is_empty() { "" } else { " \u{b7} " };
+        format!("{said}{dot}{sees}")
+    }
+
+    /// The line over the box while pictures wait there for it (none: it sees them, or nothing is said of it).
+    fn sight(&self) -> Option<String> {
+        match (self.vision, self.vision_unsaid) {
+            (false, false) => Some(format!("{} cannot see images: it gets their names only.", self.id)),
+            (false, true) if self.vision_doubted => {
+                Some(format!("{}'s list says it does not see images. They are sent to find out.", self.id))
+            }
+            _ => None,
         }
     }
 }
@@ -267,15 +292,13 @@ fn pending_of(list: &[(Picker, String)], which: Picker) -> Option<String> {
     list.iter().find(|(w, _)| *w == which).map(|(_, v)| v.clone())
 }
 
-/// What a picker has in force, or what was chosen for it while a turn ran.
-/// Whether the model is sent pictures: the session said that it sees them, or that nothing says so. One it did not
-/// describe is taken as `undescribed`.
-pub fn sees(ui: Ui, model: &str, undescribed: bool) -> bool {
-    ui.state::<Pickers>()
-        .infos
-        .with(|i| i.iter().find(|m| m.id == model).map_or(undescribed, |m| m.vision || m.vision_unsaid))
+/// What the chips say of the model while pictures wait for it (see [`ModelRow::sight`]); of one the session did not
+/// describe, nothing.
+pub fn sight(ui: Ui, model: &str) -> Option<String> {
+    ui.state::<Pickers>().infos.with(|i| i.iter().find(|m| m.id == model).and_then(ModelRow::sight))
 }
 
+/// What a picker has in force, or what was chosen for it while a turn ran.
 fn current(ui: Ui, which: Picker) -> String {
     let me = ui.state::<Pickers>();
     if let Some(v) = me.pending.with(|p| pending_of(p, which)) {
@@ -1157,6 +1180,10 @@ mod tests {
         assert_eq!((lazy.note().as_str(), lazy.can_choose()), ("Loads when asked", true));
         let plain = ModelRow::from_json(&json!({"id": "x", "context": 131072, "max_output": 4096})).expect("a row");
         assert_eq!(plain.note(), "", "what the window holds is not said under a name");
+        let learned = |v: Value| ModelRow::from_json(&v).expect("a model").note();
+        assert_eq!(learned(json!({"id": "a", "vision": true, "vision_learned": true})), "Sees images");
+        let blind = json!({"id": "a", "description": "Fast", "vision_learned": false});
+        assert_eq!(learned(blind), "Fast \u{b7} Cannot see images");
         assert!(ModelRow::from_json(&json!({"context": 1})).is_none(), "a row has an id");
     }
 

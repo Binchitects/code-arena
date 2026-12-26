@@ -71,22 +71,29 @@ fn asked(request: &Value) -> (String, Vec<String>) {
 }
 
 #[tokio::test]
-async fn a_picture_mentioned_goes_with_the_message_and_is_only_named_to_a_model_said_not_to_see() {
+async fn a_picture_mentioned_goes_with_the_message_whatever_the_models_list_says_of_it() {
     let d = tempfile::tempdir().expect("temp");
     std::fs::write(d.path().join("shot.png"), PNG).expect("write");
-    let (server, seen) = model(vec![say("A cat."), say("I cannot see it.")], "").await;
+    let (server, seen) = model(vec![say("A cat."), say("A cat."), say("Still a cat.")], "").await;
     let mut a = agent(&server, d.path(), vec![], large(), Mode::Ask, "You are a coding agent.");
     let mut notes = Notes(vec![]);
     a.turn("What is in @shot.png?", &mut notes).await.expect("a turn");
     assert!(notes.0.is_empty(), "nothing is said of the model: it is sent ({:?})", notes.0);
-    a.gateway.with_levels(vec![ModelInfo { id: "m".into(), ..Default::default() }]);
-    a.history.clear();
-    a.turn("What is in @shot.png?", &mut notes).await.expect("a turn");
-    assert!(notes.0[0].contains("m does not see pictures") && notes.0[0].contains("shot.png"), "{:?}", notes.0);
+    // Its list says no: it is sent all the same, and the person is told so, once.
+    let listed = |id: &str| ModelInfo { id: id.into(), ..Default::default() };
+    a.gateway.with_levels(vec![listed("m"), listed("other")]);
+    a.model = "other".into();
+    for _ in 0..2 {
+        a.history.clear();
+        a.turn("What is in @shot.png?", &mut notes).await.expect("a turn");
+    }
+    assert_eq!(notes.0, ["other's list says it does not see images. They are sent to find out."]);
     let sent: Vec<_> = main_requests(&seen).iter().map(asked).collect();
-    assert_eq!(sent[0].1, [ca_llm::pictures::data_url("image/png", PNG)]);
-    assert!(sent[0].0.starts_with("What is in @shot.png?") && sent[0].0.contains(ca_agent::pictures::SHOWN));
-    assert!(sent[1].1.is_empty() && sent[1].0.contains(ca_agent::pictures::UNSEEN), "{}", sent[1].0);
+    assert_eq!(sent.len(), 3);
+    for (words, pictures) in &sent {
+        assert_eq!(*pictures, [ca_llm::pictures::data_url("image/png", PNG)]);
+        assert!(words.starts_with("What is in @shot.png?") && words.contains(ca_agent::pictures::SHOWN));
+    }
 }
 
 #[tokio::test]
@@ -99,7 +106,7 @@ async fn a_picture_the_provider_refuses_is_left_out_once_and_the_turn_goes_on() 
     Mock::given(wiremock::matchers::path("/v1/chat/completions"))
         .respond_with(move |r: &wiremock::Request| {
             let body: Value = serde_json::from_slice(&r.body).expect("json");
-            let holds = body.to_string().contains("image_url");
+            let holds = body.to_string().contains("image_url") && body["model"] == "m";
             to.lock().expect("lock").push(body);
             if holds {
                 return ResponseTemplate::new(400)
@@ -116,12 +123,56 @@ async fn a_picture_the_provider_refuses_is_left_out_once_and_the_turn_goes_on() 
     let sent: Vec<_> = seen.lock().expect("lock").iter().map(asked).collect();
     assert_eq!(sent.len(), 2, "asked again once");
     assert_eq!((sent[0].1.len(), sent[1].1.len()), (1, 0));
-    assert!(sent[1].0.contains("a picture the model refused"), "{}", sent[1].0);
+    assert!(sent[1].0.contains(ca_agent::pictures::UNSEEN), "{}", sent[1].0);
     let said: Vec<_> = notes.0.iter().filter(|n| n.contains("refused the pictures")).collect();
     assert!(said.len() == 1 && said[0].contains("not a multimodal model"), "{:?}", notes.0);
-    // The next message is not held up by it.
+    // The next message is not held up by it, nor by a picture of its own: the model is given its name from now on.
     a.turn("And now?", &mut notes).await.expect("a turn");
-    assert_eq!(seen.lock().expect("lock").len(), 3);
+    a.turn("And in @shot.png?", &mut notes).await.expect("a turn");
+    let sent: Vec<_> = seen.lock().expect("lock").iter().map(asked).collect();
+    assert_eq!(sent.len(), 4);
+    assert!(sent[3].1.is_empty() && sent[3].0.contains(ca_agent::pictures::UNSEEN), "{}", sent[3].0);
+    assert_eq!(notes.0.last().map(String::as_str), Some("m cannot see images: it gets their names only (shot.png)."));
+    // The conversation keeps the first for a model that sees, chosen since: that one is sent it.
+    a.model = "seeing".into();
+    a.turn("And you?", &mut notes).await.expect("a turn");
+    let sent: Vec<_> = seen.lock().expect("lock").iter().map(|r| r["model"] == "seeing").collect();
+    assert_eq!(sent, [false, false, false, false, true]);
+    let last = seen.lock().expect("lock").last().expect("asked").to_string();
+    assert_eq!(last.matches("data:image/png;base64,").count(), 1, "{last}");
+}
+
+#[tokio::test]
+async fn an_engine_without_its_projector_costs_one_request_and_no_wait() {
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::write(d.path().join("shot.png"), PNG).expect("write");
+    let server = MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let to = seen.clone();
+    // As the gateway hands on what llama.cpp says.
+    let words = "litellm.InternalServerError: InternalServerError: OpenAIException - image input is not supported - hint: if this is unexpected, you may need to provide the mmproj. Received Model Group=m";
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(move |r: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&r.body).expect("json");
+            let holds = body.to_string().contains("image_url");
+            to.lock().expect("lock").push(body);
+            if holds {
+                return ResponseTemplate::new(500).set_body_json(json!({"error": {"message": words, "code": "500"}}));
+            }
+            ResponseTemplate::new(200).set_body_string(say("I was not shown it."))
+        })
+        .mount(&server)
+        .await;
+    let mut a = agent(&server, d.path(), vec![], large(), Mode::Ask, "You are a coding agent.");
+    a.gateway.with_levels(vec![ModelInfo { id: "m".into(), ..Default::default() }]);
+    let mut notes = Notes(vec![]);
+    let out = a.turn("What is in @shot.png?", &mut notes).await.expect("the turn goes on");
+    assert_eq!(out.answer, "I was not shown it.");
+    let sent: Vec<_> = seen.lock().expect("lock").iter().map(asked).collect();
+    assert_eq!(sent.iter().map(|s| s.1.len()).collect::<Vec<_>>(), [1, 0]);
+    assert!(sent[1].0.contains("What is in @shot.png?"), "the message is not lost");
+    assert_eq!(notes.0.len(), 2, "{:?}", notes.0);
+    assert!(notes.0[0].contains("They are sent to find out.") && notes.0[1].contains("m refused the pictures"));
 }
 
 #[tokio::test]

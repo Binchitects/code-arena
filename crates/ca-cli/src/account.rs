@@ -257,6 +257,8 @@ pub async fn models(app: &App) -> anyhow::Result<()> {
         let mut can = vec![];
         if m.vision {
             can.push("sees pictures");
+        } else if !m.vision_unsaid {
+            can.push("its list says it sees no pictures");
         }
         if !m.tools {
             can.push("no tools");
