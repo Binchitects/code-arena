@@ -6,9 +6,9 @@ import { render } from "solid-js/web";
 import { Codicon } from "../icon";
 import { UNTOLD, cssVars } from "../themes";
 import { NOTHING_ASKED } from "../window-colors";
-import { app, goTab, keepDrafts, list, note, notes, open, openShell, opened, refresh, screen, start, there, throughArena, unnote } from "./phone";
+import { app, goTab, keepDrafts, list, note, notes, open, openShell, opened, refresh, screen, start, there, unnote } from "./phone";
 import type { Tab } from "./nav";
-import { topLine, topWays } from "./may";
+import { topWays } from "./may";
 import { groups } from "./rows";
 import { About, Task } from "./views/about";
 import { Change, Changes } from "./views/changes";
@@ -88,15 +88,14 @@ function Bar() {
   );
 }
 
-/** The line at the top: there only while something is wrong. */
+/** The line at the top: there only while something is wrong, and as the engine says it. */
 function Top() {
-  const says = createMemo(() => topLine(app, throughArena()));
   const ways = createMemo(() => topWays(app));
   return (
-    <Show when={says()}>
+    <Show when={app.top}>
       <div class="ph-top" role="status">
         <Codicon name="warning" />
-        <span>{says()}</span>
+        <span>{app.top}</span>
         <span class="ph-top-ways">
           <Show when={ways().signIn}><button type="button" class="link" onClick={() => openShell("arena")}>Sign in</button></Show>
           <Show when={ways().again}><button type="button" class="link" onClick={() => void refresh()}>Try now</button></Show>
@@ -155,16 +154,16 @@ function First() {
         <h1>Code Arena</h1>
         <p>See what your coding agent does on your computer, answer its questions and give it work, from here.</p>
         <section class="card">
-          <h2>Pair your computer</h2>
+          <h2>With your computer</h2>
           <ol>
             <li>Open Code Arena on the computer.</li>
-            <li>Go to Settings, then Phones, and add a phone.</li>
-            <li>Read the code it shows with this phone.</li>
+            <li>Go to Settings, then Phones, and press Add a Phone. It shows a code of black and white squares.</li>
+            <li>Press the button below, and point this phone at the squares.</li>
           </ol>
-          <button type="button" class="primary ph-wide" onClick={() => openShell("pair")}>Read the code</button>
+          <button type="button" class="primary ph-wide" onClick={() => openShell("pair")}>Connect a computer</button>
         </section>
         <section class="card">
-          <h2>Or sign in to Arena</h2>
+          <h2>Or with Arena alone</h2>
           <p>Your chats are there though the computer is off, and you can go on with them.</p>
           <button type="button" class="ph-wide" onClick={() => openShell("arena")}>Sign in to Arena</button>
         </section>

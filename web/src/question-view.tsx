@@ -86,7 +86,7 @@ function Card(props: { item: Item; takesFocus: () => boolean }) {
                 type="text"
                 class="question-own"
                 dir="auto"
-                placeholder={q.multi ? "Add something in your own words" : "Or answer in your own words"}
+                placeholder="In your own words"
                 aria-label={`Your own words: ${q.question}`}
                 value={a().text ?? ""}
                 onInput={(e) => set(i(), (was) => write(q, was, e.currentTarget.value))}

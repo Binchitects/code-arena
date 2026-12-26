@@ -1,11 +1,12 @@
 // The box under a chat: the words, the ways they go, Stop, what waits, and how a chat through Arena stands.
 import { For, type JSX, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Codicon } from "../../icon";
-import { type Row as Waiting, moveOf, notesOf, rowsOf } from "../../queue";
+import { type Row as Waiting, moveOf, rowsOf } from "../../queue";
 import { send, session } from "../../stream";
 import { tooLong } from "../box";
-import { app, boxFor, goTo, keepDrafts, open, openRow, queue, sendTo, setQueue, stop, stopping, throughArena, turn, write } from "../phone";
-import { boxOf, saidToo } from "../may";
+import { app, boxFor, goTo, keepDrafts, open, openRow, queue, sendTo, setQueue, stop, stopping, turn, write } from "../phone";
+import { boxOf, pcName, saidToo } from "../may";
+import { wordsOf } from "../waits";
 import { IconButton } from "./parts";
 
 /** Words of the person's: as tall as they are, up to some lines; 16 px, so that no phone zooms into it. */
@@ -37,7 +38,7 @@ export function Words(props: { value: string; label: string; hint: string; locke
 }
 
 export function BoxView() {
-  const may = createMemo(() => boxOf(app, openRow(), open(), session.mode, throughArena()));
+  const may = createMemo(() => boxOf(app, openRow(), open(), session.mode));
   const row = () => open()!.row;
   const box = () => boxFor(row());
   const words = () => box().text.trim() !== "";
@@ -57,7 +58,7 @@ export function BoxView() {
   );
   return (
     <div class="ph-box">
-      <Show when={may().queue}><Waits /></Show>
+      <Show when={may().queue || may().waits}><Waits only={!may().queue} /></Show>
       <Show when={may().says ?? (left() ? "This cannot be sent from here. What you wrote is kept." : undefined)}>
         {(says) => <p class="ph-says" classList={{ strong: !!arena()?.again || !!arena()?.keep }} role="status">{says()}</p>}
       </Show>
@@ -106,8 +107,9 @@ export function BoxView() {
 
 const again = (state: string) => (state === "not_sent" ? "Send it again" : state === "beside" ? "Add it to Arena" : "Ask again");
 
-/** What waits, each a turn of its own once the work is over: in order, with what can be done with it. */
-function Waits() {
+/** What waits, each a turn of its own once the work is over: in order, with what can be done with it. `only`: it is
+ * only told here, as the computer takes no word of this phone's on it. */
+function Waits(props: { only: boolean }) {
   const rows = createMemo(() => rowsOf(queue.items));
   const [unfolded, setUnfolded] = createSignal(false);
   const [chosen, setChosen] = createSignal<number>();
@@ -135,9 +137,9 @@ function Waits() {
               <span class="muted ph-small" dir="auto">{queue.says ?? (unfolded() ? "" : rows()[0]!.text)}</span>
             </span>
           </button>
-          <Show when={queue.held} fallback={<Show when={unfolded()}><button type="button" onClick={() => say({ type: "queue_hold" })}>Hold</button></Show>}>
+          <Show when={!props.only}><Show when={queue.held} fallback={<Show when={unfolded()}><button type="button" onClick={() => say({ type: "queue_hold" })}>Hold</button></Show>}>
             <button type="button" class="primary" onClick={() => say({ type: "queue_continue" })}>Continue</button>
-          </Show>
+          </Show></Show>
         </div>
         <Show when={queue.error}><p class="ph-says danger" role="alert">{queue.error}</p></Show>
         <Show when={unfolded()}>
@@ -145,12 +147,12 @@ function Waits() {
             <For each={rows().map((r) => r.id)}>
               {(id) => (
                 <Show when={rows().find((r) => r.id === id)}>
-                  {(r) => <OneWaits row={r()} rows={rows()} chosen={chosen() === id} choose={() => setChosen(chosen() === id ? undefined : id)} say={say} />}
+                  {(r) => <OneWaits row={r()} rows={rows()} only={props.only} chosen={chosen() === id} choose={() => setChosen(chosen() === id ? undefined : id)} say={say} />}
                 </Show>
               )}
             </For>
           </ol>
-          <Show when={rows().length > 1}>
+          <Show when={rows().length > 1 && !props.only}>
             <div class="ph-queue-foot">
               <button type="button" class="quiet" classList={{ danger: sure() }} onClick={() => (sure() ? (setSure(false), say({ type: "queue_clear", only: "after" })) : setSure(true))}>
                 {sure() ? "Really remove them all?" : "Remove all"}
@@ -163,9 +165,10 @@ function Waits() {
   );
 }
 
-function OneWaits(props: { row: Waiting; rows: Waiting[]; chosen: boolean; choose: () => void; say: (m: Record<string, unknown>) => void }) {
+function OneWaits(props: { row: Waiting; rows: Waiting[]; only: boolean; chosen: boolean; choose: () => void; say: (m: Record<string, unknown>) => void }) {
   const [text, setText] = createSignal<string>();
   const id = () => props.row.id;
+  const notes = () => wordsOf(props.row, queue.items.find((i) => i.id === id()), open()?.way === "arena" ? undefined : pcName(app));
   const move = (up: boolean) => {
     const m = moveOf(props.rows, id(), up);
     // Last: said without a `before`.
@@ -183,7 +186,7 @@ function OneWaits(props: { row: Waiting; rows: Waiting[]; chosen: boolean; choos
       <Show when={text() !== undefined} fallback={
         <button type="button" class="ph-wait" aria-expanded={props.chosen} onClick={props.choose}>
           <span class="ph-wait-words" classList={{ whole: props.chosen }} dir="auto">{props.row.text}</span>
-          <Show when={notesOf(props.row)}><span class="muted ph-small">{notesOf(props.row)}</span></Show>
+          <Show when={notes()}><span class="muted ph-small ph-wait-of" dir="auto">{notes()}</span></Show>
         </button>
       }>
         <div class="ph-write">
@@ -197,7 +200,7 @@ function OneWaits(props: { row: Waiting; rows: Waiting[]; chosen: boolean; choos
           </div>
         </div>
       </Show>
-      <Show when={props.chosen && text() === undefined}>
+      <Show when={props.chosen && !props.only && text() === undefined}>
         <div class="ph-wait-tools">
           <button type="button" onClick={() => props.say({ type: "queue_now", id: id() })}>{session.running ? (open()?.way === "arena" ? "Next" : "Into this run") : "Send now"}</button>
           <span class="ph-tools">

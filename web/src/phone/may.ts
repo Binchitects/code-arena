@@ -3,7 +3,8 @@
 import type { Row } from "./rows.ts";
 import { clock } from "./when.ts";
 
-export type Side = { known?: boolean; away?: boolean; since?: number; refused?: boolean; name?: string };
+/** `unheard`: whether it answers is not known yet. */
+export type Side = { known?: boolean; unheard?: boolean; away?: boolean; since?: number; refused?: boolean; name?: string };
 export type App = {
   computer: Side;
   arena: Side;
@@ -47,6 +48,9 @@ export const serves = (app: Pick<App, "computer" | "can">, word: string): boolea
 export const pcName = (app: Pick<App, "computer">): string => app.computer.name?.trim() || "the computer";
 const first = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+/** Whether something can go through Arena: the phone is signed in there, and Arena has answered and takes its key. */
+export const arenaAnswers = (app: Pick<App, "arena">): boolean => app.arena.known === true && !app.arena.unheard && !app.arena.away && !app.arena.refused;
+
 /** Whether the row is told as it happens; else a page of it is read. */
 export function follows(app: App, row: Pick<Row, "way" | "follow"> | undefined): boolean {
   if (row?.way === "arena") return true;
@@ -62,13 +66,15 @@ export type Box = {
   says?: string;
   /** The row's own queue can be used. */
   queue: boolean;
+  /** What waits is told, though nothing of it can be changed from here. */
+  waits?: boolean;
   stop: boolean;
 };
 
 const NO: Box = { there: false, goes: false, queue: false, stop: false };
 
-/** The box under the open row. `through`: a chat is seen to go through Arena, so Arena has answered. */
-export function boxOf(app: App, row: Row | undefined, open: Open | undefined, mode: string | undefined, through: boolean): Box {
+/** The box under the open row. */
+export function boxOf(app: App, row: Row | undefined, open: Open | undefined, mode: string | undefined): Box {
   if (!open) return NO;
   const pc = first(pcName(app));
   const way = open.how === "followed" ? (open.way ?? row?.way) : row?.way;
@@ -85,13 +91,13 @@ export function boxOf(app: App, row: Row | undefined, open: Open | undefined, mo
     if (!app.computer.known && !app.arena.known) return NO;
     // That a chat is on the computer alone is known where Arena shows its chats and this is none of them, or where
     // there is no Arena here; with Arena away too, or not heard yet, only that the computer is away.
-    const only = !app.arena.known || (through && !app.arena.away && !app.arena.refused);
+    const only = !app.arena.known || arenaAnswers(app);
     const where = !row?.folder ? "Arena is away" : only ? `This chat is on ${pcName(app)} only` : `${pc} is away`;
     return { ...NO, there: true, says: `${where}. What you write is kept here until it is back.` };
   }
   if (!app.can.includes("send")) return { ...NO, says: row?.write ? undefined : row?.why };
   const stop = has(app, "answer") && open.how === "followed";
-  if (mode === "yolo") return { ...NO, stop, says: `This chat does everything without asking, so it is written in on ${pcName(app)} only.` };
+  if (mode === "yolo") return { ...NO, stop, waits: app.can.includes("queue") && has(app, "work"), says: `This chat does everything without asking, so it is written in on ${pcName(app)} only.` };
   if (!has(app, "work")) return { ...NO, stop, says: `This phone may not write here. It can be changed on ${pcName(app)}, in Settings, Phones.` };
   if (row && !row.write && open.how !== "followed") return { ...NO, says: row.why ?? `This can only be read here. Write on ${pcName(app)}.` };
   if (open.how === "followed" && !open.write) return { ...NO, stop, says: open.why ?? `This can only be read here. Write on ${pcName(app)}.` };
@@ -113,21 +119,6 @@ export function stateLine(row: Row | undefined, open: Open, at: { running: boole
   if (row?.state === "waiting") return "Waits for you";
   if (row?.state === "done") return "Done";
   return "";
-}
-
-/** The line at the top: what the engine says is wrong, and what of Arena follows from it. `through`: a chat is seen
- * to go through Arena, so Arena has answered: "through Arena" is promised only then, never while it was not heard yet. */
-export function topLine(app: App, through: boolean): string | undefined {
-  const arena = app.arena.known === true;
-  if (!app.top) {
-    // The engine names the computer's trouble and a key that is not taken; that Arena alone is away it does not say.
-    if (!arena || !app.arena.away) return undefined;
-    return app.arena.since === undefined ? "Arena is away." : `Arena is away since ${clock(app.arena.since)}.`;
-  }
-  if (!app.computer.known || !app.computer.away || /Arena/.test(app.top) || !arena) return app.top;
-  if (app.arena.refused) return `${app.top} Arena does not take this phone's key any more.`;
-  if (app.arena.away) return `${app.top} Arena does not answer either.`;
-  return through ? `${app.top} Chats go through Arena.` : app.top;
 }
 
 /** What can be done about the line at the top: ask again for what is away, sign in where the key is not taken. */

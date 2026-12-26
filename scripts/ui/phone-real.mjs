@@ -141,10 +141,10 @@ try {
   await page.evaluate("window.__named = (b, text) => b.innerText.replace(/[\\ue000-\\uf8ff]/g, '').trim() === text");
 
   await step("the first start says what to do, and leads to the shell's screens", async () => {
-    await has("Pair your computer");
+    await has("With your computer");
     await shot("01-first-start");
     const from = engine.shown.length;
-    await press("Read the code");
+    await press("Connect a computer");
     await engine.until((m) => m.type.startsWith("show_") && JSON.stringify(m).includes("pair"), from).catch(async () => must(page.heard.some((m) => m.type === "page_open" && m.what === "pair"), "page_open pair was not said"));
   });
 

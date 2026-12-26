@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type App, type Open, boxOf, follows, has, saidToo, stateLine, topLine, topWays } from "./may.ts";
+import { type App, type Open, arenaAnswers, boxOf, follows, has, saidToo, stateLine, topWays } from "./may.ts";
 import type { Row } from "./rows.ts";
 
 const app = (more: Partial<App> = {}): App => ({
@@ -22,82 +22,70 @@ test("a chat is followed where the computer serves it, and one of Arena's always
 });
 
 test("the box is drawn by what the computer serves and the phone may do", () => {
-  assert.deepEqual(boxOf(app(), row(), open(), "ask", true), { there: true, goes: true, queue: true, stop: true });
-  assert.equal(boxOf(app({ can: ["find", "follow", "send"] }), row(), open(), "ask", true).queue, false);
-  assert.equal(boxOf(app({ can: ["find", "follow"] }), row(), open(), "ask", true).there, false);
-  assert.equal(boxOf(app({ can: ["find"] }), row({ follow: false, write: false, why: "It is open in a terminal." }), open({ how: "read" }), "ask", true).says, "It is open in a terminal.");
-  const may = boxOf(app({ rights: ["look", "answer"] }), row(), open(), "ask", true);
+  assert.deepEqual(boxOf(app(), row(), open(), "ask"), { there: true, goes: true, queue: true, stop: true });
+  assert.equal(boxOf(app({ can: ["find", "follow", "send"] }), row(), open(), "ask").queue, false);
+  assert.equal(boxOf(app({ can: ["find", "follow"] }), row(), open(), "ask").there, false);
+  assert.equal(boxOf(app({ can: ["find"] }), row({ follow: false, write: false, why: "It is open in a terminal." }), open({ how: "read" }), "ask").says, "It is open in a terminal.");
+  const may = boxOf(app({ rights: ["look", "answer"] }), row(), open(), "ask");
   assert.deepEqual([may.there, may.stop], [false, true]);
   assert.match(may.says!, /may not write here/);
 });
 
 test("a chat that does everything without asking is read, followed and stopped, not written in", () => {
-  const b = boxOf(app(), row(), open(), "yolo", true);
+  const b = boxOf(app(), row(), open(), "yolo");
   assert.deepEqual([b.there, b.stop], [false, true]);
   assert.match(b.says!, /written in on SHOP-PC only/);
+  // What waits there is told to a phone that may write, and nothing of it can be changed.
+  assert.deepEqual([b.queue, b.waits], [false, true]);
+  assert.equal(boxOf(app({ rights: ["look"] }), row(), open(), "yolo").waits, false);
 });
 
 test("with the computer away the draft stays in the box, and what is said tells where the chat is", () => {
-  const b = boxOf(app({ computer: { known: true, away: true, name: "SHOP-PC" }, can: [] }), row({ way: "kept" }), open({ how: "read", way: "kept" }), "ask", true);
+  const b = boxOf(app({ computer: { known: true, away: true, name: "SHOP-PC" }, can: [] }), row({ way: "kept" }), open({ how: "read", way: "kept" }), "ask");
   assert.deepEqual([b.there, b.goes], [true, false]);
   assert.match(b.says!, /This chat is on SHOP-PC only/);
 });
 
 test("an Arena chat says how it stands, and is written in when Arena's part says so", () => {
-  const at = (arena: Open["arena"]) => boxOf(app(), row({ row: "c:1", way: "arena", folder: undefined }), open({ row: "c:1", way: "arena", arena }), "chat", true);
+  const at = (arena: Open["arena"]) => boxOf(app(), row({ row: "c:1", way: "arena", folder: undefined }), open({ row: "c:1", way: "arena", arena }), "chat");
   assert.deepEqual(at({ state: "idle", write: true }), { there: true, goes: true, says: undefined, queue: true, stop: true });
   const cut = at({ state: "cut", write: false, text: "The answer was cut off.", again: true, keep: true });
   assert.deepEqual([cut.there, cut.goes, cut.says], [true, false, "The answer was cut off."]);
   assert.equal(at({ state: "held", write: false, text: "SHOP-PC works in this chat." }).there, false);
-  const synced = boxOf(app({ computer: { known: true, away: true } }), row({ way: "arena" }), open({ way: "arena", arena: { state: "idle", write: true } }), "chat", true);
+  const synced = boxOf(app({ computer: { known: true, away: true } }), row({ way: "arena" }), open({ way: "arena", arena: { state: "idle", write: true } }), "chat");
   assert.equal(synced.says, "Through Arena: no files, no commands.");
 });
 
 test("a run whose computer went away goes on there, and says so", () => {
   const since = new Date(2026, 11, 26, 14, 2).getTime();
   assert.equal(stateLine(row(), open({ lost: since }), { running: true, words: "3 min", waits: false }), "No line since 14:02; it goes on there");
-  assert.equal(boxOf(app({ computer: { known: true, away: true, name: "SHOP-PC" } }), row(), open({ lost: since }), "ask", true).goes, false);
+  assert.equal(boxOf(app({ computer: { known: true, away: true, name: "SHOP-PC" } }), row(), open({ lost: since }), "ask").goes, false);
   assert.equal(stateLine(row(), open(), { running: true, words: "12 min", waits: false }), "Working 12 min");
 });
 
-test("the line at the top says what is wrong, and which way chats go then", () => {
-  const away = { computer: { known: true, away: true, name: "SHOP-PC" }, top: "SHOP-PC is away since 14:02." };
-  assert.equal(topLine(app(), true), undefined);
-  assert.equal(topLine(app(away), true), "SHOP-PC is away since 14:02. Chats go through Arena.");
-  assert.equal(topLine(app({ ...away, arena: { known: true, away: true } }), false), "SHOP-PC is away since 14:02. Arena does not answer either.");
-  assert.equal(topLine(app({ ...away, arena: { known: false } }), false), "SHOP-PC is away since 14:02.");
-  assert.equal(topLine(app({ top: "Arena does not take this phone's key any more. Sign in again.", arena: { known: true, refused: true } }), false), "Arena does not take this phone's key any more. Sign in again.");
-});
-
-test("the line at the top says 'through Arena' only once a chat is seen to go through it", () => {
-  // Signed in, and Arena was not heard yet: on the owner's own computer it is away together with it.
-  const away = { computer: { known: true, away: true, name: "SHOP-PC" }, top: "SHOP-PC is away since 14:02.", arena: { known: true } };
-  assert.equal(topLine(app(away), false), "SHOP-PC is away since 14:02.");
-  assert.equal(topLine(app(away), true), "SHOP-PC is away since 14:02. Chats go through Arena.");
-});
-
-test("the line at the top names Arena where it alone is away, and where it wants a new sign-in beside a computer that is away", () => {
-  const since = new Date(2026, 11, 26, 14, 2).getTime();
-  assert.equal(topLine(app({ arena: { known: true, away: true, since } }), false), "Arena is away since 14:02.");
-  assert.equal(topLine(app({ arena: { known: true, away: true } }), false), "Arena is away.");
-  assert.equal(topLine(app({ computer: { known: false }, arena: { known: true, away: true, since } }), false), "Arena is away since 14:02.");
-  const both = app({ computer: { known: true, away: true, name: "SHOP-PC" }, top: "SHOP-PC is away since 14:02.", arena: { known: true, refused: true } });
-  assert.equal(topLine(both, false), "SHOP-PC is away since 14:02. Arena does not take this phone's key any more.");
-  assert.deepEqual(topWays(both), { again: true, signIn: true });
+test("what is away is asked again, and a key that is not taken leads to a new sign-in", () => {
+  const pc = { known: true, away: true, name: "SHOP-PC" };
+  assert.deepEqual(topWays(app({ computer: pc, arena: { known: true, refused: true } })), { again: true, signIn: true });
   assert.deepEqual(topWays(app({ arena: { known: true, refused: true } })), { again: false, signIn: true });
   assert.deepEqual(topWays(app({ arena: { known: true, away: true } })), { again: true, signIn: false });
 });
 
+test("nothing is said to go through Arena before Arena has answered", () => {
+  const answers = (arena: App["arena"]) => arenaAnswers(app({ arena }));
+  assert.equal(answers({ known: true }), true);
+  for (const not of [{ known: false }, { known: true, unheard: true }, { known: true, away: true }, { known: true, refused: true }]) assert.equal(answers(not), false, JSON.stringify(not));
+});
+
 test("a kept chat is said to be on the computer alone only where Arena is seen to have none of it", () => {
   const pc = { known: true, away: true, name: "SHOP-PC" };
-  const says = (arena: App["arena"], through: boolean) => boxOf(app({ computer: pc, arena, can: [] }), row({ way: "kept" }), open({ how: "read", way: "kept" }), "ask", through).says!;
+  const says = (arena: App["arena"]) => boxOf(app({ computer: pc, arena, can: [] }), row({ way: "kept" }), open({ how: "read", way: "kept" }), "ask").says!;
   // Both are away: where the chat is cannot be known.
-  assert.equal(says({ known: true, away: true }, false), "SHOP-PC is away. What you write is kept here until it is back.");
+  assert.equal(says({ known: true, away: true }), "SHOP-PC is away. What you write is kept here until it is back.");
   // Arena was not heard yet, or takes the key no more.
-  assert.equal(says({ known: true }, false), "SHOP-PC is away. What you write is kept here until it is back.");
-  assert.equal(says({ known: true, refused: true }, true), "SHOP-PC is away. What you write is kept here until it is back.");
-  assert.match(says({ known: true }, true), /^This chat is on SHOP-PC only\./);
-  assert.match(says({ known: false }, false), /^This chat is on SHOP-PC only\./);
+  assert.equal(says({ known: true, unheard: true }), "SHOP-PC is away. What you write is kept here until it is back.");
+  assert.equal(says({ known: true, refused: true }), "SHOP-PC is away. What you write is kept here until it is back.");
+  assert.match(says({ known: true }), /^This chat is on SHOP-PC only\./);
+  assert.match(says({ known: false }), /^This chat is on SHOP-PC only\./);
 });
 
 test("why words did not go is said once, not again under what the box says already", () => {
