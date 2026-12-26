@@ -105,6 +105,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/telemetry.rs", "std::env::var(\"CODE_ARENA_TELEMETRY_LAST_MS\")"),
     // A test's own: the stand-in for the service manager goes before the system's.
     ("ca-cli/tests/keep_going.rs", "std::env::var(\"PATH\")"),
+    // A test's own: it runs itself as a phone's driver, told the test's home as the real one is.
+    ("ca-cli/tests/phone_desk.rs", "std::env::var(\"CODE_ARENA_HOME\")"),
     // A test's own: the stand-in for a program goes before the system's.
     ("ca-cli/tests/cli.rs", "std::env::var(\"PATH\")"),
     // Whom a task of Windows' is for: the person's domain and name, whole only in the variables.
