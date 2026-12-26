@@ -40,9 +40,11 @@ drop or a paste in the window, `/image` in the terminal, or a mention anywhere. 
 - When the server says that the model takes no pictures, the question is asked again at once without them, and you are
   told. From then on that model gets the names of your pictures only; the conversation keeps them, and shows them to a
   model that sees when you choose one. Code Arena finds out anew when it is started again, when the model list changes,
-  and when you ask for it anew (`/model` in the terminal).
+  when you choose the model again (the model menu, or `/model NAME` in the terminal), and when you ask for the list anew
+  (`/model` in the terminal).
 - One picture that is refused for itself (too large, or broken) changes nothing for the next one: you are told, and the
-  message is sent again once without it.
+  message is sent again once without the pictures the server has not taken before. Those it took before stay, unless it
+  refuses again.
 - A picture counts as about a thousand tokens in the context's estimate. When older messages are summarized, their
   pictures go; the summary keeps their names.
 - "Answer again" sends the question with the pictures it had. A question sent again in new words after a restart names
@@ -69,6 +71,9 @@ were saved.
 - Past 16 pictures of tools in a conversation, or 10 MB of them, the oldest are no longer sent, down to half of that.
   They go earlier where the model's window needs the room. Each is named as no longer shown, and its file can be read
   again. Those you attached stay.
+- Some servers take your pictures and none from a tool: a chat template that wants the roles to alternate (Mistral's,
+  Gemma's) refuses the message that carries them. That costs one request. You are told once, the tools' pictures are
+  named from then on, and yours go on being sent. Attach a picture, or type `/screenshot`, to show such a model one.
 - A model whose server refused pictures is told in the result that it is not shown them. When you change to such a model,
   it is given the pictures' names, and they are shown again to one that sees.
 - The session keeps the pictures with the results they came with.
