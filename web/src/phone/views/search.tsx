@@ -4,17 +4,15 @@ import { Codicon } from "../../icon";
 import { app, ask, goBack, goTo, screen } from "../phone";
 import { pcName } from "../may";
 import { folderName } from "../rows";
-import { parted } from "../found";
+import { type Found, foundOf, parted } from "../found";
 import { moment } from "../when";
 import { IconButton, Nothing, Scroll, Waits, minute } from "./parts";
 
-type Hit = { row: string; title: string; folder?: string; before?: string; text: string; at?: number };
-type Said = { words: string; hits: Hit[]; after?: string; error?: string; way?: string };
 
 export function Search() {
   let input!: HTMLInputElement;
   const [words, setWords] = createSignal("");
-  const [said, setSaid] = createSignal<Said>();
+  const [said, setSaid] = createSignal<Found>();
   const [asks, setAsks] = createSignal(false);
   let turn = 0;
   const find = (words: string, after?: string) => {
@@ -23,8 +21,7 @@ export function Search() {
     void ask({ type: "phone_find", words, ...(after ? { after } : {}) }).then((m) => {
       if (mine !== turn) return;
       setAsks(false);
-      const before = after ? (said()?.hits ?? []) : [];
-      setSaid({ words, hits: [...before, ...(Array.isArray(m.hits) ? (m.hits as Hit[]) : [])], after: m.after as string | undefined, way: m.way as string, error: (m.error ?? (m.type === "app_note" ? m.text : undefined)) as string | undefined });
+      setSaid(foundOf(m, words, after ? (said()?.hits ?? []) : []));
     });
   };
   const asked = createMemo(() => words().trim().slice(0, 200));
@@ -52,7 +49,7 @@ export function Search() {
           {(s) => (
             <div classList={{ "ph-stale": asks() }}>
               <Show when={s().error}><p class="ph-hint">{s().error}</p></Show>
-              <For each={s().hits} fallback={<Nothing title={`Nothing was found for "${s().words}"`} />}>
+              <For each={s().hits} fallback={<Show when={s().none}><Nothing title={`Nothing was found for "${s().words}"`} /></Show>}>
                 {(h) => (
                   <button type="button" class="ph-row-open ph-hit" onClick={() => goTo({ at: "chat", row: h.row, ...(h.before ? { before: h.before } : {}) })}>
                     <span class="ph-row-words">
