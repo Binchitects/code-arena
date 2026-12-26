@@ -36,7 +36,7 @@ export function Chat() {
   const past = () => screen().at === "chat" && "before" in screen();
   return (
     <Show when={open()}>
-      <BackHead title={title()} sub={<><span dir="auto">{where()}</span><Show when={state()}><span class="ph-dot">·</span><span classList={{ "ph-live": session.running && !open()!.lost, "ph-asks": waits() }} role="status">{state()}</span></Show></>}>
+      <BackHead title={title()} onWords={() => goTo({ at: "about", row: open()!.row })} sub={<><span dir="auto">{where()}</span><Show when={state()}><span class="ph-dot">·</span><span classList={{ "ph-live": session.running && !open()!.lost, "ph-asks": waits() }} role="status">{state()}</span></Show></>}>
         <button type="button" class="ph-icon" aria-label="About this chat" onClick={() => goTo({ at: "about", row: open()!.row })}>
           <Codicon name="info" />
         </button>

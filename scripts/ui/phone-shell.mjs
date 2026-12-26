@@ -68,7 +68,7 @@ export async function phone(engine, { width = 360, height = 740, dark = true, fo
   const { server, url } = await served();
   const heard = [];
   const page = await open(url + hash, {
-    width, height, dark, touch: true, before: BEFORE, ...more,
+    width, height, dark, touch: true, watched: true, before: BEFORE, ...more,
     hears: { arenaPhone: (line) => (heard.push(JSON.parse(line)), engine.page(line)) },
   });
   const give = (lines) => page.evaluate(`window.__engine?.(${JSON.stringify(lines.join("\n") + "\n")})`).catch(() => {});
@@ -118,13 +118,15 @@ export function bridge(folder, { certs = [], name = "Pixel 8", toShell = () => {
   const kill = () => child.kill();
   process.once("exit", kill);
   let give = () => {};
-  const shown = [];
+  const [shown, told] = [[], []];
   const waiting = [];
   const call = (m) => child.stdin.writable && child.stdin.write(`${JSON.stringify(m)}\n`);
   createInterface({ input: child.stdout }).on("line", (line) => {
     const m = JSON.parse(line);
-    if (m.call === "toPage") give(m.lines);
-    else if (m.call === "toShell") {
+    if (m.call === "toPage") {
+      told.push(...m.lines.map((l) => JSON.parse(l)));
+      give(m.lines);
+    } else if (m.call === "toShell") {
       shown.push(m.line);
       toShell(m.line);
       for (const w of [...waiting]) if (w.is(m.line)) (waiting.splice(waiting.indexOf(w), 1), w.ok(m.line));
@@ -132,7 +134,9 @@ export function bridge(folder, { certs = [], name = "Pixel 8", toShell = () => {
   });
   return {
     child,
+    /** What it said to the shell, and to the page. */
     shown,
+    told,
     start: (g) => ((give = g), call({ call: "shell", line: { type: "shell_front", front: true } })),
     page: (line) => call({ call: "page", line }),
     shell: (line, secret) => call({ call: "shell", line, ...(secret === undefined ? {} : { secret }) }),

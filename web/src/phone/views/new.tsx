@@ -75,7 +75,7 @@ export function New() {
           <Show when={task()}>
             <label class="ph-check">
               <input type="checkbox" checked={fresh_.edits} onChange={(e) => setFresh("edits", e.currentTarget.checked)} />
-              <span class="ph-item-words"><span>It may change files</span><span class="muted ph-small">Else it only reads. It asks before each command either way.</span></span>
+              <span class="ph-item-words"><span>It may change files</span><span class="muted ph-small">Else it only reads. What needs a yes, it asks you for.</span></span>
             </label>
           </Show>
           <Show when={box().said}><p class="ph-says danger" role="alert">{box().said}</p></Show>

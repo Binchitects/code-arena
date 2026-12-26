@@ -120,6 +120,8 @@ try {
     must(i < 100, "the stand-in model did not come up");
     await new Promise((f) => setTimeout(f, 100));
   }
+  // One in the mode where the person is asked: what the computer serves of it is seen below.
+  code_arena("-p", "hello there, politely");
   code_arena("--mode", "yolo", "-p", "please edit the greeting");
   code_arena("--mode", "yolo", "-p", "a mixed turn");
   code_arena("--mode", "yolo", "-p", "یک پاسخ persian");
@@ -160,6 +162,11 @@ try {
     await has("Finished today");
     await has("a mixed turn");
     await shot("02-work");
+    // What of a session this computer lets a phone do yet; the rest of the page is shown by phone-shots.mjs alone.
+    const app = engine.told.findLast((m) => m.type === "app_state" && m.computer.away === false);
+    console.log(`     the computer serves: ${app.can.join(" ") || "nothing"}; the phone may: ${app.rights.join(" ")}`);
+    const asked = engine.told.filter((m) => m.type === "phone_list").flatMap((m) => m.rows).findLast((r) => r.title?.includes("politely"));
+    console.log(`     a chat in mode ask: follow ${asked?.follow}, write ${asked?.write}${asked?.why ? `, ${asked.why}` : ""}`);
   });
 
   await step("History has them by their day", async () => {

@@ -30,11 +30,11 @@ export function Head(props: { title: string; children?: JSX.Element }) {
 }
 
 /** The head of a screen that was opened from another: the way back, and what it is about. */
-export function BackHead(props: { title: string; sub?: JSX.Element; whole?: boolean; children?: JSX.Element }) {
+export function BackHead(props: { title: string; sub?: JSX.Element; whole?: boolean; onWords?: () => void; children?: JSX.Element }) {
   return (
     <header class="ph-head back">
       <IconButton icon="arrow-left" label="Back" onClick={goBack} />
-      <div class="ph-head-words" classList={{ whole: props.whole }}>
+      <div class="ph-head-words" classList={{ whole: props.whole }} onClick={() => props.onWords?.()}>
         <h1 dir="auto">{props.title}</h1>
         <Show when={props.sub}><div class="ph-head-sub">{props.sub}</div></Show>
       </div>

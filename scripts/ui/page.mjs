@@ -18,7 +18,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MODIFIERS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
 const CODES = { Enter: 13, Escape: 27, Tab: 9, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35 };
 
-export async function open(url, { width = 1280, height = 800, dark = true, contrast = false, reduce = false, touch = false, shown = false, before = "", hears = {}, chrome = process.env.CHROME ?? "google-chrome" } = {}) {
+export async function open(url, { width = 1280, height = 800, dark = true, contrast = false, reduce = false, touch = false, watched = false, shown = false, before = "", hears = {}, chrome = process.env.CHROME ?? "google-chrome" } = {}) {
   const profile = mkdtempSync(join(tmpdir(), "arena-page-"));
   const child = spawn(chrome, [...(shown ? [] : ["--headless=new"]), "--no-sandbox", "--disable-gpu", "--no-first-run", "--hide-scrollbars=false", "--remote-debugging-port=0", `--user-data-dir=${profile}`, `--window-size=${width},${height}`, "about:blank"], { stdio: "ignore" });
   // A run that ends in the middle leaves no browser behind.
@@ -61,8 +61,9 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
   for (const name of Object.keys(hears)) await cdp("Runtime.addBinding", { name });
   if (before) await cdp("Page.addScriptToEvaluateOnNewDocument", { source: before });
   await cdp("Page.navigate", { url });
-  // A page that is caught in its own script answers nothing: it says where, instead of a run that never ends.
-  await cdp("Debugger.enable");
+  // `watched`: a page that is caught in its own script, and answers nothing, says where, instead of a run that never ends.
+  // Asked for: with a debugger there a page may be slower.
+  if (watched) await cdp("Debugger.enable");
   const caught = async () => {
     const at = new Promise((ok) => (paused = ok));
     void cdp("Debugger.pause").catch(() => {});
@@ -72,8 +73,9 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
     return `the page does not answer; its script is at ${frames.slice(0, 12).map((f) => `${f.functionName || "?"}:${f.location.lineNumber + 1}:${f.location.columnNumber}`).join(" < ")}`;
   };
   const evaluate = async (expression) => {
-    let late;
-    const stuck = new Promise((_, no) => (late = setTimeout(() => void caught().then((where) => no(new Error(where))), 45_000)));
+    let [late, stuck] = [];
+    if (!watched) stuck = new Promise(() => {});
+    else stuck = new Promise((_, no) => (late = setTimeout(() => void caught().then((where) => no(new Error(where))), 45_000)));
     const r = await Promise.race([cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }), stuck]).finally(() => clearTimeout(late));
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
     return r.result.value;
