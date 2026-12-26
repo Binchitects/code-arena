@@ -142,7 +142,7 @@ You choose on the computer when you allow a phone. Each right holds the ones abo
 
 **A yes asks for your fingerprint or the screen lock, each time.** The sheet with the question is drawn by the app itself and
 shows the whole command or change, not the model's words for it. The yes is signed for this very question: it is good for
-no other. Allow can be pressed a second after the question came and once its end was on the screen, so that no question
+no other. Allow can be pressed a moment after the question came (0.6 seconds) and once its end was on the screen, so that no question
 comes under your finger while you press. A question
 longer than 256 KB can only be denied on the phone. There is no Allow on a notice.
 
