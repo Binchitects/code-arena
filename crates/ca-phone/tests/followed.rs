@@ -322,6 +322,51 @@ fn a_run_is_watched_for_six_hours_and_no_longer() {
     c.ended(1);
 }
 
+/// Another computer is shown, here by pairing with it: no line goes to the one before, so its run is not watched any
+/// more, and the notice ends then and not six hours later.
+#[test]
+fn a_run_of_a_computer_that_is_not_shown_any_more_is_not_watched() {
+    let (a, b) = (Computer::start(), Computer::other(([127, 0, 0, 1], 0).into()));
+    let p = Phone::paired(&a);
+    p.page(json!({"type": "page_watch", "row": "s:a1", "on": true, "n": 1}));
+    a.heard_so_many(2, is("phone_list"));
+    a.say(list("first", &[row("a1", "working")]));
+    p.shell.shell(|m| m["type"] == "show_notice" && !m["text"].is_null());
+    p.done(70);
+    p.shell.forget();
+    p.says(json!({"type": "shell_code", "text": b.code()}));
+    let sheet = p.shell.shell(is("show_sheet"))["sheet"].as_u64().unwrap();
+    p.shell.press(&p.engine, sheet, "allow");
+    b.signed_in(1);
+    a.ended(1);
+    p.shell.shell(|m| m["type"] == "show_notice" && m["text"].is_null());
+    // Behind, the line to the other one is let go as with nothing watched.
+    p.shell.front(&p.engine, false);
+    b.ended(1);
+}
+
+/// Six hours are over with the app in front and the computer away, so that no line of its is read: the notice ends all
+/// the same, the next time the line is looked at.
+#[test]
+fn a_run_is_watched_no_longer_than_six_hours_with_the_computer_away_too() {
+    let c = Computer::start();
+    let clock = Arc::new(Set(AtomicI64::new(1_798_230_600_000)));
+    let p = Phone::paired_at(&c, Some(clock.clone()));
+    p.page(json!({"type": "page_watch", "row": "s:a1", "on": true, "n": 1}));
+    c.heard_so_many(2, is("phone_list"));
+    c.say(list("first", &[row("a1", "working")]));
+    p.shell.shell(|m| m["type"] == "show_notice" && !m["text"].is_null());
+    p.done(70);
+    c.away(true);
+    c.cut();
+    p.shell.page(|m| m["type"] == "app_state" && m["computer"]["away"] == true);
+    assert!(!p.shell.shells().iter().any(|m| m["type"] == "show_notice" && m["text"].is_null()));
+    clock.0.fetch_add(6 * 3600 * 1000, Ordering::SeqCst);
+    // The network changed: it is dialled at once, and looked at.
+    p.says(json!({"type": "shell_network", "up": true}));
+    p.shell.shell(|m| m["type"] == "show_notice" && m["text"].is_null());
+}
+
 /// Nothing is watched that does not work, and what the person or Android ended is ended.
 #[test]
 fn watching_ends_when_there_is_nothing_to_watch_or_nobody_wants_it() {

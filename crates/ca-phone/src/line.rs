@@ -423,17 +423,15 @@ pub async fn shell(core: &Arc<Core>, m: &Value) {
                 state.front = Front::Behind(Instant::now());
             }
             Some("shell_network") if m["up"] == true => state.moved = true,
-            // The notice is gone with it: the shell, or the person, ended it. An answer that still comes from Arena
-            // comes on without one.
-            Some("shell_watch_ended") => state.watch = None,
+            Some("shell_watch_ended") => {
+                drop(state);
+                unwatched(core);
+            }
             _ => return,
         }
     }
     if m["type"] == "shell_front" {
         in_front(core);
-    }
-    if m["type"] == "shell_watch_ended" {
-        *held(&line.notice) = None;
     }
     line.wake.notify_one();
 }
@@ -553,10 +551,11 @@ async fn keep(core: Arc<Core>) {
     let mut tries = 0;
     loop {
         let began = Instant::now();
+        // Each time the line is looked at, with one up or none: a run that was watched for its longest, or whose
+        // computer is not the shown one any more, is not watched.
+        watched_long(&core);
         let ended = match next(&core) {
             Next::Rest => {
-                // One that was watched for its longest.
-                watched_long(&core);
                 core.line.wake.notified().await;
                 tries = 0;
                 continue;
@@ -1375,14 +1374,30 @@ fn watched(core: &Core, id: &str, m: &Value) {
     core.line.wake.notify_one();
 }
 
-/// Six hours by either clock.
+/// Six hours by either clock, and only while its computer is the shown one: no line goes to another, so nothing would
+/// say when its run is over.
 fn watched_long(core: &Core) {
     let now = core.clock.now();
     let over = |w: &mut Watch| Instant::now() >= w.until || now.saturating_sub(w.since) >= WATCH.as_millis() as i64;
-    if core.line.held().watch.take_if(over).is_some() {
+    let ended = {
+        let mut state = core.line.held();
+        let shown = state.shown_id();
+        state.watch.take_if(|w| over(w) || shown.as_deref() != Some(w.of.as_str())).is_some()
+    };
+    if ended {
         notice(core);
         core.line.wake.notify_one();
     }
+}
+
+/// The shell, or the person, ended the notice (`shell_watch_ended`): nothing is watched any more, and the notice is
+/// known to be gone. Both under the notice's own lock: one who says how it stands in the same moment says it before
+/// this or after it, and never puts back a notice that nobody would end. An answer that still comes from Arena comes on
+/// without one.
+fn unwatched(core: &Core) {
+    let mut there = held(&core.line.notice);
+    core.line.held().watch = None;
+    *there = None;
 }
 
 /// The shell's one lasting notice: there while a run is watched or an answer comes from Arena, and ended when neither is
