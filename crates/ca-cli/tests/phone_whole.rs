@@ -460,6 +460,81 @@ fn the_process_stopped_and_started_again_in_a_turn_cuts_no_ides_and_the_phone_is
     editor.ends();
 }
 
+/// The word `stop`, as an update or a newer program says it, with phones still on: what a phone has at work goes on, and
+/// the process ends once it is over.
+#[test]
+fn the_word_stop_with_phones_on_waits_for_the_phones_work() {
+    let p = Place::on();
+    let at = row(&p.session("The basket", "It is well."));
+    let app = App::paired(&p, &ALL, None);
+    app.follows(&at);
+    app.sends(&at, "work", "k1", "now");
+    let asked = p.asked();
+    app.listed(&at, |r| r["state"] == "working");
+    let was = p.pid();
+    let said = Person::line(&p, json!({"verb": "stop"})).expect("it is there").read();
+    assert_eq!((&said["ok"], &said["works"]), (&json!(true), &json!(true)), "{said}");
+    // It hears and answers on, and the turn with it.
+    app.sends(&at, "and then this", "k2", "after");
+    app.told(|m| m["type"] == "queued" && m["key"] == "k2");
+    asked.says("Done.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+    p.asked().says("That too.");
+    wait("it ends by itself", || (p.pid() != was).then_some(()));
+}
+
+/// The setting written by hand, or by a manager's file, with nobody to say it to the process: nothing listens a moment
+/// later, and what the phone had at work ends with it.
+#[test]
+fn phones_switched_off_in_the_settings_file_alone_end_it_at_once() {
+    let p = Place::on();
+    let at = row(&p.session("The basket", "It is well."));
+    let app = App::paired(&p, &ALL, None);
+    app.follows(&at);
+    app.sends(&at, "work", "k1", "now");
+    let _asked = p.asked();
+    app.shell.forget();
+    p.sets("phone.enabled", json!(false));
+    let off = std::time::Instant::now();
+    assert!(app.away()["top"].as_str().is_some_and(|t| t.contains("Phones are switched off")));
+    // It looked once a minute before; half of that is more than any machine takes for a look every two seconds.
+    assert!(off.elapsed() < std::time::Duration::from_secs(30));
+    wait("nothing listens", || p.instance().is_none().then_some(()));
+}
+
+#[test]
+fn a_session_the_phone_has_is_opened_by_its_name_in_a_terminal_between_turns_alone() {
+    let p = Place::on();
+    let id = p.session("The basket", "It is well.");
+    let at = row(&id);
+    let app = App::paired(&p, &ALL, None);
+    app.follows(&at);
+    app.sends(&at, "from afar", "k1", "now");
+    let asked = p.asked();
+    app.listed(&at, |r| r["state"] == "working");
+    let open = || {
+        let mut c = p.command();
+        // No window in a test: the command to type is said.
+        c.args(["sessions", "--open", &id]).env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+        c.stdin(std::process::Stdio::null()).output().expect("runs")
+    };
+    let no = open();
+    assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("A phone works in it"), "{no:?}");
+    asked.says("Done.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+    let said = wait("it may be opened", || Some(open()).filter(|o| o.status.success()));
+    assert!(String::from_utf8_lossy(&said.stdout).contains(&id), "{said:?}");
+    // The command it says takes it from the phone, which reads it on.
+    app.shell.forget();
+    let (mut pty, _shown) = p.terminal(&["typed there", "--resume", &id]);
+    let asked = p.asked();
+    assert_eq!(asked.words(), "typed there");
+    let left = app.named("phone_leave");
+    assert!(left["why"].is_string(), "{left}");
+    asked.says("Done there.");
+    pty.stop();
+}
+
 #[test]
 fn phones_switched_off_say_so_and_end_what_was_the_phones_own() {
     let p = Place::on();
