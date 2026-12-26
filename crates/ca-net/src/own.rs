@@ -28,7 +28,7 @@ pub struct Read {
     pub until: i64,
     /// It is marked as one that may vouch for others.
     pub ca: bool,
-    /// It holds names it is for: what a server's has and a CA's has not.
+    /// It holds the name or the number of a server: what a server's has and a CA's has not.
     pub named: bool,
 }
 
@@ -36,6 +36,12 @@ impl Read {
     /// Whether it says of itself that it was made by whom it is for. Nothing is checked by it.
     pub fn is_by_itself(&self) -> bool {
         self.issuer == self.subject
+    }
+
+    /// The name it gives itself: the last common name in it, else its organisation. Whoever made it chose that, and what
+    /// is in it is shown as it is: signs nobody sees too.
+    pub fn name(&self) -> Option<String> {
+        name_in(&self.subject)
     }
 }
 
@@ -128,6 +134,12 @@ const EXTENSIONS: u8 = 0xa3;
 /// The objects 2.5.29.19 (basicConstraints) and 2.5.29.17 (subjectAltName).
 const CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
 const NAMES: &[u8] = &[0x55, 0x1d, 0x11];
+/// 2.5.4.3 (commonName) and 2.5.4.10 (organizationName).
+const COMMON: &[u8] = &[0x55, 4, 3];
+const ORGANISATION: &[u8] = &[0x55, 4, 10];
+/// In subjectAltName: a DNS name, an IP address.
+const HOST: u8 = 0x82;
+const NUMBER: u8 = 0x87;
 
 /// The parts of a certificate in their order; none for anything that is not laid out as one, byte for byte.
 pub fn read(der: &[u8]) -> Option<Read> {
@@ -166,13 +178,25 @@ pub fn read(der: &[u8]) -> Option<Read> {
             if what == CONSTRAINTS && ca.replace(constraints(value)?).is_some() {
                 return None;
             }
-            if what == NAMES && names.replace(()).is_some() {
+            if what == NAMES && names.replace(hosts(value)?).is_some() {
                 return None;
             }
         }
     }
     cert.is_empty().then_some(())?;
-    Some(Read { issuer, subject, from, until, ca: ca.unwrap_or(false), named: names.is_some() })
+    Some(Read { issuer, subject, from, until, ca: ca.unwrap_or(false), named: names.unwrap_or(false) })
+}
+
+/// Whether this is a private key closed with a password (PKCS#8): how it was closed, and then nothing but its bytes.
+pub fn is_closed_key(der: &[u8]) -> bool {
+    let inside = |der| {
+        let mut whole = Parts(der);
+        let mut both = Parts(whole.of(SEQUENCE)?);
+        Parts(both.of(SEQUENCE)?).of(OBJECT)?;
+        both.of(OCTETS)?;
+        both.is_empty().then_some(())
+    };
+    inside(der).is_some()
 }
 
 fn constraints(value: &[u8]) -> Option<bool> {
@@ -184,6 +208,46 @@ fn constraints(value: &[u8]) -> Option<bool> {
         Some([0xff]) => Some(true),
         Some(_) => None,
     }
+}
+
+/// Whether one of the names in it is a server's.
+fn hosts(value: &[u8]) -> Option<bool> {
+    let mut whole = Parts(value);
+    let mut each = Parts(whole.of(SEQUENCE)?);
+    whole.is_empty().then_some(())?;
+    let mut any = false;
+    while let Some(&tag) = each.0.first() {
+        each.of(tag)?;
+        any |= tag == HOST || tag == NUMBER;
+    }
+    Some(any)
+}
+
+fn name_in(subject: &[u8]) -> Option<String> {
+    let (mut common, mut organisation) = (None, None);
+    let mut sets = Parts(subject);
+    while !sets.is_empty() {
+        let mut set = Parts(sets.of(0x31)?);
+        while !set.is_empty() {
+            let mut one = Parts(set.of(SEQUENCE)?);
+            let what = one.of(OBJECT)?;
+            let tag = *one.0.first()?;
+            let text = one.of(tag)?;
+            let text = match tag {
+                // BMPString: two bytes a sign.
+                0x1e => {
+                    let units: Vec<u16> = text.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes(*b)).collect();
+                    String::from_utf16_lossy(&units)
+                }
+                _ => String::from_utf8_lossy(text).into_owned(),
+            };
+            let to = if what == COMMON { &mut common } else { &mut organisation };
+            if (what == COMMON || what == ORGANISATION) && !text.is_empty() {
+                *to = Some(text);
+            }
+        }
+    }
+    common.or(organisation)
 }
 
 /// What is left of a row of parts, each a tag, its length and so many bytes.
@@ -287,6 +351,36 @@ mod tests {
         let r = read(&cert("arena.pem")).unwrap();
         assert!(!r.ca && r.named && !r.is_by_itself());
         assert_eq!(r.issuer, read(&cert("ca.pem")).unwrap().subject);
+        assert_eq!(r.name().as_deref(), Some("Code Arena tests"));
+        assert_eq!(read(&cert("own.pem")).unwrap().name().as_deref(), Some("arena.invalid"));
+        assert_eq!(read(&cert("ca.pem")).unwrap().name().as_deref(), Some("Code Arena tests: a CA of its own"));
+    }
+
+    #[test]
+    fn a_name_is_the_last_common_one_else_the_organisations() {
+        let one = |what: &[u8], tag: u8, text: &[u8]| {
+            let mut pair = vec![OBJECT, what.len() as u8];
+            pair.extend(what);
+            pair.extend([tag, text.len() as u8]);
+            pair.extend(text);
+            let mut set = vec![0x31, pair.len() as u8 + 2, SEQUENCE, pair.len() as u8];
+            set.extend(pair);
+            set
+        };
+        let shop = one(ORGANISATION, 0x13, b"Shop");
+        assert_eq!(name_in(&shop).as_deref(), Some("Shop"));
+        let all = [one(COMMON, 0x0c, b"first"), one(COMMON, 0x1e, &[0, b'A', 0x30, 0x42]), shop].concat();
+        assert_eq!(name_in(&all).as_deref(), Some("A\u{3042}"));
+        assert_eq!((name_in(&[]), name_in(&all[..all.len() - 1])), (None, None));
+    }
+
+    /// A CA may carry somebody's mail address among its names: that makes it no server's.
+    #[test]
+    fn only_the_name_or_number_of_a_server_names_one() {
+        assert_eq!(hosts(&[SEQUENCE, 3, 0x81, 1, b'a']), Some(false));
+        assert_eq!(hosts(&[SEQUENCE, 6, 0x81, 1, b'a', HOST, 1, b'b']), Some(true));
+        assert_eq!(hosts(&[SEQUENCE, 6, NUMBER, 4, 10, 0, 0, 1]), Some(true));
+        assert_eq!((hosts(&[SEQUENCE, 0]), hosts(&[SEQUENCE, 3, HOST, 9, 1])), (Some(false), None));
     }
 
     #[test]
