@@ -48,6 +48,10 @@ pub(crate) struct Computer {
     pub added: i64,
     #[serde(default)]
     pub seen: Option<i64>,
+    /// Where a code read later says that it is, its port and its addresses: tried before the others, and taken in
+    /// their place only once the computer itself answered there. A code proves nothing of who made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<(u16, Vec<IpAddr>)>,
 }
 
 impl Paired {
@@ -181,10 +185,7 @@ async fn again(core: &Arc<Core>, code: Code, name: &str) {
         let mut state = core.line.held();
         let paired = state.paired.get_or_insert_default();
         let found = paired.computers.iter_mut().find(|c| c.id == id);
-        found.map(|c| {
-            c.addresses_now(code.addresses);
-            c.port = code.port;
-        })
+        found.map(|c| c.said = Some((code.port, code.addresses)))
     };
     if there.is_none() {
         return failed(core, &words::line::not_paired_yet(name));
@@ -237,6 +238,7 @@ async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys, mut s
         addresses: code.addresses,
         added: now,
         seen: None,
+        said: None,
     };
     computer.learns(&welcome, worked, now);
     let name = words::line::named(&computer.name);
@@ -311,6 +313,7 @@ mod tests {
             addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(),
             added: 1,
             seen: None,
+            said: None,
         }
     }
 

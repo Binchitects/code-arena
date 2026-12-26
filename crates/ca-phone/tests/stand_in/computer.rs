@@ -213,6 +213,19 @@ impl Computer {
         self.code_of(None, &[])
     }
 
+    /// A code as `code_again`'s that somebody else made: this computer's key, and a port where nobody listens.
+    pub fn code_elsewhere(&self) -> String {
+        let free = std::net::TcpListener::bind((self.at.ip(), 0)).unwrap().local_addr().unwrap().port();
+        let code = Code {
+            computer: self.shared.pin,
+            secret: None,
+            port: free,
+            addresses: vec![self.at.ip()],
+            name: NAME.into(),
+        };
+        code.text().unwrap()
+    }
+
     fn code_of(&self, secret: Option<[u8; 16]>, before: &[IpAddr]) -> String {
         let addresses = before.iter().copied().chain([self.at.ip()]).collect();
         let code = Code { computer: self.shared.pin, secret, port: self.at.port(), addresses, name: NAME.into() };

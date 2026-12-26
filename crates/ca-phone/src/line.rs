@@ -783,12 +783,30 @@ async fn sign_in(core: &Arc<Core>, c: &Computer, own: &Keys) -> Result<Given, Li
         page::state(core);
     };
     let pin = c.pin().ok_or(LineError::Away)?;
-    let (wire, welcome, address) = enter(core, pin, &c.addresses, c.port, As::Known(own), asks).await?;
-    // What it says of itself is kept for the next time, unless it was taken off this phone meanwhile.
+    // Where a code said that it is comes first. Nobody there, or another machine: where it answered before.
+    let by_code = match &c.said {
+        Some((port, addresses)) => match enter(core, pin, addresses, *port, As::Known(own), &asks).await {
+            Err(LineError::Away | LineError::OtherKey) => None,
+            entered => Some((*port, entered?)),
+        },
+        None => None,
+    };
+    let (port, (wire, welcome, address)) = match by_code {
+        Some(entered) => entered,
+        None => (c.port, enter(core, pin, &c.addresses, c.port, As::Known(own), &asks).await?),
+    };
+    // What it says of itself is kept for the next time, unless it was taken off this phone meanwhile. The code's
+    // place is taken when the computer answered there, and let go when it answered where it was.
     let there = {
         let mut state = core.line.held();
         let found = state.paired.as_mut().and_then(|p| p.computers.iter_mut().find(|k| k.id == c.id));
-        found.map(|k| k.learns(&welcome, address, core.clock.now())).is_some()
+        found
+            .map(|k| {
+                k.said = None;
+                k.port = port;
+                k.learns(&welcome, address, core.clock.now());
+            })
+            .is_some()
     };
     if there {
         pair::save(core).await;

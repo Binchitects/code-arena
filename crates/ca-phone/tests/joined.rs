@@ -669,3 +669,27 @@ fn another_with_another_ca_where_arena_was_is_told_nothing() {
     let w = other.world();
     assert_eq!((w.bytes, w.asked.len()), (0, 0), "{:?}", w.asked.iter().map(|a| &a.path).collect::<Vec<_>>());
 }
+
+// ---- a code somebody else made ----
+
+/// A code for a paired computer that names a place where it is not takes nothing away: the phone goes on to where
+/// the computer answered before, now and after a start, with no sheet.
+#[test]
+fn a_code_with_a_false_place_does_not_take_a_paired_computer_away() {
+    let c = Computer::start();
+    let p = Phone::new();
+    p.pairs(&c, 1);
+    p.shell.forget();
+    p.says(json!({"type": "shell_code", "text": c.code_elsewhere()}), None);
+    p.shell.shell(|m| m["type"] == "show_pairing" && m["state"] == "paired");
+    // The line that is there stays; the next one is dialled anew.
+    p.shell.forget();
+    c.cut();
+    c.signed_in(2);
+    p.shown(&c);
+    assert!(!p.shell.shells().iter().any(|m| m["type"] == "show_sheet"));
+    let p = p.again();
+    p.page(json!({"type": "page_ready"}));
+    c.signed_in(3);
+    p.shown(&c);
+}
