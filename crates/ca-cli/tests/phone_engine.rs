@@ -11,9 +11,11 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use ca_llm::Message;
 use ca_phone::wire::code::Code;
-use ca_phone::wire::{keys, names};
+use ca_phone::wire::{keys, limits, names};
 use ca_phone::words::lists as words;
 use ca_phone::{Engine, Key};
 use ca_session::Store;
@@ -459,6 +461,10 @@ fn a_phone_is_paired_by_the_codes_text_with_the_same_digits_on_both_sides_and_an
     assert_eq!((&there["title"], &there["way"]), (&json!("Why is the basket's total wrong?"), &json!("computer")));
     let kept = home.kept();
     assert_eq!((kept.len(), &kept[0]["id"], &kept[0]["name"]), (1, &json!(app.id()), &json!("Pixel 8")));
+    // What the computer will check this phone's proof and its every yes by are the keys of its keystore, each its own.
+    let key = |which| json!(STANDARD.encode(app.shell.spki(which)));
+    assert_eq!((&kept[0]["who"], &kept[0]["yes"]), (&key(Key::Who), &key(Key::Yes)));
+    assert_ne!(kept[0]["who"], kept[0]["yes"]);
     // The key for a yes is not used by any of it.
     assert!(app.shell.signs().iter().all(|(key, sheet)| (*key, *sheet) == (Key::Who, 0)));
 
@@ -707,6 +713,66 @@ fn a_phone_that_may_only_look_is_told_so_in_words_when_it_writes() {
     let mut person = Person::at(&home);
     person.says(json!({"type": "phone_rights", "id": app.id(), "rights": ALL}));
     app.shell.page(|m| m["type"] == "app_state" && m["rights"] == json!(ALL));
+}
+
+/// Rights taken back while the phone is connected hold for the very next thing it says, and after it came anew.
+#[test]
+fn rights_taken_back_while_the_phone_is_connected_hold_at_once() {
+    let home = Home::on();
+    let id = home.session("The basket", "It is well.");
+    let app = App::paired(&home, "Pixel 8", &ALL);
+    app.lists(&row(&id));
+    let send = |key: &str| json!({"type": "phone_send", "row": row(&id), "text": "Go on", "key": key, "when": "now"});
+    // With its right to work the words are let through, as far as this computer goes with them yet.
+    assert!(plain(&app.asks(send("k1"))["text"]).contains("cannot do this yet"));
+    app.shell.forget();
+    let mut person = Person::at(&home);
+    person.says(json!({"type": "phone_rights", "id": app.id(), "rights": LOOK}));
+    let state = app.shell.page(|m| m["type"] == "app_state" && m["rights"] == json!(LOOK));
+    assert_eq!(state["can"], json!(["find"]), "{state}");
+    let note = app.asks(send("k2"));
+    assert!(plain(&note["text"]).contains("does not allow this phone to do that"), "{note}");
+    assert_eq!(home.status()["process"]["here"], 1, "the same line");
+    let app = app.again();
+    assert_eq!(app.up()["rights"], json!(LOOK));
+    assert!(plain(&app.asks(send("k3"))["text"]).contains("does not allow this phone to do that"));
+}
+
+/// The longest line the page may say, and the longest words, each letter of them six bytes on the way: the computer
+/// takes both, answers both, and the line lives.
+#[test]
+fn the_longest_line_and_the_longest_words_of_the_page_are_taken_by_the_computer() {
+    let home = Home::on();
+    let id = home.session("The basket", "It is well.");
+    let app = App::paired(&home, "Pixel 8", &ALL);
+    app.lists(&row(&id));
+    let name = app.up()["computer"]["name"].as_str().expect("name").to_string();
+    let not_yet = format!("Code Arena on {name} cannot do this yet.");
+    let picked = vec!["x".repeat(512); 20];
+    let answer = |text: usize| json!({"picked": picked, "text": "y".repeat(text)});
+    let with = |last: usize| {
+        let mut answers = vec![answer(16 * 1024); 19];
+        answers.push(answer(last));
+        json!({"type": "question_answer", "n": 77, "row": row(&id), "id": 1, "answers": answers}).to_string()
+    };
+    let line = with(limits::LINE_TO_ENGINE - with(0).len());
+    assert_eq!(line.len(), limits::LINE_TO_ENGINE);
+    app.engine.page(line.as_bytes());
+    let note = app.shell.page(|m| m["n"] == 77);
+    assert_eq!(
+        (&note["type"], &note["of"], plain(&note["text"])),
+        (&json!("app_note"), &json!("question_answer"), &*not_yet)
+    );
+
+    let words = "\u{1}".repeat(limits::TEXT);
+    let note = app.asks(json!({"type": "phone_send", "row": row(&id), "text": words, "key": "k1", "when": "now"}));
+    assert_eq!((&note["of"], &note["key"], plain(&note["text"])), (&json!("phone_send"), &json!("k1"), &*not_yet));
+    // One letter more is not sent at all, and that is said.
+    let more = format!("{words}a");
+    let note = app.asks(json!({"type": "phone_send", "row": row(&id), "text": more, "key": "k2", "when": "now"}));
+    assert_eq!((plain(&note["text"]), &note["key"]), (ca_phone::words::TOO_LONG, &json!("k2")), "{note}");
+    assert_eq!(home.status()["process"]["here"], 1, "the same line");
+    assert_eq!(texts(&app.read_there(&row(&id))), ["The basket", "It is well."]);
 }
 
 /// Everything the page can say and this computer does not do yet is answered in a sentence, never with silence, a word of
