@@ -47,8 +47,8 @@ phone and press the file; Android asks once whether the browser may install apps
 
 ## Switching it on, and pairing
 
-On the computer, in the window: **Phones...** in the gear's menu, or the command `Code Arena: Phones…`. The
-switch at its top is the setting `phone.enabled`. Or in a terminal:
+On the computer, in the window: **Phones...** in the gear's menu, or the command `Code Arena: Phones…`. In the
+Settings, `phone.enabled` has a link to it. Or in a terminal:
 
     code-arena phone on          # paired phones can connect from now on
     code-arena phone add         # shows a code, and asks you about the phone that reads it
@@ -140,7 +140,8 @@ You choose on the computer when you allow a phone. Each right holds the ones abo
 
 **A yes asks for your fingerprint or the screen lock, each time.** The sheet with the question is drawn by the app itself and
 shows the whole command or change, not the model's words for it. The yes is signed for this very question: it is good for
-no other. Allow is there a second after the question is, so that nothing comes under your finger while you press. A question
+no other. Allow can be pressed a second after the question came and once its end was on the screen, so that no question
+comes under your finger while you press. A question
 longer than 256 KB can only be denied on the phone. There is no Allow on a notice.
 
 A new chat from the phone is always in the mode `ask`, and a new task only reads unless you say that it may change files. A
