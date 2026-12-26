@@ -634,3 +634,36 @@ fn killed_while_signing_out_the_chats_do_not_stay() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+// ---- an Arena that is not the one signed in to ----
+
+/// Where the phone's Arena was, another answers with a certificate of another CA: it is told nothing, not the key
+/// and not a question, now and after a start.
+#[test]
+fn another_with_another_ca_where_arena_was_is_told_nothing() {
+    let arena = Arena::new();
+    let p = Phone::new();
+    p.signs_in(&arena);
+    let chat = arena.give_chat("A shop's name", &[("user", "A name for a shop?"), ("assistant", "Three ideas.")]);
+    let row = format!("c:{chat}");
+    p.page(json!({"type": "page_ready"}));
+    p.lists(&row);
+    let port = arena.at.port();
+    drop(arena);
+    let other = Arena::with("other-ca-arena", &["other-ca"], port);
+    other.give_key("own", MARK);
+    let asks = |p: &Phone, n: u64| {
+        p.page(json!({"type": "phone_list", "n": n}));
+        p.shell.page(move |m| m["type"] == "phone_list" && m["n"] == n);
+        p.page(json!({"type": "phone_thread", "row": row, "n": n + 1}));
+        p.shell.page(move |m| ["phone_thread", "app_note"].contains(&m["type"].as_str().unwrap()) && m["n"] == n + 1);
+        p.page(json!({"type": "phone_send", "row": row, "text": "And a fourth?", "key": format!("k{n}"), "when": "now"}));
+        p.shell.page(move |m| m["type"] == "app_note" && m["key"] == format!("k{n}"));
+    };
+    asks(&p, 20);
+    let p = p.again();
+    p.page(json!({"type": "page_ready"}));
+    asks(&p, 30);
+    let w = other.world();
+    assert_eq!((w.bytes, w.asked.len()), (0, 0), "{:?}", w.asked.iter().map(|a| &a.path).collect::<Vec<_>>());
+}
