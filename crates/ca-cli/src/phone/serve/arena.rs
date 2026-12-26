@@ -87,13 +87,10 @@ fn certificates(file: &Path) -> Option<String> {
 }
 
 /// The numbers of the CA this computer trusts for its Arena beside the system's, as the app shows the one of a CA it does
-/// not know and as openssl writes them: the SHA-256 of each certificate of its file. None where it has no such CA.
+/// not know and as openssl writes them: the SHA-256 of each certificate of its file. None where it has no such CA, or
+/// where the file holds more than a phone is given ([`said`]): that is the system's own bundle.
 pub fn ca_numbers(paths: &Paths) -> Vec<String> {
     let Ok(c) = Connection::load(&paths.credentials_file(), &Env::from_process()) else { return Vec::new() };
-    if c.ca_source == Some(CaSource::SslCertFile) {
-        // The system's own, which a phone has of its own.
-        return Vec::new();
-    }
     c.ca.as_deref().and_then(certificates).map_or_else(Vec::new, |pem| numbers(&pem))
 }
 

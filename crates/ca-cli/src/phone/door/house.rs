@@ -210,7 +210,8 @@ impl House {
         let (name, seen, right) = (known.name.clone(), known.last(), known.right());
         let asked = s.pairing.ask(Asked::Away { id: id.into(), name: name.clone(), seen, right }, from);
         s.wants(asked.0);
-        if s.locals.is_empty() && s.windows.is_empty() {
+        // Said on the desktop too while a window lends: twice is better than a phone nobody heard of.
+        if s.locals.is_empty() {
             (self.notice)(&format!(
                 "{name} was not here for a long time and asks to be let in again. In a terminal: code-arena phone add --again"
             ));

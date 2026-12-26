@@ -50,6 +50,16 @@ fn written(paths: &ca_core::Paths) -> [Option<(u64, SystemTime)>; 2] {
     [stamp(&paths.settings_file()), managed.as_deref().and_then(stamp)]
 }
 
+/// Whether one of those files was written, made or taken away since the last look, which this is.
+fn changed(files: &mut [Option<(u64, SystemTime)>; 2], now: [Option<(u64, SystemTime)>; 2]) -> bool {
+    std::mem::replace(files, now) != now
+}
+
+/// When the loop goes round again with nobody to wake it: never later than its next glance at the files.
+fn next(code: Option<Instant>, look: Instant, now: Instant) -> Instant {
+    code.map_or(look, |code| code.min(look)).min(now + GLANCE)
+}
+
 /// Whether the key and the phones that are kept can be read; they need not be there.
 pub fn sound(data: &Path) -> Result<(), String> {
     let folder = phones::folder(data);
@@ -162,9 +172,8 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
     let (mut look, mut last) = (Instant::now(), None);
     let (mut files, mut leaves) = (written(&paths), false);
     let (end, why) = loop {
-        let now = written(&paths);
-        if files != now {
-            (files, look) = (now, Instant::now());
+        if changed(&mut files, written(&paths)) {
+            look = Instant::now();
         }
         if look <= Instant::now() {
             let settings = settings(&paths);
@@ -190,7 +199,7 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
         if let Some(line) = last.take() {
             answer(&line, &house.status());
         }
-        let next = house.tick().map_or(look, |code| code.min(look)).min(Instant::now() + GLANCE);
+        let next = next(house.tick(), look, Instant::now());
         tokio::select! {
             asked = asks.recv() => match asked {
                 Some((Verb::Stop, line)) => {
@@ -417,6 +426,27 @@ async fn listens(house: Arc<House>, listener: TcpListener, unknown: Arc<Unknown>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phones switched off by a file alone are off within one glance: it goes round that often, and looks at once when a
+    /// file is another than it was.
+    #[test]
+    fn a_settings_file_that_was_written_is_seen_at_the_next_glance() {
+        let now = Instant::now();
+        let later = |s: u64| now + Duration::from_secs(s);
+        assert_eq!(next(None, later(60), now), now + GLANCE);
+        assert_eq!(next(Some(later(1)), later(60), now), later(1));
+        let home = tempfile::tempdir().expect("home");
+        let paths = ca_core::Paths::under(home.path());
+        std::fs::create_dir_all(&paths.config).expect("config");
+        let mut files = written(&paths);
+        assert!(!changed(&mut files, written(&paths)));
+        for text in ["{}", "{\"phone.enabled\": false}"] {
+            std::fs::write(paths.settings_file(), text).expect("written");
+            assert!(changed(&mut files, written(&paths)) && !changed(&mut files, written(&paths)));
+        }
+        std::fs::remove_file(paths.settings_file()).expect("gone");
+        assert!(changed(&mut files, written(&paths)));
+    }
 
     #[test]
     fn a_port_is_chosen_where_no_system_takes_one_for_a_line_out() {

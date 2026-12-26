@@ -447,6 +447,17 @@ fn a_schedule_is_run_from_the_phone_and_its_question_answered_there() {
             Some(flow["runs"][0].clone()).filter(|r| r["state"] == state)
         })
     };
+    // A run's record says how it stands a moment before the schedule is let go, and until then it takes nothing: a person
+    // is not that fast, this test is.
+    let let_go = || {
+        let dir = p.home.path().join("config/schedules");
+        wait("it is let go", || {
+            let locks = std::fs::read_dir(&dir).ok()?.flatten().map(|f| f.path());
+            let lock = locks.into_iter().find(|f| f.extension().is_some_and(|x| x == "lock"))?;
+            // On Windows one that is held cannot be opened at all.
+            std::fs::File::options().read(true).write(true).open(lock).ok()?.try_lock().ok()
+        });
+    };
     for (press, ends) in [("deny", "failed"), ("allow", "done")] {
         let began = app.asks(json!({"type": "phone_flow_run", "id": "schedule:notes"}));
         assert!(began["run"].is_string(), "{began}");
@@ -455,6 +466,7 @@ fn a_schedule_is_run_from_the_phone_and_its_question_answered_there() {
         asked.runs("echo made > notes.txt");
         p.asked().says("I may not.");
         let waits = runs("waiting");
+        let_go();
         assert_eq!(waits["run"], began["run"]);
         // Its row in the list has the question too, and opens the same sheet.
         let at = format!("j:schedule:notes:{}", began["run"].as_str().expect("its run"));
@@ -470,6 +482,7 @@ fn a_schedule_is_run_from_the_phone_and_its_question_answered_there() {
             app.sheet(sheet, "taken");
         }
         runs(ends);
+        let_go();
         assert_eq!(p.made("notes.txt"), press == "allow");
     }
     p.not_asked();
@@ -505,6 +518,50 @@ fn the_process_stopped_and_started_again_in_a_turn_cuts_no_ides_and_the_phone_is
     editor.until(|v| v["type"] == "turn_end" && v["ok"] == true);
     assert!(p.made("made.txt"));
     editor.ends();
+}
+
+/// The same with a session of the process' own: its program ends with the process, and the turn with it. Once the process
+/// is there again the phone is back in the session, which is whole and takes words.
+#[test]
+fn the_process_stopped_in_the_turn_of_its_own_driver_leaves_a_session_that_goes_on() {
+    let p = Place::on();
+    let at = row(&p.session("The basket", "It is well."));
+    let app = App::paired(&p, &ALL, None);
+    app.follows(&at);
+    app.sends(&at, "work", "k1", "now");
+    let _asked = p.asked();
+    app.listed(&at, |r| r["state"] == "working");
+    app.shell.forget();
+    p.kill();
+    app.away();
+    app.shell.forget();
+    p.phone(&["on"]);
+    app.shell.front(&app.engine, true);
+    app.up();
+    let state = app.told(|m| m["type"] == "state" && m["row"] == at && m["running"] == false);
+    assert!(state["messages"].to_string().contains("work"), "{state}");
+    app.sends(&at, "and on", "k2", "now");
+    let asked = p.asked();
+    assert_eq!(asked.words(), "and on");
+    asked.says("Done.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+}
+
+/// The CA of a private Arena: its number is said on the computer as the app shows it.
+#[test]
+fn the_ca_this_computer_trusts_for_its_arena_is_named_by_its_number() {
+    let p = Place::off();
+    let ca = concat!(env!("CARGO_MANIFEST_DIR"), "/../ca-net/tests/certs/ca.pem");
+    let status = |json: bool| {
+        let mut c = p.command();
+        c.args(["phone", "status"]).args(json.then_some("--json")).env("ARENA_CA_CERT", ca);
+        String::from_utf8(c.output().expect("runs").stdout).expect("words")
+    };
+    let number = "D9:83:12:54:87:5F:51:15:61:21:64:7C:C0:03:75:94:50:D1:83:4F:54:AD:99:BC:AF:B8:22:70:BA:FA:32:98";
+    assert!(status(false).contains(&format!("Arena's CA  SHA-256 {number}")), "{}", status(false));
+    let said: Value = serde_json::from_str(&status(true)).expect("json");
+    assert_eq!(said["arenaCa"], json!([number]));
+    assert_eq!(p.status()["arenaCa"], json!([]), "none is named where there is none");
 }
 
 /// An update: another program lies where the one that runs was. What a phone has at work in a session of the process' own
@@ -577,10 +634,10 @@ fn the_word_stop_with_phones_on_waits_for_the_phones_work() {
     wait("it ends by itself", || (p.pid() != was).then_some(()));
 }
 
-/// The setting written by hand, or by a manager's file, with nobody to say it to the process: nothing listens a moment
-/// later, and what the phone had at work ends with it.
+/// The setting written by hand, with nobody to say it to the process: it finds that by itself, nothing listens any more,
+/// and what the phone had at work ends with it. How soon it looks is held in `phone/door/stay.rs`.
 #[test]
-fn phones_switched_off_in_the_settings_file_alone_end_it_at_once() {
+fn phones_switched_off_in_the_settings_file_alone_end_it() {
     let p = Place::on();
     let at = row(&p.session("The basket", "It is well."));
     let app = App::paired(&p, &ALL, None);
@@ -589,10 +646,7 @@ fn phones_switched_off_in_the_settings_file_alone_end_it_at_once() {
     let _asked = p.asked();
     app.shell.forget();
     p.sets("phone.enabled", json!(false));
-    let off = std::time::Instant::now();
     assert!(app.away()["top"].as_str().is_some_and(|t| t.contains("Phones are switched off")));
-    // It looked once a minute before; half of that is more than any machine takes for a look every two seconds.
-    assert!(off.elapsed() < Duration::from_secs(30));
     wait("nothing listens", || p.instance().is_none().then_some(()));
 }
 
@@ -608,8 +662,8 @@ fn a_session_the_phone_has_is_opened_by_its_name_in_a_terminal_between_turns_alo
     app.listed(&at, |r| r["state"] == "working");
     let open = || {
         let mut c = p.command();
-        // No window in a test: the command to type is said.
-        c.args(["sessions", "--open", &id]).env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+        // No window in a test, on any system: over SSH the command to type is said.
+        c.args(["sessions", "--open", &id]).env("SSH_CONNECTION", "a test");
         c.stdin(std::process::Stdio::null()).output().expect("runs")
     };
     let no = open();
