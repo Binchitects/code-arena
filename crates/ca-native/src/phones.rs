@@ -97,7 +97,7 @@ impl Right {
                 "It also answers the agent's questions: it allows a command or a change once, denies it, or makes a choice. And it stops what runs."
             }
             Right::Work => {
-                "It also writes in your chats, begins new ones and tasks in the folders you trust, and runs your schedules. What it begins asks before each command and change; a chat of yours goes on in the mode you gave it."
+                "It also writes in your chats, begins new chats and tasks in the folders you trust, and runs your schedules. A new chat or task asks before each command and change. A chat of yours, and a task beside it, go on in the mode you gave that chat, and a schedule runs as you set it up."
             }
         }
     }
@@ -1815,6 +1815,15 @@ mod tests {
         w.hears(&json!({"type": "phone_error", "n": null, "of": "phones", "text": "Phones are answered no more."}));
         assert_eq!(toast::count(w.ui), before);
         assert_eq!(w.words(), Vec::<Value>::new(), "closed: it is not looked for");
+    }
+
+    #[test]
+    fn what_a_right_gives_is_said_as_it_is() {
+        // A task beside a chat works in that chat's mode, and a schedule in its own: not everything a phone begins asks.
+        let work = Right::Work.sentence();
+        assert!(!work.contains("What it begins asks before each command and change"), "{work}");
+        assert!(work.contains("A new chat or task asks before each command and change"), "{work}");
+        assert!(work.contains("a schedule runs as you set it up"), "{work}");
     }
 
     #[test]
