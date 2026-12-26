@@ -32,7 +32,7 @@ use tokio::time::Instant;
 
 use crate::line::{ANSWER, LineError, State};
 use crate::wire::code::Code;
-use crate::wire::texts;
+use crate::wire::{shape, texts};
 use crate::{Core, Key, No, line, list, pair, words};
 
 mod question;
@@ -431,10 +431,17 @@ fn settle_open(core: &Core, state: &mut State, text: &str) {
     draw(core, state);
 }
 
-/// Whether the phone the computer names is this one. It keeps a name shorter than the phone gives it.
+/// Whether the phone the computer names is this one.
 fn is_ours(core: &Core, by: &str) -> bool {
-    let name = core.setup.name.trim();
-    by == name || (by.len() >= 50 && name.starts_with(by.trim_end_matches('…')))
+    same_name(&core.setup.name, by)
+}
+
+/// Whether `by` is the name this phone said when it was paired (`phone_pair.name`: the phone's own, as long as a
+/// name may be), with or without the spaces round it. The computer may keep a shorter one.
+fn same_name(name: &str, by: &str) -> bool {
+    let (said, by) = (shape::cut(name, 64), by.trim());
+    let said = said.trim();
+    !by.is_empty() && (by == said || (by.len() >= 50 && said.starts_with(by.trim_end_matches('…'))))
 }
 
 /// A question is settled there (`answered`), here or elsewhere.
@@ -580,4 +587,30 @@ pub(crate) fn forget(core: &Core, of: Option<&str>) {
 /// The row a question belongs to, as the page has it.
 pub(crate) fn row(q: &Question) -> String {
     list::row_of_session(&q.session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Taken" is said for this phone's name alone: as it was said at the pairing, spaces and all, or cut as a
+    /// computer may keep it, and for no other.
+    #[test]
+    fn the_phone_the_computer_names_is_this_one_by_the_name_it_was_paired_with() {
+        let long = "Sara's telephone for the shop, the one with the cracked glass, in the drawer by the till";
+        for (name, by) in [
+            ("Pixel 8", "Pixel 8"),
+            (" Pixel 8 ", " Pixel 8 "),
+            (" Pixel 8 ", "Pixel 8"),
+            (long, shape::cut(long, 64).as_str()),
+            (long, &long[..50]),
+        ] {
+            assert!(same_name(name, by), "{name:?} {by:?}");
+        }
+        for (name, by) in
+            [("Pixel 8", "Pixel 80"), ("Pixel 8", "Pixel"), ("Pixel 8", ""), ("", ""), (" ", " "), (long, "Sara's")]
+        {
+            assert!(!same_name(name, by), "{name:?} {by:?}");
+        }
+    }
 }
