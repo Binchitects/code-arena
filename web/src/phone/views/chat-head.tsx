@@ -33,6 +33,7 @@ export function ChatHead(props: { on: Face }) {
     const t = setInterval(() => setSecond(Date.now()), 1000);
     onCleanup(() => clearInterval(t));
   });
+  // A screen reader is told of a change, not of every second.
   const state = () => stateLine(openRow(), open()!, { running: session.running, words: session.startedAt === undefined ? "" : runningWords(session.startedAt, second()), waits: waits() });
   const where = () => folderName(open()?.folder ?? openRow()?.folder);
   const files = () => openRow()?.files?.count ?? 0;
@@ -42,7 +43,7 @@ export function ChatHead(props: { on: Face }) {
         <BackHead
           bare
           title={title()}
-          sub={<><span dir="auto">{where()}</span><Show when={state()}><span class="ph-dot">·</span><span classList={{ "ph-live": session.running && !open()!.lost, "ph-asks": waits() }} role="status">{state()}</span></Show></>}
+          sub={<><span dir="auto">{where()}</span><Show when={state()}><span class="ph-dot">·</span><span classList={{ "ph-live": session.running && !open()!.lost, "ph-asks": waits() }} role={session.running && !waits() ? undefined : "status"}>{state()}</span></Show></>}
         />
         <div class="ph-tabs" role="tablist" aria-label="This chat">
           <For each={facesOf(app, openRow(), open(), props.on)}>
