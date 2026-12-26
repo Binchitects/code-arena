@@ -1,0 +1,482 @@
+//! The computer's side whole, and the app's engine against it: the engine as it ships with the stand-in shell, the real
+//! `code-arena phone serve`, and sessions that are real, each with its own program: one the process began for a session
+//! nobody has open, an IDE's, the browser page's, a chat in a terminal, a run with nobody at it. The model alone is
+//! played by the test. What each part does alone is held elsewhere (`phone_door.rs`, `phone_desk.rs`,
+//! `phone_session.rs`, `phone_engine.rs`); here nothing stands in between them.
+
+use serde_json::{Value, json};
+
+#[path = "phone_whole/place.rs"]
+mod place;
+use place::*;
+
+// ---- a session nobody has open ----
+
+#[test]
+fn a_session_nobody_has_open_is_followed_written_in_and_told_as_it_comes() {
+    let p = Place::on();
+    let id = p.session("The basket", "It is well.");
+    let app = App::paired(&p, &ALL, None);
+    let at = row(&id);
+    let state = app.follows(&at);
+    assert_eq!((&state["mode"], &state["running"]), (&json!("ask"), &json!(false)), "{state}");
+    assert_eq!(state["messages"][0]["text"], "The basket");
+    app.shell.forget();
+    app.sends(&at, "And now?", "k1", "now");
+    let asked = p.asked();
+    assert_eq!(asked.words(), "And now?");
+    let user = app.named("user");
+    assert_eq!((&user["row"], &user["text"], &user["key"]), (&json!(at), &json!("And now?"), &json!("k1")));
+    app.named("turn_start");
+    // The answer comes as the model says it, not at its end.
+    asked.begins("Still ");
+    app.told(|m| m["type"] == "text" && m["delta"].as_str().is_some_and(|d| d.contains("Still")));
+    asked.says("well.");
+    assert_eq!(app.named("turn_end")["ok"], true);
+    let said: String = app
+        .shell
+        .pages()
+        .iter()
+        .filter(|m| m["type"] == "text")
+        .filter_map(|m| m["delta"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(said, "Still well.");
+}
+
+#[test]
+fn a_chat_and_a_task_begin_with_their_first_words_and_are_answered() {
+    let p = Place::on();
+    let app = App::paired(&p, &ALL, None);
+    let folders = app.asks(json!({"type": "phone_folders"}));
+    assert!(folders["folders"].as_array().is_some_and(|f| f.iter().any(|f| f["folder"] == p.root())), "{folders}");
+    for (kind, words) in [("chat", "A new one"), ("task", "Beside it")] {
+        app.shell.forget();
+        let new = json!({"type": "phone_new", "folder": p.root(), "kind": kind, "text": words, "key": kind});
+        app.page(&new);
+        let asked = p.asked();
+        assert!(asked.words().contains(words), "{kind}: {}", asked.words());
+        let said = app.named("phone_new");
+        assert_eq!((&said["key"], &said["error"]), (&json!(kind), &Value::Null), "{said}");
+        let at = said["row"].as_str().expect("a row").to_string();
+        // At work before anybody follows it.
+        app.listed(&at, |r| r["state"] == "working");
+        let state = app.follows(&at);
+        assert_eq!(state["mode"], "ask");
+        asked.says("Done.");
+        app.listed(&at, |r| r["state"] != "working");
+        // The same words said twice are taken once.
+        app.shell.forget();
+        app.page(&new);
+        assert_eq!(app.named("phone_new")["row"], json!(at));
+        p.not_asked();
+    }
+}
+
+#[test]
+fn words_wait_are_moved_and_taken_back_and_a_stop_holds_the_rest() {
+    let p = Place::on();
+    let at = row(&p.session("The basket", "It is well."));
+    let app = App::paired(&p, &ALL, None);
+    app.follows(&at);
+    app.sends(&at, "one", "k1", "now");
+    let asked = p.asked();
+    let turn = app.named("turn_start")["at"].clone();
+    let mut ids = Vec::new();
+    for (key, words) in [("k2", "two"), ("k3", "three"), ("k4", "four")] {
+        app.sends(&at, words, key, "after");
+        ids.push(app.told(|m| m["type"] == "queued" && m["key"] == key)["id"].clone());
+    }
+    let queue = |m: &Value| {
+        let all = m["items"].as_array().into_iter().flatten();
+        all.filter_map(|i| i["text"].as_str().map(str::to_string)).collect::<Vec<_>>()
+    };
+    app.shell.forget();
+    app.page(&json!({"type": "queue_move", "row": at, "id": ids[2], "before": ids[0]}));
+    app.told(|m| m["type"] == "queue" && queue(m) == ["four", "two", "three"]);
+    app.page(&json!({"type": "queue_cancel", "row": at, "id": ids[0]}));
+    app.told(|m| m["type"] == "queue" && queue(m) == ["four", "three"]);
+    asked.says("First.");
+    let asked = p.asked();
+    assert_eq!(asked.words(), "four");
+    // A Stop of the turn that is over stops nothing.
+    let late = app.asks(json!({"type": "phone_stop", "row": at, "turn": turn}));
+    assert_eq!(late["type"], "app_note", "{late}");
+    let now = app.told(|m| m["type"] == "turn_start" && m["at"] != turn)["at"].clone();
+    app.shell.forget();
+    app.page(&json!({"type": "phone_stop", "row": at, "turn": now}));
+    assert_eq!(app.named("turn_end")["stopped"], true);
+    app.told(|m| m["type"] == "queue" && m["held"] == "stopped" && queue(m) == ["three"]);
+    p.not_asked();
+    app.page(&json!({"type": "queue_continue", "row": at}));
+    let last = p.asked();
+    assert_eq!(last.words(), "three");
+    last.says("Third.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+    drop(asked);
+}
+
+// ---- a yes ----
+
+/// The phone's words make the agent ask to run `echo made > NAME`: the question as the page was told it.
+fn a_question(p: &Place, app: &App, at: &str, name: &str) -> Value {
+    app.shell.forget();
+    app.sends(at, name, name, "now");
+    p.asked().runs(&format!("echo made > {name}"));
+    let ask = app.named("phone_ask");
+    assert_eq!((&ask["row"], &ask["tool"]), (&json!(at), &json!("run_shell")));
+    ask
+}
+
+#[test]
+fn a_question_is_allowed_by_a_signature_once_and_denied_without_one() {
+    let p = Place::on();
+    let at = row(&p.session("The basket", "It is well."));
+    let app = App::paired(&p, &ALL, None);
+    app.follows(&at);
+    let ask = a_question(&p, &app, &at, "yes.txt");
+    app.listed(&at, |r| r["state"] == "waiting" && r["ask"] == ask["id"]);
+    let sheet = app.opens(&at, &ask["id"]);
+    let words = app.sheet(sheet, "open");
+    assert!(words.to_string().contains("echo made > yes.txt"), "{words}");
+    assert!(!p.made("yes.txt") && app.shell.yeses().is_empty());
+    app.press(sheet, "allow");
+    app.sheet(sheet, "taken");
+    let asked = p.asked();
+    assert!(p.made("yes.txt"));
+    assert_eq!(app.shell.yeses().len(), 1);
+    // The same call once more is another question.
+    app.shell.forget();
+    asked.runs("echo made > yes.txt");
+    let again = app.named("phone_ask");
+    assert_ne!(again["id"], ask["id"]);
+    let sheet = app.opens(&at, &again["id"]);
+    app.press(sheet, "deny");
+    let asked = p.asked();
+    assert!(!asked.result().contains("exit 0"), "{}", asked.result());
+    assert_eq!(app.told(|m| m["type"] == "answered" && m["id"] == again["id"])["answer"], "no");
+    assert_eq!(app.shell.yeses().len(), 1, "a no is signed by nobody");
+    asked.says("Then not.");
+    assert_eq!(app.named("turn_end")["ok"], true);
+}
+
+/// The question the person reads is settled at the computer, and another waits in its place: the press that was meant
+/// for the first is good for nothing.
+#[test]
+fn a_yes_that_was_meant_for_another_question_allows_nothing() {
+    let p = Place::on();
+    let mut editor = p.editor();
+    let at = row(&editor.session);
+    let app = App::paired(&p, &ALL, None);
+    editor.say(&json!({"type": "send", "text": "go"}));
+    p.asked().runs("echo made > one.txt");
+    let seen = editor.until(|v| v["type"] == "ask");
+    app.listed(&at, |r| r["state"] == "waiting");
+    app.follows(&at);
+    let ask = app.named("phone_ask");
+    let sheet = app.opens(&at, &ask["id"]);
+    // The finger is asked for, and not given yet.
+    app.shell.finger(shell::Finger::Waits);
+    app.press(sheet, "allow");
+    app.sheet(sheet, "signing");
+    editor.say(&json!({"type": "answer", "id": seen["id"], "answer": "no"}));
+    p.asked().runs("echo made > two.txt");
+    let other = app.told(|m| m["type"] == "phone_ask" && m["id"] != ask["id"]);
+    app.shell.finger(shell::Finger::Given);
+    app.sheet(sheet, "elsewhere");
+    app.press(sheet, "allow");
+    app.listed(&at, |r| r["ask"] == other["id"]);
+    assert!(!p.made("one.txt") && !p.made("two.txt"));
+    let sheet = app.opens(&at, &other["id"]);
+    app.press(sheet, "allow");
+    app.sheet(sheet, "taken");
+    // At the computer it is said who allowed it.
+    let gone = editor.until(|v| v["type"] == "answered" && v["answer"] == "yes");
+    assert_eq!(gone["by"], "Pixel 8");
+    p.asked().says("Done.");
+    editor.until(|v| v["type"] == "turn_end" && v["ok"] == true);
+    assert!(!p.made("one.txt") && p.made("two.txt"));
+    editor.ends();
+}
+
+/// Where the line breaks between the press and its word.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Cut {
+    /// The sheet is read.
+    Read,
+    /// The finger is asked for.
+    Signing,
+    /// The yes went out and never came.
+    Sent,
+    /// It came, and the word that it was taken did not.
+    Taken,
+}
+
+fn cut_at(step: Cut) {
+    let p = Place::on();
+    let at = row(&p.session("The basket", "It is well."));
+    let way = Way::to(p.port());
+    let app = App::paired(&p, &ALL, Some(way.port));
+    // It dials by the way alone: the computer's own port is the test's too.
+    app.follows(&at);
+    let ask = a_question(&p, &app, &at, "made.txt");
+    let sheet = app.opens(&at, &ask["id"]);
+    match step {
+        Cut::Read => {}
+        Cut::Signing => {
+            app.shell.finger(shell::Finger::Waits);
+            app.press(sheet, "allow");
+            app.sheet(sheet, "signing");
+        }
+        Cut::Sent => {
+            way.loses(Lost::Phones);
+            app.press(sheet, "allow");
+            app.sheet(sheet, "sent");
+        }
+        Cut::Taken => {
+            way.loses(Lost::Computers);
+            app.press(sheet, "allow");
+        }
+    }
+    let asked = (step == Cut::Taken).then(|| p.asked());
+    assert_eq!(p.made("made.txt"), step == Cut::Taken, "{step:?}");
+    app.shell.forget();
+    way.cut(true);
+    app.away();
+    app.shell.finger(shell::Finger::Given);
+    way.opens();
+    // What was pressed on the line that is gone lets nothing run on this one; it is followed again by itself.
+    app.up();
+    app.told(|m| m["type"] == "state" && m["row"] == at);
+    let taken = app.shell.shells().iter().any(|m| m["state"] == "taken");
+    assert!(!taken, "{step:?}: nobody said that it was taken");
+    if let Some(asked) = asked {
+        asked.says("Made.");
+        app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+        p.not_asked();
+        return;
+    }
+    app.listed(&at, |r| r["ask"] == ask["id"]);
+    assert!(!p.made("made.txt"), "{step:?}");
+    app.press(sheet, "close");
+    app.shell.forget();
+    let sheet = app.opens(&at, &ask["id"]);
+    app.press(sheet, "allow");
+    app.sheet(sheet, "taken");
+    let asked = p.asked();
+    assert!(p.made("made.txt"));
+    asked.says("Made.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+    p.not_asked();
+}
+
+#[test]
+fn a_line_cut_while_the_question_is_read_lets_nothing_run() {
+    cut_at(Cut::Read);
+}
+
+#[test]
+fn a_line_cut_while_the_finger_is_asked_for_lets_nothing_run() {
+    cut_at(Cut::Signing);
+}
+
+#[test]
+fn a_yes_that_never_came_lets_nothing_run() {
+    cut_at(Cut::Sent);
+}
+
+#[test]
+fn a_yes_that_came_runs_the_command_once_though_its_word_was_lost() {
+    cut_at(Cut::Taken);
+}
+
+// ---- programs of the person's beside the phone ----
+
+#[test]
+fn an_ide_opens_what_the_phone_has_between_turns_and_the_phone_what_the_ide_has() {
+    let p = Place::on();
+    let id = p.session("The basket", "It is well.");
+    let at = row(&id);
+    let app = App::paired(&p, &ALL, None);
+    app.follows(&at);
+    app.sends(&at, "from afar", "k1", "now");
+    let asked = p.asked();
+    app.listed(&at, |r| r["state"] == "working");
+    // While the phone's turn runs an IDE is told so, and the turn goes on.
+    let mut editor = p.editor();
+    editor.say(&json!({"type": "session_resume", "id": id}));
+    editor.until(|v| v.to_string().contains("Your phone works in this chat"));
+    asked.says("Done by the phone.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+    app.listed(&at, |r| r["state"] != "working");
+    // Between turns it goes there, and the phone goes with it.
+    app.shell.forget();
+    let state = wait("the IDE has it", || {
+        editor.say(&json!({"type": "session_resume", "id": id}));
+        let v = editor.until(|v| {
+            v["type"] == "state" && v["session"] == json!(id) || v.to_string().contains("Your phone works in this chat")
+        });
+        (v["type"] == "state").then_some(v)
+    });
+    assert!(state.to_string().contains("Done by the phone."), "{state}");
+    app.told(|m| m["type"] == "state" && m["row"] == at);
+    app.sends(&at, "in the IDE's", "k2", "now");
+    let asked = p.asked();
+    editor.until(|v| v["type"] == "user" && v["text"] == "in the IDE's");
+    asked.says("Done in the IDE.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+    editor.until(|v| v["type"] == "turn_end" && v["ok"] == true);
+    // The IDE closes: the phone is told, and has it again by itself once it opens it.
+    app.shell.forget();
+    editor.ends();
+    assert!(app.named("phone_leave")["why"].is_string());
+    app.follows(&at);
+    app.sends(&at, "and again", "k3", "now");
+    p.asked().says("Still here.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+}
+
+#[test]
+fn a_session_that_goes_into_yolo_is_read_and_takes_no_words_from_the_phone() {
+    let p = Place::on();
+    let mut editor = p.editor();
+    let at = row(&editor.session);
+    let app = App::paired(&p, &ALL, None);
+    editor.say(&json!({"type": "send", "text": "work"}));
+    let asked = p.asked();
+    app.listed(&at, |r| r["state"] == "working");
+    app.follows(&at);
+    app.sends(&at, "for after", "k1", "after");
+    app.told(|m| m["type"] == "queued" && m["key"] == "k1");
+    editor.say(&json!({"type": "mode", "mode": "yolo"}));
+    app.told(|m| m["type"] == "status" && m["mode"] == "yolo");
+    asked.says("Done.");
+    app.told(|m| m["type"] == "queue" && m["held"].is_string());
+    app.sends(&at, "more", "k2", "now");
+    let no = app.told(|m| m["type"] == "app_note");
+    assert!(no["text"].as_str().is_some_and(|t| t.contains("yolo")), "{no}");
+    p.not_asked();
+    // Opened anew it says so from the start.
+    app.shell.forget();
+    let said = app.asks(json!({"type": "phone_follow", "row": at}));
+    assert!(said["write"] == false && said["why"].as_str().is_some_and(|w| w.contains("yolo")), "{said}");
+    // The person at the computer lets it go on in a mode that asks.
+    editor.say(&json!({"type": "mode", "mode": "ask"}));
+    editor.say(&json!({"type": "queue_continue"}));
+    let asked = p.asked();
+    assert_eq!(asked.words(), "for after");
+    asked.says("Done.");
+    editor.ends();
+}
+
+#[test]
+fn a_chat_in_a_terminal_and_a_run_with_nobody_at_it_are_read_and_not_written_in() {
+    let p = Place::on();
+    let id = p.session("The basket", "It is well.");
+    let at = row(&id);
+    let app = App::paired(&p, &ALL, None);
+    let read_only = |app: &App| {
+        app.shell.forget();
+        let said = app.asks(json!({"type": "phone_follow", "row": at}));
+        assert!(said["write"] == false && said["why"].is_string() && said["error"].is_null(), "{said}");
+        app.shell.forget();
+        app.sends(&at, "no", "k", "now");
+        app.told(|m| m["type"] == "app_note" && m["text"].as_str().is_some_and(|t| t.ends_with('.')));
+        p.not_asked();
+    };
+    let (mut pty, _shown) = p.terminal(&["typed there", "--resume", &id]);
+    let asked = p.asked();
+    app.listed(&at, |r| r["state"] == "working");
+    read_only(&app);
+    asked.says("Done there.");
+    pty.stop();
+    let mut c = p.command();
+    c.args(["-p", "alone", "--resume", &id, "-C"]).arg(p.folder.path());
+    let null = std::process::Stdio::null;
+    let mut run = Kill(c.stdin(null()).stdout(null()).stderr(null()).spawn().expect("it runs"));
+    let asked = p.asked();
+    app.listed(&at, |r| r["state"] == "working");
+    read_only(&app);
+    asked.says("Done alone.");
+    assert!(run.0.wait().expect("ended").success());
+    // Closed there, the phone has it, with all that was said.
+    let state = app.follows(&at);
+    assert!(state.to_string().contains("Done alone."), "{state}");
+}
+
+#[test]
+fn the_browsers_page_lends_its_session_to_the_phone() {
+    let p = Place::on();
+    let mut c = p.command();
+    c.args(["ide", "--no-open", "-C"]).arg(p.folder.path());
+    let null = std::process::Stdio::null;
+    let _page = Kill(c.stdin(null()).stdout(null()).stderr(null()).spawn().expect("it runs"));
+    let app = App::paired(&p, &ALL, None);
+    let at = wait("the page's session is listed", || {
+        let list = app.asks(json!({"type": "phone_list"}));
+        let first = list["rows"].as_array()?.first()?["row"].as_str()?.to_string();
+        Some(first)
+    });
+    app.follows(&at);
+    app.sends(&at, "from afar", "k1", "now");
+    let asked = p.asked();
+    assert_eq!(asked.words(), "from afar");
+    asked.says("Done.");
+    app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+}
+
+// ---- the process ----
+
+#[test]
+fn the_process_stopped_and_started_again_in_a_turn_cuts_no_ides_and_the_phone_is_back_in_it() {
+    let p = Place::on();
+    let mut editor = p.editor();
+    let at = row(&editor.session);
+    let app = App::paired(&p, &ALL, None);
+    editor.say(&json!({"type": "send", "text": "work"}));
+    let asked = p.asked();
+    app.listed(&at, |r| r["state"] == "working");
+    app.follows(&at);
+    app.shell.forget();
+    let was = p.pid();
+    p.kill();
+    app.away();
+    // The IDE sees to it that there is one: nobody starts it.
+    wait("another process", || p.pid().filter(|pid| Some(*pid) != was));
+    app.up();
+    app.told(|m| m["type"] == "state" && m["row"] == at && m["running"] == true);
+    asked.runs("echo made > made.txt");
+    let ask = app.named("phone_ask");
+    let sheet = app.opens(&at, &ask["id"]);
+    app.press(sheet, "allow");
+    app.sheet(sheet, "taken");
+    p.asked().says("Made.");
+    editor.until(|v| v["type"] == "turn_end" && v["ok"] == true);
+    assert!(p.made("made.txt"));
+    editor.ends();
+}
+
+#[test]
+fn phones_switched_off_say_so_and_end_what_was_the_phones_own() {
+    let p = Place::on();
+    let id = p.session("The basket", "It is well.");
+    let at = row(&id);
+    let app = App::paired(&p, &ALL, None);
+    app.follows(&at);
+    app.sends(&at, "work", "k1", "now");
+    let _asked = p.asked();
+    app.shell.forget();
+    p.phone(&["off"]);
+    assert!(app.away()["top"].as_str().is_some_and(|t| t.contains("Phones are switched off")));
+    assert_eq!(p.status()["process"], Value::Null);
+    // Its session's program ended with it, and an IDE has it at once.
+    let mut editor = p.editor();
+    editor.say(&json!({"type": "session_resume", "id": id}));
+    editor.until(|v| v["type"] == "state" && v["session"] == json!(id));
+    editor.ends();
+    // On again, the phone comes back to it by itself.
+    app.shell.forget();
+    p.phone(&["on"]);
+    app.shell.front(&app.engine, true);
+    app.up();
+    app.told(|m| m["type"] == "state" && m["row"] == at);
+}
