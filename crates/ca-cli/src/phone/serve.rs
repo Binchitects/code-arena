@@ -877,41 +877,37 @@ impl Desk {
             .read(move |r| {
                 r.lists.lent = lent;
                 let changed = |(n, mut told): (u64, Told)| {
+                    let before = told.clone();
                     let said = logged(r.lists.changes(&r.store, &paths, &mut told, now()));
-                    (n, told, said.unwrap_or_default())
+                    (n, before, told, said.unwrap_or_default())
                 };
                 all.into_iter().map(changed).collect::<Vec<_>>()
             })
             .await;
         // Lost with a fault in reading them: the next look says the first page's rows anew.
-        let read = read.unwrap_or_else(|| numbers.into_iter().map(|n| (n, Told::default(), Vec::new())).collect());
-        for (number, told, said) in read {
+        let lost = |n| (n, Told::default(), Told::default(), Vec::new());
+        let read = read.unwrap_or_else(|| numbers.into_iter().map(lost).collect());
+        for (number, before, told, said) in read {
+            // One that had no room for them after all knows what it knew: a later look holds the list against that, so
+            // that a row which went, or one beside the first page that changed, is still told then.
+            let all = said.iter().all(|m| self.tells_change(number, m));
             if let Some(p) = self.phones.get_mut(&number) {
-                p.list = Some(told);
-            }
-            for m in said {
-                if !self.tells_change(number, &m) {
-                    break;
-                }
+                p.list = Some(if all { told } else { before.unsaid(told) });
             }
         }
     }
 
-    /// A change of the list, for a line that has room for it beside its answers. One that has none is told the first
-    /// page's rows with a later look: nobody asked for this, so nothing is ended for it.
+    /// A change of the list, for a line that has room for it beside its answers. False: it has none. Nobody asked for
+    /// this, so nothing is ended for it.
     fn tells_change(&mut self, number: u64, m: &Value) -> bool {
-        let Some(p) = self.phones.get_mut(&number) else { return false };
-        let Some(told) = passes::to_phone(p.may(), m) else { return false };
+        let Some(p) = self.phones.get_mut(&number) else { return true };
+        let Some(told) = passes::to_phone(p.may(), m) else { return true };
         let line = told.to_string();
         if line.len() >= limits::LINE_TO_PHONE {
             crate::log::line(&format!("A change of the list was too long for a phone: {} bytes", line.len()));
-            return false;
+            return true;
         }
-        let said = p.out.beside(line.into());
-        if !said {
-            p.list = Some(Told::default());
-        }
-        said
+        p.out.beside(line.into())
     }
 
     /// A search begun, on a connection of its own: what stops it stops nothing else.
@@ -1158,6 +1154,60 @@ mod tests {
         let change = next(&mut phone).await;
         assert_eq!(change["part"], "change");
         assert!(change["rows"].as_array().is_some_and(|r| r.iter().any(|r| r["id"] == json!(id))), "{change}");
+    }
+
+    /// A line that seemed to have room and then had none for what was said beside its answers.
+    struct Tight(Line, Arc<AtomicBool>);
+
+    impl Out for Tight {
+        fn say(&self, line: Arc<str>) -> bool {
+            self.0.say(line)
+        }
+
+        fn beside(&self, line: Arc<str>) -> bool {
+            self.1.load(Ordering::SeqCst) && self.0.say(line)
+        }
+
+        fn end(&self, why: &'static str) {
+            self.0.end(why);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_change_that_found_no_room_after_all_is_told_later_though_its_row_is_beside_the_first_page() {
+        let t = tried();
+        let (to, mut phone) = mpsc::channel(64);
+        let room = Arc::new(AtomicBool::new(false));
+        t.tell(Event::In(1, Who::default(), Right::Look, Box::new(Tight(Line(to), room.clone())))).await;
+        let session = |words: &str| {
+            let id = t.store.create("/w", "m", "ask").expect("create");
+            t.store.append(&id, &Words::user(words), true).expect("append");
+            id
+        };
+        let many = |words: &str| (0..limits::ROWS).for_each(|_| drop(session(words)));
+        let old = session("the oldest of them");
+        many("newer");
+        // The phone has it on the second page.
+        t.said(1, json!({"type": "phone_list", "n": 1})).await;
+        let first = next(&mut phone).await;
+        t.said(1, json!({"type": "phone_list", "n": 2, "after": first["after"]})).await;
+        let second = next(&mut phone).await;
+        assert!(second["rows"].to_string().contains(&old), "{second}");
+        // It changes, and is beside the first page again by the time the line has room.
+        t.store.append(&old, &Words::assistant("an answer"), true).expect("append");
+        tokio::time::sleep(2 * LOOKS).await;
+        many("newest");
+        t.said(1, json!({"type": "phone_find", "words": "nothing such", "n": 3})).await;
+        assert_eq!(next(&mut phone).await["n"], 3, "the line is up, and nothing came beside");
+        room.store(true, Ordering::SeqCst);
+        let end = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let change = tokio::time::timeout_at(end, phone.recv()).await.expect("the row is told").expect("up");
+            assert_eq!(change["part"], "change", "{change}");
+            if change["rows"].as_array().is_some_and(|r| r.iter().any(|r| r["id"] == json!(old))) {
+                break;
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
