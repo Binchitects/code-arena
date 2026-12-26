@@ -103,7 +103,7 @@ On Windows:
 - Chocolatey ends the PET itself before it changes the package.
 - `code-arena uninstall` ends the PET and takes its start at login away. When the next version's `code-arena install` runs
   (Scoop does both in an update), the start at login is put back.
-- With [phones](phone-protocol.md) on it does the same with the process that answers them: ended, not started at login
+- With [phones](phone.md) on it does the same with the process that answers them: ended, not started at login
   any more, and both put back by the next `code-arena install`. That process alone may keep the file in use too:
   `code-arena uninstall` ends it, and so does `code-arena phone off`.
 
@@ -122,6 +122,12 @@ archives hold a build without the window, which serves the IDE to a browser.
 On macOS and Windows every method holds the build that opens its own window. `cargo install` builds from
 source: the IDE's page is not in it unless `web/` is built first (`npm ci && npm run build` in `web/`), so `code-arena ide`
 without a built page opens the window only.
+
+## The Android app
+
+`code-arena-android-VERSION.apk` is in each release from 2.13.0 on, for Android 11 or later on a 64-bit phone. It is installed
+on the phone from the releases page and is no use without Code Arena on a computer, or an Arena: [phone.md](phone.md). None of the
+ways above installs it, and none of them updates it: the app says when there is a newer one.
 
 ## Updates by themselves
 
@@ -149,6 +155,9 @@ neither on nor off, and `update.auto` does not change it: it is the administrato
   (`dnf-automatic` on RHEL), then `apply_updates = yes` in `/etc/dnf/automatic.conf` and
   `sudo systemctl enable --now dnf5-automatic.timer` (`dnf-automatic.timer`). With `upgrade_type = security` Code Arena is left
   out, because its repository marks none of its updates as security updates. `excludepkgs=code-arena` in that file keeps it out.
+
+**An older version you put back by hand** is updated again like any other, unless `update.auto` is off: Code Arena remembers no
+such choice. Where the system updates its packages by itself, the system has to be told (`sudo apt-mark hold code-arena`).
 
 **One click.** Otherwise Update Now in the window runs the manager's command for Code Arena alone, as root, through the
 system's own password dialog (`pkexec`). Where there is none, in a terminal and in a browser, the command is said.

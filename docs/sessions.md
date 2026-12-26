@@ -45,6 +45,11 @@ session has none until you go on with it. Money spent on turns you went back ove
 turn had cost when its program was killed is not known and not in it, but for a run with `--keep-going`, whose cost is
 that of all its starts once it has gone on.
 
+A paired phone shows the same sessions, with tasks, loops, schedules and Arena's chats in one list with them. One that a window,
+the page or an editor has open is followed and written in there, together with it; one nobody has open is taken up by the process
+that answers phones. One that is open in a terminal, a `-p` run, a task another agent gave and a window on another computer can only
+be read on the phone ([phone.md](phone.md)).
+
 The page in a browser and the editor extension show the states in the list they had, which is their own folder's sessions.
 They are not told of other folders'. Sessions of another computer (an SSH host) are listed by the window that is on it.
 

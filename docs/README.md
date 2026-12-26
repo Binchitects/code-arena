@@ -28,6 +28,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, `/resolve` for merge conflicts, exporting a session as Markdown or HTML, `/share`, and rules by path |
 | [catalogue.md](catalogue.md) | Plugins and skills from a git repository or a folder: adding one, reading what an entry holds, installing and updating it |
 | [notices.md](notices.md) | Being told when a run waits for you, ends or fails: a push to your own server, a notice from the terminal's chat |
+| [phone.md](phone.md) | The Android app: the way through your computer and the way through Arena, pairing, what a phone may do and never may, Arena's sign-in, what is kept on the phone, a lost phone |
 | [sessions.md](sessions.md) | All sessions in one list: `code-arena sessions`, All Folders in the window, and how a session is known to work, wait or be interrupted; `code-arena trace`, a page of where a session's time went |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [telemetry.md](telemetry.md) | `telemetry.otlp`: numbers about your turns sent to a collector of your own, off until you name one |
@@ -58,14 +59,14 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [stream-json.md](stream-json.md) | `-p --output stream-json`: every line a run writes for another program to read, and what may change in it |
 | [sdk/](../sdk/README.md) | Two small clients that read those lines, for TypeScript and Python, to copy into your project |
 | [editor-protocol.md](editor-protocol.md) | `code-arena ide --stdio`: the JSON protocol an editor extension speaks |
-| [phone-protocol.md](phone-protocol.md) | How the Android app and a computer speak (not there yet in this version) |
+| [phone-protocol.md](phone-protocol.md) | How the Android app and a computer speak |
 | [vscode-publishing.md](vscode-publishing.md) | The VS Code extension: what is built, what a publisher does, what to test first |
 
 ## Releasing and maintaining
 
 | Page | What it is |
 |---|---|
-| [releasing.md](releasing.md) | The versions to bump, what a release holds and how it is signed and published |
+| [releasing.md](releasing.md) | The versions to bump, what a release holds and how it is signed and published, the key of the Android app |
 | [packaging-owner-steps.md](packaging-owner-steps.md) | What only the owner can do for each package manager: accounts, the tap, keys, hosting, with the commands |
 | [downloads.md](downloads.md) | Downloads a milestone needs, with sizes, listed so that each can be asked for first |
 
