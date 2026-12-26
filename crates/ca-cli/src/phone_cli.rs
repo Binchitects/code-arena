@@ -123,7 +123,10 @@ fn on(paths: &Paths) -> Done {
             Err(why) => println!("  at login  no. {why}"),
         }
     }
-    println!("{}", firewall(there["port"].as_u64().unwrap_or(0)));
+    // No port is chosen before there is an address to answer on.
+    if let Some(port) = there["port"].as_u64().filter(|port| *port > 0) {
+        println!("{}", firewall(port));
+    }
     println!("Pair a phone: code-arena phone add");
     Ok(0)
 }

@@ -57,6 +57,8 @@ The Android app
   more than it had.
 - When you switch phones off, or take a phone away, what it left waiting in a chat does not begin. What it had already sent
   into a running answer can still be read by it.
+- This is the app's first version. It is tested in an emulator and against real Code Arenas, and not yet on a real phone: the
+  one try there was could not connect, for reasons on the computer that are mended here. Tell us what you meet.
 - With `notify.push` and phones on, a notice in the ntfy app leads to Code Arena on the phone. The app itself does not tell you
   when a run waits or ends.
 

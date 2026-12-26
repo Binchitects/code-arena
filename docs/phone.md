@@ -112,7 +112,7 @@ started every half minute and ends at once.
 
 ## When the phone does not find the computer
 
-- **The network.** The phone has to be in the computer's network or VPN. The computer answers on its private addresses alone
+- **The network.** The phone has to be in the computer's network or VPN. By itself the computer answers on its private addresses alone
   (10.x, 172.16 to 172.31, 192.168.x, 100.64 to 100.127, which Tailscale uses, and fc00::/7), each by itself. A public
   address is not answered on by itself. Some networks at home or at work use numbers that count as public (172.10.x, say):
   there the Phones dialog offers the computer's address, and `code-arena phone status` says it; or write it into
