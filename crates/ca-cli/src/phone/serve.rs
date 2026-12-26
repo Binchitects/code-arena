@@ -568,7 +568,13 @@ mod tests {
         let mut other = t.phone(2, 16).await;
         t.said(2, json!({"type": "phone_list", "n": 9})).await;
         assert_eq!(next(&mut other).await["n"], 9);
-        assert_eq!(phone.recv().await, None, "nothing was said to it since");
+        // Its own line would take nothing more; here it is seen that nothing was read for it either.
+        let mut refused = 0;
+        while let Some(a) = phone.recv().await {
+            assert_eq!((&a["type"], &a["why"]), (&json!("phone_refused"), &json!("rights")), "{a}");
+            refused += 1;
+        }
+        assert_eq!(refused, 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]
