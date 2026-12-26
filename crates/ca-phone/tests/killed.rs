@@ -437,7 +437,7 @@ fn holds(folder: &Path, mark: &str) -> bool {
     files.into_iter().any(|bytes| bytes.windows(mark.len()).any(|w| w == mark.as_bytes()))
 }
 
-/// Is told that it is removed while somebody else writes in the kept copy, so that it comes to the first step (the
+/// Is told that it is removed, on its line or (`was-away`) as it dials again, while somebody else writes in the kept copy, so that it comes to the first step (the
 /// computer is off `paired.json`) and not over the second (its rows and words off the disk).
 #[test]
 #[ignore = "run by the test beside it, which kills it"]
@@ -478,7 +478,12 @@ fn child_is_removed() {
     }
     let writes = rusqlite::Connection::open(engine).unwrap();
     writes.execute_batch("BEGIN IMMEDIATE").unwrap();
-    c.say(json!({"type": "phone_bye", "why": "removed"}));
+    if folder.join("was-away").exists() {
+        c.forget_phone();
+        c.cut();
+    } else {
+        c.say(json!({"type": "phone_bye", "why": "removed"}));
+    }
     while !std::fs::read_to_string(at.join("paired.json")).unwrap().contains("forgets") {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -491,13 +496,16 @@ fn child_is_removed() {
 /// to a chat of Arena's stays.
 #[test]
 fn a_computer_that_removed_this_phone_is_forgotten_to_the_end_after_a_kill() {
-    for nothing in [false, true] {
+    for (nothing, away) in [(false, false), (true, false), (false, true), (true, true)] {
         let dir = tempfile::tempdir().unwrap();
         for sub in ["engine", "keystore"] {
             std::fs::create_dir(dir.path().join(sub)).unwrap();
         }
         if nothing {
             std::fs::write(dir.path().join("keep-nothing"), "").unwrap();
+        }
+        if away {
+            std::fs::write(dir.path().join("was-away"), "").unwrap();
         }
         killed("child_is_removed", dir.path(), 1);
         let at = dir.path().join("engine");

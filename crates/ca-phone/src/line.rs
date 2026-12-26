@@ -77,7 +77,7 @@ pub(crate) struct State {
     front: Front,
     /// The task runs.
     kept: bool,
-    stands: Stands,
+    pub stands: Stands,
     up: Option<Up>,
     /// A line that pairing signed in, for the task to take over.
     pub given: Option<Given>,
@@ -202,6 +202,10 @@ pub enum LineError {
     /// Its `phone_refused`: `why` and its words.
     #[error("refused: {0}")]
     Refused(String, Option<String>),
+    /// The paired computer itself, by its certificate, answered this phone's proof with `not_paired`: it was removed
+    /// there. Nothing else a line may end with is this one, as it takes away what is kept.
+    #[error("removed on the computer")]
+    Removed,
     /// The line broke after it was said and before it was answered: nobody here knows whether it was done.
     #[error("the line broke before the answer")]
     Broke,
@@ -572,6 +576,12 @@ async fn keep(core: Arc<Core>) {
                         tries = 0;
                         serve(&core, given).await
                     }
+                    Err(LineError::Removed) => {
+                        // Not what a pairing meanwhile made of it.
+                        pair::removed(&core, &computer.id, Some(computer.added)).await;
+                        tries = 0;
+                        continue;
+                    }
                     Err(e) => {
                         away(&core, &computer.id, e.clone());
                         if rung {
@@ -851,6 +861,8 @@ pub(crate) async fn enter(
     mut asks: impl FnMut(),
 ) -> Result<(Given, IpAddr), LineError> {
     let id = pair::id_of(&computer);
+    let known = matches!(phone, As::Known(_));
+    // Its certificate is the paired computer's from here on, or there is no line.
     let (mut wire, address) = dial(computer, addresses, port).await?;
     let app = shape::cut(&core.setup.app, 32);
     wire.say(json!({"type": "phone_hello", "low": limits::LOWEST, "high": limits::PROTOCOL, "app": app})).await?;
@@ -897,6 +909,7 @@ pub(crate) async fn enter(
         lost = Instant::now() + limits::LOST;
         match read(&line) {
             Some(("phone_welcome", welcome)) => return Ok((Given { id, wire, nonce, welcome }, address)),
+            Some(("phone_refused", m)) if known && m["why"] == "not_paired" => return Err(LineError::Removed),
             Some(("phone_refused", m)) => return Err(refusal(&m)),
             Some(("phone_waits", _)) if !waits => {
                 waits = true;
@@ -1077,7 +1090,7 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
     list::computer_gone(core, &id).await;
     if let Ended::Removed = ended {
         // Said on a line that was signed in to by the computer's own key: only this takes away what is kept of it.
-        pair::removed(core, &id).await;
+        pair::removed(core, &id, None).await;
         return Ended::LetGo;
     }
     match &ended {
