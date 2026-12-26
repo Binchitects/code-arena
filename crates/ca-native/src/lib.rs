@@ -96,6 +96,7 @@ mod page_lists;
 mod palette;
 mod peek;
 mod pet;
+mod phones;
 mod places;
 mod plan_view;
 mod ports;
