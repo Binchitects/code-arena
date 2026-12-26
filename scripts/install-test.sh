@@ -88,6 +88,8 @@ done
 # A package of another version in the same SHA256SUMS must not read as a second release version.
 printf 'PK vsix other\n' >"$work/www/lf/code-arena-vscode-9.9.9.vsix"
 printf 'PK vsix other\n' >"$work/www/lf/code-arena-vscode-9.9.9-linux-x64.vsix"
+# The Android app (2.13.0 on): for a phone alone, so nothing here may take it for a computer's archive.
+printf 'PK apk\n' >"$work/www/lf/code-arena-android-1.6.0.apk"
 # The package-manager assets of a release (2.1.0 on): .deb, .rpm and the manifests' archive, in SHA256SUMS too.
 printf 'deb\n' >"$work/www/lf/code-arena_1.6.0_amd64.deb"
 printf 'deb\n' >"$work/www/lf/code-arena_1.6.0_arm64.deb"
@@ -365,6 +367,8 @@ check "  with the extension's packages in the release, listed and kept" [ -f "$w
   && [ -f "$work/www/code-arena-releases-1.6.0/code-arena-vscode-1.6.0-linux-x64.vsix" ] \
   && has_text "$work/www/code-arena-releases-1.6.0/SHA256SUMS" "code-arena-vscode-1.6.0-darwin-arm64.vsix" \
   && has_text "$work/www/code-arena-releases-1.6.0/SHA256SUMS" "code-arena-vscode-1.6.0.vsix"
+check "  and the Android app, listed and kept" [ -f "$work/www/code-arena-releases-1.6.0/code-arena-android-1.6.0.apk" ] \
+  && has_text "$work/www/code-arena-releases-1.6.0/SHA256SUMS" "code-arena-android-1.6.0.apk"
 mr_keys=$work/keys/spaced.pem mirror_release rel verify "$work/www/code-arena-releases-1.6.0"
 check "  also with blank lines around the keys" [ "$rc" = 0 ]
 [ "$rc" = 0 ] || show_out
