@@ -1352,6 +1352,12 @@ pub const SHELL_TO_ENGINE: &[Message] = &[
     ),
     line("shell_signin_code", Nobody, "The second factor's code (`secret`).", &[]),
     line(
+        "shell_signin_form",
+        Nobody,
+        "The form of the sign-in was opened from the shell's own settings: `show_signin` with `ready` says what is known for it, as it does after `page_open` with `arena`.",
+        &[],
+    ),
+    line(
         "shell_signin_end",
         Nobody,
         "The sign-in under way is given up: its screen was left. Nothing of it is kept, a key Arena made for it meanwhile is revoked there, and no `show_signin` or `show_ca` tells of it any more. One that was gone through with already stays.",
@@ -1441,7 +1447,8 @@ const CERT: &[Field] = &[
     note(must("kind", Word(&["ca", "own"])), "a CA, or a server's own that counts as exactly itself"),
     note(must("der", Bytes(1, 64 * 1024)), "the certificate, for Android's own reader"),
 ];
-const FROM: &str = "the computer that brought what is there of address and certificate, by its name; none: the person gave some of it";
+const FROM: &str =
+    "the computer that brought what is there of address and certificate, by its name; none: the person gave some of it";
 const OFFER: &str = "a computer whose certificate for this Arena is not used, by its name: `theirs` takes it";
 
 /// What the engine says to the shell.

@@ -581,6 +581,25 @@ fn an_arena_with_a_certificate_of_its_own_is_signed_in_to_by_name_and_number() {
     }
 }
 
+/// Opened from the shell's own settings, the form begins with what is known, as it does when the page opens it.
+#[test]
+fn the_form_opened_from_the_settings_says_what_is_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("own", &[], 0);
+    let p = phone(dir.path(), &[]);
+    let form = || {
+        p.shell.forget();
+        p.say(json!({"type": "shell_signin_form"}), None);
+        p.shell.shell(|m| m["type"] == "show_signin")
+    };
+    assert_eq!(form(), json!({"type": "show_signin", "state": "ready"}));
+    let own = p.trusts(&arena, "own");
+    p.password_with(&arena, &own);
+    p.done();
+    let m = form();
+    assert_eq!((&m["state"], &m["url"], &m["cert"]["sha256"]), (&json!("ready"), &json!(arena.url()), &json!(own)));
+}
+
 /// The wrong one, one that is over, one that is for one of the names alone: said in words, and not a byte of the
 /// person's goes there.
 #[test]
