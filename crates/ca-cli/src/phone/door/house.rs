@@ -251,7 +251,7 @@ impl House {
     /// The phone went, or waited too long, before the person answered.
     pub fn not_asked(&self, number: u64, late: bool) {
         let mut s = self.state();
-        let told = s.pairing.left(number, late, Instant::now());
+        let told = s.pairing.left(number, late);
         s.tell(told);
         drop(s);
         self.changed.notify_one();

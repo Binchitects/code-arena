@@ -106,6 +106,11 @@ phone_pair{secret, name, ...}    ->                                      or a ne
    `bad_proof` (a key that is no P-256 key, or a `proof` that is not the key "who"'s over the text "pair": the person
    is not asked, and the code is not used up by it).
 
+A code is worth nothing any more once a phone that came with it is gone, whichever way: after a yes, after a no, with the
+six digits closed on the phone (`shell_pairing_end`), and when its line broke while the person was asked. The computer
+cannot tell the last two apart, and a secret that was given up must not stand. The question goes away with it, and the
+person makes a new code.
+
 Nothing is kept on either side before the Allow. A code of kind 2 pairs nobody: a paired phone that reads it takes the
 addresses and dials.
 

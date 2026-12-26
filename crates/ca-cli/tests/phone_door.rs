@@ -1022,24 +1022,35 @@ fn a_phone_not_seen_for_thirty_days_is_asked_about_again() {
 fn while_the_person_is_asked_the_phone_may_say_that_it_is_there_and_nothing_else() {
     let home = Home::on();
     let mut local = Local::new(&home);
-    let code = local.code();
     let phone = Phone::new("Pixel 8");
-    for said in [json!({"type": "phone_list"}), phone.pair_message(&Line::dial(&code), &code), json!(["x"])] {
+    for which in 0..3 {
+        let code = local.code();
+        let said = match which {
+            0 => json!({"type": "phone_list"}),
+            1 => phone.pair_message(&Line::dial(&code), &code),
+            _ => json!(["x"]),
+        };
         let mut line = Line::dial(&code);
         phone.pairs(&mut line, &code);
         line.next("phone_waits");
         let wants = local.next("phone_wants");
         line.say(&said);
         line.ended();
-        // The question goes with it, and the code stands again for the phone it was made for.
+        // The question goes with it, and the code it came with.
         assert_eq!(local.next("phone_wants_end")["number"], wants["number"]);
+        assert_eq!(local.next("phone_code_end")["why"], "used");
     }
+    let code = local.code();
     let mut line = Line::dial(&code);
     phone.pairs(&mut line, &code);
     line.next("phone_waits");
     let wants = local.next("phone_wants");
     drop(line);
     assert_eq!(local.next("phone_wants_end")["number"], wants["number"], "it went by itself");
+    assert_eq!(local.next("phone_code_end")["why"], "used");
+    let mut line = Line::dial(&code);
+    phone.pairs(&mut line, &code);
+    line.refused("code_old");
     assert!(home.kept().is_empty());
 }
 
@@ -1052,8 +1063,8 @@ fn a_phone_that_falls_silent_while_the_person_is_asked_is_lost_and_the_question_
     Phone::new("Pixel 8").pairs(&mut line, &code);
     line.next("phone_waits");
     let wants = local.next("phone_wants");
-    // The computer goes on saying that it is there: that does not count for the phone. The code would stand for two
-    // minutes, longer than this waits.
+    // The computer goes on saying that it is there: that does not count for the phone. The code alone would
+    // live for two minutes, longer than this waits.
     line.ended();
     assert_eq!(local.next("phone_wants_end")["number"], wants["number"]);
 }
