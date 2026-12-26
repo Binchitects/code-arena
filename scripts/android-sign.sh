@@ -70,6 +70,7 @@ check() {
   libraries=$(unzip -Z1 "$1" | grep '^lib/' | sort | tr '\n' ' ')
   [ "$libraries" = "lib/arm64-v8a/libca_phone_jni.so " ] || fail "$1 holds these libraries, and not the engine for arm64 alone: $libraries"
   unzip -Z1 "$1" | grep -qx assets/page/phone.html || fail "the page is not in $1."
+  unzip -Z1 "$1" | grep -qx assets/licences.txt || fail "the licences of what the app is made of are not in $1."
   "$tools/zipalign" -c -P 16 4 "$1" >/dev/null || fail "$1 is not laid out for pages of 16 KB."
 }
 

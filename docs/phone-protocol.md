@@ -5,9 +5,9 @@ what both sides are built against. The lists at the end are written from the cod
 by a test, and each message has examples in `crates/ca-cli/tests/fixtures/phone/NAME.jsonl`, one a line, with the way it
 goes: `{"way": "phone>computer", "m": {...}}`. The program's, the engine's and the page's tests read them.
 
-**Where this stands.** With `phone.enabled` on, the computer serves signing in and pairing, the list, a session's
-thread and the search (`can` holds `find`). Every other message of a signed-in phone is answered `phone_refused` with
-`not_there_yet`, and its word is not in `can`. With `phone.enabled` off, which is the default, nothing listens.
+**Where this stands.** With `phone.enabled` on, the computer serves everything below, and `can` holds all of its words. A
+computer with an older Code Arena may serve less: what it does not serve is not in `can` and is answered `phone_refused`
+with `not_there_yet`. With `phone.enabled` off, which is the default, nothing listens.
 
 ## Words
 

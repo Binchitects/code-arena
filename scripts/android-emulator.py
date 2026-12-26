@@ -21,7 +21,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP = "io.github.binchitects.codearena.debug"
+# The app's id is said in android/app/build.gradle alone.
+APP = re.search(r"applicationId = '([^']+)'", (ROOT / "android/app/build.gradle").read_text(encoding="utf-8"))[1] + ".debug"
 SCREEN = f"{APP}/codearena.shell.Main"
 PIN = "1234"
 # Without a word the stand-in for a model does something by (scripts/ui/fake-model.py): it only answers.

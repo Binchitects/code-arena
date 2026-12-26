@@ -471,6 +471,7 @@ apk() {
   mkdir -p "$app/in/lib/arm64-v8a" "$app/in/assets/page"
   echo engine >"$app/in/lib/arm64-v8a/libca_phone_jni.so"
   echo page >"$app/in/assets/page/phone.html"
+  [ -n "${NO_LICENCES:-}" ] || echo licences >"$app/in/assets/licences.txt"
   apk_code=$(printf '%s\n' "${apk_version%%-*}" | awk -F. '{ printf "%d%03d%03d", $1, $2, $3 }')
   printf "package: name='%s%s' versionCode='%s' versionName='%s' platformBuildVersionName='17'\n" \
     "$app_id" "$apk_suffix" "$apk_code" "$apk_version" >"$app/in/badging"
@@ -509,6 +510,8 @@ apk "$app/un.apk" 2.13.0 "" debuggable
 check "and so is a debug build under the app's own id" refused "a debug build"
 apk "$app/un.apk" 2.12.9 ""
 check "and another version's" refused "the app's version is not 2.13.0"
+NO_LICENCES=1 apk "$app/un.apk" 2.13.0 ""
+check "and one without the licences of what it is made of" refused "the licences of what the app is made of"
 apk "$app/un.apk" 2.13.0 "" lib/x86_64/libca_phone_jni.so
 check "and one with the emulator's library in it" refused "not the engine for arm64 alone"
 apk "$app/un.apk" 2.13.0 "" crooked
