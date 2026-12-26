@@ -69,12 +69,17 @@ struct Local {
     watches: bool,
 }
 
+/// Puts a line on its way to a window that lends its session.
+pub type Tells = Box<dyn Fn(String) + Send>;
+
 struct State {
     own: Arc<Own>,
     kept: Kept,
     pairing: Pairing,
     lines: BTreeMap<u64, Line>,
     locals: BTreeMap<u64, Local>,
+    /// The windows that lend a session: they are told who asks to be let in, and nothing they say is an answer to it.
+    windows: BTreeMap<u64, Tells>,
     at: At,
     /// Phones were switched off, or this process ends: nobody comes in any more.
     shut: Option<&'static str>,
@@ -161,6 +166,7 @@ impl House {
             pairing: Pairing::default(),
             lines: BTreeMap::new(),
             locals: BTreeMap::new(),
+            windows: BTreeMap::new(),
             at: At::default(),
             shut: None,
             last: 0,
@@ -201,10 +207,10 @@ impl House {
         let mut s = self.state();
         s.open()?;
         let known = s.kept.find(id).ok_or_else(not_paired)?;
-        let (name, seen) = (known.name.clone(), known.last());
-        let asked = s.pairing.ask(Asked::Away { id: id.into(), name: name.clone(), seen }, from);
+        let (name, seen, right) = (known.name.clone(), known.last(), known.right());
+        let asked = s.pairing.ask(Asked::Away { id: id.into(), name: name.clone(), seen, right }, from);
         s.wants(asked.0);
-        if s.locals.is_empty() {
+        if s.locals.is_empty() && s.windows.is_empty() {
             (self.notice)(&format!(
                 "{name} was not here for a long time and asks to be let in again. In a terminal: code-arena phone add --again"
             ));
@@ -390,6 +396,21 @@ impl House {
         s.tell(told);
     }
 
+    /// A window lends its session: it is told what waits, and from then on who asks and who asks no more.
+    pub fn window_in(&self, tells: Tells) -> u64 {
+        let mut s = self.state();
+        s.last += 1;
+        let number = s.last;
+        s.windows.insert(number, tells);
+        let open: Vec<Value> = s.pairing.wants().map(|(n, w)| asks(n, w)).collect();
+        open.iter().for_each(|w| s.to_window(number, w));
+        number
+    }
+
+    pub fn window_out(&self, window: u64) {
+        self.state().windows.remove(&window);
+    }
+
     /// One line of such a program's.
     pub fn local(&self, local: u64, line: &str) {
         let m: Value = serde_json::from_str(line).unwrap_or(Value::Null);
@@ -525,7 +546,8 @@ impl House {
             }
             Asked::Away { id, .. } => match s.kept.phones.iter_mut().find(|p| p.id == id) {
                 Some(p) => {
-                    (p.rights, p.seen) = (phones::named(right), now);
+                    // Let in again it may do what it could, or less: more is given in the list of the phones.
+                    (p.rights, p.seen) = (phones::named(right.min(p.right())), now);
                     Ok(id)
                 }
                 None => Err("There is no such phone any more.".into()),
@@ -588,8 +610,9 @@ fn asks(number: u64, want: &pair::Want) -> Value {
         Asked::New { name, digits, .. } => {
             json!({"type": "phone_wants", "number": number, "name": name, "address": address, "digits": digits})
         }
-        Asked::Away { name, seen, .. } => {
-            json!({"type": "phone_wants", "number": number, "name": name, "address": address, "seen": seen})
+        Asked::Away { id, name, seen, right } => {
+            json!({"type": "phone_wants", "number": number, "name": name, "address": address, "seen": seen, "id": id,
+                "rights": phones::named(*right)})
         }
     }
 }
@@ -624,8 +647,16 @@ impl State {
         }
     }
 
+    fn to_window(&self, window: u64, m: &Value) {
+        if let (Some(tells), Some(m)) = (self.windows.get(&window), shape::tell(Way::ComputerToLender, m)) {
+            tells(m.to_string());
+        }
+    }
+
+    /// Who asks to be let in, and who no more: said to every dialog and terminal, and to every window.
     fn to_all(&self, m: &Value) {
         self.locals.keys().for_each(|l| self.to(*l, m));
+        self.windows.keys().for_each(|w| self.to_window(*w, m));
     }
 
     /// The phones or where they are answered changed.

@@ -33,8 +33,8 @@ pub enum Answer {
 pub enum Asked {
     /// A new phone, with what is kept of it when it is let in.
     New { name: String, who: Vec<u8>, yes: Vec<u8>, digits: String },
-    /// A paired one that was away for long, by its id.
-    Away { id: String, name: String, seen: i64 },
+    /// A paired one that was away for long, by its id, with what it may do.
+    Away { id: String, name: String, seen: i64, right: Right },
 }
 
 /// A question to the person that is open.
@@ -274,7 +274,7 @@ mod tests {
         }
         // A code made since then is another's, and one that nobody came with has nothing to do with a phone long away.
         let mut p = with_code(now);
-        let away = Asked::Away { id: "a".into(), name: "a".into(), seen: 1 };
+        let away = Asked::Away { id: "a".into(), name: "a".into(), seen: 1, right: Right::Look };
         let (number, _heard) = p.ask(away, HOME);
         assert_eq!(p.left(number, false), [Told::WantOver(number)]);
         assert_eq!(p.holds(&SECRET, now), Ok(()));
@@ -299,7 +299,7 @@ mod tests {
     fn a_phone_long_away_is_asked_about_with_no_code_and_switching_off_ends_every_question() {
         let now = Instant::now();
         let mut p = with_code(now);
-        let away = Asked::Away { id: "a".into(), name: "a".into(), seen: 1 };
+        let away = Asked::Away { id: "a".into(), name: "a".into(), seen: 1, right: Right::Look };
         let (number, mut heard) = p.ask(away.clone(), HOME);
         assert_eq!(p.want(number).map(|w| &w.asked), Some(&away));
         // The code of another phone has nothing to do with it.

@@ -1035,6 +1035,63 @@ fn a_phone_not_seen_for_thirty_days_is_asked_about_again() {
     assert_eq!(local.next("phone_wants_end")["number"], wants["number"]);
 }
 
+/// A window that lends its session is told who asks though it never opened its dialog: what waits already, then each as
+/// it comes and as it is over, by the numbers the dialog has. What it says there is no answer, and no other lender hears.
+#[test]
+fn a_window_that_lends_its_session_is_told_who_asks_and_answers_on_the_dialogs_way_alone() {
+    let lender = |home: &Home, face: &str| {
+        let key = home.instance().expect("it is there")["key"].as_str().expect("key").to_string();
+        let port = home.instance().expect("it is there")["port"].as_u64().expect("port");
+        let s = TcpStream::connect(("127.0.0.1", port as u16)).expect("connects");
+        s.set_read_timeout(Some(LONG)).expect("a limit");
+        let mut l = Local(BufReader::new(s));
+        l.say(json!({"type": "lend_hello", "lend": 1, "key": key, "version": "x", "pid": 1, "face": face}));
+        assert_eq!(l.read().expect("answered")["ok"], true);
+        l
+    };
+    let home = Home::on();
+    let phone = home.paired("Pixel 8", &["look"]);
+    home.says(&["off"]);
+    long_ago(&home, 31);
+    home.says(&["on"]);
+    let mut line = Line::greeted(home.port());
+    phone.proves(&mut line);
+    line.next("phone_waits");
+    let (mut window, mut editor, mut page) = (lender(&home, "window"), lender(&home, "editor"), lender(&home, "page"));
+    let wants = window.read().expect("told at once");
+    assert_eq!((&wants["type"], &wants["name"]), (&json!("phone_wants"), &json!("Pixel 8")));
+    // Which of the phones it is, and what it may be offered.
+    assert_eq!((&wants["id"], &wants["rights"]), (&json!(phone.id()), &json!(["look"])), "{wants}");
+    let mut dialog = Local::new(&home);
+    assert_eq!(dialog.next("phone_wants"), wants, "the same on both ways");
+
+    // Said on the lender's line it lets nobody in.
+    window.say(json!({"type": "phone_allow", "number": wants["number"], "rights": ["look"]}));
+    window.say(json!({"type": "lend_want", "session": "s"}));
+    assert_eq!(window.read().expect("answered")["type"], "lend_have", "nothing was settled");
+    // By the dialog it is let in, with what it had and no more.
+    dialog.say(json!({"type": "phone_allow", "number": wants["number"], "rights": ALL}));
+    assert_eq!(line.next("phone_welcome")["rights"], json!(["look"]));
+    let over = window.read().expect("told");
+    assert_eq!(over, json!({"type": "phone_wants_end", "number": wants["number"]}));
+
+    // A new phone, as it comes.
+    let (new, code) = (Phone::new("Tablet"), dialog.code());
+    let mut line = Line::greeted(home.port());
+    new.pairs(&mut line, &code);
+    line.next("phone_waits");
+    let wants = window.read().expect("told");
+    assert_eq!((&wants["name"], &wants["id"]), (&json!("Tablet"), &Value::Null));
+    assert_eq!(wants["digits"], dialog.next("phone_wants")["digits"]);
+    drop(line);
+    assert_eq!(window.read().expect("told")["type"], "phone_wants_end");
+    // An editor and a page heard nothing of either.
+    for l in [&mut editor, &mut page] {
+        l.say(json!({"type": "lend_want", "session": "s"}));
+        assert_eq!(l.read().expect("answered")["type"], "lend_have");
+    }
+}
+
 #[test]
 fn while_the_person_is_asked_the_phone_may_say_that_it_is_there_and_nothing_else() {
     let home = Home::on();

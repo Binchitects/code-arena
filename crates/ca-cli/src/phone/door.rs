@@ -175,8 +175,9 @@ pub trait Desk: Send + Sync + 'static {
     /// on, then `Gone`. A phone that asks faster than it is answered waits while this is full.
     fn hears(&self) -> mpsc::Sender<Came>;
     /// A program that lends its session: its first line (`lend_hello`), and the connection. Called on a thread of the
-    /// connection's own, which may be kept; its time limits for reading and writing are still there.
-    fn lends(&self, hello: Value, line: BufReader<std::net::TcpStream>);
+    /// connection's own, which may be kept; its time limits for reading and writing are still there. A window is told
+    /// by `house` who asks to be let in ([`House::window_in`]).
+    fn lends(&self, house: &House, hello: Value, line: BufReader<std::net::TcpStream>);
     /// Whether something runs here that must not be cut off by handing over to a newer program.
     fn works(&self) -> bool;
 }
@@ -222,7 +223,7 @@ impl Desk for Empty {
         self.0.clone()
     }
 
-    fn lends(&self, _: Value, line: BufReader<std::net::TcpStream>) {
+    fn lends(&self, _: &House, _: Value, line: BufReader<std::net::TcpStream>) {
         let no = json!({"type": "lend_hello", "ok": false, "lend": super::lend::LINE,
             "text": "This Code Arena takes no session for phones yet."});
         let _ = std::io::Write::write_all(&mut line.get_ref(), format!("{no}\n").as_bytes());
@@ -645,7 +646,7 @@ mod tests {
         fn hears(&self) -> mpsc::Sender<Came> {
             self.0.clone()
         }
-        fn lends(&self, _: Value, _: BufReader<std::net::TcpStream>) {}
+        fn lends(&self, _: &House, _: Value, _: BufReader<std::net::TcpStream>) {}
         fn works(&self) -> bool {
             false
         }

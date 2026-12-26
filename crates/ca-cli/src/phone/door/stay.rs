@@ -149,7 +149,7 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
     let open = guard::PHONE.open(&paths.data, move |heard, line| {
         match heard {
             Heard::Word(verb) => to.send((verb, line)).map_err(std::io::Error::other)?,
-            Heard::Talk(first) if first["type"] == "lend_hello" => inside.desk().lends(first, line),
+            Heard::Talk(first) if first["type"] == "lend_hello" => inside.desk().lends(&inside, first, line),
             Heard::Talk(_) => talk(&inside, line)?,
             // The PET's alone.
             Heard::Join(_) => {}

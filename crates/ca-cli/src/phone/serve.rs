@@ -135,8 +135,8 @@ impl door::Desk for Served {
         self.came.clone()
     }
 
-    fn lends(&self, hello: Value, line: BufReader<TcpStream>) {
-        if let Err(e) = lender(&hello, line, &self.lends) {
+    fn lends(&self, house: &door::House, hello: Value, line: BufReader<TcpStream>) {
+        if let Err(e) = lender(house, &hello, line, &self.lends) {
             crate::log::line(&format!("a program that lends its session to phones: {e}"));
         }
     }
@@ -155,7 +155,12 @@ pub enum Lends {
 }
 
 /// A program that lends its session, for as long as its line stands; on the line's own thread.
-fn lender(hello: &Value, mut line: BufReader<TcpStream>, desk: &mpsc::Sender<Lends>) -> std::io::Result<()> {
+fn lender(
+    house: &door::House,
+    hello: &Value,
+    mut line: BufReader<TcpStream>,
+    desk: &mpsc::Sender<Lends>,
+) -> std::io::Result<()> {
     let mine = super::lend::LINE;
     let mut out = line.get_ref().try_clone()?;
     if hello["lend"] != json!(mine) {
@@ -177,6 +182,10 @@ fn lender(hello: &Value, mut line: BufReader<TcpStream>, desk: &mpsc::Sender<Len
         let _ = out.shutdown(std::net::Shutdown::Both);
     })?;
     let (number, ends) = (number(), Ends(line.get_ref().try_clone()?));
+    let window = (hello["face"] == "window").then(|| {
+        let to = to.clone();
+        Window(house, house.window_in(Box::new(move |m| drop(to.try_send(m)))))
+    });
     let tells: Tells = Box::new(move |m| {
         // Dropped with this, the line ends.
         let _ends = &ends;
@@ -196,8 +205,18 @@ fn lender(hello: &Value, mut line: BufReader<TcpStream>, desk: &mpsc::Sender<Len
             break;
         }
     }
+    drop(window);
     let _ = desk.blocking_send(Lends::Gone(number));
     Ok(())
+}
+
+/// A window that is told who asks to be let in, until its line ends.
+struct Window<'a>(&'a door::House, u64);
+
+impl Drop for Window<'_> {
+    fn drop(&mut self) {
+        self.0.window_out(self.1);
+    }
 }
 
 /// The end of a lender's line, once the desk lets go of it.
