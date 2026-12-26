@@ -151,6 +151,16 @@ const type = (words, box = ".ph-write textarea") => async (p) => {
   await p.type(words);
 };
 const has = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
+/** A finger draws the thread down until what was before is there: a thread that is only put somewhere by a script was
+ * not moved by anybody, and may go back to its end. */
+async function up(p, there) {
+  const [w, h] = await p.evaluate("[innerWidth, innerHeight]");
+  for (let i = 0; i < 20 && !(await p.evaluate(there)); i++) {
+    await p.swipe([w / 2, h * 0.3], [w / 2, h * 0.62], 6);
+    await p.until(`${there} || !document.querySelector('.ph-thread button:disabled')`);
+  }
+  await p.until(there);
+}
 export const SCREENS = {
   first: { w: { app: { type: "app_state", computer: { known: false }, arena: { known: false }, can: [], rights: [], version: "2.13.0" }, rows: [] } },
   work: {},
@@ -158,6 +168,8 @@ export const SCREENS = {
   "work-empty": { w: { rows: rows.slice(12) } },
   "work-away": { w: { app: AWAY, old: true, rows: rows.map((r) => ({ ...r, way: r.row[0] === "s" ? "arena" : "kept", follow: false, ask: undefined })) } },
   "work-both-away": { w: { app: BOTH, old: true, rows: rows.map((r) => ({ ...r, way: "kept", follow: false, ask: undefined })) } },
+  "work-arena-away": { w: { app: { ...APP, arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } }, rows: rows.map((r) => (r.way === "arena" ? { ...r, way: "kept", follow: false, write: false } : r)) }, until: has("Arena is away since 14:02") },
+  "work-away-key-refused": { w: { app: { ...AWAY, arena: { known: true, refused: true, name: "llm.example" } }, old: true, rows: rows.map((r) => ({ ...r, way: "kept", follow: false, ask: undefined })) }, until: has("Sign in") },
   "work-key-refused": { w: { app: { ...APP, top: "Arena does not take this phone's key any more. Sign in again.", arena: { known: true, refused: true } } } },
   "work-arena-only": { w: { app: { ...APP, computer: { known: false }, computers: [], can: [], rights: [] }, rows: rows.filter((r) => r.way === "arena") } },
   "work-two-computers": { w: { app: { ...APP, computers: [{ id: "a", name: "SHOP-PC", shown: true }, { id: "b", name: "Sara's notebook" }], newer: "2.14.0" }, rows: rows.slice(2, 5) } },
@@ -165,6 +177,7 @@ export const SCREENS = {
   "history-far": { at: "#history", do: async (p) => { for (let i = 0; i < 6; i++) { await p.evaluate("document.querySelector('.ph-screen:not([hidden]) .ph-scroll').scrollBy(0, 2500)"); await p.until("document.querySelectorAll('.ph-row').length > 10"); } } },
   search: { at: "#search", do: async (p) => { await type("coupon", ".ph-search input")(p); await p.until("document.querySelector('.ph-hit')"); } },
   "search-empty": { at: "#search" },
+  "search-not": { at: "#search", w: { on: { phone_find: (m) => ({ type: "app_note", of: m.type, text: "Code Arena on SHOP-PC cannot do this yet." }) } }, do: async (p) => { await type("coupon", ".ph-search input")(p); await p.until(has("cannot do this yet")); } },
   new: { at: "#new", until: has("shop") },
   "new-task": { at: "#new", do: async (p) => { await p.tap(".ph-choice button", 1); await type("Look for pages that nobody links to, and list them.")(p); } },
   "new-arena": { at: "#new", w: { app: AWAY } },
@@ -172,7 +185,7 @@ export const SCREENS = {
   folders: { at: "#folders", until: has("a-long-name") },
   models: { at: "#models/new", until: has("Qwen 3") },
   chat: { w: { rest: true }, at: chat("s:basket"), until: has("More on it is in") },
-  "chat-up": { w: { rest: true }, at: chat("s:basket"), do: async (p) => { await p.until("document.querySelector('.tools-line')"); await p.evaluate("document.querySelector('.ph-thread').scrollTop = 0"); await p.until(has("Where is the total")); await p.evaluate("document.querySelector('.tools-line').scrollIntoView()"); await p.tap(".tools-line"); await p.until("document.querySelector('.ph-call')"); await p.evaluate("document.querySelector('.tools-line').scrollIntoView()"); } },
+  "chat-up": { w: { rest: true }, at: chat("s:basket"), do: async (p) => { await p.until("document.querySelector('.tools-line')"); await up(p, has("Where is the total")); await p.evaluate("document.querySelector('.tools-line').scrollIntoView()"); await p.tap(".tools-line"); await p.until("document.querySelector('.ph-call')"); await p.evaluate("document.querySelector('.tools-line').scrollIntoView()"); } },
   "chat-link": { w: { rest: true }, at: chat("s:basket"), do: async (p) => { await p.until("document.querySelector('.prose a')"); await p.evaluate("document.querySelector('.prose a').click()"); await p.until("document.querySelector('.ph-leads')"); } },
   "chat-persian": { at: chat("s:fa"), until: has("کوپن"), do: type("آزمون‌ها را هم اجرا کن") },
   "chat-hostile": { at: chat("s:basket"), w: { rest: true, follow: (row) => [state(row, [user(`<script>window.__bad = 1</script><img src=x onerror="window.__bad = 2">`, 1), says(HOSTILE, 1, { ended: "done", tool_calls: [call("<b>x</b>", "run_shell", "<img src=x onerror=window.__bad=3>")] })])] }, until: has("the end of it"), do: async (p) => { await p.evaluate("document.querySelectorAll('.prose a').forEach((a) => a.click())"); if (await p.evaluate("window.__bad !== undefined || !!document.querySelector('.ph :is(script, img, iframe, object, embed, form[action], svg a)') || [...document.querySelectorAll('.ph a')].some((a) => !/^(https?|mailto):/.test(a.href))")) throw new Error("a chat's text became more than text"); } },
