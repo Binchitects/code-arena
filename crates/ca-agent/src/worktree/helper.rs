@@ -130,7 +130,7 @@ struct AtHome {
 
 fn is_at_home(name: &str) -> bool {
     name == ca_tools::backlog::NAME
-        || ["recall", "memory_edit", "skill_save"].contains(&name)
+        || ["recall", "memory_edit", "skill_save", ca_tools::screen::NAME].contains(&name)
         || ["vm_", "browser_", "remember"].iter().any(|p| name.starts_with(p))
 }
 

@@ -707,6 +707,9 @@ const ELEVATORS: &[&str] = &["sudo", "sudoedit", "sudo-rs", "su", "doas", "pkexe
 /// How deep a command may hold another before it is asked about, or refused by a deny rule, rather than read further.
 const MOST_NESTED: u8 = 8;
 
+/// What the model is told where a picture of the screen would be asked about and nobody is there.
+pub const SCREEN_REFUSAL: &str = "This run cannot ask, and a picture of the screen is taken only on the person's word: none was taken. Go on without it, and say so. The person can allow it with screenshot under permissions.allow in their own settings.";
+
 /// What these refuse to run as root unasked: a run that cannot ask says this to the model.
 pub const ROOT_REFUSAL: &str = "This command runs as root (sudo, su, doas, pkexec or run0), which always asks the person first, and this run cannot ask: it was not run. Do not look for another way to gain root: ask the person to run it themselves in a terminal.";
 
@@ -1410,6 +1413,7 @@ pub fn title(tool: &str, kind: Kind) -> String {
         ("debug_test", _) => "Run this command under a debugger?".into(),
         ("flaky_test", _) => "Run this command many times?".into(),
         ("stop_command", _) => "Stop this command?".into(),
+        (ca_tools::screen::NAME, _) => "Take a picture of your screen and show it to the model?".into(),
         ("code_change", _) => "Allow code_change to change these files?".into(),
         (_, Kind::Edit) => format!("Allow {tool} to change this file?"),
         _ => format!("Allow {tool} to run with these arguments?"),
@@ -1698,6 +1702,12 @@ impl Policy {
         ))
     }
 
+    /// Whether a call that would run is put to the person all the same, where `there` says whether one is there: yolo
+    /// spares the question about a picture of the screen, and does not stand for a person who is away.
+    pub(crate) fn wants_a_person(&self, tool: &str, ground: &Ground, there: bool) -> bool {
+        tool == ca_tools::screen::NAME && !there && !matches!(ground, Ground::AllowRule(_))
+    }
+
     /// The file a call names, with every `.`, `..` and link on the way followed: `./secrets/key` and a link into
     /// `secrets` are the file `edit_file(secrets/*)` is about. None for a tool that names no file.
     fn file_as_it_is(&self, tool: &str, subject: &str) -> Option<TheFile> {
@@ -1752,7 +1762,8 @@ impl Policy {
         match (&ruling.says, hook, one_asks) {
             (Decision::Run, h, Some(asks)) if h != Some("allow") => Ruling::ask(asks.clone()),
             (Decision::Run, ..) if root => Ruling::ask(Ground::Root),
-            (Decision::Ask, Some("allow"), _) if !root => {
+            // A hook may be the project's, and a screen can show anything: the person's own word is asked for.
+            (Decision::Ask, Some("allow"), _) if !root && tool != ca_tools::screen::NAME => {
                 self.unless_held(tool, subject, Ruling::run(Ground::HookAllows))
             }
             (Decision::Run, Some("ask"), _) => Ruling::ask(Ground::HookAsks),
@@ -1851,6 +1862,17 @@ impl Policy {
             };
         }
         let mode = self.mode();
+        // A screen can show anything: the person is asked each time, whatever the mode, and in plan mode too, since it
+        // changes nothing. Only a rule of their own lets it run, or yolo; no tool set to Allow, and no "always".
+        if tool == ca_tools::screen::NAME {
+            if self.approvals.get(tool) == Some(&crate::tool_settings::Approval::Ask) {
+                return Ruling::ask(Ground::SetToAsk);
+            }
+            if let Some(rule) = self.said_before(tool, kind, subject, None, false) {
+                return Ruling::run(rule);
+            }
+            return if mode == Mode::Yolo { Ruling::run(Ground::Mode(mode)) } else { Ruling::ask(Ground::EachTime) };
+        }
         let safe = self.safe(tool, subject);
         // A safe run changes nothing a plan would: it writes only its scratch folder, and reaches no network.
         if mode == Mode::Plan && kind != Kind::Read && !safe {
@@ -1914,7 +1936,7 @@ impl Policy {
     }
 
     /// What "always" would spare the person, in the words of the question: "Always for this session: no more
-    /// questions about file edits."; `None` for a call that asks every time: stopping a command, a command that is
+    /// questions about file edits."; `None` for a call that asks every time: stopping a command, a picture of the screen, a command that is
     /// not one plain part (a chain, a substitution, a redirect, `sh -c`) or is nested too deep, a full `run_code` outside a sandbox with
     /// no network (a safe one where safe runs are not contained), and a safe one while a kept rule keeps files from
     /// being read.
@@ -1950,7 +1972,7 @@ impl Policy {
     fn always_key(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
         let tool = if tool == ca_tools::profile::NAME { "run_shell" } else { tool };
         match (tool, kind) {
-            ("stop_command", _) => None,
+            ("stop_command" | ca_tools::screen::NAME, _) => None,
             // The question is about this one command: an "always" for the tool would let any other run.
             (crate::debugger::NAME | ca_tools::flaky::NAME, _) => None,
             // Root is asked about every time.
@@ -2263,6 +2285,47 @@ mod tests {
         );
         p.mode = Mode::Plan;
         assert!(matches!(p.decide("run_shell", Kind::Shell, "ls"), Decision::Refuse(_)), "plan mode still refuses");
+    }
+
+    #[test]
+    fn a_picture_of_the_screen_is_the_persons_word_each_time() {
+        use crate::tool_settings::Approval;
+        const TOOL: &str = ca_tools::screen::NAME;
+        let decide = |p: &Policy, subject| p.decide(TOOL, Kind::Shell, subject);
+        let ruled = |mode, rules| Policy::new(mode, Rules::from_setting(&rules));
+        // Every mode asks but yolo, and plan too: it changes nothing.
+        for mode in [Mode::Ask, Mode::AutoEdit, Mode::Plan] {
+            let mut p = ruled(mode, json!({"allow": ["run_shell", "browser_*"]}));
+            assert_eq!(decide(&p, "the whole screen"), Decision::Ask, "{mode:?}");
+            // Neither an "always", nor the tool set to Allow, nor a hook spares the question.
+            assert_eq!(p.always_text(TOOL, Kind::Shell, "the whole screen"), None);
+            p.remember(TOOL, Kind::Shell, "the whole screen");
+            p.approvals.insert(TOOL.into(), Approval::Allow);
+            assert_eq!(decide(&p, "the whole screen"), Decision::Ask, "{mode:?}");
+            let hooked = p.merged(TOOL, Kind::Shell, "the whole screen", Some("allow"), false, None);
+            assert_eq!(hooked, Ruling::ask(Ground::EachTime), "{mode:?}");
+        }
+        assert_eq!(decide(&ruled(Mode::Yolo, json!({})), "the whole screen"), Decision::Run);
+        // The person's own rule does, for all of it or for a part; a refusal comes before all.
+        for mode in [Mode::Ask, Mode::Plan] {
+            assert_eq!(decide(&ruled(mode, json!({"allow": [TOOL]})), "the whole screen"), Decision::Run);
+        }
+        let one = ruled(Mode::Ask, json!({"allow": ["screenshot(one window*)"]}));
+        assert_eq!(
+            (decide(&one, "one window, in 5 s"), decide(&one, "the whole screen")),
+            (Decision::Run, Decision::Ask)
+        );
+        let none = ruled(Mode::Yolo, json!({"allow": [TOOL], "deny": [TOOL]}));
+        assert!(matches!(decide(&none, "the whole screen"), Decision::Refuse(_)));
+        let mut asked = ruled(Mode::Yolo, json!({"allow": [TOOL]}));
+        asked.approvals.insert(TOOL.into(), Approval::Ask);
+        assert_eq!(decide(&asked, "the whole screen"), Decision::Ask, "set to Ask by the person");
+        // With nobody there yolo is no word of theirs; the rule is.
+        let p = ruled(Mode::Yolo, json!({}));
+        assert!(p.wants_a_person(TOOL, &Ground::Mode(Mode::Yolo), false));
+        assert!(!p.wants_a_person(TOOL, &Ground::Mode(Mode::Yolo), true));
+        assert!(!p.wants_a_person(TOOL, &Ground::AllowRule(TOOL.into()), false));
+        assert!(!p.wants_a_person("run_shell", &Ground::Mode(Mode::Yolo), false));
     }
 
     #[test]

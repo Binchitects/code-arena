@@ -3088,8 +3088,15 @@ impl Agent {
             self.sync_planning();
             if calls[i].name == LOAD_TOOLS {
                 let began = crate::call_times::Began::now();
-                let (loaded, unknown): (Vec<String>, Vec<String>) =
-                    listed_names(&calls[i].arguments).into_iter().partition(|n| self.load(n) || self.tool(n).is_some());
+                let (mut loaded, mut unknown) = (Vec::new(), Vec::new());
+                for name in listed_names(&calls[i].arguments) {
+                    // By its name, else by the words it is asked for in ("take a screenshot").
+                    let mut names = std::iter::once(name.as_str()).chain(mend::meant(&name));
+                    match names.find(|n| self.load(n) || self.tool(n).is_some()).map(str::to_string) {
+                        Some(n) => loaded.push(n),
+                        None => unknown.push(name),
+                    }
+                }
                 let mut text = if loaded.is_empty() {
                     "Nothing loaded.".to_string()
                 } else {
@@ -3424,6 +3431,12 @@ impl Agent {
             && self.approver.has_a_person()
             && self.policy.asks_again(said.name, kind, said.subject);
         let decision = if again { Decision::Ask } else { decision };
+        let away =
+            decision == Decision::Run && self.policy.wants_a_person(said.name, &ground, self.approver.has_a_person());
+        if away {
+            ground = Ground::EachTime;
+        }
+        let decision = if away { Decision::Ask } else { decision };
         match decision {
             Decision::Run => Ok(Allowed { decided: Decided::runs(ground) }),
             Decision::Refuse(why) => Err(Decided::refused(ground, why)),
@@ -3503,6 +3516,7 @@ impl Agent {
                         format!("{SAID_NO}: ask what they would like instead, or find another way.")
                     }
                     None if root => policy::ROOT_REFUSAL.to_string(),
+                    None if said.name == ca_tools::screen::NAME => policy::SCREEN_REFUSAL.to_string(),
                     None if laya_asks => format!(
                         "This run cannot ask, and Laya reads this command as risky ({}): it was not run. Say what you would have done, or find a safer way.",
                         risk.map(|r| r.line()).unwrap_or_default()
