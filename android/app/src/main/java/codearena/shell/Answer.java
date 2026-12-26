@@ -22,6 +22,11 @@ enum Answer {
         this.over = over;
     }
 
+    /** Whether Allow stands there. While an answer is on its way it does, asleep: no button moves under a finger. */
+    boolean hasAllow(boolean may) {
+        return !over && (may || !allow);
+    }
+
     static Answer of(String state) {
         switch (state) {
             case "":

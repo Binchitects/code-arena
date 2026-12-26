@@ -22,6 +22,18 @@ public class AnswerTest {
         assertFalse(Answer.of("taken").deny);
     }
 
+    /** The engine says allow: false of a sheet whose answer is on its way too: the row of buttons stays as it was. */
+    @Test
+    public void allowStandsThereUntilItIsOverUnlessItCannotBeGiven() {
+        assertTrue(Answer.of("open").hasAllow(true));
+        assertFalse("denied here or nowhere", Answer.of("open").hasAllow(false));
+        assertFalse(Answer.of("not_sent").hasAllow(false));
+        assertTrue(Answer.of("signing").hasAllow(false));
+        assertTrue(Answer.of("sent").hasAllow(false));
+        assertFalse(Answer.of("taken").hasAllow(false));
+        assertFalse(Answer.of("elsewhere").hasAllow(true));
+    }
+
     /** "Sent" is not "taken": the sheet does not look as if it had worked. */
     @Test
     public void onlyWhatIsTakenOrAnsweredElsewhereIsOver() {

@@ -493,22 +493,9 @@ public final class App extends Application implements Engine.Calls {
                     asked = cancel;
                     askedFor = sheet;
                     String what = Signs.seen(word(this.sheet, "title"));
-                    Keys.Given given = given(ask, key);
-                    Keys.Given told =
-                            (bytes, why) -> {
-                                boolean no = bytes == null;
-                                given.give(bytes, why);
-                                if (no) main.post(() -> notSigned(sheet));
-                            };
-                    own.execute(() -> keys.yes(screen, what, text, cancel, own, told));
+                    // Put away, the engine hears a no and draws the sheet anew.
+                    own.execute(() -> keys.yes(screen, what, text, cancel, own, given(ask, key)));
                 });
-    }
-
-    /** The person put the question for the finger away: the sheet can be pressed again, unless the engine says more. */
-    private void notSigned(long number) {
-        if (shown.open() != number || Answer.of(word(sheet, "state")) != Answer.SIGNING) return;
-        sheet.remove("state");
-        draw();
     }
 
     @Override
@@ -607,15 +594,15 @@ public final class App extends Application implements Engine.Calls {
     }
 
     private void sheet(JSONObject m) {
-        boolean over = Answer.of(word(m, "state")).over;
+        Answer at = Answer.of(word(m, "state"));
         boolean question = !word(m, "kind").equals("pair");
         leavesCertificate();
         if (question) leavesDigits();
         sheet = m;
         // The rows are what is asked. An answer on its way changes the rest of the sheet at most.
-        shown.sheet(m.optLong("sheet"), question, String.valueOf(m.opt("rows")), over);
-        if (over && asked != null) {
-            // Answered elsewhere while the finger was asked for.
+        shown.sheet(m.optLong("sheet"), question, String.valueOf(m.opt("rows")), at.over);
+        if (asked != null && at != Answer.OPEN && at != Answer.SIGNING) {
+            // Answered elsewhere, or not to be answered any more, while the finger was asked for.
             asked.cancel();
             asked = null;
         }

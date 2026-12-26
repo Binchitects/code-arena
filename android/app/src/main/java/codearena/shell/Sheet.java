@@ -113,8 +113,8 @@ final class Sheet extends Parts {
     private void buttons() {
         Answer at = Answer.of(App.word(said, "state"));
         boolean may = said.optBoolean("allow");
-        allow.setVisibility(may && !at.over ? View.VISIBLE : View.GONE);
-        allow.setEnabled(at.allow && read);
+        allow.setVisibility(at.hasAllow(may) ? View.VISIBLE : View.GONE);
+        allow.setEnabled(may && at.allow && read);
         deny.setVisibility(at.over ? View.GONE : View.VISIBLE);
         deny.setEnabled(at.deny);
         close.setEnabled(true);
