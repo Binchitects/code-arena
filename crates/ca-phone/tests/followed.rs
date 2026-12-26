@@ -106,9 +106,12 @@ fn what_the_page_shows_is_followed_again_on_the_next_line_and_the_turn_so_far_is
     p.shell.forget();
     c.cut();
     c.heard_so_many(2, is("phone_follow"));
-    assert_eq!(of_line(&c, 2, "phone_follow"), [json!({"type": "phone_follow", "session": "a1"})]);
+    let again = of_line(&c, 2, "phone_follow");
+    assert_eq!((again.len(), &again[0]["session"]), (1, &json!("a1")));
+    // It has a number of the line's own, which the page is not told: it did not ask.
+    assert!(again[0]["n"].as_u64() > asked["n"].as_u64(), "{again:?}");
     // As the computer tells one who comes in the middle of a turn.
-    c.say(json!({"type": "phone_follow", "session": "a1", "write": true}));
+    c.say(json!({"type": "phone_follow", "n": again[0]["n"], "session": "a1", "write": true}));
     c.say(json!({"type": "state", "session": "a1", "mode": "ask", "running": true, "turn_started_at": 7,
         "messages": [{"role": "user", "text": "Why?", "turn": 1, "q": 1}], "earlier": 0, "first_turn": 1}));
     c.say(json!({"type": "turn_start", "session": "a1", "at": 7}));
@@ -163,7 +166,55 @@ fn what_is_not_shown_any_more_is_not_followed_again() {
 
     follow(4);
     p.page(json!({"type": "phone_follow", "row": "s:b2", "n": 5}));
-    assert_eq!(cut(&p), [json!({"type": "phone_follow", "session": "b2"})]);
+    let again = cut(&p);
+    assert_eq!((again.len(), &again[0]["session"]), (1, &json!("b2")));
+}
+
+/// A chat opened, left and opened again before the computer answered: what it says of the first time is about nothing
+/// that is followed now, though it names the same session. The page, which did not count, hears nothing of it, and the
+/// chat is followed on the next line.
+#[test]
+fn an_answer_to_a_follow_that_was_overtaken_changes_nothing() {
+    let c = Computer::start();
+    let p = Phone::paired(&c);
+    let last = |name: &'static str| c.all().into_iter().rev().find(|(_, m)| m["type"] == name).unwrap().1;
+    let follow = || p.page(json!({"type": "phone_follow", "row": "s:a1"}));
+    follow();
+    let first = c.heard(is("phone_follow"))["n"].clone();
+    p.page(json!({"type": "phone_leave"}));
+    let left = c.heard(is("phone_leave"))["n"].clone();
+    follow();
+    c.heard_so_many(2, is("phone_follow"));
+    let second = last("phone_follow")["n"].clone();
+    assert!(first.is_u64() && left.is_u64() && second.is_u64() && first != second);
+    p.shell.forget();
+    let late = "Another chat was opened, or this one was left, before it was followed.";
+    c.say(json!({"type": "phone_follow", "n": first, "session": "a1", "write": false, "error": late}));
+    c.say(json!({"type": "phone_refused", "n": first, "of": "phone_follow", "session": "a1", "why": "gone"}));
+    c.say(json!({"type": "phone_leave", "n": left, "session": "a1"}));
+    c.say(json!({"type": "phone_follow", "n": second, "session": "a1", "write": true}));
+    c.say(json!({"type": "notice", "session": "a1", "text": "after them"}));
+    p.shell.page(is("notice"));
+    let told: Vec<Value> = p.shell.pages().into_iter().filter(|m| m["type"] == "phone_follow").collect();
+    assert_eq!((told.len(), &told[0]["write"], told[0].get("error")), (1, &json!(true), None), "{told:?}");
+    assert!(!p.shell.pages().iter().any(|m| m["type"] == "app_note"), "{:?}", p.shell.pages());
+    c.cut();
+    c.heard_so_many(3, is("phone_follow"));
+    assert_eq!(of_line(&c, 2, "phone_follow")[0]["session"], "a1");
+
+    // The same where the page counts: it is told of each, and knows the one from the other.
+    p.shell.forget();
+    for n in [61, 62] {
+        p.page(json!({"type": "phone_follow", "row": "s:a1", "n": n}));
+    }
+    c.heard_so_many(5, is("phone_follow"));
+    let of_two = of_line(&c, 2, "phone_follow");
+    c.say(json!({"type": "phone_follow", "n": of_two[1]["n"], "session": "a1", "write": false, "error": late}));
+    c.say(json!({"type": "phone_follow", "n": of_two[2]["n"], "session": "a1", "write": true}));
+    assert_eq!(p.shell.page(|m| m["type"] == "phone_follow" && m["n"] == 61)["error"], late);
+    assert_eq!(p.shell.page(|m| m["type"] == "phone_follow" && m["n"] == 62)["write"], true);
+    c.cut();
+    c.heard_so_many(6, is("phone_follow"));
 }
 
 /// Opened with no line there, a chat is followed once there is one; and whether somebody looks is said with it.
