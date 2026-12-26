@@ -24,6 +24,7 @@ import java.security.cert.Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Arrays;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.KeyGenerator;
 
@@ -83,7 +84,7 @@ final class Keys {
     }
 
     /** Whether the phone has a screen lock: without one no key can ask for the person. */
-    private boolean locks() {
+    boolean locks() {
         return app.getSystemService(KeyguardManager.class).isDeviceSecure();
     }
 
@@ -111,9 +112,10 @@ final class Keys {
 
     /**
      * Asks for the fingerprint or the screen lock, and signs this one text after it. Only App.sign calls this, after
-     * the rule (Shown.take). The key itself holds it too: without the person the keystore signs nothing.
+     * the rule (Shown.take). The key itself holds it too: without the person the keystore signs nothing. what: the
+     * sheet's title, so that the person sees which question it is.
      */
-    void yes(Activity screen, byte[] text, CancellationSignal cancel, Executor own, Given given) {
+    void yes(Activity screen, String what, byte[] text, CancellationSignal cancel, Executor own, Given given) {
         Signature signature;
         try {
             signature = signature(YES);
@@ -152,6 +154,7 @@ final class Keys {
                     try {
                         new BiometricPrompt.Builder(screen)
                                 .setTitle(screen.getString(R.string.allow_once))
+                                .setSubtitle(what)
                                 .setAllowedAuthenticators(
                                         BiometricManager.Authenticators.BIOMETRIC_STRONG
                                                 | BiometricManager.Authenticators.DEVICE_CREDENTIAL)
@@ -163,6 +166,34 @@ final class Keys {
                         given.give(null, "fault");
                     }
                 });
+    }
+
+    /** Asks for the finger or the screen lock to open the app. over: whether it was the person; called once. */
+    void person(Activity screen, Consumer<Boolean> over) {
+        BiometricPrompt.AuthenticationCallback asked =
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                        over.accept(true);
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int code, CharSequence words) {
+                        over.accept(false);
+                    }
+                };
+        try {
+            new BiometricPrompt.Builder(screen)
+                    .setTitle(screen.getString(R.string.locked))
+                    .setAllowedAuthenticators(
+                            BiometricManager.Authenticators.BIOMETRIC_STRONG
+                                    | BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                    .build()
+                    .authenticate(new CancellationSignal(), screen.getMainExecutor(), asked);
+        } catch (RuntimeException e) {
+            Log.e("codearena", "the person could not be asked", e);
+            over.accept(false);
+        }
     }
 
     /** bytes closed, or opened. What is handed in is overwritten: when it is closed it was somebody's key. */

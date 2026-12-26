@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The names a reader of the screen, and scripts/android-emulator.py, find a part by. -->
+<resources>
+    <item name="unlock" type="id" />
+    <item name="pair_code" type="id" />
+    <item name="pair_go" type="id" />
+    <item name="pair_allow" type="id" />
+    <item name="pair_digits" type="id" />
+    <item name="pair_close" type="id" />
+    <item name="ask_allow" type="id" />
+    <item name="arena_url" type="id" />
+    <item name="arena_address" type="id" />
+    <item name="arena_user" type="id" />
+    <item name="arena_password" type="id" />
+    <item name="arena_budget" type="id" />
+    <item name="arena_key" type="id" />
+    <item name="arena_code" type="id" />
+    <item name="arena_go" type="id" />
+    <item name="ca_number" type="id" />
+    <item name="ca_yes" type="id" />
+</resources>

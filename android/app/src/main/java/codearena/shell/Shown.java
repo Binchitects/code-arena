@@ -14,18 +14,35 @@ final class Shown {
         CAMERA,
         SHEET,
         /** The six digits, and how the pairing ended. */
-        DIGITS
+        DIGITS,
+        /** Signing in to Arena. */
+        ARENA,
+        SETTINGS,
+        ABOUT,
+        LICENCES
     }
 
     private What what = What.NOTHING;
+
+    /** Where Back leads from a screen that the settings opened. */
+    private What under = What.NOTHING;
 
     /** The number of the sheet that is open; 0: none. */
     private long sheet;
 
     private boolean question;
 
+    /** What the open sheet asks. */
+    private String words = "";
+
     /** The question's sheet Allow was pressed on and nothing was signed for yet; 0: none. */
     private long allowed;
+
+    /** The digits that are drawn are of a pairing that goes on. */
+    private boolean pairs;
+
+    /** The person closed the digits: what is still said of a pairing is passed over until the next code is read. */
+    private boolean passes;
 
     synchronized What what() {
         return what;
@@ -36,18 +53,52 @@ final class Shown {
         return sheet;
     }
 
-    /** Another of the shell's screens, or the page: a sheet that was open is not any more. */
-    synchronized void go(What to) {
-        what = to;
-        sheet = 0;
-        allowed = 0;
+    synchronized boolean isQuestion() {
+        return what == What.SHEET && question;
     }
 
-    /** A sheet is drawn, in the place of what was there. Pairing's is no question: it is signed by the key "who". */
-    synchronized void sheet(long number, boolean question) {
+    /** Whether what stands there is for nobody's picture: a code, the digits, a password, a certificate's number. */
+    synchronized boolean isSecret() {
+        switch (what) {
+            case FORM:
+            case CAMERA:
+            case DIGITS:
+            case ARENA:
+                return true;
+            case SHEET:
+                return !question;
+            default:
+                return false;
+        }
+    }
+
+    /** Another of the shell's screens, or the page: a sheet that was open is not any more. */
+    synchronized void go(What to) {
+        if (to == What.NOTHING || to == What.SETTINGS || what == What.NOTHING) {
+            under = What.NOTHING;
+        } else if (what == What.SETTINGS) {
+            under = What.SETTINGS;
+        }
+        what = to;
+        sheet = 0;
+        words = "";
+        allowed = 0;
+        pairs = false;
+    }
+
+    /**
+     * A sheet is drawn, in the place of what was there. Pairing's is no question: it is signed by the key "who". The
+     * sheet that is open, said again with another state, keeps the press; one that asks something else under the same
+     * number does not, and neither does one whose question is settled (over).
+     */
+    synchronized void sheet(long number, boolean question, String words, boolean over) {
+        boolean same = number != 0 && number == sheet && question == this.question && words.equals(this.words);
+        long pressed = same && !over ? allowed : 0;
         go(What.SHEET);
         sheet = number;
         this.question = question;
+        this.words = words;
+        allowed = pressed;
     }
 
     /** The engine says that a sheet is over; whether it was the open one, which is then closed. */
@@ -77,11 +128,61 @@ final class Shown {
         return may;
     }
 
+    /** The app locked itself: whoever opens it again presses anew. */
+    synchronized void lock() {
+        allowed = 0;
+    }
+
     /** Back, one step: -1 when that is the page's own; else the number of the sheet it closed, or 0. */
     synchronized long back() {
-        if (what == What.NOTHING) return -1;
         long closed = sheet;
-        go(what == What.CAMERA ? What.FORM : What.NOTHING);
+        switch (what) {
+            case NOTHING:
+                return -1;
+            case CAMERA:
+                // Without go(): the settings may still be under the form.
+                what = What.FORM;
+                break;
+            case LICENCES:
+                what = What.ABOUT;
+                break;
+            case FORM:
+            case ARENA:
+            case ABOUT:
+                go(under);
+                break;
+            default:
+                go(What.NOTHING);
+        }
         return closed;
+    }
+
+    // ---- pairing ----
+
+    /** A code goes to the engine: what it says of a pairing from now on is shown. */
+    synchronized void code() {
+        passes = false;
+    }
+
+    /** How a pairing stands, or how it ended (over): whether it is drawn. */
+    synchronized boolean pairing(boolean over) {
+        if (passes) return false;
+        go(What.DIGITS);
+        pairs = !over;
+        return true;
+    }
+
+    /** The digits are about to be left: whether a pairing goes on that the engine must end. */
+    synchronized boolean leavesPairing() {
+        if (!pairs) return false;
+        pairs = false;
+        passes = true;
+        return true;
+    }
+
+    /** The engine's parts began anew: they know no sheet and no pairing of before. */
+    synchronized void anew() {
+        leavesPairing();
+        if (what == What.SHEET || what == What.DIGITS) go(What.NOTHING);
     }
 }
