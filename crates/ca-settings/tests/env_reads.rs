@@ -50,6 +50,8 @@ const ALLOWED: &[(&str, &str)] = &[
     // app's engine itself is kept from the environment by crates/ca-phone/clippy.toml.
     ("ca-phone/tests/protocol.rs", "std::env::var_os(\"PHONE_DOC\")"),
     ("ca-phone/tests/engine.rs", "std::env::var_os(HERE)"),
+    // The folder the desk's tests give the stand-in driver they start, which is this same test program.
+    ("ca-cli/tests/phone_desk.rs", "std::env::var(\"CODE_ARENA_HOME\")"),
     // The file that names a real Arena for the engine's test against one, which is run by hand alone.
     ("ca-phone/tests/live_arena.rs", "std::env::var(\"LIVE_ARENA\")"),
     // Whether the safe-run tests must run (the builder with bubblewrap), in a test.
@@ -105,8 +107,6 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/telemetry.rs", "std::env::var(\"CODE_ARENA_TELEMETRY_LAST_MS\")"),
     // A test's own: the stand-in for the service manager goes before the system's.
     ("ca-cli/tests/keep_going.rs", "std::env::var(\"PATH\")"),
-    // A test's own: it runs itself as a phone's driver, told the test's home as the real one is.
-    ("ca-cli/tests/phone_desk.rs", "std::env::var(\"CODE_ARENA_HOME\")"),
     // A test's own: the stand-in for a program goes before the system's.
     ("ca-cli/tests/cli.rs", "std::env::var(\"PATH\")"),
     // Whom a task of Windows' is for: the person's domain and name, whole only in the variables.
