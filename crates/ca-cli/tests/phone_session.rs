@@ -570,6 +570,44 @@ fn a_phone_reads_what_the_session_changed_a_part_at_a_time() {
     d.ends();
 }
 
+/// What a line asks with a number of its own (`n`) is answered to it with that number, as the protocol has it: the
+/// app waits for the answer by it.
+#[test]
+fn an_answer_to_one_line_holds_the_number_the_line_asked_with() {
+    let p = Place::with(&json!({"agent.mode": "auto-edit"}));
+    let mut d = p.phones(&[]);
+    d.follow();
+    d.phone(&json!({"type": "phone_send", "text": "go", "key": "k1", "when": "now"}));
+    p.asked().calls("run_shell", &json!({"command": "echo made > made.txt"}));
+    let ask = d.named("phone_ask");
+    assert!(ask["n"].is_null(), "nobody asked for it: {ask}");
+    // Asked for by its name, and one that is not there.
+    d.phone_of(2, &ALL, &json!({"type": "phone_question", "id": ask["id"], "n": 15}));
+    let v = d.until(|v| v["type"] == "lend" && v["to"] == 2 && v["m"]["type"] == "phone_ask");
+    assert_eq!((&v["m"]["n"], &v["m"]["id"]), (&json!(15), &ask["id"]));
+    d.phone_of(2, &ALL, &json!({"type": "phone_question", "id": "turn:99", "n": 16}));
+    let v = d.until(|v| v["type"] == "lend" && v["to"] == 2 && v["m"]["type"] == "phone_refused");
+    assert_eq!((&v["m"]["n"], &v["m"]["why"]), (&json!(16), &json!("gone")));
+    // What the session answers to the line that asked: its changes, and its state once more.
+    d.phone(&json!({"type": "phone_changes", "n": 17}));
+    assert_eq!(d.named("phone_changes")["n"], 17);
+    d.phone(&json!({"type": "state", "n": 18}));
+    assert_eq!(d.told(|m| m["type"] == "state" && !m["n"].is_null())["n"], 18);
+    // The number is good for one answer: the next state has none.
+    d.phone(&json!({"type": "state"}));
+    assert!(d.named("state")["n"].is_null());
+    // A refusal holds it as well.
+    d.phone_of(1, &["look"], &json!({"type": "job_stop", "id": "shell:1", "n": 19}));
+    let v = d.until(|v| v["type"] == "lend" && v["m"]["type"] == "phone_refused" && v["m"]["of"] == "job_stop");
+    assert_eq!((&v["m"]["n"], &v["m"]["why"]), (&json!(19), &json!("rights")));
+    d.phone(&json!({"type": "phone_change", "path": "nowhere.txt", "n": 20}));
+    assert_eq!(d.named("phone_change")["n"], 20);
+    d.phone(&answer(&ask, false));
+    p.asked().says("Then not.");
+    d.named("turn_end");
+    d.ends();
+}
+
 #[test]
 fn a_line_that_follows_no_session_here_asks_for_a_question_and_answers_it() {
     let p = Place::new();

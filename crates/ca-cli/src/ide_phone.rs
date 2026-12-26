@@ -150,10 +150,15 @@ struct Seen {
     lines: HashSet<u64>,
     /// The names of the words taken last, the newest last: the same words sent again are not taken twice.
     keys: VecDeque<String>,
+    /// What lines asked with a number of their own (`n`) and were not answered yet: the line, the answer's name, the
+    /// number. The answer to that line holds the same.
+    asked: VecDeque<(u64, &'static str, Value)>,
 }
 
 /// How many names of words are kept.
 const KEYS: usize = 500;
+/// How many numbers of questions not answered yet are kept.
+const ASKED: usize = 64;
 
 impl Phones {
     fn seen(&self) -> MutexGuard<'_, Seen> {
@@ -182,6 +187,22 @@ impl Phones {
     pub fn asking(self: &std::sync::Arc<Self>) -> Asking {
         self.stands.send_modify(|n| n.asking += 1);
         Asking(self.clone())
+    }
+
+    /// Line `line` asked with the number `n` what a message named `answer` answers.
+    fn asks(&self, line: u64, answer: &'static str, n: Value) {
+        let mut seen = self.seen();
+        if seen.asked.len() == ASKED {
+            seen.asked.pop_front();
+        }
+        seen.asked.push_back((line, answer, n));
+    }
+
+    /// The number line `line` gave to what is answered by a message named `name`, once: the oldest such.
+    pub fn number(&self, line: u64, name: &str) -> Option<Value> {
+        let mut seen = self.seen();
+        let at = seen.asked.iter().position(|(l, of, _)| *l == line && *of == name)?;
+        seen.asked.remove(at).map(|(.., n)| n)
     }
 
     /// Words that were taken came to nothing after all: sent again they are new.
@@ -257,6 +278,7 @@ fn leave(sh: &Shared) {
     let lines = {
         let mut seen = phones.seen();
         seen.followed = false;
+        seen.asked.clear();
         std::mem::take(&mut seen.lines)
     };
     for line in lines {
@@ -357,7 +379,17 @@ fn read(sh: &Shared, asks: &Asks, said: &Value, from: &From<'_>, running: bool) 
     let (what, mut m) = for_phone(from.right, said)?;
     let phones = sh.kept.of::<Phones>();
     phones.seen().lines.insert(from.face - PHONES);
+    // Its answer to this line holds the line's own number for it (`lend.rs` puts it in), once it is known to be given.
+    let answer = if what.name == "phone_question" { "phone_ask" } else { what.name };
+    let answer = ca_phone::wire::names::find(Way::ComputerToPhone, answer).map(|a| a.name);
+    let number = answer.zip(Some(m["n"].clone()).filter(|n| !n.is_null()));
+    let numbered = || {
+        if let Some((answer, n)) = number.clone() {
+            phones.asks(from.face - PHONES, answer, n);
+        }
+    };
     if what.name == "phone_question" {
+        numbered();
         let id = &m["id"];
         send_to(&sh.out, Some(from.face), json!({"type": TOLD, "session": sh.session, "id": id}));
         return Ok(None);
@@ -387,6 +419,7 @@ fn read(sh: &Shared, asks: &Asks, said: &Value, from: &From<'_>, running: bool) 
         }
         seen.keys.push_back(key.to_string());
     }
+    numbered();
     match what.name {
         "phone_send" => {
             let mut to = json!({"type": "send", "text": m["text"], "key": m["key"], PHONE: from.name});

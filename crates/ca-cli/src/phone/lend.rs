@@ -190,8 +190,13 @@ impl Teller {
                     "state" => self.state(m, to.is_some()),
                     _ => vec![m],
                 };
+                // What a line asked with a number of its own is answered with that number.
+                let n = to.and_then(|line| self.phones.number(line, if kind == TOLD { "phone_ask" } else { &kind }));
                 for mut m in told {
                     m["session"] = json!(session);
+                    if let Some(n) = n.as_ref().filter(|_| numbered(&kind, &m)) {
+                        m["n"] = n.clone();
+                    }
                     if let Some(mut m) = passes::to_phone(Right::Work, &m) {
                         if let Some(o) = m.as_object_mut() {
                             o.shift_remove("session");
@@ -283,6 +288,16 @@ impl Teller {
             }
         }
         out
+    }
+}
+
+/// Whether `m` is the answer to what was asked and answered by a message named `kind` (a question asked for by its
+/// name is answered by `phone_ask`, or by why not).
+fn numbered(kind: &str, m: &Value) -> bool {
+    match m["type"].as_str() {
+        Some("phone_ask" | "phone_refused") => kind == TOLD,
+        Some(name) => name == kind,
+        None => false,
     }
 }
 
