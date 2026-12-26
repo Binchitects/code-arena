@@ -15,6 +15,108 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v2.13.0 (2026-12-27)
+
+### :rocket: Epics and highlights
+
+- **Code Arena on your Android phone.** See what runs and what waits on your computer, read and go on with your chats,
+  answer the agent's questions with your fingerprint, and start something new. With the computer off, your chats go on
+  through your Arena.
+- **Messages that wait.** While the agent works, a message goes into the run, as before, or waits until the work is over
+  and then runs as a turn of its own.
+- **Code Arena keeps itself up to date**, by itself where that is safe, or through the package manager that installed it.
+- **The VS Code extension brings Code Arena with it.** There is nothing to install beside it.
+
+Phones are off until you switch them on, and while they are off nothing on your computer listens for one.
+
+### :sparkles: New features & Enhancements
+
+The Android app
+
+- `code-arena-android-2.13.0.apk` is on the release's page, for Android 11 or later on a 64-bit phone. It is not in Google
+  Play. docs/phone.md says how to install it, what a phone may do, and what to do when one is lost.
+- Pair it by a code on the computer's screen and six digits you compare: Phones... in the gear's menu, or
+  `code-arena phone on` and `code-arena phone add`. The phone reaches the computer in your own network or VPN, never on a
+  public address, and no service of ours stands between them.
+- What runs, what waits for you, what ended today, the history of all your folders and a search in it. A chat is followed as
+  it goes, with the files it changed, and one that is open in a window goes on there at the same time.
+- Write in a chat, see and change what waits in it, stop it, begin a chat or a background task in a folder you trust, and run a
+  schedule or an Arena agent you have.
+- A question is allowed on the phone for this one time only, with your fingerprint or the screen lock each time. The whole
+  command or change is shown first.
+- For each phone you choose what it may do: read and follow, also answer and stop, or also write and start. It can never
+  change the mode of a session or the settings, say "always", trust a folder, or run `/` and `!` commands. A chat in the mode
+  yolo can be read and stopped from a phone, and not written in. A phone that may only answer chooses among the agent's
+  options and adds no words of its own.
+- Signed in to your Arena on the phone, you go on with the chats kept there while the computer is away. Such a chat has no
+  files and no commands. The phone gets a key of its own from Arena with a monthly limit, and signing out takes it back.
+- The app locks itself after five minutes, keeps what you read last for when there is no network, and forgets it when you
+  say so or when the phone is removed on the computer; a phone that was away then forgets it when it next reaches the
+  computer.
+- A phone that was away for 30 days is asked about again before it is let in, and every open window tells of it. It gets no
+  more than it had.
+- When you switch phones off, or take a phone away, what it left waiting in a chat does not begin. What it had already sent
+  into a running answer can still be read by it.
+- With `notify.push` and phones on, a notice in the ntfy app leads to Code Arena on the phone. The app itself does not tell you
+  when a run waits or ends.
+
+Messages that wait
+
+- While the agent works there are two ways to send: into the run, which reads it at its next step, or into a queue, whose
+  messages run one after the other once the work is over. Enter does the one, Ctrl+Enter the other (Cmd+Enter on macOS,
+  Ctrl+O in the terminal). `chat.whileWorking` says which of the two Enter does; at first it goes into the run, as before.
+- The queue is a list over the box in the window, in the browser, in VS Code and, as `/queued`, in the terminal: change a
+  message, move it, remove it, send it into the run now, hold all of them or go on.
+- After Stop or a failed answer the queue is held and nothing starts by itself. It is there after a restart, held as well;
+  pictures and other attached files are then gone, and the message says so.
+
+Updates by themselves
+
+- Code Arena looks once a day. Homebrew's is updated in the background, Scoop's and winget's once the last Code Arena is
+  closed. On Debian, Ubuntu and Fedora the system's own automatic updates take Code Arena along where they are switched on
+  (the .deb brings `/etc/apt/apt.conf.d/51code-arena` for that, which names Code Arena's own repository alone);
+  else Update Now asks for the administrator's password in the system's own dialog. For pacman, Nix, Chocolatey and
+  `cargo install` the command is said.
+- One from the install script or an archive is fetched and checked, and one click puts it in place. It will be put in place
+  without a click once the releases are signed.
+- What runs goes on: nothing is restarted, and "restart to use it" is said. If the new program does not start, the one before is
+  put back. `update.auto` switches it off, and an administrator can lock it. `code-arena update --check` and
+  `code-arena doctor` say how it stands.
+
+The VS Code extension
+
+- It has the program inside, for Linux, Alpine, macOS and Windows on Intel or AMD and on ARM processors. VS Code picks the
+  right one and updates both together. On other systems, and with `codeArena.cliPath`, it uses the program you installed.
+- What must outlive the editor (the PET on the desktop, a start at login, timers for schedules, answering phones) still needs a
+  Code Arena you installed; the one inside says so.
+
+Core Intel
+
+- Its tools now connect when Arena publishes them under a name of its own that your computer does not know, though it knows
+  Arena's. Code Arena then goes to Arena's address and asks for Core Intel by its name. Your key is sent only after a trusted
+  certificate for that name, and an address you set yourself is used as you wrote it. `code-arena doctor` and `/mcp` say when
+  this way is taken.
+
+Other
+
+- For programs that speak the editor protocol: `when` says at each message whether it goes into the run or the queue, and
+  `queue` tells what waits (docs/editor-protocol.md). Without it a message goes as before.
+- The descriptions of settings with a switch are shown whole, on more than one line where they need it.
+
+### :bug: Bugs fixed
+
+- With a model that takes only some thinking levels, and not the one Arena asks for when you chose none, no question was
+  answered. Code Arena now sends the nearest level the model takes, and says which.
+- A search in the settings said how many it had found, and could show others in their place.
+- After Code Arena's file was replaced by a newer one, a schedule, a background job or another window could not be started from
+  the one still running, until it was restarted.
+
+### :boom: Breaking changes & Deprecations
+
+- **The VS Code extension has another identifier**: `binchitects.binchitects-code-arena` instead of `binchitects.code-arena`.
+  To VS Code it is another extension. If the old one is still there, the new one says so and has a button that removes it. Your
+  sessions and settings stay.
+
 ## v2.12.1 (2026-12-26)
 
 ### :bug: Bugs fixed

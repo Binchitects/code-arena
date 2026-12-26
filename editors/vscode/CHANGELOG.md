@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.13.0 (2026-12-27)
+
+- Code Arena is inside the extension: there is nothing to install beside it. VS Code picks the one for your system and
+  updates both together. `codeArena.cliPath` still names another one.
+- The extension has another identifier, `binchitects.binchitects-code-arena`. If the old one is still installed, this one
+  says so and removes it at a press of a button. Your sessions and settings stay.
+- Messages that wait: while the agent works, a message goes into the run or into a queue that you can change, order, hold
+  and clear.
+
 ## 2.12.1 (2026-12-26)
 
 - No change of the extension itself. It works with Code Arena 2.12.1.
