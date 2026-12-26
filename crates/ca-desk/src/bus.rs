@@ -41,7 +41,7 @@ fn ways(address: &str) -> Vec<Way> {
 }
 
 /// `%2F` and its like as the characters they are.
-fn plain(value: &str) -> Option<String> {
+pub fn plain(value: &str) -> Option<String> {
     let (mut out, mut rest) = (Vec::new(), value.as_bytes());
     while let Some((first, after)) = rest.split_first() {
         if *first == b'%' {
@@ -181,6 +181,15 @@ impl Bus {
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => Ok(()),
             Err(e) => Err(e),
+        }
+    }
+
+    /// As [`Bus::more`], waiting no longer than this for it; nothing may have come then.
+    pub fn more_within(&mut self, limit: Duration) -> Result<()> {
+        self.socket.set_read_timeout(Some(limit.max(Duration::from_millis(1))))?;
+        match self.more() {
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Ok(()),
+            other => other,
         }
     }
 

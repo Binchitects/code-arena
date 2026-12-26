@@ -381,4 +381,4 @@ impl Stay {
 
 #[cfg(test)]
 #[path = "linux_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -754,6 +754,7 @@ dependencies = [
  "base64 0.22.1",
  "bincode",
  "ca-core",
+ "ca-desk",
  "ca-llm",
  "ca-net",
  "ca-pty",

@@ -114,6 +114,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // Where the person's session bus is, which the desktop's tray is told of the icon by: the system's to say.
     ("ca-desk/src/bus.rs", "std::env::var(\"DBUS_SESSION_BUS_ADDRESS\")"),
     ("ca-desk/src/bus.rs", "std::env::var(\"XDG_RUNTIME_DIR\")"),
+    // Whose screen a picture would be of (SSH's names), whether there is one (the displays', WSL's), and where the program
+    // is that takes it: the names in that file's list, each the system's.
+    ("ca-desk/src/screen.rs", "std::env::var_os(name)"),
     // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.
     ("ca-tools/src/browser/launch.rs", "std::env::var_os(\"CA_BROWSER_PARENT\")"),
     // A test's own: it runs itself as a process with a limit on file sizes, told the folder to write in.

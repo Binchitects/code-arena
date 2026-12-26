@@ -10,7 +10,7 @@ use crate::Sign;
 use crate::wire::HEAD;
 
 /// Nothing here takes this long: it is how long a test waits for what never comes before it fails.
-const NEVER: Duration = Duration::from_secs(60);
+pub(crate) const NEVER: Duration = Duration::from_secs(60);
 
 fn look(sign: Sign) -> Look {
     Look { sign, words: "Code Arena".into() }
@@ -27,7 +27,7 @@ fn ear() -> (Ear, mpsc::Receiver<Heard>) {
 }
 
 /// The bus' end of one connection.
-struct Far {
+pub(crate) struct Far {
     socket: UnixStream,
     kept: Vec<u8>,
     serial: u32,
@@ -35,7 +35,7 @@ struct Far {
 
 impl Far {
     /// Takes the next connection as the bus does, up to the answer to its hello.
-    fn accept(at: &UnixListener) -> Far {
+    pub(crate) fn accept(at: &UnixListener) -> Far {
         let (socket, _) = at.accept().expect("a connection");
         socket.set_read_timeout(Some(NEVER)).expect("a limit");
         let mut far = Far { socket, kept: Vec::new(), serial: 100 };
@@ -58,7 +58,7 @@ impl Far {
     }
 
     /// The next message; none when the connection was closed.
-    fn next(&mut self) -> Option<Message> {
+    pub(crate) fn next(&mut self) -> Option<Message> {
         loop {
             if let Some(head) = self.kept.first_chunk::<HEAD>() {
                 let length = Message::length(head).expect("a length");
@@ -77,20 +77,20 @@ impl Far {
         }
     }
 
-    fn expect(&mut self, member: &str) -> Message {
+    pub(crate) fn expect(&mut self, member: &str) -> Message {
         let message = self.next().expect("still open");
         assert_eq!(message.member, member, "{message:?}");
         message
     }
 
-    fn send(&mut self, mut message: Message) -> u32 {
+    pub(crate) fn send(&mut self, mut message: Message) -> u32 {
         self.serial += 1;
         message.serial = self.serial;
         self.socket.write_all(&message.bytes()).expect("written");
         self.serial
     }
 
-    fn answer(&mut self, to: &Message, body: Vec<Value>) {
+    pub(crate) fn answer(&mut self, to: &Message, body: Vec<Value>) {
         self.send(Message {
             kind: Kind::Return,
             answers: Some(to.serial),
@@ -100,7 +100,7 @@ impl Far {
         });
     }
 
-    fn refuse(&mut self, to: &Message, error: &str) {
+    pub(crate) fn refuse(&mut self, to: &Message, error: &str) {
         self.send(Message {
             kind: Kind::Error,
             answers: Some(to.serial),
@@ -174,7 +174,7 @@ impl Far {
 }
 
 /// A place for a bus of the test's own.
-fn place() -> (tempfile::TempDir, UnixListener, String) {
+pub(crate) fn place() -> (tempfile::TempDir, UnixListener, String) {
     let d = tempfile::tempdir().expect("temp");
     let at = UnixListener::bind(d.path().join("bus")).expect("bind");
     let address = format!("unix:path={},guid=0123456789abcdef0123456789abcdef", d.path().join("bus").display());
@@ -330,9 +330,9 @@ fn an_icon_dropped_by_what_it_hears_does_not_wait_for_itself() {
 
 /// A real `dbus-daemon` on a socket and with a configuration of the test's own; none where the machine has none that
 /// runs. It is ended with this.
-struct Daemon {
+pub(crate) struct Daemon {
     child: Child,
-    address: String,
+    pub(crate) address: String,
     _folder: tempfile::TempDir,
 }
 
@@ -343,7 +343,7 @@ impl Drop for Daemon {
     }
 }
 
-fn daemon() -> Option<Daemon> {
+pub(crate) fn daemon() -> Option<Daemon> {
     let folder = tempfile::tempdir().expect("temp");
     let child = daemon_in(folder.path())?;
     let address = format!("unix:path={}", folder.path().join("bus").display());
