@@ -374,6 +374,59 @@ fn a_kill_with_a_sheet_open_is_no_yes_and_leaves_nothing_of_the_question() {
     }
 }
 
+// ---- the computer works ----
+
+/// Pairs, follows a session, and has heard half of its answer.
+#[test]
+#[ignore = "run by the test beside it, which kills it"]
+fn child_follows() {
+    let Some(folder) = folder() else { return };
+    let s = shell::StandIn::kept(&folder.join("keystore"));
+    let e = engine(&folder.join("engine"), &s);
+    let code = std::fs::read_to_string(folder.join("code")).unwrap();
+    e.shell(json!({"type": "shell_code", "text": code}).to_string().as_bytes(), None);
+    let sheet = s.shell(|m| m["type"] == "show_sheet")["sheet"].as_u64().unwrap();
+    s.press(&e, sheet, "allow");
+    s.page(|m| m["type"] == "app_state" && m["computer"]["away"] == false);
+    e.page(br#"{"type": "phone_follow", "row": "s:a1"}"#);
+    s.page(|m| m["type"] == "text" && m["delta"] == "The coupon ");
+    stay();
+}
+
+/// Killed while the computer works on an answer: it goes on there. The phone says nothing by itself at the next start,
+/// neither a Stop nor the words, and gets the turn so far whole once the chat is opened.
+#[test]
+fn a_kill_while_the_computer_works_stops_nothing_and_the_turn_comes_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    for sub in ["engine", "keystore"] {
+        std::fs::create_dir(dir.path().join(sub)).unwrap();
+    }
+    let c = computer::Computer::start();
+    std::fs::write(dir.path().join("code"), c.code()).unwrap();
+    let half = |text: &str| {
+        c.say(json!({"type": "turn_start", "session": "a1", "at": 7}));
+        c.say(json!({"type": "text", "session": "a1", "delta": text}));
+    };
+    std::thread::scope(|all| {
+        all.spawn(|| {
+            c.heard(|m| m["type"] == "phone_follow");
+            half("The coupon ");
+        });
+        killed("child_follows", dir.path(), 1);
+    });
+    c.ended(1);
+    let s = shell::StandIn::kept(&dir.path().join("keystore"));
+    let e = engine(&dir.path().join("engine"), &s);
+    c.signed_in(2);
+    e.page(br#"{"type": "phone_follow", "row": "s:a1"}"#);
+    c.heard_so_many(2, |m| m["type"] == "phone_follow");
+    c.say(json!({"type": "state", "session": "a1", "mode": "ask", "running": true, "turn_started_at": 7, "earlier": 0,
+        "first_turn": 1, "messages": [{"role": "user", "text": "Why?", "turn": 1, "q": 1}]}));
+    half("The coupon was taken off twice.");
+    s.page(|m| m["type"] == "text" && m["delta"] == "The coupon was taken off twice.");
+    assert!(!c.names().iter().any(|n| n == "phone_stop" || n == "phone_send"));
+}
+
 // ---- removed at the computer ----
 
 /// What the phone had of the computer that removed it, by what each is.
