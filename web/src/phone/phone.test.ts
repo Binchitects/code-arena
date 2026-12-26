@@ -244,13 +244,17 @@ test("a chat at rest goes on through Arena when the computer is away", () => {
   assert.equal(of("phone_follow").length, 2);
 });
 
-test("a run the computer does not tell of any more is not shown as working, and is followed again when the list tells of it", () => {
+test("a run the computer does not tell of any more is not shown as working, and is followed again only when the list says it can be again", () => {
   followed("s:1", { running: true, turn_started_at: 100, now: 200 });
   assert.equal(session.running, true);
   hear({ type: "phone_leave", row: "s:1", why: "It was closed on SHOP-PC." });
   assert.deepEqual([p.open()!.how, p.open()!.why, session.running, p.turn()], ["read", "It was closed on SHOP-PC.", false, undefined]);
+  // What the computer closed is not opened there again by a list that merely changed.
+  hear({ type: "phone_list", part: "change", rows: [row("s:1", { state: "working", title: "Another name" })], at: 9 });
   assert.equal(of("phone_follow").length, 1);
-  hear({ type: "phone_list", part: "change", rows: [row("s:1", { state: "working", open: "window" })], at: 9 });
+  // The list says it cannot be followed, and later that it can: then it is.
+  hear({ type: "phone_list", part: "change", rows: [row("s:1", { follow: false, write: false, open: "terminal" })], at: 10 });
+  hear({ type: "phone_list", part: "change", rows: [row("s:1", { state: "working" })], at: 11 });
   assert.equal(of("phone_follow").length, 2);
 });
 

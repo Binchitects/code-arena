@@ -525,9 +525,9 @@ function ofRow(m: Line): void {
     case "phone_leave":
       // Asked for by the page itself, it says nothing.
       if (!m.why) return;
-      // The computer tells no more of it: nothing here knows when its turn ends, so none is shown as running. When
-      // the list tells of the row again it is asked for anew.
-      asked = "";
+      // The computer tells no more of it: nothing here knows when its turn ends, so none is shown as running. It is
+      // not asked for again by itself while the list says the same of it: what was closed there is not opened there
+      // by a phone nobody touched.
       return batch(() => {
         setTurn(undefined);
         setStopping(undefined);
