@@ -157,7 +157,7 @@ impl Tool for BrowserTool {
             ),
             Which::Screenshot => (
                 "browser_screenshot",
-                "Saves a picture of the current page (what the viewport shows, the whole page, or one element) in .code-arena/media, where the person sees it, and says where.",
+                "Shows you a picture of the current page (what the viewport shows, the whole page, or one element), saves it in .code-arena/media, where the person sees it, and says where.",
                 schema(
                     json!({"full_page": {"type": "boolean", "description": "The whole page, not only what is in view."},
                            "uid": {"type": "string", "description": "Only this element (a uid from browser_snapshot)."}}),
@@ -1880,7 +1880,8 @@ async fn screenshot(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Re
         shown_url(&page.url()),
         shown_path(&file, ctx)
     ));
-    o.wrote.push(file);
+    o.wrote.push(file.clone());
+    o.pictures.push(file);
     Ok(o)
 }
 
@@ -2985,6 +2986,7 @@ mod tests {
         assert_eq!(o.wrote.len(), 1);
         assert!(o.wrote[0].parent().is_some_and(|d| d.ends_with(".code-arena/media")));
         assert_eq!(std::fs::read(&o.wrote[0]).expect("png"), crate::browser::fake::PNG);
+        assert_eq!(o.pictures, o.wrote, "and the model is shown it");
         drop(dir);
     }
 

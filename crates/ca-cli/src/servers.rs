@@ -920,13 +920,20 @@ impl Tool for McpTool {
             Ok(r) => {
                 // Marked before the lines about what was saved, which are Code Arena's (the faces read them).
                 let mut text = self.server.said(r.text);
+                let mut pictures = Vec::new();
                 for (i, m) in r.media.iter().enumerate() {
                     match save_media(&self.media_dir, &self.def.name, i, m) {
-                        Ok(p) => text.push_str(&format!(
-                            "\n(Saved {} as {}: tell the person where it is.)",
-                            m.mime,
-                            p.display()
-                        )),
+                        Ok(p) => {
+                            text.push_str(&format!(
+                                "\n(Saved {} as {}: tell the person where it is.)",
+                                m.mime,
+                                p.display()
+                            ));
+                            // By its bytes, whatever the server calls it.
+                            if ca_llm::pictures::kind_of(&m.bytes).is_some() {
+                                pictures.push(p);
+                            }
+                        }
                         Err(e) => text.push_str(&format!("\n(A {} came back but could not be saved: {e})", m.mime)),
                     }
                 }
@@ -934,6 +941,7 @@ impl Tool for McpTool {
                 if o.text.is_empty() {
                     o.text = "(no output)".into();
                 }
+                o.pictures = pictures;
                 o
             }
         }
