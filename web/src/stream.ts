@@ -184,7 +184,7 @@ export const [jobOutput, setJobOutput] = createStore<Record<string, string>>({})
 let socket: WebSocket | undefined;
 let wait = 500;
 let host: VsCodeTransport | undefined;
-let phone: PhoneTransport<Line> | undefined;
+let phone: { port: PhoneTransport<Line>; out(v: Record<string, unknown>): Line | null } | undefined;
 
 /** Whether the page runs in a VS Code webview (the transport is postMessage, the layout the chat alone). */
 export const vscode = inVsCode();
@@ -230,7 +230,10 @@ export function ask(m: ReturnType<(typeof toHost)[keyof typeof toHost]>): void {
 /** Whether it was sent: not while the page is away from the session. */
 export function send(v: Record<string, unknown>): boolean {
   if (host) return host.send(v);
-  if (phone) return phone.send(v);
+  if (phone) {
+    const line = phone.out(v);
+    return line !== null && phone.port.send(line);
+  }
   if (socket?.readyState !== WebSocket.OPEN) return false;
   socket.send(JSON.stringify(v));
   return true;
@@ -397,8 +400,9 @@ export function onMessage(m: any): void {
       );
       break;
     case "tool_end": {
-      // In the editor: a change shown is told to the host, which warns when the file is open with unsaved changes.
-      const change = vscode ? changeOf(m) : undefined;
+      // In the editor: a change shown is told to the host, which warns when the file is open with unsaved changes. The
+      // app shows a change by its counts, with a way to its lines.
+      const change = vscode || phone ? changeOf(m) : undefined;
       const several = severalOf(m);
       if (vscode) for (const p of pathsOf({ change, several })) host?.post(toHost.changed(p));
       setItems(
@@ -562,9 +566,10 @@ function connectVsCode(): void {
   host.ready();
 }
 
-/** The page in the Android app: `send` goes to the app's engine from now on, and what the engine says comes to `hooks`. */
-export function connectPhone(hooks: { message(m: Line): void; open(): void }): void {
-  phone = new PhoneTransport(window, { heard, ...hooks });
+/** The page in the Android app: `send` goes to the app's engine from now on, and what the engine says comes to `hooks`.
+ * `out` makes each line as it goes out (`phone/gate.ts`); null: it does not go. */
+export function connectPhone(hooks: { message(m: Line): void; open(): void; out?(v: Record<string, unknown>): Line | null }): void {
+  phone = { port: new PhoneTransport(window, { heard, message: hooks.message, open: hooks.open }), out: hooks.out ?? ((v) => v as Line) };
 }
 
 export function connect(): void {
