@@ -14,6 +14,7 @@
 //! - `phone_answer{id, yes, of, by}` settles the question that is open under that id when its string is the one the
 //!   phone was told (`question.rs`): once, never for always. `answered{id, answer, by, job?}` says so to every face.
 //! - `phone_question{id}`, `phone_changes`, `phone_change{path, from?}` are answered to the line that asked.
+//! - `question_answer` picks among the agent's choices; with words of the phone's own it is refused in yolo.
 //! - Everything else a phone may say is a message the driver has already; what would begin work is refused in yolo.
 //!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver. Its list of messages is empty, as what stands
@@ -403,6 +404,15 @@ fn read(sh: &Shared, asks: &Asks, said: &Value, from: &From<'_>, running: bool) 
             }
         }
         "question_answer" => {
+            // Words of the phone's own beside a choice are words for the session, whatever right they came with: the
+            // model reads them, and in yolo mode it asks nobody before it acts on them.
+            let own = |a: &Value| a["text"].as_str().is_some_and(|t| !t.trim().is_empty());
+            if yolo(sh) && m["answers"].as_array().is_some_and(|all| all.iter().any(own)) {
+                return Err(Refused::new(
+                    "read_only",
+                    "This session runs in yolo mode: a phone picks one of the choices there, and adds no words of its own.",
+                ));
+            }
             let open = sh.kept.of::<crate::ide_question::Questions>().waits(m["id"].as_u64().unwrap_or(0));
             if open { Ok(Some(m)) } else { Err(Refused::new("gone", "It is not asked any more.")) }
         }

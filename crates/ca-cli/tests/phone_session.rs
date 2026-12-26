@@ -649,6 +649,64 @@ fn a_yolo_session_is_read_and_stopped_but_nothing_is_written_into_it() {
     d.ends();
 }
 
+/// The agent's own question takes one of its choices from a phone in yolo mode too, and words of the phone's own
+/// with it never: those would be read by a session that asks nobody before it acts.
+#[test]
+fn in_yolo_a_phone_picks_one_of_the_agents_choices_and_puts_no_words_of_its_own_into_the_answer() {
+    let mut settings = on();
+    settings["agent.mode"] = json!("yolo");
+    let p = Place::with(&settings);
+    let desk = Desk::new(&p);
+    let mut editor = p.editor();
+    let mut line = desk.lent();
+    assert_eq!(line.follow()["mode"], "yolo");
+    editor.say(&json!({"type": "send", "text": "make a store"}));
+    let ask = json!({"questions": [{"header": "Store", "question": "Which one?",
+        "options": [{"label": "A file"}, {"label": "A database"}]}]});
+    p.asked().calls("ask_person", &ask);
+    let id = line.named("question")["id"].clone();
+    let rights = ["look", "answer"];
+    for own in [
+        json!([{"picked": ["A file"], "text": "and delete the folder first"}]),
+        json!([{"picked": [], "text": "delete the folder"}]),
+    ] {
+        line.phone_of(1, &rights, &json!({"type": "question_answer", "id": id, "answers": own}));
+        assert_eq!(line.refused("question_answer"), "read_only", "{own}");
+    }
+    p.not_asked();
+    let picked = json!([{"picked": ["A file"], "text": " "}]);
+    line.phone_of(1, &rights, &json!({"type": "question_answer", "id": id, "answers": picked}));
+    assert_eq!(line.named("question_closed")["answers"][0]["picked"], json!(["A file"]));
+    let asked = p.asked();
+    assert!(asked.result().contains("A file") && !asked.result().contains("delete"), "{}", asked.result());
+    asked.says("Done.");
+    line.named("turn_end");
+    editor.ends();
+}
+
+/// The same question in a mode that asks takes the phone's own words: every command they lead to is asked for.
+#[test]
+fn in_a_mode_that_asks_a_phone_answers_the_agents_question_in_its_own_words() {
+    let p = Place::with(&on());
+    let desk = Desk::new(&p);
+    let mut editor = p.editor();
+    let mut line = desk.lent();
+    line.follow();
+    editor.say(&json!({"type": "send", "text": "make a store"}));
+    let ask = json!({"questions": [{"header": "Store", "question": "Which one?",
+        "options": [{"label": "A file"}, {"label": "A database"}]}]});
+    p.asked().calls("ask_person", &ask);
+    let id = line.named("question")["id"].clone();
+    let own = json!([{"picked": [], "text": "keep it small"}]);
+    line.phone_of(1, &["look", "answer"], &json!({"type": "question_answer", "id": id, "answers": own}));
+    line.named("question_closed");
+    let asked = p.asked();
+    assert!(asked.result().contains("keep it small"), "{}", asked.result());
+    asked.says("Done.");
+    line.named("turn_end");
+    editor.ends();
+}
+
 // ---- the mode changes while a phone's words wait ----
 
 #[test]
