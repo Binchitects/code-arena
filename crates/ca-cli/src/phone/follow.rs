@@ -669,6 +669,10 @@ impl Follow {
             return;
         };
         l.followed = true;
+        // Its work from here on, as any words a phone gives it: the turn they begin is said a moment after they are taken.
+        if let Some(own) = &mut l.own {
+            own.given(&new.1, Instant::now());
+        }
         let taken = (l.tells)(&json!({"type": "lend_follow", "session": session, "to": NOBODY}))
             && (l.tells)(&json!({"type": "lend", "session": session, "m": new.1, "from": new.0}));
         if !taken {
@@ -1096,6 +1100,33 @@ mod tests {
         let ends: Vec<u64> = f.ending.keys().copied().collect();
         f.gone(ends[0]);
         assert!(f.does().is_empty() && f.news.is_empty() && f.held_new.is_empty() && f.held.is_empty());
+    }
+
+    #[test]
+    fn the_first_words_of_a_new_chat_are_its_drivers_work_before_it_says_that_a_turn_runs() {
+        let mut f = Follow::default();
+        f.comes(1, Who { id: "p".into(), ..Who::default() });
+        let new = json!({"type": "phone_new", "n": 5, "kind": "chat", "folder": "/w", "text": "x", "key": "k"});
+        assert!(f.is_new(1, &new));
+        let number = Rc::new(RefCell::new(0));
+        let its = number.clone();
+        f.new_one(1, Right::Work, &new, Ok(Command::new("nothing")), move |n, _| {
+            *its.borrow_mut() = n;
+            Ok(Box::new(|_| true))
+        });
+        let n = *number.borrow();
+        lends(&mut f, n, "new1", "idle");
+        assert!(f.works());
+        f.heard(n, &json!({"type": "lend", "session": "new1", "m": {"type": "took", "key": "k"}, "to": 0}));
+        assert_eq!(told(&mut f)[0]["session"], "new1");
+        assert!(f.works(), "the words were taken, and their turn is said a moment later");
+        // A program that would open it now is told to wait, and it is not let go for another session.
+        f.lends(99, Box::new(|m| {
+            assert_eq!(m["free"], false, "{m}");
+            true
+        }));
+        f.heard(99, &json!({"type": "lend_want", "session": "new1"}));
+        assert!(f.lenders.contains_key(&n));
     }
 
     #[test]
