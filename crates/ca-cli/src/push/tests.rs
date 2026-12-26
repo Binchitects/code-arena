@@ -135,6 +135,26 @@ async fn a_push_is_the_words_alone_with_the_token_and_follows_no_redirect() {
 }
 
 #[tokio::test]
+async fn a_press_on_a_notice_opens_the_phones_app_only_while_phones_are_on() {
+    let (s, push) = server(ResponseTemplate::new(200)).await;
+    let dir = tempfile::tempdir().expect("settings");
+    for (n, on) in [None, Some(false), Some(true)].into_iter().enumerate() {
+        let mut all = json!({"notify.push": push});
+        if let Some(on) = on {
+            all["phone.enabled"] = json!(on);
+        }
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, all.to_string()).expect("written");
+        let p = Push::set(&Settings::load(&file, None, Env::from_pairs([]))).expect("read").expect("set");
+        assert_eq!(p.post("Waits for you: shop (after 4 min)", What::Waits, &no_keyring()).await, Ok(200));
+        let got = s.received_requests().await.expect("kept");
+        let click = got[n].headers.get("click").map(|v| v.to_str().expect("text"));
+        // The app's address alone: no session, no folder, no word of either.
+        assert_eq!(click, (on == Some(true)).then_some("codearena://waiting"), "{on:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_server_that_is_not_there_is_said_without_the_address() {
     // A port that was free a moment ago.
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("port").port();

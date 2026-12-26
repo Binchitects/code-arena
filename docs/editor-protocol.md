@@ -485,8 +485,10 @@ What the driver says:
 - `queued{id, text, key?, later?, after?, quote?, files?, attachments?}` as a message is put to wait. `later`: it waits for
   the turn's end; `after`: it is in the queue (always with `later`).
 - `queue{items, says?, held?, waits?, id?}` at each change: all that waits, first what waits for the running turn, then the
-  queue in its order. An item: `{id, text, later, after?, again?, files_gone?, quote?, files?, attachments?}`. `again`: its
-  turn had begun when Code Arena ended. `files_gone`: Code Arena was started again since, and its attachments are lost: the queue
+  queue in its order. An item: `{id, text, later, after?, again?, files_gone?, phone?, quote?, files?, attachments?}`. `again`: its
+  turn had begun when Code Arena ended. `phone`: the paired phone that sent it, by its name; the driver alone says so. In yolo
+  mode nothing from a phone begins: the queue is held (`refused`) before it, also after `queue_now`. A `queue_edit` of the
+  client's makes the words the person's own. `files_gone`: Code Arena was started again since, and its attachments are lost: the queue
   is held (`refused`) before such a message, and only `queue_now` for it sends it, without them. `says`: how the queue stands, in words to show (left out while it is empty). `held`: nothing of it begins by itself, and why:
   `person` (held by hand), `stopped`, `failed` (the last turn was stopped or failed), `left` (Code Arena ended before),
   `refused` (the first could not be sent; `says` has the reason). `waits`: `goal`, `plan` or `models`. `id`: the message a
@@ -510,6 +512,16 @@ What a client asks, also while a turn runs, each answered by `queue` to every fa
 Every request names a message by its `id`, so two faces that change the queue at once do not act on each other's places:
 one that comes for a message already read or removed is answered by `queue_error`. The queue belongs to the session and is
 kept with it: after a restart it is there again, held.
+
+## A paired phone in the session
+
+While phones are switched on (`phone.enabled`) a phone may follow the session and work in it ([phone-protocol.md](phone-protocol.md)).
+A client needs nothing for it: what a phone sends comes as `user`, `queued` and `queue` as any face's does. `answered{id,
+answer, by?, job?}` says that a question is settled: `by` is the phone that answered it, by its name, and `job` the
+background task whose question it was.
+
+A session a phone works in cannot be opened while its turn runs: `ide --stdio --resume ID` is answered with
+`remote_refused{error}`, and `session_resume` with a `notice` that says so. Between turns it is let go of there.
 
 ## The PET's characters
 
