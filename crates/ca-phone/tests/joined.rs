@@ -422,6 +422,47 @@ fn the_line_at_the_top_has_the_trouble_of_the_computer_and_of_arena() {
     );
 }
 
+/// Everything is taken off the phone, or Arena is signed out of, while a run is watched and an answer comes: the notice
+/// ends, once, and nothing of it stands afterwards.
+#[test]
+fn the_notice_ends_once_when_what_it_was_for_is_taken_off_the_phone() {
+    for what in ["everything", "arena"] {
+        let (arena, c) = (Arena::new(), Computer::start());
+        let p = Phone::new();
+        p.pairs(&c, 1);
+        p.signs_in(&arena);
+        let chat = arena.give_chat("A shop's name", &[("user", "A name?"), ("assistant", "Three ideas.")]);
+        let row = format!("c:{chat}");
+        p.page(json!({"type": "page_ready"}));
+        p.lists(&row);
+        let run = json!({"type": "phone_list", "part": "first", "at": 5, "rows": [{"id": "a1", "session": "a1",
+            "kind": "chat", "state": "working", "title": "The run", "updated": 5, "follow": true, "write": true}]});
+        c.say(run.clone());
+        p.lists("s:a1");
+        p.shell.forget();
+        p.page(json!({"type": "page_watch", "row": "s:a1", "on": true}));
+        p.shell.shell(is("show_notice"));
+        arena.answer(vec![arena::Piece::Text("One ".into()), arena::Piece::Wait, arena::Piece::Text("more.".into())]);
+        p.page(json!({"type": "phone_send", "row": row, "text": "And a fourth?", "key": "k1", "when": "now"}));
+        p.shell.page(|m| m["type"] == "text" && m["row"] == row.as_str());
+        p.says(json!({"type": "shell_forget", "what": what}), None);
+        p.shell.shell(|m| m["type"] == "show_forgotten" && m["what"] == what);
+        if what == "arena" {
+            // The run is watched still, and its notice stands until it is over.
+            let last = p.shell.last(is("show_notice"), |_| true);
+            assert_eq!(last["text"], ca_phone::words::line::WATCHING, "{last}");
+            c.say(json!({"type": "phone_list", "part": "first", "at": 6, "rows": []}));
+        }
+        p.shell.shell(|m| m["type"] == "show_notice" && m["text"].is_null());
+        // Whatever the answer's end still does is done by the time the page is answered.
+        p.page(json!({"type": "phone_list", "n": 5}));
+        p.shell.page(|m| m["type"] == "phone_list" && m["n"] == 5);
+        let notices: Vec<Value> = p.shell.shells().into_iter().filter(is("show_notice")).collect();
+        assert_eq!(notices.iter().filter(|m| m["text"].is_null()).count(), 1, "{what}: {notices:?}");
+        assert!(notices.last().unwrap()["text"].is_null(), "{what}: {notices:?}");
+    }
+}
+
 /// The shell has one lasting notice for a run that is watched and for an answer that comes from Arena. Whichever is
 /// over first, it stays for the other; and it ends once, when both are.
 #[test]
