@@ -172,6 +172,8 @@ jobs:
       # December 2026; the step below prints what they take on the disk.
       IMAGE: system-images;android-36;aosp_atd;x86_64
       OUT: ${{ github.workspace }}/emulator-out
+      # Said outright: left to themselves, the tool that makes the phone and the emulator look in different folders here.
+      ANDROID_AVD_HOME: ${{ github.workspace }}/emulator-avd
     steps:
       - uses: actions/checkout@v7
       - name: Is there a script to run
@@ -212,16 +214,30 @@ jobs:
           tools=$ANDROID_HOME/cmdline-tools/latest/bin
           "$tools/sdkmanager" --install emulator "$IMAGE" </dev/null
           du -sh "$ANDROID_HOME/emulator" "$ANDROID_HOME/system-images"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$tools/avdmanager" create avd --name try --device pixel_6 --package "$IMAGE"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -x try
       - name: It starts
         if: steps.script.outputs.there == 'true'
         run: |
           mkdir -p "$OUT"
           nohup "$ANDROID_HOME/emulator/emulator" -avd try -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect >"$OUT/emulator.txt" 2>&1 &
-          # shellcheck disable=SC2016 # said to the phone's own shell
-          timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
-            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          emulator=$!
+          # An emulator that ended is not waited for.
+          for _ in $(seq 300); do
+            if ! kill -0 "$emulator" 2>/dev/null; then
+              cat "$OUT/emulator.txt"
+              echo "::error::The emulator ended before its phone had started."
+              exit 1
+            fi
+            booted=$(timeout 10 "$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            [ "$booted" = 1 ] && exit 0
+            sleep 2
+          done
+          tail -n 50 "$OUT/emulator.txt"
+          echo "::error::The phone had not started after ten minutes."
+          exit 1
       # Its two words are the APK and the program. The phone is started and answers adb; adb is on the PATH, and what the
       # script leaves in the folder $OUT is kept with a run that failed.
       - name: The app, installed and used
