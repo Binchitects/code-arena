@@ -97,6 +97,11 @@ final class Keys {
         }
     }
 
+    /** All of them are taken away, once everything that they closed or signed is. The next line() makes new ones. */
+    void forget() {
+        for (String each : new String[] {WHO, YES, WRAP}) drop(each);
+    }
+
     void who(byte[] text, Given given) {
         byte[] signed;
         try {

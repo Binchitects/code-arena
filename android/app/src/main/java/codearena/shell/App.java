@@ -64,6 +64,9 @@ public final class App extends Application implements Engine.Calls {
 
     final SignIn signin = new SignIn();
 
+    /** What is being taken off this phone ("computer", "arena", "everything"), or nothing: empty. */
+    String forgets = "";
+
     /** The version of the app that is out, or none: empty. Its page is Main's to know. */
     String newer = "";
 
@@ -104,6 +107,8 @@ public final class App extends Application implements Engine.Calls {
             Engine.start(setup(), this);
             runs = true;
             out.begin(keys::line);
+            // Said before anything can be opened: the engine takes the app for open until it hears this.
+            tellLock();
             Net.begin(this, main, up -> say(Line.of("shell_network").put("up", up).bytes()));
         } catch (IllegalStateException | LinkageError e) {
             Log.e("codearena", "the engine did not start", e);
@@ -190,7 +195,7 @@ public final class App extends Application implements Engine.Calls {
 
     /** Another of the shell's screens. */
     void go(Shown.What to) {
-        if (to != Shown.What.ARENA) leavesCertificate();
+        if (to != Shown.What.ARENA) leavesSignIn();
         leavesDigits();
         shown.go(to);
         draw();
@@ -198,7 +203,7 @@ public final class App extends Application implements Engine.Calls {
 
     /** Back, one step; whether it was the shell's own. */
     boolean back() {
-        leavesCertificate();
+        leavesSignIn();
         leavesDigits();
         long closed = shown.back();
         if (closed > 0) say(Line.of("shell_sheet").put("sheet", closed).put("press", "close").bytes());
@@ -211,11 +216,14 @@ public final class App extends Application implements Engine.Calls {
         if (shown.leavesPairing()) say(Line.of("shell_pairing_end").bytes());
     }
 
-    /** A certificate that is not said yes to is not trusted: the sign-in that waits for a word hears it. */
-    private void leavesCertificate() {
-        if (shown.what() != Shown.What.ARENA || signin.step != SignIn.Step.CA) return;
-        say(trust(false));
-        signin.begins();
+    /**
+     * The screen of a sign-in is left: what goes on there is given up. First a certificate that is looked at is not
+     * trusted, as nobody said yes to it.
+     */
+    private void leavesSignIn() {
+        if (shown.what() != Shown.What.ARENA) return;
+        if (signin.step == SignIn.Step.CA) say(trust(false));
+        if (signin.leaves()) say(Line.of("shell_signin_end").bytes());
     }
 
     /** A link or another app's words opened the app: what only stands there makes room, what somebody is at does not. */
@@ -239,6 +247,7 @@ public final class App extends Application implements Engine.Calls {
             tell(getString(R.string.no_code));
             return;
         }
+        if (isForgetting()) return;
         shown.code();
         say(line);
     }
@@ -331,6 +340,10 @@ public final class App extends Application implements Engine.Calls {
 
     /** secret: the password, or the key. */
     void signIn(byte[] secret) {
+        if (isForgetting()) {
+            Arrays.fill(secret, (byte) 0);
+            return;
+        }
         BigDecimal dollars = Line.dollars(signin.budget);
         byte[] line =
                 signin.pasted
@@ -368,6 +381,7 @@ public final class App extends Application implements Engine.Calls {
     private void signin(JSONObject m) {
         String state = word(m, "state");
         String text = word(m, "text");
+        if (signin.passes(state)) return;
         boolean other = signin.heard(state, word(m, "url"), word(m, "address"), text);
         if (shown.what() == Shown.What.ARENA) {
             if (other) {
@@ -385,6 +399,7 @@ public final class App extends Application implements Engine.Calls {
     }
 
     private void certificate(JSONObject m) {
+        if (signin.passes("ca")) return;
         signin.looks(word(m, "sha256"), word(m, "name"), word(m, "text"));
         if (shown.what() == Shown.What.ARENA) {
             draw();
@@ -400,10 +415,34 @@ public final class App extends Application implements Engine.Calls {
         say(Line.of("shell_setting").put("name", name).put("on", on).bytes());
     }
 
-    /** Taken off this phone: "computer" with its id, "arena" or "everything". The engine says the settings anew. */
+    /**
+     * Taken off this phone: "computer" with its id, "arena" or "everything". The engine says the settings anew, and that
+     * it is done: Arena is asked to take the phone's key back first, and may take its time.
+     */
     void forget(String what, String id) {
+        if (!runs || !forgets.isEmpty()) return;
         if (!what.equals("computer")) signin.ends();
+        forgets = what;
         say(Line.forget(what, id));
+        draw();
+    }
+
+    /** The keystore's keys go last, as Arena's key is opened with one of them to be taken back there. */
+    private void forgotten(String what) {
+        if (what.equals("everything")) {
+            own.execute(keys::forget);
+            out.begin(keys::line);
+            tell(getString(R.string.forgotten));
+        }
+        if (what.equals(forgets)) forgets = "";
+        if (shown.what() == Shown.What.SETTINGS) draw();
+    }
+
+    /** What is connected or signed in to while everything goes would lose its keys with the rest: it waits. */
+    private boolean isForgetting() {
+        if (!forgets.equals("everything")) return false;
+        tell(getString(R.string.forgets));
+        return true;
     }
 
     // ---- what goes on behind other apps ----
@@ -548,6 +587,9 @@ public final class App extends Application implements Engine.Calls {
                 settings = m;
                 if (shown.what() == Shown.What.SETTINGS || shown.what() == Shown.What.ABOUT) draw();
                 break;
+            case "show_forgotten":
+                forgotten(word(m, "what"));
+                break;
             case "show_newer":
                 newer = word(m, "version");
                 if (front) toast(getString(R.string.newer, newer));
@@ -596,14 +638,15 @@ public final class App extends Application implements Engine.Calls {
     private void sheet(JSONObject m) {
         Answer at = Answer.of(word(m, "state"));
         boolean question = !word(m, "kind").equals("pair");
-        leavesCertificate();
+        leavesSignIn();
         if (question) leavesDigits();
-        sheet = m;
         // Title, rows and warning are what is asked, and what the person read. An answer on its way changes the state
         // and the line under the buttons at most.
-        shown.sheet(m.optLong("sheet"), question, Sheet.words(m), at.over);
-        if (asked != null && at != Answer.OPEN && at != Answer.SIGNING) {
-            // Answered elsewhere, or not to be answered any more, while the finger was asked for.
+        if (!shown.sheet(m.optLong("sheet"), question, Sheet.words(m), at.over)) return;
+        sheet = m;
+        if (asked != null && at != Answer.SIGNING) {
+            // Answered elsewhere, or not to be answered any more, while the finger was asked for. The engine asks for it
+            // first and says "signing" next: any other state said after that is another one.
             asked.cancel();
             asked = null;
         }
@@ -614,6 +657,7 @@ public final class App extends Application implements Engine.Calls {
     private void fault(JSONObject m) {
         shown.anew();
         signin.ends();
+        forgets = "";
         watched = false;
         main.postDelayed(letGo, LINGERS);
         draw();
@@ -629,9 +673,10 @@ public final class App extends Application implements Engine.Calls {
     /** The engine's parts began anew and know nothing of what was said to those before them. */
     private void begun() {
         out.begin(keys::line);
-        tellFront();
+        // First that the app is locked, as in front().
         toldLocked = false;
         tellLock();
+        tellFront();
     }
 
     private void again() {

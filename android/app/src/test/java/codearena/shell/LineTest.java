@@ -73,6 +73,7 @@ public class LineTest {
         String address = field("shell_signin", "address");
         isAnExample("shell_signin", Line.signin(url, address, "sara", Line.dollars("10")));
         isAnExample("shell_signin_code", Line.of("shell_signin_code").bytes());
+        isAnExample("shell_signin_end", Line.of("shell_signin_end").bytes());
         isAnExample("shell_key", Line.key(url, address));
         String sha256 = field("shell_ca", "sha256");
         isAnExample("shell_ca", Line.of("shell_ca").put("sha256", sha256).put("trust", true).bytes());

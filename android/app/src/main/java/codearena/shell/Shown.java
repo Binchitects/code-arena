@@ -38,6 +38,9 @@ final class Shown {
     /** The question's sheet Allow was pressed on and nothing was signed for yet; 0: none. */
     private long allowed;
 
+    /** The sheet the person closed last: what was on its way for it opens nothing. No other sheet has its number. */
+    private long closed;
+
     /** The digits that are drawn are of a pairing that goes on. */
     private boolean pairs;
 
@@ -89,9 +92,11 @@ final class Shown {
     /**
      * A sheet is drawn, in the place of what was there. Pairing's is no question: it is signed by the key "who". The
      * sheet that is open, said again with another state, keeps the press; one that asks something else under the same
-     * number does not, and neither does one whose question is settled (over).
+     * number does not, and neither does one whose question is settled (over). Whether it is drawn: one that the person
+     * closed is not.
      */
-    synchronized void sheet(long number, boolean question, String words, boolean over) {
+    synchronized boolean sheet(long number, boolean question, String words, boolean over) {
+        if (number != 0 && number == closed) return false;
         boolean same = number != 0 && number == sheet && question == this.question && words.equals(this.words);
         long pressed = same && !over ? allowed : 0;
         go(What.SHEET);
@@ -99,6 +104,7 @@ final class Shown {
         this.question = question;
         this.words = words;
         allowed = pressed;
+        return true;
     }
 
     /** The engine says that a sheet is over; whether it was the open one, which is then closed. */
@@ -116,6 +122,7 @@ final class Shown {
             if (question) allowed = number;
         } else if (!question || press.equals("close")) {
             // A question that was denied stays open until the engine says how it went.
+            closed = number;
             go(What.NOTHING);
         }
         return true;
@@ -135,7 +142,8 @@ final class Shown {
 
     /** Back, one step: -1 when that is the page's own; else the number of the sheet it closed, or 0. */
     synchronized long back() {
-        long closed = sheet;
+        long was = sheet;
+        if (was != 0) closed = was;
         switch (what) {
             case NOTHING:
                 return -1;
@@ -154,7 +162,7 @@ final class Shown {
             default:
                 go(What.NOTHING);
         }
-        return closed;
+        return was;
     }
 
     // ---- pairing ----
