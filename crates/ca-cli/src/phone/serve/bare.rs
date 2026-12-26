@@ -153,6 +153,6 @@ pub fn run(paths: &Paths) -> Option<i32> {
     tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(super::desk(paths.clone(), events, (lends, lent), driver));
     });
-    drop(says);
+    let _ = says.join();
     Some(0)
 }

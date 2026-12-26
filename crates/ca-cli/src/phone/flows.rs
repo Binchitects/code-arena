@@ -203,7 +203,7 @@ fn started(paths: &Paths, name: String, when: When, said: impl FnOnce(Result<Str
     let begun = std::thread::Builder::new().name("phone-run".into()).spawn(move || {
         let _goes = goes;
         let mut said = Some(said);
-        let end = match (schedules::asked(), crate::own::path()) {
+        let end: Result<(), String> = match (schedules::asked(), crate::own::path()) {
             (Some(_), _) => Err(CLOSING.into()),
             (_, None) => Err(NO_PATH.into()),
             (None, Some(exe)) => {
