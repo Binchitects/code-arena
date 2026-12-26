@@ -676,6 +676,50 @@ fn killed_while_a_computer_is_forgotten_its_rows_do_not_come_back() {
     assert!(!holds(&p.files(), b"The chat a1"));
 }
 
+/// The computer says that this phone is removed: its rows, threads and words go, and Arena's chats stay with what was
+/// written in them, the one the computer had a session of too, under its own name again.
+#[test]
+fn a_computer_that_removes_this_phone_takes_nothing_of_arenas_away() {
+    let arena = Arena::new();
+    let c = Computer::start();
+    let p = Phone::new();
+    p.signs_in(&arena);
+    let chat = arena.give_chat("A shop's name", &[("user", "A name for a shop?"), ("assistant", "Three ideas.")]);
+    let (row, joined) = (format!("c:{chat}"), "s:a1");
+    p.page(json!({"type": "page_ready"}));
+    p.lists(&row);
+    p.page(json!({"type": "phone_thread", "row": row, "n": 3}));
+    p.shell.page(|m| m["type"] == "phone_thread" && m["n"] == 3);
+    p.pairs(&c, 1);
+    c.heard(is("phone_list"));
+    let mut list = list_of("a1", &Value::Null);
+    list["rows"][0]["chat"] = json!(chat);
+    c.say(list);
+    p.lists(joined);
+    p.page(json!({"type": "page_draft", "row": joined, "text": "And a fourth?"}));
+    p.page(json!({"type": "page_draft", "row": "s:b2", "text": "A word for the till"}));
+    p.page(json!({"type": "phone_list", "n": 8}));
+    p.shell.page(|m| m["n"] == 8);
+    assert!(holds(&p.files(), b"The chat a1") && holds(&p.files(), b"A word for the till"));
+    p.shell.forget();
+    c.say(json!({"type": "phone_bye", "why": "removed"}));
+    p.shell.page(|m| m["type"] == "app_note" && m["text"].as_str().is_some_and(|t| t.contains("removed")));
+    let state = p.shell.page(|m| m["type"] == "app_state" && m["computer"]["known"] == false);
+    assert_eq!(state["arena"]["known"], true, "{state}");
+    let files = p.files();
+    assert!(!holds(&files, b"The chat a1") && !holds(&files, b"A word for the till"));
+    assert!(holds(&files, b"Three ideas."), "the chat's thread is gone");
+    assert!(holds(&files, b"And a fourth?"), "what was written in it is gone");
+    p.page(json!({"type": "phone_list", "n": 9}));
+    assert_eq!(rows(&p.shell.page(|m| m["n"] == 9)), std::slice::from_ref(&row));
+    // What stood in its box is there at the next start, in the chat's own row.
+    let p = p.again();
+    p.page(json!({"type": "page_ready"}));
+    p.page(json!({"type": "phone_thread", "row": row, "n": 3}));
+    assert_eq!(p.shell.page(is("app_draft"))["text"], "And a fourth?");
+    assert_eq!(c.connections(), 1);
+}
+
 /// The phone is killed after it was signed out and before the chats were forgotten: at the next start nobody is
 /// signed in, and the chats of who was are not shown and not kept.
 #[test]
