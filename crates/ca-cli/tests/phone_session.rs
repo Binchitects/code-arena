@@ -1111,6 +1111,10 @@ fn a_session_is_at_work_while_a_task_a_loop_or_what_waits_goes_on() {
     let v = stands(&mut d, "working");
     assert!(v["since"].as_u64() > Some(0), "{v}");
     // Another program that wants the session does not end it.
+    let mut editor = p.editor();
+    editor.say(&json!({"type": "session_resume", "id": d.session}));
+    editor.until(|v| v.to_string().contains("Your phone works in this chat"));
+    editor.ends();
     d.past();
     task.says("Done.");
     stands(&mut d, "idle");

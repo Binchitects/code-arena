@@ -1065,6 +1065,7 @@ mod tests {
         _home: tempfile::TempDir,
         store: Store,
         events: mpsc::Sender<Event>,
+        lends: mpsc::Sender<Lends>,
     }
 
     /// A desk with one session, and what tells it things.
@@ -1075,8 +1076,9 @@ mod tests {
         let id = store.create("/w", "m", "ask").expect("create");
         store.append(&id, &Words::user("the parser"), true).expect("append");
         let (events, come) = mpsc::channel(16);
-        tokio::spawn(desk(paths, come, mpsc::channel(16), None));
-        Tried { _home: home, store, events }
+        let (lends, lent) = mpsc::channel(16);
+        tokio::spawn(desk(paths, come, (lends.clone(), lent), None));
+        Tried { _home: home, store, events, lends }
     }
 
     impl Tried {
@@ -1171,6 +1173,56 @@ mod tests {
         fn end(&self, why: &'static str) {
             self.0.end(why);
         }
+    }
+
+    /// What a followed session says while its turn runs is not put where an answer would find no room: it is left out,
+    /// and the line hears that it is behind in the room that is kept.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_a_followed_session_says_takes_no_room_that_is_kept_for_answers() {
+        let t = tried();
+        let (to, mut phone) = mpsc::channel(64);
+        let room = Arc::new(AtomicBool::new(true));
+        t.tell(Event::In(1, Who::default(), Right::Look, Box::new(Tight(Line(to), room.clone())))).await;
+        let (told, mut lender) = mpsc::channel::<Value>(64);
+        let lends = |l: Lends| async { assert!(t.lends.send(l).await.is_ok(), "the desk is there") };
+        lends(Lends::In(7, Box::new(move |m| told.try_send(m.clone()).is_ok()))).await;
+        let has = json!({"type": "lend_session", "session": "s1", "folder": "/w", "title": "T", "mode": "ask",
+            "state": "working"});
+        lends(Lends::Said(7, has)).await;
+        // Until the desk has heard the lender, the session is one that is not there.
+        let mut n = 0;
+        loop {
+            n += 1;
+            t.said(1, json!({"type": "phone_follow", "session": "s1", "n": n})).await;
+            let answer = loop {
+                let m = next(&mut phone).await;
+                if m["type"] == "phone_follow" && m["n"] == n {
+                    break m;
+                }
+            };
+            if answer["error"].is_null() {
+                break;
+            }
+        }
+        let to = loop {
+            let m = next(&mut lender).await;
+            if m["type"] == "lend_follow" {
+                break m["to"].clone();
+            }
+        };
+        let state = json!({"type": "state", "mode": "ask", "running": true, "messages": []});
+        lends(Lends::Said(7, json!({"type": "lend", "session": "s1", "m": state, "to": to}))).await;
+        let words = |text: &str| json!({"type": "lend", "session": "s1", "m": {"type": "text", "delta": text}});
+        lends(Lends::Said(7, words("with room"))).await;
+        loop {
+            let m = next(&mut phone).await;
+            if m["type"] == "text" {
+                break;
+            }
+        }
+        room.store(false, Ordering::SeqCst);
+        lends(Lends::Said(7, words("with none"))).await;
+        assert_eq!(next(&mut phone).await, json!({"type": "behind", "session": "s1"}));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1310,12 +1362,12 @@ mod tests {
     async fn a_store_that_cannot_be_read_is_said_and_the_next_answer_tries_again() {
         let t = tried();
         let file = t.store.file().expect("a file");
-        let Tried { _home, store, events } = t;
+        let Tried { _home, store, events, lends } = t;
         drop(store);
         let away = file.with_extension("away");
         std::fs::rename(&file, &away).expect("moved");
         std::fs::create_dir(&file).expect("in its place");
-        let t = Tried { _home, store: Store::in_memory().expect("store"), events };
+        let t = Tried { _home, store: Store::in_memory().expect("store"), events, lends };
         let mut phone = t.phone(1, 16).await;
         for m in ["phone_list", "phone_find"] {
             t.said(1, json!({"type": m, "words": "parser", "n": 1})).await;
