@@ -625,6 +625,8 @@ fn link_gone(ui: Ui, send: &Send, why: String) {
     }
     put(s.wants, Vec::new());
     put(s.answered, None);
+    // What was done before is not said beside the word that the process went.
+    put(s.note, None);
     // Another process counts from the beginning: nothing said of a number holds for its phones.
     put(s.sure, None);
     put(s.chosen, None);
@@ -1989,6 +1991,23 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_told_of_in_a_window_whose_dialog_was_never_opened_is_shown_and_can_be_answered() {
+        // Nothing tells such a window today (it has said nothing). Should the program pass `phone_wants` on unasked,
+        // the window needs no more than this.
+        let w = Window::new();
+        w.set(true);
+        let before = toast::count(w.ui);
+        w.hears(&examples("phone_wants", TOLD)[1]);
+        assert_eq!((toast::count(w.ui), w.words()), (before + 1, Vec::new()));
+        open(w.ui, &w.send);
+        assert!(matches!(w.page(), Page::Ask(want) if want.number == 2));
+        assert_eq!(w.plain_words(), examples("phones", SAID));
+        w.state().sure.set(Some(2));
+        answer(w.ui, &w.send, 2, true);
+        assert_eq!(w.plain_words(), [json!({"type": "phone_allow", "number": 2, "rights": ["look"]})]);
+    }
+
+    #[test]
     fn a_code_ends_with_the_dialog_and_says_why_it_ended() {
         let w = Window::up();
         w.shows_code();
@@ -2067,8 +2086,10 @@ mod tests {
         w.hears(&json!({"type": "phone_error", "n": n, "of": "phones", "text": "It has gone. Try again."}));
         w.answers_phones();
         assert_eq!(w.state().link.get_untracked(), Link::Up);
+        w.state().note.set(Some(("Let in: Pixel 8.".into(), false)));
         w.hears(&gone);
         assert_eq!((w.words().len(), w.stands()), (0, "Phones are answered no more.".into()));
+        assert_eq!(w.note(), None, "what was done before the process went is not left standing");
         begin(w.ui, &w.send);
         let n = w.words().pop().expect("asked")["n"].clone();
         w.hears(&json!({"type": "phone_error", "n": n, "of": "phones", "text": "It has gone. Try again."}));
