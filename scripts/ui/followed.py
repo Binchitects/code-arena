@@ -21,13 +21,14 @@ import os
 import socket
 import sys
 import threading
+import time
 
 program = os.environ.get("FOLLOWED", "/src/target/debug/code-arena")
 home = os.environ.get("CODE_ARENA_HOME", "")
 if len(sys.argv) < 2 or sys.argv[1] != "ide" or not home:
     os.execv(program, [program, *sys.argv[1:]])
 
-counted = {"lines": 0, "bytes": 0, "followed": 0, "states": 0}
+counted = {"lines": 0, "bytes": 0, "followed": 0, "states": 0, "turns": 0}
 
 
 def lent(conn, read):
@@ -44,14 +45,20 @@ def lent(conn, read):
             counted["followed"] += 1
         if m["type"] == "lend" and m["m"]["type"] == "state":
             counted["states"] += 1
-        if counted["lines"] % 50 == 1 or m["type"] == "lend_session":
-            tell()
+        if m["type"] == "lend" and m["m"]["type"] == "turn_end":
+            counted["turns"] += 1
 
 
-def tell():
-    with open("/tmp/followed.tmp", "w") as f:
-        json.dump(counted, f)
-    os.replace("/tmp/followed.tmp", "/tmp/followed.json")
+def tells():
+    said = None
+    while True:
+        now = json.dumps(counted)
+        if now != said:
+            with open("/tmp/followed.tmp", "w") as f:
+                f.write(now)
+            os.replace("/tmp/followed.tmp", "/tmp/followed.json")
+            said = now
+        time.sleep(0.5)
 
 
 def answers(conn):
@@ -73,7 +80,7 @@ def stands(ready):
     listener = socket.create_server(("127.0.0.1", 0))
     with open(os.path.join(data, "phone.instance"), "w") as f:
         json.dump({"format": 1, "port": listener.getsockname()[1], "key": "stand-in", "pid": os.getpid(), "version": "0"}, f)
-    tell()
+    threading.Thread(target=tells, daemon=True).start()
     os.write(ready, b"1")
     os.close(ready)
     while True:
