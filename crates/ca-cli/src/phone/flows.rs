@@ -148,8 +148,10 @@ fn run_of(s: &Schedule, r: &Run, now: i64) -> Option<Value> {
 }
 
 async fn agents_of(paths: &Paths, arena: &ArenaClient) -> Result<Vec<Value>, String> {
-    crate::automation::usable(paths, arena, Feature::AutomationAgents).await?;
-    let all = arena.agents().await.map_err(|e| words(&e.to_string()))?;
+    // It stands over schedules that are all well: what is missing is said first.
+    let no = |e: &str| format!("Arena's agents are not shown. {}", words(e));
+    crate::automation::usable(paths, arena, Feature::AutomationAgents).await.map_err(|e| no(&e))?;
+    let all = arena.agents().await.map_err(|e| no(&e.to_string()))?;
     let runs = list::arena_runs(&paths.jobs_dir());
     let of = |name: &str| runs.iter().any(|t| t == name || t.strip_prefix(name).is_some_and(|r| r.starts_with(": ")));
     let one = |a: &ca_arena::automation::Agent| {
