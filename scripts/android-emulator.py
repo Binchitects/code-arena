@@ -1,0 +1,515 @@
+"""What scripts/android-emulator.sh runs; its words are there.
+
+Two halves: Computer is a home of its own with the real program in it, and Android the phone, by adb. The walk between
+them (walk) asks both for what a person would see. With --test the phone is the app's engine without its Java
+(crates/ca-phone/examples/phone-bridge.rs), which tries out the computer's half and the walk, and nothing of Android.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+APP = "io.github.binchitects.codearena.debug"
+SCREEN = f"{APP}/codearena.shell.Main"
+PIN = "1234"
+TITLE = "Tidy the basket"
+# What a wait for something that must come gives up after: never what is measured.
+LONG = 60
+PAIR = re.compile(os.environ.get("PAIR_WORDS") or r"connect a computer|pair a computer|add a computer", re.IGNORECASE)
+
+
+class Wrong(Exception):
+    """Something was not as it should be: said in one line."""
+
+
+def wait(what: str, look, seconds: float = LONG, step: float = 0.3):
+    end = time.monotonic() + seconds
+    while True:
+        found = look()
+        if found:
+            return found
+        if time.monotonic() > end:
+            raise Wrong(f"it did not come: {what}")
+        time.sleep(step)
+
+
+# ---- the computer ----
+
+
+class Computer:
+    def __init__(self, program: Path, folder: Path) -> None:
+        self.program = program.resolve()
+        self.home = folder
+        self.model: subprocess.Popen | None = None
+        self.line: socket.socket | None = None
+        (folder / "config").mkdir()
+        (folder / "data").mkdir()
+        (folder / "shop").mkdir()
+        (folder / "config/settings.json").write_text(json.dumps({"phone.listen": ["127.0.0.1"]}), "utf-8")
+
+    def runs(self, *args: str, **more: str) -> str:
+        keep = {k: v for k, v in os.environ.items() if not k.startswith(("ARENA_", "CODE_ARENA_"))}
+        env = {**keep, "CODE_ARENA_HOME": str(self.home), "NO_COLOR": "1", "NO_PROXY": "127.0.0.1,localhost", **more}
+        done = subprocess.run(
+            [self.program, *args], cwd=self.home, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=2 * LONG,
+        )
+        if done.returncode:
+            raise Wrong(f"code-arena {' '.join(args)} ended with {done.returncode}: {done.stderr.strip()[-2000:]}")
+        return done.stdout
+
+    def begins(self) -> None:
+        """A session with a title, by the stand-in for a model, and phones switched on."""
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        self.model = subprocess.Popen(
+            [sys.executable, str(ROOT / "scripts/ui/fake-model.py"), str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+        def there() -> bool:
+            with socket.socket() as s:
+                return s.connect_ex(("127.0.0.1", port)) == 0
+
+        wait("the stand-in for a model", there)
+        # Every word here is made up: nothing leaves this computer.
+        self.runs(
+            "-p", TITLE, "-C", str(self.home / "shop"), ARENA_URL="https://arena.example", ARENA_API_KEY="sk-test-only",
+            ARENA_PROJECT="p-test", ARENA_GATEWAY_URL=f"http://127.0.0.1:{port}", ARENA_MODEL="fake-model",
+        )
+        self.runs("phone", "on")
+        self.speaks()
+
+    def instance(self) -> dict | None:
+        try:
+            return json.loads((self.home / "data/phone.instance").read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    @property
+    def port(self) -> int:
+        there = self.instance()
+        if not there:
+            raise Wrong("the phone process is not there")
+        return there["port"]
+
+    def speaks(self) -> None:
+        """As the window's dialog does: `code-arena phone add` wants a terminal."""
+        there = wait("the phone process", self.instance)
+        self.line = socket.create_connection(("127.0.0.1", there["port"]), LONG)
+        self.reader = self.line.makefile("r", encoding="utf-8")
+        # Its key is for this line alone and is never printed.
+        self.says({"key": there["key"], "verb": "words"})
+        if not json.loads(self.reader.readline() or "{}").get("ok"):
+            raise Wrong("the phone process does not take the dialog's line")
+
+    def says(self, m: dict) -> None:
+        self.line.sendall((json.dumps(m) + "\n").encode())
+
+    def hears(self, name: str) -> dict:
+        while True:
+            try:
+                line = self.reader.readline()
+            except OSError:
+                line = ""
+            if not line:
+                raise Wrong(f"the computer said no {name}")
+            m = json.loads(line)
+            if m.get("type") == name:
+                return m
+
+    def code(self) -> str:
+        self.says({"type": "phone_code"})
+        return self.hears("phone_code")["text"]
+
+    def ends(self) -> None:
+        if self.line:
+            self.line.close()
+        there = self.instance()
+        try:
+            self.runs("phone", "off")
+        except (Wrong, subprocess.TimeoutExpired) as e:
+            print(f"phones could not be switched off: {e}", file=sys.stderr)
+            if there and self.instance():
+                os.kill(there["pid"], 9)
+        if self.model:
+            self.model.kill()
+            self.model.wait()
+
+
+# ---- the phone ----
+
+
+class Part:
+    """One part of a screen, as `uiautomator dump` writes it."""
+
+    def __init__(self, node: ET.Element) -> None:
+        self.text = node.get("text") or ""
+        self.says = node.get("content-desc") or ""
+        self.id = (node.get("resource-id") or "").rpartition("/")[2]
+        self.enabled = node.get("enabled") == "true"
+        self.password = node.get("password") == "true"
+        x, y, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds") or "[0,0][0,0]"))
+        self.room = right > x and bottom > y
+        self.middle = ((x + right) // 2, (y + bottom) // 2)
+
+
+def parts(dump: str) -> list[Part]:
+    """A screen that is being drawn gives no picture, or half of one: that is no part at all."""
+    start = dump.find("<?xml")
+    end = dump.rfind("</hierarchy>")
+    if start < 0 or end < 0:
+        return []
+    try:
+        return [Part(node) for node in ET.fromstring(dump[start : end + len("</hierarchy>")]).iter("node")]
+    except ET.ParseError:
+        return []
+
+
+class Android:
+    def __init__(self, apk: Path) -> None:
+        self.apk = apk
+        self.reversed = 0
+        self.locks = False
+
+    def adb(self, *args: str, may_fail: bool = False) -> str:
+        done = subprocess.run(["adb", *args], capture_output=True, text=True, errors="replace", timeout=3 * LONG)
+        if done.returncode and not may_fail:
+            raise Wrong(f"adb {args[0]} ended with {done.returncode}: {(done.stderr or done.stdout).strip()[-1000:]}")
+        return done.stdout
+
+    def shell(self, *args: str, may_fail: bool = False) -> str:
+        return self.adb("shell", shlex.join(args), may_fail=may_fail)
+
+    # ---- its screen ----
+
+    def screen(self) -> list[Part]:
+        return parts(self.adb("exec-out", "uiautomator", "dump", "/dev/tty", may_fail=True))
+
+    def find(self, look) -> Part | None:
+        return next((part for part in self.screen() if part.room and look(part)), None)
+
+    def named(self, name: str) -> Part | None:
+        return self.find(lambda part: part.id == name)
+
+    def word(self, words: str) -> Part | None:
+        return self.find(lambda part: words in part.text or words in part.says)
+
+    def tap(self, part: Part) -> None:
+        self.shell("input", "tap", *map(str, part.middle))
+
+    def press(self, name: str) -> None:
+        """Presses a part of the shell's by its name, scrolled to when it is under the edge."""
+
+        def look() -> Part | None:
+            found = self.named(name)
+            if not found:
+                high, wide = self.size()
+                self.shell("input", "swipe", *map(str, (wide // 2, high * 2 // 3, wide // 2, high // 3, 300)))
+            return found if found and found.enabled else None
+
+        self.tap(wait(f"a button to press: {name}", look))
+
+    def size(self) -> tuple[int, int]:
+        wide, high = map(int, re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))[-1])
+        return high, wide
+
+    # ---- the walk's own words ----
+
+    def begins(self, port: int) -> None:
+        if not self.shell("pm", "path", "com.android.systemui", may_fail=True).strip():
+            raise Wrong("this Android has no SystemUI: it can ask for no screen lock. Take an image that has it")
+        self.shell("locksettings", "set-pin", PIN)
+        self.locks = True
+        self.awake()
+        self.adb("reverse", f"tcp:{port}", f"tcp:{port}")
+        self.reversed = port
+        self.adb("uninstall", APP, may_fail=True)
+        self.adb("install", "-t", str(self.apk))
+        self.shell("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+        self.shell("logcat", "-b", "crash", "-c", may_fail=True)
+        self.opens()
+
+    def awake(self) -> None:
+        self.shell("svc", "power", "stayon", "true")
+        self.shell("input", "keyevent", "KEYCODE_WAKEUP")
+        self.shell("wm", "dismiss-keyguard")
+
+        def open_() -> bool:
+            if "isKeyguardShowing=true" not in self.shell("dumpsys", "activity", "activities"):
+                return True
+            self.pin()
+            return False
+
+        wait("the phone's own lock opened", open_, step=2)
+
+    def pin(self) -> None:
+        self.shell("input", "text", PIN)
+        self.shell("input", "keyevent", "KEYCODE_ENTER")
+
+    def opens(self) -> None:
+        self.shell("am", "start", "-W", "-n", SCREEN)
+
+    def pid(self) -> str:
+        return self.shell("pidof", APP, may_fail=True).strip()
+
+    def in_front(self) -> bool:
+        said = self.shell("dumpsys", "activity", "activities")
+        return any(APP in line for line in said.splitlines() if "topResumedActivity" in line)
+
+    def gives_code(self, code: str) -> None:
+        self.tap(wait("the page's button that opens pairing", lambda: self.find(
+            lambda part: PAIR.search(part.text) or PAIR.search(part.says))))
+        self.press("pair_code")
+        self.shell("input", "text", code)
+        wait("the code in its field", lambda: self.find(lambda part: part.id == "pair_code" and code in part.text))
+        self.press("pair_go")
+        self.press("pair_allow")
+
+    def digits(self) -> str:
+        found = wait("the six digits", lambda: self.named("pair_digits"))
+        return found.text.replace(" ", "")
+
+    def paired(self) -> None:
+        wait("paired", lambda: self.word("Paired"))
+        self.press("pair_close")
+
+    def shows(self, title: str) -> None:
+        wait(f"“{title}” on the screen", lambda: self.word(title))
+
+    def turned_and_back(self, title: str) -> None:
+        before = self.pid()
+        self.shell("settings", "put", "system", "accelerometer_rotation", "0")
+        for turn, wide in (("1", True), ("0", False)):
+            self.shell("settings", "put", "system", "user_rotation", turn)
+
+            def lies() -> bool:
+                all_ = self.screen()
+                return bool(all_) and (max(p.middle[0] for p in all_) > max(p.middle[1] for p in all_)) == wide
+
+            wait("the phone turned", lies)
+            self.shows(title)
+        self.shell("input", "keyevent", "KEYCODE_BACK")
+        wait("Back on the list puts the app behind", lambda: not self.in_front())
+        self.opens()
+        self.shows(title)
+        if self.pid() != before:
+            raise Wrong("turned and gone back, the app is another process: it ended on the way")
+
+    def killed_and_opened(self, title: str) -> None:
+        self.shell("am", "force-stop", APP)
+        wait("the app gone", lambda: not self.pid())
+        self.opens()
+
+        # It is locked, and asks by itself: the title is not there before the screen lock was given.
+        def asks() -> bool:
+            if self.word(title):
+                raise Wrong("killed and opened, the app shows the list before it asked for the screen lock")
+            focus = self.shell("dumpsys", "window")
+            return any("BiometricPrompt" in line for line in focus.splitlines() if "mCurrentFocus" in line)
+
+        wait("the app asks for the screen lock", asks)
+        self.pin()
+        self.shows(title)
+
+    def fell(self) -> str:
+        said = self.adb("logcat", "-b", "crash", "-d", may_fail=True)
+        return said if APP in said else ""
+
+    def leaves(self, out: str | None) -> None:
+        """What stood there. No picture: pairing's screens are in none."""
+        if out:
+            Path(out).mkdir(parents=True, exist_ok=True)
+            seen = [f"{part.id or '-'}\t{'(secret)' if part.password else part.text or part.says}"
+                    for part in self.screen() if part.text or part.says or part.id]
+            Path(out, "screen.txt").write_text("\n".join(seen) + "\n", "utf-8")
+            Path(out, "windows.txt").write_text(self.shell("dumpsys", "window", "windows", may_fail=True), "utf-8")
+
+    def ends(self) -> None:
+        self.adb("uninstall", APP, may_fail=True)
+        if self.reversed:
+            self.adb("reverse", "--remove", f"tcp:{self.reversed}", may_fail=True)
+        if self.locks:
+            self.shell("locksettings", "clear", "--old", PIN, may_fail=True)
+
+
+class Engine:
+    """The app's engine without its Java, for --test: what the page and the shell are told is read, not seen."""
+
+    def __init__(self, bridge: Path, folder: Path) -> None:
+        self.bridge = bridge.resolve()
+        self.folder = folder
+        self.runs: subprocess.Popen | None = None
+
+    def begins(self, port: int) -> None:
+        self.opens()
+
+    def opens(self) -> None:
+        self.lines: list[tuple[str, dict]] = []
+        self.runs = subprocess.Popen(
+            [self.bridge, self.folder, "--name", "Emulator"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            encoding="utf-8",
+        )
+        threading.Thread(target=self.reads, args=(self.runs, self.lines), daemon=True).start()
+        wait("the engine", lambda: any(call == "started" for call, _ in self.lines))
+        self.says("shell", {"type": "shell_front", "front": True})
+        self.says("page", {"type": "page_ready"})
+        self.says("page", {"type": "phone_list"})
+
+    @staticmethod
+    def reads(runs: subprocess.Popen, lines: list) -> None:
+        for line in runs.stdout:
+            m = json.loads(line)
+            if m["call"] == "toPage":
+                lines.extend(("toPage", json.loads(each)) for each in m["lines"])
+            else:
+                lines.append((m["call"], m.get("line") or m))
+
+    def says(self, call: str, line: dict) -> None:
+        self.runs.stdin.write(json.dumps({"call": call, "line": line}) + "\n")
+        self.runs.stdin.flush()
+
+    def told(self, call: str, name: str, **fields: str) -> dict:
+        def look() -> dict | None:
+            return next((m for c, m in list(self.lines) if c == call and m.get("type") == name
+                         and all(m.get(k) == v for k, v in fields.items())), None)
+
+        return wait(f"{name} {fields}", look)
+
+    def gives_code(self, code: str) -> None:
+        self.says("shell", {"type": "shell_code", "text": code})
+        sheet = self.told("toShell", "show_sheet", kind="pair")["sheet"]
+        self.runs.stdin.write(json.dumps({"call": "press", "sheet": sheet, "press": "allow"}) + "\n")
+        self.runs.stdin.flush()
+
+    def digits(self) -> str:
+        return self.told("toShell", "show_pairing", state="waits")["digits"].replace(" ", "")
+
+    def paired(self) -> None:
+        self.told("toShell", "show_pairing", state="paired")
+
+    def shows(self, title: str) -> None:
+        wait(f"“{title}” in the list", lambda: any(
+            call == "toPage" and m.get("type") == "phone_list" and any(title in row["title"] for row in m["rows"])
+            for call, m in list(self.lines)))
+
+    def turned_and_back(self, title: str) -> None:
+        """Nothing of the engine's turns with the phone."""
+
+    def killed_and_opened(self, title: str) -> None:
+        self.runs.kill()
+        self.runs.wait()
+        self.opens()
+        self.shows(title)
+
+    def fell(self) -> str:
+        return ""
+
+    def leaves(self, out: str | None) -> None:
+        print([m.get("type", call) for call, m in self.lines][-20:], file=sys.stderr)
+
+    def ends(self) -> None:
+        if self.runs:
+            self.runs.kill()
+            self.runs.wait()
+
+
+# ---- the walk ----
+
+
+def walk(computer: Computer, phone: Android | Engine) -> None:
+    def step(words: str) -> None:
+        print(f"passed: {words}", flush=True)
+
+    computer.begins()
+    phone.begins(computer.port)
+    step("installed and opened")
+    phone.gives_code(computer.code())
+    wants = computer.hears("phone_wants")
+    shown = phone.digits()
+    if shown != wants["digits"].replace(" ", ""):
+        raise Wrong(f"the phone shows {shown} and the computer {wants['digits']}")
+    step("both sides show the same six digits")
+    computer.says({"type": "phone_allow", "number": wants["number"], "rights": ["look", "answer", "work"]})
+    phone.paired()
+    phone.shows(TITLE)
+    step("paired by the pasted code, and the computer's list is there")
+    phone.turned_and_back(TITLE)
+    step("turned, turned back, put behind by Back and opened again")
+    phone.killed_and_opened(TITLE)
+    step("killed and opened again, the list is there")
+    if fell := phone.fell():
+        raise Wrong(f"the app had a fault on the way:\n{fell[-4000:]}")
+
+
+def tried(computer: Computer, phone: Android | Engine) -> int:
+    try:
+        walk(computer, phone)
+        return 0
+    except (Wrong, subprocess.TimeoutExpired, OSError) as e:
+        print(f"not passed: {e}", file=sys.stderr)
+        try:
+            phone.leaves(os.environ.get("OUT"))
+        except (Wrong, subprocess.TimeoutExpired, OSError) as more:
+            print(f"what stood there is not known: {more}", file=sys.stderr)
+        return 1
+    finally:
+        for each in (phone, computer):
+            try:
+                each.ends()
+            except (Wrong, subprocess.TimeoutExpired, OSError) as e:
+                print(f"left behind: {e}", file=sys.stderr)
+
+
+def read_right() -> None:
+    dump = (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">"
+        '<node text="" resource-id="" content-desc="" enabled="true" bounds="[0,0][1080,2400]">'
+        '<node text="124 787" resource-id="io.github.x.debug:id/pair_digits" enabled="true" bounds="[100,200][300,400]"/>'
+        '<node text="Under the edge" resource-id="" enabled="true" bounds="[0,2400][1080,2400]"/>'
+        "</node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+    )
+    all_ = parts(dump)
+    assert [p.id for p in all_] == ["", "pair_digits", ""], [p.id for p in all_]
+    assert all_[1].middle == (200, 300) and all_[1].room and not all_[2].room
+    assert parts("ERROR: could not get idle state.\n") == [] and parts(dump[:200]) == []
+    phone = Android(Path("none"))
+    phone.adb = lambda *args, may_fail=False: dump if args[0] == "exec-out" else ""
+    assert phone.digits() == "124787" and phone.word("Under the edge") is None
+    said = []
+    phone.adb = lambda *args, may_fail=False: said.append(args) or ""
+    phone.shell("input", "text", "a b;c")
+    assert said == [("shell", "input text 'a b;c'")], said
+
+
+def main() -> int:
+    test = sys.argv[1:2] == ["--test"]
+    words = sys.argv[2:] if test else sys.argv[1:]
+    if len(words) != 2:
+        print("scripts/android-emulator.sh APK PROGRAM, or --test PROGRAM BRIDGE", file=sys.stderr)
+        return 2
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        home, app = Path(folder, "computer"), Path(folder, "phone")
+        home.mkdir()
+        app.mkdir()
+        if test:
+            read_right()
+            return tried(Computer(Path(words[0]), home), Engine(Path(words[1]), app))
+        return tried(Computer(Path(words[1]), home), Android(Path(words[0]).resolve()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
