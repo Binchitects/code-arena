@@ -45,6 +45,7 @@ with `not_there_yet`. With `phone.enabled` off, which is the default, nothing li
 | Lines not signed in yet | 8 at once, 2 from one address |
 | `alive` | after 5 s in which nothing else was said; 15 s with nothing is a lost line |
 | A pairing code, and the wait for Allow | 2 minutes |
+| The answer to `phone_follow` and to `phone_new` | within 90 s of the start of a driver for it (`BEGINS`, which both sides read), with `error` when it did not begin by then. The phone waits 30 s longer, as another driver may have to end first; for any other answer it waits 30 s |
 | Dialling again | after 1, 2, 4, 8, 16, 30, 30 ... s; at once when the app comes to the front or the network changes |
 
 A line longer than its limit ends the line. So does, before the phone is known, any message that is not the one expected.

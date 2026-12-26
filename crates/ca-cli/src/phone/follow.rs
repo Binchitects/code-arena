@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use ca_phone::wire::limits::BEGINS;
 use ca_phone::wire::names::{self, About, Message, Right, Way};
 use ca_phone::wire::{keys, shape, texts};
 use serde_json::{Value, json};
@@ -28,8 +29,6 @@ use super::phones;
 pub const MOST: usize = 3;
 /// How long one of its own stays with nobody following and nothing at work: a phone whose line broke comes back to it.
 const RESTS: Duration = Duration::from_secs(15);
-/// How long one of its own has to lend its session: it opens the folder and starts the tool servers first.
-const LENDS_WITHIN: Duration = Duration::from_secs(90);
 /// How long words given to a driver count as its work while it has not said what became of them.
 const TAKES_WITHIN: Duration = Duration::from_secs(60);
 /// How long something that names no key may take to be seen as work.
@@ -231,7 +230,10 @@ impl Own {
     fn given(&mut self, m: &Value, now: Instant) {
         let kind = m["type"].as_str().unwrap_or("");
         if let Some(key) = m["key"].as_str() {
-            self.open.insert(key.into(), now + TAKES_WITHIN);
+            // The first words of a new one are answered within the time it had to begin.
+            let until = now + TAKES_WITHIN;
+            let until = if self.new.is_some() { until.min(self.began + BEGINS) } else { until };
+            self.open.insert(key.into(), until);
         } else if ["queue_now", "queue_continue", "phone_answer", "question_answer"].contains(&kind) {
             self.stirred = Some(now + STIRS);
         }
@@ -954,7 +956,7 @@ impl Follow {
             let Some(own) = &mut l.own else { continue };
             own.open.retain(|_, until| *until > now);
             if l.has.is_none() {
-                if now.saturating_duration_since(own.began) >= LENDS_WITHIN {
+                if now.saturating_duration_since(own.began) >= BEGINS {
                     stuck.push(*n);
                 }
             } else if own.new.as_ref().is_some_and(|new| !own.open.contains_key(&new.name.1))
@@ -1198,12 +1200,28 @@ mod tests {
     }
 
     #[test]
+    fn the_first_words_of_a_new_chat_have_what_is_left_of_the_time_it_had_to_begin() {
+        let new =
+            New { from: Value::Null, words: json!({"type": "phone_send", "key": "k"}), name: ("p".into(), "k".into()) };
+        let words = new.words.clone();
+        let mut own = Own::new(None, Some(new));
+        own.given(&words, own.began + BEGINS - Duration::from_secs(5));
+        assert_eq!(own.open["k"], own.began + BEGINS, "phone_new is answered by then");
+        own.given(&words, own.began);
+        assert_eq!(own.open["k"], own.began + TAKES_WITHIN);
+        // Words for a session that stands have their own time.
+        own.new = None;
+        own.given(&words, own.began + BEGINS);
+        assert_eq!(own.open["k"], own.began + BEGINS + TAKES_WITHIN);
+    }
+
+    #[test]
     fn one_that_never_lends_its_session_is_let_go_and_the_phone_is_told() {
         let mut f = Follow::default();
         let n = begun(&mut f);
-        f.tick(Instant::now() + LENDS_WITHIN - Duration::from_secs(5));
+        f.tick(Instant::now() + BEGINS - Duration::from_secs(5));
         assert!(told(&mut f).is_empty() && f.lenders.contains_key(&n));
-        f.tick(Instant::now() + LENDS_WITHIN + Duration::from_secs(1));
+        f.tick(Instant::now() + BEGINS + Duration::from_secs(1));
         assert_eq!(told(&mut f)[0]["error"], NOT_OPENED);
         assert!(f.lenders.is_empty() && f.followed(1).is_none());
     }
