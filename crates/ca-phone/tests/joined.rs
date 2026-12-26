@@ -657,7 +657,9 @@ fn another_with_another_ca_where_arena_was_is_told_nothing() {
         p.shell.page(move |m| m["type"] == "phone_list" && m["n"] == n);
         p.page(json!({"type": "phone_thread", "row": row, "n": n + 1}));
         p.shell.page(move |m| ["phone_thread", "app_note"].contains(&m["type"].as_str().unwrap()) && m["n"] == n + 1);
-        p.page(json!({"type": "phone_send", "row": row, "text": "And a fourth?", "key": format!("k{n}"), "when": "now"}));
+        p.page(
+            json!({"type": "phone_send", "row": row, "text": "And a fourth?", "key": format!("k{n}"), "when": "now"}),
+        );
         p.shell.page(move |m| m["type"] == "app_note" && m["key"] == format!("k{n}"));
     };
     asks(&p, 20);
