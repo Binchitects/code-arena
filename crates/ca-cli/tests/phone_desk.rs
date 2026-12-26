@@ -239,6 +239,14 @@ impl Desk {
         );
     }
 
+    /// A program tells a line that follows its session from now on how it stands, as every driver does first.
+    fn begins(&mut self, lender: u64, session: &str, line: u64) {
+        assert_eq!(self.told(lender), json!({"type": "lend_follow", "session": session, "to": line}));
+        let state = json!({"type": "state", "mode": "ask", "running": false, "messages": []});
+        self.lends(lender, json!({"type": "lend", "session": session, "m": state, "to": line}));
+        self.next(line, "state");
+    }
+
     /// What a lender is told next.
     fn told(&mut self, lender: u64) -> Value {
         let (n, m) = self.lender.recv_timeout(NEVER).unwrap_or_else(|e| panic!("{lender} was told nothing: {e}"));

@@ -47,11 +47,11 @@ fn sse(event: Value) -> String {
     format!("data: {event}\n\ndata: [DONE]\n\n")
 }
 
-fn says_words(text: &str) -> String {
+pub fn says_words(text: &str) -> String {
     sse(json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}))
 }
 
-fn writes(id: &str, file: &str) -> String {
+pub fn writes(id: &str, file: &str) -> String {
     let args = json!({"path": file, "content": "hi\n"}).to_string();
     sse(json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": id, "function": {"name": "write_file",
         "arguments": args}}]}, "finish_reason": "tool_calls"}]}))
@@ -59,7 +59,7 @@ fn writes(id: &str, file: &str) -> String {
 
 const CHAT: &str = "/v1/chat/completions";
 
-fn model(answers: Vec<String>) -> Served {
+pub fn model(answers: Vec<String>) -> Served {
     let s = Served::new();
     s.answers("POST", CHAT, Script(answers, AtomicUsize::new(0)));
     s

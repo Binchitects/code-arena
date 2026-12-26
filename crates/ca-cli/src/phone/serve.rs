@@ -549,6 +549,9 @@ impl Desk {
                 (p.behind, p.missed) = (Behind::No, HashSet::new());
                 match self.follow.asked_for(number).map(str::to_string) {
                     Some(session) => {
+                        if let Some(m) = self.follow.overtaken(number) {
+                            self.tell(number, &m);
+                        }
                         self.follow.leaves(number);
                         self.answer(number, &m, Some(json!({"type": "phone_leave", "session": session})));
                     }

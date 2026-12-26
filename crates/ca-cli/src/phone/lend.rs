@@ -111,6 +111,8 @@ pub struct Teller {
     followed: Option<String>,
     /// The questions of jobs the followers were told, by their number.
     jobs: HashSet<u64>,
+    /// The question whose answer was told to the line it came from: said to everybody a moment later, it is known.
+    settled: Option<Value>,
     /// The store read from here, on a connection of its own.
     store: Option<ca_session::Store>,
 }
@@ -118,7 +120,7 @@ pub struct Teller {
 impl Teller {
     pub fn new(sh: Shared) -> Teller {
         let (asks, phones) = (sh.kept.of::<Asks>(), sh.kept.of::<Phones>());
-        Teller { sh, asks, phones, followed: None, jobs: HashSet::new(), store: None }
+        Teller { sh, asks, phones, followed: None, jobs: HashSet::new(), settled: None, store: None }
     }
 
     /// The driver works in another session now.
@@ -200,6 +202,12 @@ impl Teller {
                                 None => format!("turn:{n}"),
                             });
                             self.jobs.remove(&n);
+                        }
+                        let id = Some(m["id"].clone());
+                        if to.is_some() {
+                            self.settled = id;
+                        } else if self.settled.take_if(|s| Some(&*s) == id.as_ref()).is_some() {
+                            return vec![];
                         }
                         vec![m]
                     }

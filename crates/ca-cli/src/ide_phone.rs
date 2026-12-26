@@ -544,12 +544,12 @@ fn answer(sh: &Shared, asks: &Asks, said: &Value, from: &From<'_>) -> Result<(),
     if let Some(job) = &job {
         told["job"] = json!(job);
     }
-    send(&sh.out, told.clone());
-    // A line that answered from its list follows no session here: it is told by itself.
-    if !sh.kept.of::<Phones>().seen().followed {
-        told["session"] = json!(sh.session);
-        send_to(&sh.out, Some(from.face), told);
-    }
+    // The line that answered first, with its answer's number: by it alone the app knows its own, and one that answered
+    // from its list follows nothing here. The process tells the other phones by it (`Teller`); the faces hear the second.
+    let mut own = told.clone();
+    (own["session"], own["n"]) = (json!(sh.session), said["n"].clone());
+    send_to(&sh.out, Some(from.face), own);
+    send(&sh.out, told);
     Ok(())
 }
 

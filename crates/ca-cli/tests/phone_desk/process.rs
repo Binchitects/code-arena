@@ -1,7 +1,7 @@
 //! The process that answers phones as it runs for a person, with its door: a program lends its session over the line on
 //! 127.0.0.1, a paired phone says yes over TLS, and a fault of the desk's ends the process, which is started anew.
 
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::sync::Arc;
 
@@ -201,18 +201,15 @@ impl Tls {
         out.write_all(format!("{m}\n").as_bytes()).and_then(|()| out.flush()).expect("said");
     }
 
+    fn any(&mut self) -> Value {
+        let mut line = Vec::new();
+        self.0.read_until(b'\n', &mut line).expect("a line");
+        serde_json::from_slice(&line).expect("json")
+    }
+
     fn next(&mut self, name: &str) -> Value {
         loop {
-            let mut line = Vec::new();
-            loop {
-                let mut one = [0];
-                self.0.read_exact(&mut one).unwrap_or_else(|e| panic!("{name}: {e}"));
-                if one[0] == b'\n' {
-                    break;
-                }
-                line.push(one[0]);
-            }
-            let m: Value = serde_json::from_slice(&line).expect("json");
+            let m = self.any();
             if m["type"] == name {
                 return m;
             }
@@ -278,7 +275,9 @@ fn a_paired_phones_yes_reaches_the_window_that_asked_through_the_door() {
         phone.say(&json!({"type": "phone_follow", "session": "s1"}));
         (phone.next("phone_follow")["write"] == true).then_some(())
     });
-    assert_eq!(window.next("lend_follow")["session"], "s1");
+    let line = window.next("lend_follow")["to"].clone();
+    let state = json!({"type": "state", "mode": "ask", "running": true, "messages": []});
+    window.say(&json!({"type": "lend", "session": "s1", "m": state, "to": line}));
     let body = json!({"v": 1, "id": "p1", "session": "s1", "tool": "write_file", "subject": "x.txt"}).to_string();
     let ask = json!({"type": "phone_ask", "id": "p1", "body": body});
     window.say(&json!({"type": "lend", "session": "s1", "m": ask}));
@@ -298,6 +297,64 @@ fn a_paired_phones_yes_reaches_the_window_that_asked_through_the_door() {
     // A right it was not given is not there for anything of the session's.
     phone.say(&json!({"type": "phone_send", "session": "s1", "text": "Go on", "key": "k", "when": "now"}));
     assert_eq!(phone.next("phone_refused")["why"], "rights");
+}
+
+/// A session of the process' own that two phones follow, by a real driver: the phone that says yes knows its own answer by
+/// the number it gave it, on its line and on no other, and each line hears of it once. A follow that another overtook
+/// is answered all the same, before that one.
+#[test]
+fn a_yes_is_known_by_its_number_on_the_line_that_gave_it_and_each_follow_is_answered_in_turn() {
+    let model = flows::model(vec![flows::writes("c1", "x.txt"), flows::says_words("Written.")]);
+    let on = On::with(flows::vars(&model));
+    let folder = on.0.path().join("shop");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let folder = std::fs::canonicalize(folder).expect("real");
+    let trust = json!({"folders": {folder.display().to_string(): true}}).to_string();
+    std::fs::write(on.0.path().join("data/trust.json"), trust).expect("trust");
+    let Paired { mut phone, code, nonce, yes, .. } = paired(&on, &follow::ALL);
+    let mut other = paired(&on, &["look"]).phone;
+    phone.say(&json!({"type": "phone_new", "n": 1, "kind": "chat", "folder": folder, "text": "write it", "key": "k1"}));
+    let made = phone.next("phone_new");
+    let session = made["session"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
+    for n in [2, 3] {
+        phone.say(&json!({"type": "phone_follow", "n": n, "session": session}));
+    }
+    assert_eq!(phone.next("phone_follow")["n"], 2);
+    let second = phone.next("phone_follow");
+    assert_eq!((&second["n"], &second["write"], &second["error"]), (&json!(3), &json!(true), &Value::Null));
+    other.say(&json!({"type": "phone_follow", "n": 1, "session": session}));
+    other.next("phone_ask");
+    let ask = phone.next("phone_ask");
+    let (id, body) = (ask["id"].as_str().expect("its id"), ask["body"].as_str().expect("its string"));
+    // A yes the desk does not take names the answer it was for.
+    let mut m = json!({"type": "phone_answer", "n": 7, "session": session, "id": id, "answer": "yes", "sign": ""});
+    phone.say(&m);
+    let no = phone.next("phone_refused");
+    assert_eq!((&no["n"], &no["session"], &no["why"]), (&json!(7), &json!(session), &json!("wrong")));
+    m["sign"] = json!(signed(&yes.1, &texts::yes(&code.computer, &nonce, &session, id, body)));
+    m["n"] = json!(8);
+    phone.say(&m);
+    let settled = |line: &mut Tls| {
+        let mut heard = Vec::new();
+        loop {
+            let m = line.any();
+            match m["type"].as_str() {
+                Some("answered") => heard.push(m),
+                Some("turn_end") => break heard,
+                _ => {}
+            }
+        }
+    };
+    let (own, others) = (settled(&mut phone), settled(&mut other));
+    assert_eq!((own.len(), others.len()), (1, 1), "{own:?} {others:?}");
+    assert_eq!((&own[0]["n"], &own[0]["id"], &own[0]["by"]), (&json!(8), &json!(id), &json!("Pixel 8")));
+    assert_eq!((&others[0]["n"], &others[0]["id"]), (&Value::Null, &json!(id)));
+    assert_eq!(std::fs::read_to_string(folder.join("x.txt")).expect("written"), "hi\n");
+    // Once more it is a yes to nothing, and that names it too.
+    m["n"] = json!(9);
+    phone.say(&m);
+    let no = phone.next("phone_refused");
+    assert_eq!((&no["n"], &no["why"]), (&json!(9), &json!("gone")));
 }
 
 /// A schedule's run begun by a paired phone through the door, against a model that never answers: the phone's line, the
