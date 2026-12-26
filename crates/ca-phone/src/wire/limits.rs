@@ -13,8 +13,14 @@ pub const LINE_BEFORE: usize = 4 * 1024;
 pub const LINE_TO_COMPUTER: usize = 512 * 1024;
 /// The longest line the computer sends, its line end with it: a question's string whole, escaped once more.
 pub const LINE_TO_PHONE: usize = 1024 * 1024;
-/// The longest line of the page's, and of the shell's, to the engine.
-pub const LINE_TO_ENGINE: usize = 512 * 1024;
+/// The longest line of the page's, and of the shell's, to the engine. One of the page's that is no longer than this
+/// always fits [`LINE_TO_COMPUTER`] once the engine made it the phone's ([`ENGINE_ADDS`]).
+pub const LINE_TO_ENGINE: usize = LINE_TO_COMPUTER - 4 * 1024;
+/// The most a line grows when the engine makes a page's line the phone's: a number of its own (`"n":`, 20 digits, a
+/// comma), the word `session` for `row` with a name that is at its longest and written with six signs a letter, and the
+/// line end. Everything else is as long as it was or shorter: no message of the page's holds a number of another kind
+/// than whole ones, which a page writes digit for digit.
+pub const ENGINE_ADDS: usize = 25 + 4 + 6 * super::names::ID + 1;
 /// The longest line between the phone process and a program that lends it a session.
 pub const LINE_LENT: usize = 1024 * 1024 + 4 * 1024;
 
@@ -69,5 +75,6 @@ mod tests {
         // and a control character is written with one inside the string already.
         const { assert!(2 * BODY + 4096 < LINE_TO_PHONE && 6 * TEXT + 4096 < LINE_TO_COMPUTER) }
         const { assert!(PAGE < LINE_TO_PHONE && LINE_TO_PHONE < LINE_LENT) }
+        const { assert!(LINE_TO_ENGINE + ENGINE_ADDS <= LINE_TO_COMPUTER && 6 * TEXT + 4096 < LINE_TO_ENGINE) }
     }
 }

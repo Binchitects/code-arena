@@ -134,6 +134,8 @@ impl Core {
 /// One line that came in, in its order.
 enum Came {
     Page(Vec<u8>),
+    /// One of the page's that is longer than a line may be, unread.
+    TooLong,
     Shell(Vec<u8>, Option<Zeroizing<Vec<u8>>>),
     #[cfg(feature = "for-test")]
     ForTest(bool),
@@ -184,11 +186,11 @@ impl Engine {
         Ok(Engine { inner })
     }
 
-    /// One line of the page's. What the page may not say is dropped (`page`).
+    /// One line of the page's. What the page may not say is dropped (`page`); one that is too long is not read, and
+    /// the page is told so: it may hold a person's words.
     pub fn page(&self, line: &[u8]) {
-        if line.len() <= wire::limits::LINE_TO_ENGINE {
-            self.inner.put(Came::Page(line.to_vec()));
-        }
+        let short = line.len() <= wire::limits::LINE_TO_ENGINE;
+        self.inner.put(if short { Came::Page(line.to_vec()) } else { Came::TooLong });
     }
 
     /// One line of the shell's own, and with some a password, a code or a key.
@@ -326,6 +328,7 @@ async fn take(core: Arc<Core>, mut came: UnboundedReceiver<Came>) {
     while let Some(line) = came.recv().await {
         match line {
             Came::Page(line) => page::heard(&core, &line).await,
+            Came::TooLong => core.note(&Value::Null, words::TOO_LONG),
             Came::Shell(line, secret) => page::shell(&core, &line, secret).await,
             #[cfg(feature = "for-test")]
             Came::ForTest(true) => panic!("asked for by a test"),

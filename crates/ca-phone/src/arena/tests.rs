@@ -692,7 +692,14 @@ fn a_refused_key_is_said_and_not_tried_again_and_again() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!((arena.count("GET /chats?"), arena.count("POST /messages")), (3, 0));
     // The person is told at the top, and it is not said that Arena is away.
-    assert_eq!((super::wrong(&p.core), &super::standing(&p.core)["away"]), (Some(words::KEY_REFUSED), &Value::Null));
+    let stands = super::standing(&p.core);
+    assert_eq!((super::wrong(&p.core), &stands["away"]), (Some(words::KEY_REFUSED), &Value::Null));
+    assert_eq!((&stands["known"], &stands["refused"]), (&json!(true), &json!(true)));
+    // Arena takes it once more: nothing of it is said any more.
+    arena.world().keys.iter_mut().for_each(|k| k.revoked = false);
+    p.say(json!({"type": "arena_models"}));
+    p.page(0, |m| m["type"] == "arena_models" && m["models"].is_array());
+    assert_eq!((super::wrong(&p.core), &super::standing(&p.core)["refused"]), (None, &Value::Null));
 }
 
 #[test]

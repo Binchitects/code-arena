@@ -630,6 +630,65 @@ fn a_pairing_under_way_ends_when_everything_is_taken_off_the_phone() {
     assert_eq!(c.connections(), 1);
 }
 
+/// "Close" on the six digits while the computer still asks its person: the line there ends, an Allow that comes after it
+/// pairs nobody, and nothing more is told that would bring the digits back.
+#[test]
+fn a_pairing_ends_when_the_person_closes_the_six_digits() {
+    let c = Computer::start();
+    c.lets(Lets::Asks);
+    let p = Phone::new();
+    p.reads(&c.code(), "allow");
+    p.pairing("waits");
+    p.shell.forget();
+    p.says(json!({"type": "shell_pairing_end"}));
+    c.ended(1);
+    c.press(Ok(()));
+    // Told after it, so that whatever the pairing still had to say would have come before.
+    p.page(json!({"type": "page_open", "what": "about"}));
+    p.shell.shell(|m| m["type"] == "show_settings" && m["computers"] == json!([]));
+    assert!(!p.shell.shells().iter().any(|m| m["type"] == "show_pairing"), "{:?}", p.shell.shells());
+    assert!(!p.kept().exists() && !holds(&p.files(), c.id().as_bytes()));
+    assert_eq!(c.connections(), 1);
+    // The next code is as good as the first was.
+    p.reads(&c.code(), "allow");
+    p.pairing("paired");
+    p.up();
+}
+
+/// What is read after a Close is answered as ever, also where no sheet and no Allow come before the answer: the shell
+/// passes over what it is shown only until the next code is read.
+#[test]
+fn a_code_read_after_the_digits_were_closed_is_answered_with_no_sheet_too() {
+    let (c, other) = (Computer::start(), Computer::other(([127, 0, 0, 1], 0).into()));
+    let p = Phone::paired(&c);
+    other.lets(Lets::Asks);
+    p.reads(&other.code(), "allow");
+    p.pairing("waits");
+    p.says(json!({"type": "shell_pairing_end"}));
+    other.ended(1);
+    p.shell.forget();
+    p.says(json!({"type": "shell_code", "text": "not a code"}));
+    p.pairing("failed");
+    p.shell.forget();
+    p.says(json!({"type": "shell_code", "text": c.code_again()}));
+    p.pairing("paired");
+    assert!(!p.shell.shells().iter().any(|m| m["type"] == "show_sheet"), "{:?}", p.shell.shells());
+}
+
+/// With no pairing under way it does nothing, and one that was gone through with stays.
+#[test]
+fn closing_the_digits_after_the_pairing_leaves_the_computer_paired() {
+    let c = Computer::start();
+    let p = Phone::new();
+    p.says(json!({"type": "shell_pairing_end"}));
+    let p = p.pairs(&c);
+    p.says(json!({"type": "shell_pairing_end"}));
+    p.page(json!({"type": "phone_flows"}));
+    c.heard(is("phone_flows"));
+    assert_eq!(c.connections(), 1);
+    assert!(p.kept().exists());
+}
+
 // ---- the line ----
 
 #[test]
@@ -915,27 +974,42 @@ fn what_the_computer_tells_reaches_the_page_with_rows() {
     }));
 }
 
-/// The page's line may be as long as the computer's longest, and the engine puts its own number to it: what would end the
-/// line there is not said, and the line lives.
+/// The longest line of the page's goes, though the engine puts a number of its own and the word `session` in, with the
+/// longest name there is: whatever is longer the page is told of, and the line lives.
 #[test]
-fn a_message_too_long_for_the_line_is_refused_here() {
+fn the_longest_line_of_the_page_fits_the_line_to_the_computer() {
     let c = Computer::start();
     let p = Phone::paired(&c);
+    p.page(json!({"type": "page_ready"}));
+    let asked = c.heard(is("phone_list"));
+    let session = "\u{1}".repeat(names::ID);
+    c.say(json!({"type": "phone_list", "n": asked["n"], "part": "first", "at": 1, "rows": [{
+        "id": "t", "kind": "task", "state": "working", "session": session, "title": "A task", "updated": 1,
+        "follow": true, "write": true,
+    }]}));
+    p.shell.page(|m| m["type"] == "phone_list" && m["rows"][0]["row"] == "j:t");
     let picked = vec!["x".repeat(512); 20];
     let answer = |text: usize| json!({"picked": picked, "text": "y".repeat(text)});
     let with = |last: usize| {
         let mut answers = vec![answer(16 * 1024); 19];
         answers.push(answer(last));
-        json!({"type": "question_answer", "row": "s:a", "id": 1, "answers": answers}).to_string()
+        json!({"type": "question_answer", "row": "j:t", "id": 1, "answers": answers}).to_string()
     };
     let line = with(limits::LINE_TO_ENGINE - with(0).len());
     assert_eq!(line.len(), limits::LINE_TO_ENGINE);
     p.engine.page(line.as_bytes());
-    let note = p.shell.page(|m| m["type"] == "app_note" && m["of"] == "question_answer");
+    let heard = c.heard(is("question_answer"));
+    assert_eq!(heard["session"], session);
+    // It really was made longer, and still is one the computer takes: its line end is the one more.
+    let long = heard.to_string().len() + 1;
+    assert!(limits::LINE_TO_ENGINE < long && long <= limits::LINE_TO_COMPUTER, "{long}");
+
+    p.engine.page((line + " ").as_bytes());
+    let note = p.shell.page(is("app_note"));
     assert!(note["text"].as_str().unwrap().contains("too long"), "{note}");
-    // One that fits goes.
-    p.engine.page(with(0).as_bytes());
-    c.heard(is("question_answer"));
+    p.page(json!({"type": "phone_flows"}));
+    c.heard(is("phone_flows"));
+    assert_eq!(c.names().iter().filter(|n| *n == "question_answer").count(), 1);
     assert_eq!(c.connections(), 1);
 }
 

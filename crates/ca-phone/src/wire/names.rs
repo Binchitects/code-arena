@@ -1088,6 +1088,13 @@ const SIDE: &[Field] = &[
     note(may("since", Number), "since when, by this phone's clock"),
     may("name", Text(LINE)),
 ];
+const ARENA_SIDE: &[Field] = &[
+    note(must("known", Yes), "the phone is signed in to it"),
+    note(may("away", Yes), "it does not answer"),
+    note(may("since", Number), "since when, by this phone's clock"),
+    note(may("refused", Yes), "it answers, but does not take this phone's key any more"),
+    may("name", Text(LINE)),
+];
 
 /// What the engine says to the page beside [`TO_PAGE_PASSES`].
 pub const ENGINE_TO_PAGE: &[Message] = &[
@@ -1098,7 +1105,7 @@ pub const ENGINE_TO_PAGE: &[Message] = &[
         &[
             note(may("top", Text(LINE)), "the line at the top; none: nothing is wrong"),
             must("computer", Object(SIDE)),
-            must("arena", Object(SIDE)),
+            must("arena", Object(ARENA_SIDE)),
             note(
                 may(
                     "computers",
@@ -1284,7 +1291,7 @@ pub const SHELL_TO_ENGINE: &[Message] = &[
     line(
         "shell_keys",
         Nobody,
-        "The phone's two public keys, made by the shell in the keystore. Said after every `start`, before any other line of the shell's, and again when one was made anew: the engine is given no key and has no other way to them.",
+        "The phone's two public keys, made by the shell in the keystore. Said after every `start`, before any other line of the shell's, again when one was made anew, and after each `show_fault` without `down` and each `shell_again`, followed by `shell_front`: the engine is given no key and has no other way to them.",
         &[
             note(must("who", Bytes(SPKI, SPKI)), "SPKI, DER"),
             note(
@@ -1304,6 +1311,12 @@ pub const SHELL_TO_ENGINE: &[Message] = &[
         Nobody,
         "The person pressed on the open sheet `sheet`. `allow` on a question asks for the signature; on pairing's sheet it begins the pairing.",
         &[must("sheet", Number), must("press", Word(&["allow", "deny", "close"]))],
+    ),
+    line(
+        "shell_pairing_end",
+        Nobody,
+        "\"Close\" on the six digits, or that screen left: the pairing under way ends, the line to that computer is closed, nothing of it is kept, and no `show_pairing` tells of it any more. One that was gone through with already stays.",
+        &[],
     ),
     line(
         "shell_signin",

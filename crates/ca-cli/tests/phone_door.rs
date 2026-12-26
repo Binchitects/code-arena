@@ -289,11 +289,26 @@ impl Line {
         Line::open(TcpStream::connect(("127.0.0.1", port)).expect("connects")).expect("TLS")
     }
 
-    /// Up to the random bytes.
+    /// Up to the random bytes. Told that too many sign in at once it dials again, as the app does: a line that was
+    /// refused a moment ago holds its place there until the computer has seen its end.
     fn greeted(port: u16) -> Line {
-        let mut line = Line::at(port);
-        line.say(&json!({"type": "phone_hello", "low": 1, "high": 1, "app": "2.13.0"}));
-        let challenge = line.next("phone_challenge");
+        let end = Instant::now() + LONG;
+        let (mut line, challenge) = loop {
+            let mut line = Line::at(port);
+            line.say(&json!({"type": "phone_hello", "low": 1, "high": 1, "app": "2.13.0"}));
+            let first = loop {
+                let m = line.read().expect("the line ended before a word");
+                if m["type"] != "alive" {
+                    break m;
+                }
+            };
+            if first["type"] != "phone_refused" || first["why"] != "full" {
+                assert_eq!(first["type"], "phone_challenge", "{first}");
+                break (line, first);
+            }
+            assert!(Instant::now() < end, "there is never room: {first}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert_eq!(challenge["phone"], 1);
         let nonce = STANDARD.decode(challenge["nonce"].as_str().expect("nonce")).expect("base64");
         line.nonce = nonce.try_into().expect("32 bytes");
@@ -1022,24 +1037,35 @@ fn a_phone_not_seen_for_thirty_days_is_asked_about_again() {
 fn while_the_person_is_asked_the_phone_may_say_that_it_is_there_and_nothing_else() {
     let home = Home::on();
     let mut local = Local::new(&home);
-    let code = local.code();
     let phone = Phone::new("Pixel 8");
-    for said in [json!({"type": "phone_list"}), phone.pair_message(&Line::dial(&code), &code), json!(["x"])] {
+    for which in 0..3 {
+        let code = local.code();
+        let said = match which {
+            0 => json!({"type": "phone_list"}),
+            1 => phone.pair_message(&Line::dial(&code), &code),
+            _ => json!(["x"]),
+        };
         let mut line = Line::dial(&code);
         phone.pairs(&mut line, &code);
         line.next("phone_waits");
         let wants = local.next("phone_wants");
         line.say(&said);
         line.ended();
-        // The question goes with it, and the code stands again for the phone it was made for.
+        // The question goes with it, and the code it came with.
         assert_eq!(local.next("phone_wants_end")["number"], wants["number"]);
+        assert_eq!(local.next("phone_code_end")["why"], "used");
     }
+    let code = local.code();
     let mut line = Line::dial(&code);
     phone.pairs(&mut line, &code);
     line.next("phone_waits");
     let wants = local.next("phone_wants");
     drop(line);
     assert_eq!(local.next("phone_wants_end")["number"], wants["number"], "it went by itself");
+    assert_eq!(local.next("phone_code_end")["why"], "used");
+    let mut line = Line::dial(&code);
+    phone.pairs(&mut line, &code);
+    line.refused("code_old");
     assert!(home.kept().is_empty());
 }
 
@@ -1052,8 +1078,8 @@ fn a_phone_that_falls_silent_while_the_person_is_asked_is_lost_and_the_question_
     Phone::new("Pixel 8").pairs(&mut line, &code);
     line.next("phone_waits");
     let wants = local.next("phone_wants");
-    // The computer goes on saying that it is there: that does not count for the phone. The code would stand for two
-    // minutes, longer than this waits.
+    // The computer goes on saying that it is there: that does not count for the phone. The code alone would
+    // live for two minutes, longer than this waits.
     line.ended();
     assert_eq!(local.next("phone_wants_end")["number"], wants["number"]);
 }
@@ -1181,12 +1207,22 @@ fn a_spoilt_file_is_said_and_neither_written_over_nor_taken_for_an_empty_one() {
     home.says(&["on"]);
 }
 
+/// The program `built` under another name. A process of its own writes it: open for writing in this one, it would be so in
+/// whatever another test starts at that moment too, and on Linux a file somebody writes to cannot be run.
+fn copied(built: &str, to: &Path) {
+    if cfg!(windows) {
+        std::fs::copy(built, to).expect("copied");
+    } else {
+        assert!(Command::new("cp").arg(built).arg(to).status().expect("cp runs").success());
+    }
+}
+
 #[test]
 fn a_newer_program_in_its_place_takes_over_and_the_phones_dial_again() {
     let mut home = Home::new();
     let program = home.dir.path().join(if cfg!(windows) { "own.exe" } else { "own" });
-    let built = Path::new(env!("CARGO_BIN_EXE_code-arena"));
-    std::fs::copy(built, &program).expect("copied");
+    let built = env!("CARGO_BIN_EXE_code-arena");
+    copied(built, &program);
     home.program = program.clone();
     home.says(&["on"]);
     let phone = home.paired("Pixel 8", &ALL);
@@ -1194,8 +1230,9 @@ fn a_newer_program_in_its_place_takes_over_and_the_phones_dial_again() {
     let (port, pid) = (home.port(), home.instance().expect("there")["pid"].clone());
     // Put in place as an update does: beside it, then over it. On Windows the one that runs is moved out of the way.
     let newer = home.dir.path().join("newer");
-    std::fs::copy(built, &newer).expect("copied");
-    let file = std::fs::File::options().append(true).open(&newer).expect("opened");
+    copied(built, &newer);
+    // Windows alone wants it open for writing to give it another time.
+    let file = std::fs::File::options().read(true).append(cfg!(windows)).open(&newer).expect("opened");
     file.set_modified(SystemTime::now() + Duration::from_secs(3600)).expect("another time");
     drop(file);
     if cfg!(windows) {
@@ -1224,7 +1261,7 @@ fn the_login_starts_it_when_the_setting_wants_that_and_off_takes_the_entry_away(
     for (built, name) in
         [(env!("CARGO_BIN_EXE_code-arena"), "code-arena"), (env!("CARGO_BIN_EXE_code-arena-ide"), "code-arena-ide")]
     {
-        std::fs::copy(built, bins.join(name)).expect("copied");
+        copied(built, &bins.join(name));
     }
     let run = |program: &str, args: &[&str]| {
         let mut c = Command::new(program);
@@ -1262,6 +1299,24 @@ fn the_login_starts_it_when_the_setting_wants_that_and_off_takes_the_entry_away(
     let there = wait("the login's entry starts it", || Some(status()["process"].clone()).filter(|p| !p.is_null()));
     assert_ne!(there["pid"], json!(pid));
     assert_eq!(status()["atLogin"], true);
+
+    // The program is taken away: nothing listens and nothing is started any more. Put there again, as an update by a
+    // package manager does, it is as it was.
+    let ours = |args: &[&str]| run(&program, args);
+    let gone = ours(&["uninstall"]);
+    assert!(gone.status.success() && !entry.exists(), "{gone:?}");
+    assert!(String::from_utf8_lossy(&gone.stdout).contains("What answers phones no longer comes"), "{gone:?}");
+    assert!(status()["process"].is_null());
+    let back = ours(&["install"]);
+    assert!(back.status.success() && entry.exists(), "{back:?}");
+    assert!(!status()["process"].is_null());
+    // Switched off meanwhile, nothing of it is put back.
+    ours(&["uninstall"]);
+    phone(&["off"]);
+    let back = ours(&["install"]);
+    assert!(back.status.success() && !entry.exists() && status()["process"].is_null(), "{back:?}");
+    phone(&["on"]);
+    assert!(entry.exists());
 
     let off = phone(&["off"]);
     assert!(off.status.success() && !entry.exists(), "{off:?}");

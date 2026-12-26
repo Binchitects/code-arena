@@ -76,12 +76,44 @@ fn what_the_page_may_not_say_does_nothing() {
         say(&e, m);
     }
     e.page(b"not json");
-    e.page(&vec![b' '; ca_phone::wire::limits::LINE_TO_ENGINE + 1]);
     say(&e, json!({"type": "page_ready"}));
     // `page_ready` is answered with how things stand and with the list, and nothing else was said.
     s.page(is("phone_list"));
     assert_eq!(s.pages().len(), 2, "{:?}", s.pages());
     assert_eq!(s.pages()[0]["type"], "app_state");
+}
+
+/// Words longer than a message may hold are the person's words all the same: they are not sent, and that is said with
+/// their key, so that the page can put them back in the box. What the page says wrong in any other way does nothing.
+#[test]
+fn words_that_are_too_long_are_not_sent_and_the_page_is_told_so() {
+    use ca_phone::wire::limits;
+    let dir = tempfile::tempdir().unwrap();
+    let (e, s) = started(dir.path());
+    let long = "x".repeat(limits::TEXT + 1);
+    say(&e, json!({"type": "phone_send", "n": 3, "row": "s:1", "text": long, "key": "k3", "when": "now"}));
+    let note = s.page(is("app_note"));
+    assert_eq!(note["text"], ca_phone::words::TOO_LONG);
+    assert_eq!(
+        (&note["of"], &note["n"], &note["row"], &note["key"]),
+        (&json!("phone_send"), &json!(3), &json!("s:1"), &json!("k3"))
+    );
+    // Words inside an answer to a question, too.
+    s.forget();
+    let answers = json!([{"picked": [], "text": "y".repeat(limits::LINE_TO_ENGINE / 2)}]);
+    say(&e, json!({"type": "question_answer", "n": 4, "row": "s:1", "id": 1, "answers": answers}));
+    let note = s.page(is("app_note"));
+    assert_eq!(
+        (&note["text"], &note["of"], &note["n"]),
+        (&json!(ca_phone::words::TOO_LONG), &json!("question_answer"), &json!(4))
+    );
+    // A word that is not one of its kind, or a text where a number belongs, is no word of the page's: nothing.
+    s.forget();
+    say(&e, json!({"type": "phone_send", "n": 5, "row": "s:1", "text": "Hi", "key": "k5", "when": "x".repeat(100)}));
+    say(&e, json!({"type": "phone_send", "n": "x".repeat(100), "row": "s:1", "text": 5, "key": "k6", "when": "now"}));
+    say(&e, json!({"type": "page_ready"}));
+    s.page(is("phone_list"));
+    assert!(!s.pages().iter().any(is("app_note")), "{:?}", s.pages());
 }
 
 /// A yes comes only for the sheet the person pressed Allow on, and once; a no and a fault come back as what they are.

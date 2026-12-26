@@ -103,6 +103,9 @@ On Windows:
 - Chocolatey ends the PET itself before it changes the package.
 - `code-arena uninstall` ends the PET and takes its start at login away. When the next version's `code-arena install` runs
   (Scoop does both in an update), the start at login is put back.
+- With [phones](phone-protocol.md) on it does the same with the process that answers them: ended, not started at login
+  any more, and both put back by the next `code-arena install`. That process alone may keep the file in use too:
+  `code-arena uninstall` ends it, and so does `code-arena phone off`.
 
 ## Not published yet
 

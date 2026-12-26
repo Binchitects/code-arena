@@ -7,9 +7,9 @@
 //! - There is one code at a time, in memory alone, and it belongs to the dialog or terminal it was made for: it ends
 //!   with that one.
 //! - One phone comes with a code. A second one with the same secret, while the first waits, means that somebody else
-//!   read it too: both are sent away and the code is over. When the first goes by itself, the code stands again.
-//! - A code is over once the person has answered, yes or no: after a no its secret is known to somebody who was not
-//!   wanted.
+//!   read it too: both are sent away and the code is over.
+//! - A code is over once a phone that came with it goes, whether the person answered yes or no or the phone went by
+//!   itself: closed there, its secret is one the person gave up, and nobody can tell that from a line that broke.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -142,17 +142,14 @@ impl Pairing {
         told
     }
 
-    /// The phone went by itself, or waited too long (`late`).
-    pub fn left(&mut self, number: u64, late: bool, now: Instant) -> Vec<Told> {
+    /// The phone went by itself, or waited too long (`late`): the code it came with is over.
+    pub fn left(&mut self, number: u64, late: bool) -> Vec<Told> {
         if self.wants.remove(&number).is_none() {
             return Vec::new();
         }
         let mut told = vec![Told::WantOver(number)];
-        if let Some(c) = self.code.as_mut().filter(|c| c.asked == Some(number)) {
-            c.asked = None;
-            if late || c.ends <= now {
-                told.extend(self.over("old", "code_old"));
-            }
+        if let Some(c) = self.code.take_if(|c| c.asked == Some(number)) {
+            told.push(Told::CodeOver { by: c.by, why: if late { "old" } else { "used" } });
         }
         told
     }
@@ -264,19 +261,23 @@ mod tests {
     }
 
     #[test]
-    fn when_the_phone_goes_the_code_stands_for_as_long_as_it_has() {
+    fn when_the_phone_goes_the_code_it_came_with_is_over() {
         let now = Instant::now();
+        // Closed there or cut off, and with nobody's answer in time.
+        for (late, why) in [(false, "used"), (true, "old")] {
+            let mut p = with_code(now);
+            let (number, _heard) = p.came(&SECRET, new("a"), HOME, now).0.expect("asked");
+            assert_eq!(p.next(), None, "a phone waits: its own time counts");
+            assert_eq!(p.left(number, late), [Told::WantOver(number), over(1, why)]);
+            assert_eq!(p.left(number, late), []);
+            assert_eq!(p.holds(&SECRET, now), Err(Sent("code_old")));
+        }
+        // A code made since then is another's, and one that nobody came with has nothing to do with a phone long away.
         let mut p = with_code(now);
-        let (number, _heard) = p.came(&SECRET, new("a"), HOME, now).0.expect("asked");
-        assert_eq!(p.next(), None, "a phone waits: its own time counts");
-        assert_eq!(p.left(number, false, now), [Told::WantOver(number)]);
-        let (number, _heard) = p.came(&SECRET, new("a"), HOME, now).0.expect("asked again");
-        assert_eq!(p.left(number, false, now + CODE_LIVES), [Told::WantOver(number), over(1, "old")]);
-        assert_eq!(p.left(number, false, now), []);
-
-        let mut p = with_code(now);
-        let (number, _heard) = p.came(&SECRET, new("a"), HOME, now).0.expect("asked");
-        assert_eq!(p.left(number, true, now), [Told::WantOver(number), over(1, "old")], "nobody answered");
+        let away = Asked::Away { id: "a".into(), name: "a".into(), seen: 1 };
+        let (number, _heard) = p.ask(away, HOME);
+        assert_eq!(p.left(number, false), [Told::WantOver(number)]);
+        assert_eq!(p.holds(&SECRET, now), Ok(()));
     }
 
     #[test]

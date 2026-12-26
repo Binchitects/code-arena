@@ -1,6 +1,6 @@
 //! What comes in, taken apart: the page's lines by the page's list, the shell's by the shell's, each given to its part.
 //! A line that is not on its list is dropped and counted: the page has no word for a yes, for pairing, for a password or
-//! for forgetting.
+//! for forgetting. One that is on it and holds words too long for it is dropped too, and the page is told so.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -33,6 +33,14 @@ pub const ARENA_TOO: &[&str] = &[
 pub(crate) async fn heard(core: &Arc<Core>, bytes: &[u8]) {
     let Ok((what, m)) = shape::line(Way::PageToEngine, bytes) else {
         core.dropped.fetch_add(1, Ordering::Relaxed);
+        // Words longer than a message holds are a person's all the same: that they did not go is said, with their key.
+        // The note is made anew from the list as every line for the page is, so nothing of the line passes that is
+        // not a number, a row or a key.
+        if let Ok(m) = serde_json::from_slice::<Value>(bytes)
+            && shape::too_long(Way::PageToEngine, &m)
+        {
+            core.note(&m, words::TOO_LONG);
+        }
         return;
     };
     if what.name == "phone_thread" || what.name == "phone_follow" {
@@ -59,6 +67,16 @@ pub(crate) async fn heard(core: &Arc<Core>, bytes: &[u8]) {
                 line::leaves(core);
             }
             arena::page(core, &m).await;
+        }
+        // A chat that is in Arena alone, and Arena is not there: no word of it is the computer's.
+        n if ARENA_TOO.contains(&n) && m["row"].as_str().is_some_and(|r| core.list.is_arenas(r)) => {
+            if n == "phone_follow" {
+                // The page shows this chat now, though nothing new of it comes: what it followed until now, here or
+                // on the computer, it follows no more.
+                arena::left(core);
+                line::leaves(core);
+            }
+            core.note(&m, arena::why_not(core).await);
         }
         n => {
             debug_assert!(line::PAGE.contains(&n) || PAGE_PASSES.contains(&n), "{n}");
@@ -195,6 +213,7 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
         "shell_sheet" => {
             sheet::pressed(core, m["sheet"].as_u64().unwrap_or(0), m["press"].as_str().unwrap_or("")).await;
         }
+        "shell_pairing_end" => pair::end(core),
         "shell_signin" | "shell_signin_code" | "shell_key" | "shell_ca" => arena::signin::shell(core, &m, secret).await,
         "shell_front" => {
             line::shell(core, &m).await;

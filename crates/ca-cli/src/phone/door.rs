@@ -585,14 +585,18 @@ async fn serve(house: &Arc<House>, signed: house::Signed, mut lines: In, mut out
         }
     };
     tokio::pin!(says);
-    tokio::select! {
+    let said = tokio::select! {
         biased;
-        _ = over.wait_for(Option::is_some) => {}
-        () = &mut says => {}
-        () = hears => line.end(""),
-    }
-    // It has a moment to finish the line it is in and to say why it ends.
-    if line.over().is_some() {
+        _ = over.wait_for(Option::is_some) => false,
+        () = &mut says => true,
+        () = hears => {
+            line.end("");
+            false
+        }
+    };
+    // It has a moment to finish the line it is in and to say why it ends. Ended from another thread just between the two
+    // looks above, it has said that already: asked for once more the task would fail, and the line be counted for ever.
+    if !said {
         let _ = timeout(LAST_WORD, says).await;
     }
     line.end("");

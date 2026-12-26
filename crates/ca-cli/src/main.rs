@@ -1201,12 +1201,14 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Install) => {
             if !ca_core::inside::vscode() {
                 pet_cli::back(&app.paths.data);
+                phone_cli::back(&app.paths);
             }
             desktop::command(true)
         }
         Some(Command::Uninstall) => {
             if !ca_core::inside::vscode() {
                 pet_cli::leave(&app.paths.data);
+                phone_cli::leave(&app.paths.data);
             }
             desktop::command(false)
         }

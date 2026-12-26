@@ -49,3 +49,48 @@ fn with_phones_off_no_command_starts_or_makes_anything() {
         assert_eq!(std::fs::read_to_string(config.join("settings.json")).expect("read"), settings);
     }
 }
+
+/// The program taken away and put there again, as a package manager does at every update: with phones off nothing of
+/// phones is made, started, kept or said. An entry at login that was left over goes, and does not come back.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_phones_off_taking_the_program_away_and_putting_it_back_starts_and_makes_nothing() {
+    let dir = tempfile::tempdir().expect("home");
+    let own = |name: &str| dir.path().join(name);
+    std::fs::create_dir_all(own("config/code-arena")).expect("config");
+    std::fs::create_dir_all(own("bin")).expect("bin");
+    // The two programs side by side, as every package has them. A process of its own writes them: a file that is open
+    // for writing in this one, and so in whatever another test starts just then, cannot be run.
+    for (built, name) in
+        [(env!("CARGO_BIN_EXE_code-arena"), "code-arena"), (env!("CARGO_BIN_EXE_code-arena-ide"), "code-arena-ide")]
+    {
+        assert!(Command::new("cp").arg(built).arg(own("bin").join(name)).status().expect("cp runs").success());
+    }
+    let run = |word: &str| {
+        let mut c = Command::new(own("bin/code-arena"));
+        c.arg(word).env_remove("CODE_ARENA_HOME").env("HOME", dir.path()).env("XDG_CONFIG_HOME", own("config"));
+        c.env("XDG_DATA_HOME", own("data")).env("NO_COLOR", "1").stdin(Stdio::null());
+        let out = c.current_dir(dir.path()).output().expect("runs");
+        assert!(out.status.success(), "{word}: {out:?}");
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).to_lowercase()
+    };
+    let settings = own("config/code-arena/settings.json");
+    for text in ["{}\n", "{\"phone.enabled\": false, \"phone.atLogin\": true}\n"] {
+        std::fs::write(&settings, text).expect("settings");
+        for word in ["uninstall", "install", "uninstall", "install"] {
+            let said = run(word);
+            assert!(!said.contains("phone"), "{word}: {said}");
+            assert!(files(dir.path()).is_empty(), "{word}: {:?}", files(dir.path()));
+        }
+        assert_eq!(std::fs::read_to_string(&settings).expect("read"), text);
+
+        let entry = own("config/autostart/code-arena-phone.desktop");
+        std::fs::create_dir_all(entry.parent().expect("a folder")).expect("autostart");
+        std::fs::write(&entry, "[Desktop Entry]\nType=Application\nExec=true\n").expect("an entry");
+        assert!(run("uninstall").contains("no longer comes when you log in"));
+        assert!(!entry.exists());
+        let said = run("install");
+        assert!(!said.contains("phone"), "{said}");
+        assert!(files(dir.path()).is_empty(), "{:?}", files(dir.path()));
+    }
+}
