@@ -105,33 +105,39 @@ async fn leave(core: &Arc<Core>, m: &Value) {
 }
 
 async fn ready(core: &Arc<Core>) {
-    pair::known(core);
-    {
+    known(core).await;
+    let removed = {
         let mut line = core.line.held();
         line.told.clear();
         // The page knows nothing yet: how things stand is said even if it is as it was.
         line.said = None;
-    }
+        line.page = true;
+        line.removed.take()
+    };
     state(core);
+    if let Some(removed) = removed {
+        core.note(&Value::Null, &removed);
+    }
     list::page(core, &json!({"type": "phone_list"})).await;
+}
+
+/// Who this phone is paired with and signed in as is read, if it was not yet: before that nobody can say how things
+/// stand.
+pub(crate) async fn known(core: &Arc<Core>) {
+    pair::known(core);
+    arena::signin::account(core).await;
 }
 
 /// How things stand, told to the page when it is not what it was told last.
 pub(crate) fn state(core: &Core) {
     // Arena's own lock is let go before the line's is taken.
-    let (arena, wrong) = (arena::standing(core), arena::wrong(core));
+    let (arena, stands) = arena::standing(core);
     // One look at all of it, held until it is told: of two who tell it at once none tells the older one last.
     let mut line = core.line.held();
     let mut m = json!({
         "type": "app_state", "arena": arena, "can": [], "rights": [], "version": core.setup.app, "newer": line.newer,
     });
-    line.tells(&mut m, core.clock.now());
-    // The computer's trouble is said first: its line at the top stands until it is over.
-    if m["top"].is_null()
-        && let Some(wrong) = wrong
-    {
-        m["top"] = json!(wrong);
-    }
+    line.tells(&mut m, stands, core.clock.now());
     if line.said.as_ref() != Some(&m) {
         core.calls.page(&m);
         line.said = Some(m);
@@ -217,6 +223,7 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
         }
         "shell_pairing_end" => pair::end(core),
         "shell_signin" | "shell_signin_code" | "shell_key" | "shell_ca" => arena::signin::shell(core, &m, secret).await,
+        "shell_signin_end" => arena::signin::end(core),
         "shell_front" => {
             line::shell(core, &m).await;
             arena::shell(core, &m).await;
@@ -248,13 +255,27 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
         }
         "shell_forget" => {
             let id = m["id"].as_str();
+            let done = |what: &str| json!({"type": "show_forgotten", "what": what});
             match m["what"].as_str() {
-                Some("computer") => pair::forget(core, id).await,
-                Some("arena") => arena::signin::forget(core).await,
-                _ => {
-                    pair::forget(core, None).await;
-                    arena::signin::forget(core).await;
-                    list::forget(core, None).await;
+                Some("computer") => {
+                    pair::forget(core, id).await;
+                    core.calls.shell(&done("computer"));
+                }
+                what => {
+                    let all = what != Some("arena");
+                    if all {
+                        pair::forget(core, None).await;
+                    }
+                    let revoked = arena::signin::forget(core).await;
+                    if all {
+                        list::forget(core, None).await;
+                    }
+                    // Beside the lines that come: Arena is waited for, and may not answer.
+                    let own = core.clone();
+                    core.run(async move {
+                        revoked.await;
+                        own.calls.shell(&done(if all { "everything" } else { "arena" }));
+                    });
                 }
             }
         }

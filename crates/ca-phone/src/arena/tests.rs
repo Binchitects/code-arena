@@ -693,13 +693,13 @@ fn a_refused_key_is_said_and_not_tried_again_and_again() {
     assert_eq!((arena.count("GET /chats?"), arena.count("POST /messages")), (3, 0));
     // The person is told at the top, and it is not said that Arena is away.
     let stands = super::standing(&p.core);
-    assert_eq!((super::wrong(&p.core), &stands["away"]), (Some(words::KEY_REFUSED), &Value::Null));
-    assert_eq!((&stands["known"], &stands["refused"]), (&json!(true), &json!(true)));
+    assert_eq!((super::wrong(&p.core), &stands.0["away"]), (Some(words::KEY_REFUSED), &Value::Null));
+    assert_eq!((&stands.0["known"], &stands.0["refused"]), (&json!(true), &json!(true)));
     // Arena takes it once more: nothing of it is said any more.
     arena.world().keys.iter_mut().for_each(|k| k.revoked = false);
     p.say(json!({"type": "arena_models"}));
     p.page(0, |m| m["type"] == "arena_models" && m["models"].is_array());
-    assert_eq!((super::wrong(&p.core), &super::standing(&p.core)["refused"]), (None, &Value::Null));
+    assert_eq!((super::wrong(&p.core), &super::standing(&p.core).0["refused"]), (None, &Value::Null));
 }
 
 #[test]
@@ -719,13 +719,13 @@ fn with_arena_away_nothing_is_lost_and_nothing_goes_off_later() {
     arena.drop_line("GET /", 1000);
     p.send(&chat, "k1", "And now?");
     assert_eq!(p.state(0, "not_sent")["text"], words::AWAY);
-    assert_eq!(super::standing(&p.core)["away"], true);
+    assert_eq!(super::standing(&p.core).0["away"], true);
     arena.well();
     let from = p.now();
     p.shell(json!({"type": "shell_network", "up": true}));
     // It was asked whether the words are there, and they are not.
     p.state(from, "not_sent");
-    assert_eq!(super::standing(&p.core)["away"], Value::Null);
+    assert_eq!(super::standing(&p.core).0["away"], Value::Null);
     assert_eq!((says(&arena, &chat).len(), p.waiting(&chat).1), (2, vec!["And now?".to_string()]));
 }
 
@@ -980,7 +980,7 @@ fn signed_out_in_mid_answer_nothing_of_it_stays() {
     p.send(&chat, "k1", "And now?");
     p.page(0, is("text"));
     p.send(&chat, "k2", "And then?");
-    p.wait_for(super::signin::forget(&p.core));
+    p.wait_for(async { super::signin::forget(&p.core).await.await });
     arena.asked("POST /sign-out");
     arena.wait("the gateway's line closed", |w| (w.hung_up > 0).then_some(()));
     let until = Instant::now() + WAIT;

@@ -461,12 +461,6 @@ pub(super) fn say_state(core: &Core, chat: &str) {
     core.calls.page(&m);
 }
 
-/// The shell's lasting notice: there while any answer comes.
-fn say_notice(core: &Core) {
-    let any = core.arena.state().chats.values().any(Chat::runs);
-    core.calls.shell(&json!({"type": "show_notice", "text": any.then_some(says::NOTICE)}));
-}
-
 // ---- a turn ----
 
 /// What a turn is about.
@@ -493,7 +487,7 @@ fn begin(core: &Arc<Core>, chat: &str, what: What) {
     }
     let (own, chat) = (core.clone(), chat.to_string());
     core.run(async move {
-        say_notice(&own);
+        crate::line::notice(&own);
         let mut what = what;
         loop {
             let went = turn(&own, &chat, what, &stop).await;
@@ -529,7 +523,7 @@ fn begin(core: &Arc<Core>, chat: &str, what: What) {
                 None => break,
             }
         }
-        say_notice(&own);
+        crate::line::notice(&own);
         let _ = chats::look(&own).await;
         let mut state = own.arena.state();
         if state.is_idle() {

@@ -536,6 +536,9 @@ fn a_computer_with_another_key_at_that_address_is_told_nothing() {
     let state = app.shell.page(|m| m["top"].as_str().is_some_and(|t| t.contains("another computer answers")));
     assert!(plain(&state["top"]).ends_with("Nothing was sent to it."), "{state}");
     assert_eq!((state["can"].clone(), state["rights"].clone()), (json!([]), json!([])));
+    // It is not the one that was paired, so it cannot take anything away either.
+    assert!(app.folder.path().join("engine/paired.json").exists());
+    assert_eq!(state["computer"]["known"], true, "{state}");
 }
 
 /// "Close" on the six digits: the question on the computer goes away with it, and its code is worth nothing any more.
@@ -582,6 +585,44 @@ fn the_code_of_the_present_addresses_is_taken_by_a_paired_phone_and_by_no_other(
     assert_eq!(home.kept().len(), 1);
     app.shell.front(&app.engine, true);
     home.here(1);
+}
+
+/// A phone that was lost is taken away at the computer while it is switched off. As soon as somebody opens the app at a
+/// place from where it reaches the computer, the computer's own answer at the door takes everything off it, and the page
+/// is told why. A process that was only stopped, or that refuses a phone for another reason, takes nothing.
+#[test]
+fn a_phone_taken_away_while_it_was_off_keeps_nothing_once_it_reaches_the_computer() {
+    let home = Home::on();
+    let id = home.session("The basket", "It is well.");
+    let app = App::paired(&home, "Pixel 8", &LOOK);
+    app.lists(&row(&id));
+    app.read_there(&row(&id));
+    // Off, and the computer away: opened then it shows what it kept.
+    let App { engine, shell, name, folder } = app;
+    drop((engine, shell));
+    home.kill();
+    let app = App::on(&name, folder);
+    app.away();
+    assert_eq!(texts(&app.thread(&row(&id), Value::Null)), ["The basket", "It is well."]);
+    let App { engine, shell, name, folder } = app;
+    drop((engine, shell));
+    home.says(&["on"]);
+    home.says(&["remove", "Pixel 8"]);
+    assert!(home.kept().is_empty());
+
+    let app = App::on(&name, folder);
+    let gone = app.shell.page(|m| m["type"] == "app_state" && m["computer"]["known"] == false);
+    assert_eq!((&gone["computers"], &gone["rights"]), (&json!([]), &json!([])), "{gone}");
+    let note = app.shell.page(|m| m["type"] == "app_note" && m["text"].as_str().is_some_and(|t| t.contains("removed")));
+    assert!(plain(&note["text"]).contains("Everything kept of it was taken off this phone"), "{note}");
+    assert_eq!(app.asks(json!({"type": "phone_list"}))["rows"], json!([]));
+    assert!(!app.keeps("The basket") && !app.keeps("It is well."));
+    // The next start knows of no computer at all, and does not say it once more.
+    let app = app.again();
+    let first = app.shell.page(is("app_state"));
+    assert_eq!(first["computer"]["known"], false, "{first}");
+    app.asks(json!({"type": "phone_list"}));
+    assert!(!app.shell.pages().iter().any(is("app_note")), "{:?}", app.shell.pages());
 }
 
 // ---- what is read ----

@@ -85,6 +85,11 @@ pub fn no_place(e: NoPlace) -> &'static str {
     }
 }
 
+/// The line at the top while Arena alone does not answer.
+pub fn away(since: i64, now: i64) -> String {
+    format!("Arena is away since {}.", super::line::at(since, now))
+}
+
 /// Why signing in with a password did not go on. `code`: at the second factor.
 pub fn signin(e: &ArenaError, code: bool) -> &'static str {
     let ArenaError::Status { status, code: word, .. } = e else { return arena(e) };
@@ -119,6 +124,9 @@ pub fn pasted(e: &ArenaError) -> &'static str {
 // ---- its chats ----
 
 pub const NOT_SIGNED_IN: &str = "This phone is not signed in to Arena.";
+/// After the computer's trouble, in the line at the top.
+pub const THROUGH_ARENA: &str = "Chats go through Arena.";
+pub const NEITHER: &str = "Arena does not answer either.";
 pub const KEY_REFUSED: &str = "Arena does not take this phone's key any more. Sign in again.";
 pub const KEY_GONE: &str = "This phone's keystore has lost what opens the Arena key. Sign in again.";
 pub const NO_KEYSTORE: &str = "This phone's keystore did not answer. Try again.";

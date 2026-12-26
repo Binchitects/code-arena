@@ -29,7 +29,7 @@ use crate::pair::{Computer, Keys, Paired};
 use crate::sheet::Question;
 use crate::wire::names::{self, About, Field, Kind, PAGE_PASSES, TO_PAGE_PASSES, Way};
 use crate::wire::{keys, limits, shape, texts};
-use crate::{Core, Key, No, held, list, newer, page, pair, sheet, thread, words};
+use crate::{Core, Key, No, arena, held, list, newer, page, pair, sheet, thread, words};
 
 /// What of the page's this part answers beside [`PAGE_PASSES`].
 pub const PAGE: &[&str] = &["page_watch"];
@@ -63,6 +63,8 @@ pub struct Line {
     pub(crate) saving: tokio::sync::Mutex<()>,
     /// One look for a newer version at a time.
     pub(crate) looking: tokio::sync::Mutex<()>,
+    /// What the shell's lasting notice says now, and none while it is not there.
+    notice: Mutex<Option<&'static str>>,
     /// Held by whoever writes down what a session told: a computer is forgotten once none does any more.
     pub(crate) telling: Arc<tokio::sync::RwLock<()>>,
 }
@@ -75,7 +77,7 @@ pub(crate) struct State {
     front: Front,
     /// The task runs.
     kept: bool,
-    stands: Stands,
+    pub stands: Stands,
     up: Option<Up>,
     /// A line that pairing signed in, for the task to take over.
     pub given: Option<Given>,
@@ -101,6 +103,10 @@ pub(crate) struct State {
     pub told: HashSet<String>,
     /// What the page was told of all this last.
     pub said: Option<Value>,
+    /// The page said that it is there.
+    pub page: bool,
+    /// That this phone was removed on a computer, for the page once it is there.
+    pub removed: Option<String>,
     next: u64,
     /// How many lines were in: the number of the last.
     lines: u64,
@@ -111,6 +117,9 @@ pub(crate) struct State {
 struct Follows {
     of: String,
     session: String,
+    /// The number of its `phone_follow` that was said last, 0 for none: an answer to an older one is about nothing that
+    /// is followed now, though it may name the same session.
+    n: u64,
 }
 
 /// A run that is watched ("Keep watching"): the line stays up behind until it ends.
@@ -193,6 +202,10 @@ pub enum LineError {
     /// Its `phone_refused`: `why` and its words.
     #[error("refused: {0}")]
     Refused(String, Option<String>),
+    /// The paired computer itself, by its certificate, answered this phone's proof with `not_paired`: it was removed
+    /// there. Nothing else a line may end with is this one, as it takes away what is kept.
+    #[error("removed on the computer")]
+    Removed,
     /// The line broke after it was said and before it was answered: nobody here knows whether it was done.
     #[error("the line broke before the answer")]
     Broke,
@@ -262,21 +275,25 @@ impl Line {
     /// Puts a message on the line that is up, with a number of the line's own where an answer is waited for: the page
     /// counts for itself, and so do the engine's parts.
     fn put(&self, m: &Value, waits: Option<Waits>) -> Result<u64, LineError> {
-        if m["type"].as_str().is_none_or(|t| OWN.contains(&t)) {
-            return Err(LineError::NotYet);
-        }
+        self.held().put(m, waits)
+    }
+}
+
+impl State {
+    fn put(&mut self, m: &Value, waits: Option<Waits>) -> Result<u64, LineError> {
+        let name = m["type"].as_str().filter(|t| !OWN.contains(t)).ok_or(LineError::NotYet)?;
         let mut m = m.clone();
-        let mut state = self.held();
-        state.next += 1;
-        let n = state.next;
-        if waits.is_some() {
+        self.next += 1;
+        let n = self.next;
+        // A follow and a leave have theirs whoever says them: an answer that comes late is told apart by it.
+        if waits.is_some() || matches!(name, "phone_follow" | "phone_leave") {
             m["n"] = json!(n);
         }
-        let shown = state.paired.as_ref().and_then(Paired::shown).map(|c| c.id.clone()).ok_or(LineError::NoComputer)?;
+        let shown = self.paired.as_ref().and_then(Paired::shown).map(|c| c.id.clone()).ok_or(LineError::NoComputer)?;
         // The line to a computer that was shown before stands for a moment more: nothing is said on it.
-        let up = state.up.as_mut().filter(|u| u.of == shown).ok_or(LineError::Away)?;
+        let up = self.up.as_mut().filter(|u| u.of == shown).ok_or(LineError::Away)?;
         let not = |why: &str| LineError::Refused(why.into(), None);
-        let (_, m) = shape::read(Way::PhoneToComputer, &m).map_err(|_| not("wrong"))?;
+        let (what, m) = shape::read(Way::PhoneToComputer, &m).map_err(|_| not("wrong"))?;
         let said = line_of(&m);
         if said.len() > limits::LINE_TO_COMPUTER {
             // The computer would end the line for it.
@@ -286,11 +303,14 @@ impl Line {
         if let Some(w) = waits {
             up.waits.insert(n, w);
         }
+        if what.name == "phone_follow"
+            && let Some(f) = self.follows.as_mut().filter(|f| m["session"] == f.session.as_str())
+        {
+            f.n = n;
+        }
         Ok(n)
     }
-}
 
-impl State {
     /// The line that is up, if it is the shown computer's.
     pub fn way(&self) -> Option<&Up> {
         self.up.as_ref().filter(|u| self.is_shown(&u.of))
@@ -330,8 +350,20 @@ impl State {
         self.watch.as_ref().is_some_and(|w| w.of == id && Instant::now() < w.until)
     }
 
-    /// How the computer stands, as `app_state` has it.
-    pub fn tells(&self, m: &mut Value, now: i64) {
+    /// How the computer stands, as `app_state` has it, and the whole line at the top: the computer's trouble first,
+    /// then Arena's.
+    pub fn tells(&self, m: &mut Value, arena: arena::Stands, now: i64) {
+        self.computers(m, arena, now);
+        if m["top"].is_null() {
+            match arena {
+                arena::Stands::Away(since) => m["top"] = json!(words::arena::away(since, now)),
+                arena::Stands::Refuses => m["top"] = json!(words::arena::KEY_REFUSED),
+                arena::Stands::Unknown | arena::Stands::Answers => {}
+            }
+        }
+    }
+
+    fn computers(&self, m: &mut Value, arena: arena::Stands, now: i64) {
         let computers = self.paired.as_ref().map(|p| p.computers.as_slice()).unwrap_or_default();
         let Some(shown) = self.paired.as_ref().and_then(Paired::shown) else {
             m["computer"] = json!({"known": false});
@@ -347,7 +379,14 @@ impl State {
             Stands::Away { since, why } => {
                 side["away"] = json!(true);
                 side["since"] = json!(since);
-                m["top"] = json!(words::line::away(&name, *since, now, why));
+                let away = words::line::away(&name, *since, now, why);
+                // And what is left without it.
+                m["top"] = json!(match arena {
+                    arena::Stands::Unknown => away,
+                    arena::Stands::Answers => format!("{away} {}", words::arena::THROUGH_ARENA),
+                    arena::Stands::Away(_) => format!("{away} {}", words::arena::NEITHER),
+                    arena::Stands::Refuses => format!("{away} {}", words::arena::KEY_REFUSED),
+                });
             }
         }
         m["computer"] = side;
@@ -384,8 +423,10 @@ pub async fn shell(core: &Arc<Core>, m: &Value) {
                 state.front = Front::Behind(Instant::now());
             }
             Some("shell_network") if m["up"] == true => state.moved = true,
-            // The notice is gone with it: the shell, or the person, ended it.
-            Some("shell_watch_ended") => state.watch = None,
+            Some("shell_watch_ended") => {
+                drop(state);
+                unwatched(core);
+            }
             _ => return,
         }
     }
@@ -510,10 +551,11 @@ async fn keep(core: Arc<Core>) {
     let mut tries = 0;
     loop {
         let began = Instant::now();
+        // Each time the line is looked at, with one up or none: a run that was watched for its longest, or whose
+        // computer is not the shown one any more or refuses this phone for good, is not watched.
+        watched_long(&core);
         let ended = match next(&core) {
             Next::Rest => {
-                // One that was watched for its longest.
-                watched_long(&core);
                 core.line.wake.notified().await;
                 tries = 0;
                 continue;
@@ -532,6 +574,12 @@ async fn keep(core: Arc<Core>) {
                     Ok(given) => {
                         tries = 0;
                         serve(&core, given).await
+                    }
+                    Err(LineError::Removed) => {
+                        // Not what a pairing meanwhile made of it.
+                        pair::removed(&core, &computer.id, Some(computer.added)).await;
+                        tries = 0;
+                        continue;
                     }
                     Err(e) => {
                         away(&core, &computer.id, e.clone());
@@ -812,6 +860,8 @@ pub(crate) async fn enter(
     mut asks: impl FnMut(),
 ) -> Result<(Given, IpAddr), LineError> {
     let id = pair::id_of(&computer);
+    let known = matches!(phone, As::Known(_));
+    // Its certificate is the paired computer's from here on, or there is no line.
     let (mut wire, address) = dial(computer, addresses, port).await?;
     let app = shape::cut(&core.setup.app, 32);
     wire.say(json!({"type": "phone_hello", "low": limits::LOWEST, "high": limits::PROTOCOL, "app": app})).await?;
@@ -858,6 +908,7 @@ pub(crate) async fn enter(
         lost = Instant::now() + limits::LOST;
         match read(&line) {
             Some(("phone_welcome", welcome)) => return Ok((Given { id, wire, nonce, welcome }, address)),
+            Some(("phone_refused", m)) if known && m["why"] == "not_paired" => return Err(LineError::Removed),
             Some(("phone_refused", m)) => return Err(refusal(&m)),
             Some(("phone_waits", _)) if !waits => {
                 waits = true;
@@ -1038,7 +1089,7 @@ async fn serve(core: &Arc<Core>, given: Given) -> Ended {
     list::computer_gone(core, &id).await;
     if let Ended::Removed = ended {
         // Said on a line that was signed in to by the computer's own key: only this takes away what is kept of it.
-        pair::removed(core, &id).await;
+        pair::removed(core, &id, None).await;
         return Ended::LetGo;
     }
     match &ended {
@@ -1102,8 +1153,22 @@ async fn heard(
         // heard them: they are not on their way any more. Before the page is told, so that a start after it finds none.
         let _ = core.keep.drop_sending(key).await;
     }
-    if name == "phone_refused" && m["of"] == "phone_follow" {
-        forget_follow(core, m["session"].as_str());
+    let follow = name == "phone_follow" || name == "phone_refused" && m["of"] == "phone_follow";
+    if follow {
+        // The answer to a follow that was overtaken: what is followed now is as it was, and only a page that counts its
+        // own can tell what this is about.
+        let older = m["n"].as_u64().is_some_and(|n| core.line.held().follows.as_ref().is_none_or(|f| f.n != n));
+        if older && !matches!(&waits, Some(Waits::Page(said, _)) if !said["n"].is_null()) {
+            return None;
+        }
+        if !older && (name == "phone_refused" || !m["error"].is_null()) {
+            forget_follow(core, m["session"].as_str());
+        }
+    }
+    let of_leave = name == "phone_leave" || name == "phone_refused" && m["of"] == "phone_leave";
+    if of_leave && !m["n"].is_null() && waits.is_none() {
+        // The engine's own leave.
+        return None;
     }
     match (name, waits) {
         (_, Some(Waits::Engine(tx))) => {
@@ -1158,9 +1223,9 @@ async fn heard(
             answered_by(core, name, &m);
             match name {
                 "answered" => sheet::answered(core, id, &m),
-                // Closed there, or not to be followed: not asked for again on the next line.
-                "phone_leave" => forget_follow(core, m["session"].as_str()),
-                "phone_follow" if !m["error"].is_null() => forget_follow(core, m["session"].as_str()),
+                // Closed there: not asked for again on the next line. With a number it answers the phone's own leave,
+                // and the same session may be followed anew by then.
+                "phone_leave" if m["n"].is_null() => forget_follow(core, m["session"].as_str()),
                 "behind" => behind(core, &m),
                 _ => {}
             }
@@ -1229,7 +1294,7 @@ fn answered_by(core: &Core, name: &str, m: &Value) {
 // ---- a session followed ----
 
 /// The session the page shows is followed on the line that is new: its `state` comes, and the turn so far as if it
-/// were new. The page did not ask, so nothing of it has a number.
+/// were new. The page did not ask, so nothing it is told of it has a number.
 fn follow_again(core: &Core) {
     let follows = {
         let state = core.line.held();
@@ -1309,22 +1374,49 @@ fn watched(core: &Core, id: &str, m: &Value) {
     core.line.wake.notify_one();
 }
 
-/// Six hours by either clock.
+/// Six hours by either clock, and only while its computer is the shown one and is dialled: no line goes to another, or
+/// to one that refused this phone for good, so nothing would say when its run is over.
 fn watched_long(core: &Core) {
     let now = core.clock.now();
     let over = |w: &mut Watch| Instant::now() >= w.until || now.saturating_sub(w.since) >= WATCH.as_millis() as i64;
-    if core.line.held().watch.take_if(over).is_some() {
+    let ended = {
+        let mut state = core.line.held();
+        let (shown, refused) = (state.shown_id(), state.refused.clone());
+        let no_line = |w: &Watch| shown.as_deref() != Some(w.of.as_str()) || refused.as_deref() == Some(w.of.as_str());
+        state.watch.take_if(|w| over(w) || no_line(w)).is_some()
+    };
+    if ended {
         notice(core);
         core.line.wake.notify_one();
     }
 }
 
-/// The shell's lasting notice while a run is watched. None: it ends.
-///
-/// There is one notice, and Arena's part says it too while an answer comes (`arena::answer`).
-fn notice(core: &Core) {
-    let text = core.line.held().watch.is_some().then_some(words::line::WATCHING);
-    core.calls.shell(&json!({"type": "show_notice", "text": text}));
+/// The shell, or the person, ended the notice (`shell_watch_ended`): nothing is watched any more, and the notice is
+/// known to be gone. Both under the notice's own lock: one who says how it stands in the same moment says it before
+/// this or after it, and never puts back a notice that nobody would end. An answer that still comes from Arena comes on
+/// without one.
+fn unwatched(core: &Core) {
+    let mut there = held(&core.line.notice);
+    core.line.held().watch = None;
+    *there = None;
+}
+
+/// The shell's one lasting notice: there while a run is watched or an answer comes from Arena, and ended when neither is
+/// so any more. Called after each change of the two, with neither's lock held. What is so is looked at and said under a
+/// lock of its own, so that of two who say it at once none says the older last.
+pub(crate) fn notice(core: &Core) {
+    let mut there = held(&core.line.notice);
+    let answers = arena::answers(core);
+    let watched = core.line.held().watch.is_some();
+    let text = match (watched, answers) {
+        (true, _) => Some(words::line::WATCHING),
+        (_, true) => Some(words::arena::NOTICE),
+        _ => None,
+    };
+    if *there != text {
+        core.calls.shell(&json!({"type": "show_notice", "text": text}));
+        *there = text;
+    }
 }
 
 // ---- what the page says ----
@@ -1372,13 +1464,15 @@ fn pass(core: &Core, m: &Value) -> Result<(), LineError> {
     let session = |row: &str| session_of(core, row);
     let turned =
         turned(Way::PhoneToComputer, name, m.clone(), "row", "session", &session).ok_or(LineError::NotThere)?;
-    if name == "phone_follow" || name == "phone_leave" {
-        // Though there is no line now: what the page shows is followed once there is one.
+    {
         let mut state = core.line.held();
-        let session = turned["session"].as_str().map(str::to_string);
-        state.follows = state.shown_id().zip(session).map(|(of, session)| Follows { of, session });
+        if name == "phone_follow" || name == "phone_leave" {
+            // Though there is no line now: what the page shows is followed once there is one.
+            let session = turned["session"].as_str().map(str::to_string);
+            state.follows = state.shown_id().zip(session).map(|(of, session)| Follows { of, session, n: 0 });
+        }
+        state.put(&turned, Some(Waits::Page(m.clone(), Instant::now() + answered_within(name))))?;
     }
-    core.line.put(&turned, Some(Waits::Page(m.clone(), Instant::now() + answered_within(name))))?;
     if name == "phone_follow" {
         in_front(core);
     }

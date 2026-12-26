@@ -39,6 +39,10 @@ pub enum Lets {
     Asks,
     /// `phone_refused` with this `why`.
     Not(&'static str),
+    /// The same, said to the hello: before the phone said who it is.
+    NotAtHello(&'static str),
+    /// The line is cut once the phone proved itself.
+    Cuts,
     /// Nothing is said any more.
     Silent,
 }
@@ -132,6 +136,14 @@ impl Computer {
     /// One that shows the certificate of [`Computer::start`]'s and does not hold its key.
     pub fn copied() -> Computer {
         Computer::with("arena", "other-name", (Ipv4Addr::LOCALHOST, 0).into())
+    }
+
+    /// This computer is gone, and at its address stands another: one of its own, or (`copied`) one that shows this
+    /// one's certificate without its key.
+    pub fn in_its_place(self, copied: bool) -> Computer {
+        let at = self.at;
+        drop(self);
+        Computer::with(if copied { "arena" } else { "other-name" }, "other-name", at)
     }
 
     fn with(shows: &str, holds: &str, at: SocketAddr) -> Computer {
@@ -286,6 +298,11 @@ impl Computer {
         self.wait(&format!("sign-in number {n}"), |s| (s.signed_in >= n).then_some(()));
     }
 
+    /// Whether `n` phones were let in until now, all together.
+    pub fn is_in(&self, n: usize) -> bool {
+        self.shared.seen().signed_in >= n
+    }
+
     /// Waits until `n` connections were made, all together.
     pub fn came(&self, n: usize) {
         self.wait(&format!("connection number {n}"), |s| (s.came >= n).then_some(()));
@@ -369,6 +386,11 @@ impl Shared {
         let mut read = BufReader::new(read);
         let hello = self.next(number, &mut read, limits::LINE_BEFORE).await?;
         assert_eq!(hello["type"], "phone_hello");
+        let lets = self.seen().lets.clone();
+        if let Lets::NotAtHello(why) = lets {
+            say(&mut write, json!({"type": "phone_refused", "why": why})).await;
+            return None;
+        }
         let nonce: [u8; 32] = ring::rand::generate(&SystemRandom::new()).unwrap().expose();
         self.change(|s| s.nonce = nonce);
         say(&mut write, json!({"type": "phone_challenge", "phone": 1, "nonce": STANDARD.encode(nonce)})).await?;
@@ -398,6 +420,7 @@ impl Shared {
         let lets = self.seen().lets.clone();
         match lets {
             Lets::In => {}
+            Lets::Cuts | Lets::NotAtHello(_) => return None,
             Lets::Not(why) => {
                 say(&mut write, json!({"type": "phone_refused", "why": why})).await;
                 return None;

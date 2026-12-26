@@ -71,6 +71,10 @@ enum Said {
 /// The signing-in that is under way.
 pub(super) struct Going {
     says: UnboundedSender<Said>,
+    /// Its key is being written down: it is gone through with, whatever the person does now.
+    kept: bool,
+    /// The person left its screen after that: nothing of it is told any more.
+    left: bool,
 }
 
 enum With {
@@ -92,6 +96,19 @@ impl From<&str> for End {
 
 fn show(core: &Core, state: &str, text: Option<&str>) {
     core.calls.shell(&json!({"type": "show_signin", "state": state, "text": text}));
+}
+
+/// What signing-in number `number` has for the shell: told while it is the last and its screen is there, and looked at
+/// and told under the one lock, so that nothing of it comes after the shell said that the person left.
+fn tell(core: &Core, number: u64, m: &Value) {
+    let state = core.arena.state();
+    if state.signins == number && !state.signin.as_ref().is_some_and(|g| g.left) {
+        core.calls.shell(m);
+    }
+}
+
+fn at(core: &Core, number: u64, state: &str, text: Option<&str>) {
+    tell(core, number, &json!({"type": "show_signin", "state": state, "text": text}));
 }
 
 /// `shell_signin`, `shell_signin_code`, `shell_key`, `shell_ca`. `secret` is overwritten when it is dropped.
@@ -129,30 +146,49 @@ pub async fn shell(core: &Arc<Core>, m: &Value, secret: Option<Zeroizing<Vec<u8>
     let number = {
         let mut state = core.arena.state();
         state.signins += 1;
+        state.screens += 1;
         // One before it that still waits for the person ends here, as nobody can say anything to it any more.
-        state.signin = Some(Going { says });
+        state.signin = Some(Going { says, kept: false, left: false });
         state.signins
     };
-    show(core, "working", None);
+    at(core, number, "working", None);
     let (own, m) = (core.clone(), m.clone());
     core.run(async move {
         let ended = sign_in(&own, &m, with, said, number).await;
-        if !is_last(&own, number) {
-            return;
-        }
-        own.arena.state().signin = None;
-        match ended {
-            Ok(text) => {
-                show(&own, "done", text);
-                // Who is signed in stands in the settings too.
-                crate::page::settings(&own).await;
-                chats::load(&own).await;
-                look::after(&own);
-            }
-            Err(End::Text(text)) => show(&own, "failed", Some(&text)),
+        match &ended {
+            Ok(text) => at(&own, number, "done", *text),
+            Err(End::Text(text)) => at(&own, number, "failed", Some(text)),
             Err(End::Quiet) => {}
         }
+        {
+            let mut state = own.arena.state();
+            if state.signins == number {
+                state.signin = None;
+            }
+        }
+        if ended.is_ok() {
+            // Who is signed in stands in the settings too.
+            crate::page::settings(&own).await;
+            chats::load(&own).await;
+            look::after(&own);
+        }
     });
+}
+
+/// The person left the screen of a sign-in (`shell_signin_end`): the one under way is given up. What it waits for ends,
+/// a key Arena makes for it all the same is taken back there ([`keep`]), and nothing more is told of it. One whose key
+/// is being written down is gone through with.
+pub(crate) fn end(core: &Core) {
+    let mut state = core.arena.state();
+    state.screens += 1;
+    match &mut state.signin {
+        Some(going) if going.kept => going.left = true,
+        Some(_) => {
+            state.signins += 1;
+            state.signin = None;
+        }
+        None => {}
+    }
 }
 
 /// Handed to the signing-in that waits; whether there is one.
@@ -184,11 +220,11 @@ async fn sign_in(
                 match web.password(&user, &password).await {
                     Ok(Step::SignedIn) => break web,
                     Ok(Step::SecondFactor) => {
-                        second_factor(core, &web, &mut said).await?;
+                        second_factor(core, &web, &mut said, number).await?;
                         break web;
                     }
                     Err(ArenaError::Net(NetError::Certificate { .. })) => {
-                        place.ca = Some(looked_at(core, &place, &mut said).await?);
+                        place.ca = Some(looked_at(core, &place, &mut said, number).await?);
                     }
                     Err(e) => return Err(words::signin(&e, false).into()),
                 }
@@ -208,7 +244,7 @@ async fn sign_in(
             match with.arena.me().await {
                 Ok(me) => break (key, me.user_name, None),
                 Err(ArenaError::Net(NetError::Certificate { .. })) => {
-                    place.ca = Some(looked_at(core, &place, &mut said).await?);
+                    place.ca = Some(looked_at(core, &place, &mut said, number).await?);
                 }
                 Err(e) => return Err(words::pasted(&e).into()),
             }
@@ -264,10 +300,19 @@ fn told(m: &Value) -> Option<Place> {
 
 /// The form of the sign-in with what the paired computer knows, so that only name and password are typed.
 pub async fn form(core: &Arc<Core>) {
+    let screen = {
+        let mut state = core.arena.state();
+        state.screens += 1;
+        state.screens
+    };
     let known = from_computer(core).await;
     let (url, address) = (known.as_ref().map(|p| p.url.clone()), known.as_ref().and_then(|p| p.address));
     let address = address.map(|a| a.to_string());
-    core.calls.shell(&json!({"type": "show_signin", "state": "ready", "url": url, "address": address}));
+    // The computer may take its time: by now the person may have typed it all, or left.
+    let state = core.arena.state();
+    if state.screens == screen {
+        core.calls.shell(&json!({"type": "show_signin", "state": "ready", "url": url, "address": address}));
+    }
 }
 
 /// Who is signed in, for the shell's settings (`show_settings.arena`): never the key.
@@ -296,16 +341,21 @@ async fn asked(core: &Core, said: &mut UnboundedReceiver<Said>) -> Result<Said, 
 }
 
 /// The code, asked for until it is right or Arena takes no more.
-async fn second_factor(core: &Core, web: &PasswordSignIn, said: &mut UnboundedReceiver<Said>) -> Result<(), End> {
+async fn second_factor(
+    core: &Core,
+    web: &PasswordSignIn,
+    said: &mut UnboundedReceiver<Said>,
+    number: u64,
+) -> Result<(), End> {
     let mut text = words::CODE;
     loop {
-        show(core, "code", Some(text));
+        at(core, number, "code", Some(text));
         let code = loop {
             if let Said::Code(code) = asked(core, said).await? {
                 break code;
             }
         };
-        show(core, "working", None);
+        at(core, number, "working", None);
         match web.code(&code).await {
             Ok(()) => return Ok(()),
             Err(e) if words::signin(&e, true) == words::WRONG_CODE => text = words::WRONG_CODE,
@@ -366,19 +416,37 @@ async fn keep(
     key: &Secret,
     number: u64,
 ) -> Result<(), End> {
-    let before = account(core).await;
     let kept = async {
         let closed = core.calls.close(Zeroizing::new(key.expose().as_bytes().to_vec())).await;
         let closed = closed.map_err(|_| End::from(words::KEYSTORE))?;
-        if !is_last(core, number) {
-            return Err(End::Quiet);
+        // From here to where it is known in memory nobody signs out: one who wants to finds this account then.
+        let _one = core.arena.accounts.lock().await;
+        let before = account(core).await;
+        {
+            let mut state = core.arena.state();
+            let last = state.signins == number;
+            match &mut state.signin {
+                Some(going) if last => going.kept = true,
+                _ => return Err(End::Quiet),
+            }
         }
         let account = Account { place: place.clone(), user: Some(user), key_name: key_name.clone(), closed };
-        write(core, &account).await.map_err(|_| End::from(crate::words::NOT_KEPT))?;
-        Ok(Arc::new(account))
+        if write(core, &account).await.is_err() {
+            if let Some(going) = &mut core.arena.state().signin {
+                going.kept = false;
+            }
+            return Err(End::from(crate::words::NOT_KEPT));
+        }
+        let account = Arc::new(account);
+        let mut state = core.arena.state();
+        state.open = None;
+        state.account = Seen::In(account.clone());
+        // It took this very key a moment ago.
+        (state.away, state.refused, state.heard) = (None, false, true);
+        Ok((before, account))
     };
-    let account = match kept.await {
-        Ok(account) => account,
+    let (before, account) = match kept.await {
+        Ok(kept) => kept,
         Err(end) => {
             let Some(name) = &key_name else { return Err(end) };
             let revoked = match super::with_key(core, &place, key.clone()).await {
@@ -391,12 +459,6 @@ async fn keep(
             });
         }
     };
-    {
-        let mut state = core.arena.state();
-        state.open = None;
-        state.account = Seen::In(account.clone());
-        (state.away, state.refused) = (None, false);
-    }
     super::stands_anew(core);
     if let Some(before) = before {
         if (&before.place.url, &before.user) != (&account.place.url, &account.user) {
@@ -443,7 +505,7 @@ fn gone(file: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// Who is signed in: read from the disk the first time.
-pub(super) async fn account(core: &Arc<Core>) -> Option<Arc<Account>> {
+pub(crate) async fn account(core: &Arc<Core>) -> Option<Arc<Account>> {
     match &core.arena.state().account {
         Seen::In(a) => return Some(a.clone()),
         Seen::Nobody => return None,
@@ -487,31 +549,39 @@ async fn revoke(core: &Arc<Core>, account: &Account) -> Revoked {
     }
 }
 
-/// Signed out: the key revoked in Arena, then taken off this phone. It goes off this phone whatever Arena says: when
-/// that could not be told, the person is, with the key's name.
-pub async fn forget(core: &Arc<Core>) {
+/// Signed out: the key is taken off this phone and revoked in Arena. It goes off this phone whatever Arena says: when
+/// that could not be told, the person is, with the key's name. What comes back is the revoking, which may wait for Arena:
+/// once it is through nothing of it is left to do, and the keystore's key it is opened with is not needed any more.
+pub(crate) async fn forget(core: &Arc<Core>) -> impl Future<Output = ()> + Send + use<> {
     let going = {
         let mut state = core.arena.state();
         // What still signs in would write a key down after this.
         state.signins += 1;
+        state.screens += 1;
         state.signin.take()
     };
     drop(going);
-    let Some(account) = account(core).await else { return show(core, "ready", None) };
-    show(core, "working", None);
-    {
-        let mut state = core.arena.state();
-        state.account = Seen::Nobody;
-        state.open = None;
-        (state.away, state.refused) = (None, false);
-    }
-    super::stands_anew(core);
-    core.arena.turned.notify_waiters();
-    let own = core.clone();
-    core.run(async move {
+    let one = core.arena.accounts.lock().await;
+    let signed_in = account(core).await;
+    let mut off = true;
+    if signed_in.is_some() {
+        show(core, "working", None);
+        {
+            let mut state = core.arena.state();
+            state.account = Seen::Nobody;
+            state.open = None;
+            (state.away, state.refused, state.heard) = (None, false, false);
+        }
+        super::stands_anew(core);
+        core.arena.turned.notify_waiters();
         // Off the disk first: a kill in between must not leave a phone signed in that was signed out.
-        let (key, ca) = (own.folder.arena(), own.folder.arena_ca());
-        let off = tokio::task::spawn_blocking(move || gone(&key).and(gone(&ca))).await.is_ok_and(|r| r.is_ok());
+        let (key, ca) = (core.folder.arena(), core.folder.arena_ca());
+        off = tokio::task::spawn_blocking(move || gone(&key).and(gone(&ca))).await.is_ok_and(|r| r.is_ok());
+    }
+    drop(one);
+    let own = core.clone();
+    async move {
+        let Some(account) = signed_in else { return show(&own, "ready", None) };
         chats::forget(&own).await;
         crate::list::arena_gone(&own).await;
         let text = match revoke(&own, &account).await {
@@ -521,7 +591,7 @@ pub async fn forget(core: &Arc<Core>) {
         };
         show(&own, if off { "ready" } else { "failed" }, Some(if off { &text } else { crate::words::NOT_KEPT }));
         crate::page::settings(&own).await;
-    });
+    }
 }
 
 // ---- a certificate nobody here knows ----
@@ -629,12 +699,18 @@ fn ca_of<'a>(
 
 /// The CA of an Arena whose certificate this phone does not trust, shown to the person and trusted by them: as PEM. Else
 /// why it is not to be, and nothing was sent.
-async fn looked_at(core: &Core, place: &Place, said: &mut UnboundedReceiver<Said>) -> Result<Vec<u8>, End> {
+async fn looked_at(
+    core: &Core,
+    place: &Place,
+    said: &mut UnboundedReceiver<Said>,
+    number: u64,
+) -> Result<Vec<u8>, End> {
     // One CA was trusted for this name already and another one answers now: looked at anew.
     let (shown, name) = shown_at(place).await.ok_or(End::from(words::AWAY))?;
     let ca = ca_of(&shown, &name)?;
     let sha256 = hex(&sha2::Sha256::digest(ca));
-    core.calls.shell(&json!({"type": "show_ca", "sha256": sha256, "name": name_of(ca), "text": words::UNKNOWN_CA}));
+    let m = json!({"type": "show_ca", "sha256": sha256, "name": name_of(ca), "text": words::UNKNOWN_CA});
+    tell(core, number, &m);
     loop {
         // An answer about another certificate is no answer about this one.
         if let Said::Ca { sha256: of, trust } = asked(core, said).await?
@@ -643,7 +719,7 @@ async fn looked_at(core: &Core, place: &Place, said: &mut UnboundedReceiver<Said
             if !trust {
                 return Err(words::NOT_TRUSTED.into());
             }
-            show(core, "working", None);
+            at(core, number, "working", None);
             return Ok(pem_of(ca));
         }
     }

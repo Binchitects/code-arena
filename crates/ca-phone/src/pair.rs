@@ -284,9 +284,19 @@ async fn paired(core: &Arc<Core>, code: Code, secret: [u8; 16], own: Keys, stopp
 
 /// A computer taken off this phone, or all of them (`shell_forget`): its line ends and nothing of it is kept.
 pub async fn forget(core: &Arc<Core>, id: Option<&str>) {
+    off(core, id, None).await;
+}
+
+/// `added`: only the pairing of that time. False: it is not there, and nothing was done.
+async fn off(core: &Arc<Core>, id: Option<&str>, added: Option<i64>) -> bool {
     known(core);
     {
         let mut state = core.line.held();
+        let all = state.paired.as_ref().map(|p| p.computers.as_slice()).unwrap_or_default();
+        if added.is_some_and(|added| !all.iter().any(|c| id == Some(&c.id) && c.added == added)) {
+            return false;
+        }
+        let shown = state.shown_id();
         if id.is_none() {
             state.pairing = None;
             state.open.take_if(|(_, open)| matches!(open, sheet::Open::Pair(_)));
@@ -300,6 +310,10 @@ pub async fn forget(core: &Arc<Core>, id: Option<&str>) {
             paired.shown = paired.computers.first().map(|c| c.id.clone());
         }
         paired.forgets.extend(gone.into_iter().map(|c| c.id));
+        if state.shown_id() != shown {
+            // How the one before stood says nothing of the one that is shown now.
+            state.stands = line::Stands::Unknown;
+        }
     }
     sheet::forget(core, id);
     line::let_go(core, id);
@@ -314,15 +328,31 @@ pub async fn forget(core: &Arc<Core>, id: Option<&str>) {
     }
     page::state(core);
     page::settings(core).await;
+    true
 }
 
-/// The computer itself said, on a line that was signed in to, that this phone is removed there: everything kept of it
-/// goes, as if the person had taken it off here, and it is said. A refusal at the door or a line that broke never comes
-/// here: anybody can cut a line, and a computer that was set up anew may know the phone again tomorrow.
-pub(crate) async fn removed(core: &Arc<Core>, id: &str) {
+/// The computer itself said that this phone is removed there: on a line that was signed in to (`phone_bye`), or, to a
+/// phone that was away then, as the answer to its proof. Both are said under the paired computer's own certificate.
+/// Everything kept of it goes, as if the person had taken it off here, and it is said. No other refusal and no line that
+/// broke comes here: anybody can cut a line.
+///
+/// `added`: the pairing that was refused; one made since stays. A phone killed before the first of this is written
+/// hears it again at its next start, and one killed after it goes on with it ([`finish`]).
+pub(crate) async fn removed(core: &Arc<Core>, id: &str, added: Option<i64>) {
     let name = core.line.held().name_of(id);
-    forget(core, Some(id)).await;
-    core.note(&Value::Null, &words::line::removed(&name));
+    if !off(core, Some(id), added).await {
+        return;
+    }
+    let text = words::line::removed(&name);
+    {
+        let mut state = core.line.held();
+        if !state.page {
+            // Nobody is there yet to read why the chats are gone.
+            state.removed = Some(text);
+            return;
+        }
+    }
+    core.note(&Value::Null, &text);
 }
 
 /// What was kept of the computers that were taken off goes, off the screen and off the disk. Each is done with once the
