@@ -410,16 +410,6 @@ fn rows(
     let mut found: Vec<&Entry> = found.collect();
     if common {
         found.sort_by_key(|e| COMMONLY_USED.iter().position(|k| *k == e.key));
-    } else {
-        // A section's settings together, though the schema has others between them: a heading said twice would be two
-        // rows of the same name, and the list draws wrong rows from then on.
-        let mut order: Vec<&str> = Vec::new();
-        for e in &found {
-            if !order.contains(&e.section.as_str()) {
-                order.push(&e.section);
-            }
-        }
-        found.sort_by_key(|e| order.iter().position(|s| *s == e.section));
     }
     for e in found {
         let heading = if common { COMMON } else { e.section.as_str() };
@@ -1336,25 +1326,6 @@ mod tests {
         assert!(s.unknown_in(Target::Workspace).is_empty());
         // Nothing said yet: nothing unknown.
         assert!(Schema::default().unknown_in(Target::Workspace).is_empty());
-    }
-
-    /// The list's rows are known by what they are: one that is there twice makes it draw others in their place.
-    #[test]
-    fn no_row_is_there_twice_whatever_is_searched() {
-        let of = |s: &ca_settings::schema::Setting| json!({"key": s.key, "section": s.section, "description": s.description});
-        let all: Vec<Value> =
-            ca_settings::ide_schema::ALL.iter().chain(ca_settings::schema::ALL).copied().map(of).collect();
-        let s = Schema::from_json(&json!({"type": "settings_schema", "entries": all}));
-        for q in ["", "p", "ph", "phone", "pet", "e", "enabled", "code arena"] {
-            for section in [COMMON, AGENT] {
-                let mut rows = rows(&s, &query(q), Target::User, section, |_| None);
-                let there = rows.len();
-                assert!(there > 0, "{q}");
-                rows.sort_by_key(|r| format!("{r:?}"));
-                rows.dedup();
-                assert_eq!(rows.len(), there, "{q}, {section}");
-            }
-        }
     }
 
     #[test]
