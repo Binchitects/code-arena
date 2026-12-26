@@ -2,7 +2,8 @@
 //! is in a row, nothing is cut, and what this app cannot read or show whole is said to be so and cannot be allowed here.
 //!
 //! The words are made from the very string whose hash is signed, once, when it comes. Nothing of the message around it,
-//! of the list or of the page is in them.
+//! of the list or of the page is in them. One thing is not the string's: over the sheet stands the computer by the name
+//! this phone is paired with, as the string's own is only what somebody there wrote into it.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -74,6 +75,23 @@ struct Body {
     more: Map<String, Value>,
 }
 
+/// The warning the window shows, and how likely a command does what it warns of. All four are there, and no fifth.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Risk {
+    destructive: f64,
+    outside: f64,
+    network: f64,
+    words: String,
+}
+
+/// What an edit would change, a line each as the window has it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    lines: Vec<String>,
+}
+
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum From {
@@ -83,11 +101,12 @@ enum From {
 }
 
 impl Question {
-    /// Of a `phone_ask` that was read by its list. None: it names no session or no question.
-    pub fn of(m: &Value, of: &str, line: u64) -> Option<Question> {
+    /// Of a `phone_ask` that was read by its list, asked by the computer `of`, which is paired as `name`. None: it names
+    /// no session or no question.
+    pub fn of(m: &Value, of: &str, name: &str, line: u64) -> Option<Question> {
         let text = |k: &str| m[k].as_str().map(str::to_string);
         let (session, id, body) = (text("session")?, text("id")?, text("body")?);
-        let words = Words::of(&body, &session, &id, m["cut"] == true);
+        let words = Words::of(&body, name, &session, &id, m["cut"] == true);
         Some(Question { of: of.to_string(), line, session, id, body, words })
     }
 
@@ -98,7 +117,7 @@ impl Question {
 }
 
 impl Words {
-    fn of(body: &str, session: &str, id: &str, cut: bool) -> Words {
+    fn of(body: &str, name: &str, session: &str, id: &str, cut: bool) -> Words {
         let read = serde_json::from_str::<Body>(body).ok();
         let Some(b) = read.filter(|b| b.v == 1 && b.session == session && b.id == id) else {
             // Shown as it came, for the person to see and to deny.
@@ -118,12 +137,10 @@ impl Words {
         let mut rows = Vec::new();
         // Over the sheet stands only what is read as it is written. Whatever of it has a sign nobody sees is a row,
         // where such signs are written out and warned of: the computer's name, the question's words, the tool's name.
-        let computer = if hides(&b.computer) {
+        let computer = words::named(if hides(name) { "" } else { name });
+        if words::named(&b.computer) != computer {
             rows.push(row(Some("Computer"), &b.computer, false));
-            words::named("")
-        } else {
-            words::named(&b.computer)
-        };
+        }
         let short = b.title.as_deref().filter(|t| !t.trim().is_empty() && !t.contains('\n') && !hides(t));
         let title = short.map(|t| words::asks_title(&computer, t)).filter(|t| t.len() <= TITLE);
         if title.is_none()
@@ -159,15 +176,26 @@ impl Words {
         if let Some(s) = subject.filter(|s| !s.is_empty() && !is_argument(s)) {
             rows.push(row(Some("About"), s, true));
         }
-        if let Some(change) = &b.change {
-            rows.push(row(Some("Change"), &changes(change).unwrap_or_else(|| written(change)), true));
+        // In another shape than the one there is, each is there as it came, and is not allowed here.
+        let mut strange = false;
+        if let Some(v) = &b.change {
+            let lines = Change::deserialize(v).ok().map(|c| c.lines.join("\n"));
+            strange |= lines.is_none();
+            rows.push(row(Some("Change"), &lines.unwrap_or_else(|| written(v)), true));
         }
         rows.extend(arguments(&b.arguments, ROWS.saturating_sub(2 * rows.len() + 8) / 2));
         if !b.more.is_empty() {
             rows.push(row(Some(words::ALSO), &written(&json!(b.more)), true));
         }
         let (rows, hidden) = with_hidden(rows);
-        let risk = b.risk.as_ref().map(risk);
+        let risk = b.risk.as_ref().map(|v| {
+            let chance = |f: f64| (0.0..=1.0).contains(&f);
+            let read =
+                Risk::deserialize(v).ok().filter(|r| [r.destructive, r.outside, r.network].map(chance) == [true; 3]);
+            let read = read.map(|r| r.words).filter(|w| !w.trim().is_empty());
+            strange |= read.is_none();
+            read.unwrap_or_else(|| written(v))
+        });
         let hidden = hidden.then(|| words::HIDDEN.to_string());
         let warning: Vec<String> = [risk, hidden].into_iter().flatten().collect();
         Words {
@@ -176,7 +204,7 @@ impl Words {
             }),
             rows,
             warning: (!warning.is_empty()).then(|| warning.join("\n")),
-            never: cut.then_some(words::CUT),
+            never: if cut { Some(words::CUT) } else { strange.then_some(words::NOT_READ) },
             subject: subject.map(str::to_string),
             asks: b.title,
             tool: b.tool,
@@ -237,65 +265,6 @@ fn arguments(v: &Value, most: usize) -> Vec<Value> {
             v => row(Some(&label(k)), &written(v), true),
         })
         .collect()
-}
-
-/// An edit's changes as lines, `-` taken away and `+` put in. None: they are in no shape this app knows.
-fn changes(v: &Value) -> Option<String> {
-    let all = match v {
-        Value::Array(all) => all.iter().collect(),
-        one => vec![one],
-    };
-    let mut out: Vec<String> = Vec::new();
-    for c in all {
-        let c = c.as_object()?;
-        for (k, v) in c {
-            match (k.as_str(), v) {
-                (_, Value::Null | Value::Bool(false)) | ("lines" | "more", _) => {}
-                ("at", at) => out.push(format!("line {}", at.as_str().map_or_else(|| at.to_string(), str::to_string))),
-                ("created", _) => out.push("New file:".into()),
-                ("everywhere", _) => out.push("In every place that has this text:".into()),
-                ("note", Value::String(note)) => out.push(note.clone()),
-                _ => return None,
-            }
-        }
-        let mut last = [0, 0];
-        for l in c.get("lines")?.as_array()? {
-            match l {
-                Value::String(s) => out.push(s.clone()),
-                Value::Array(l) if l.len() == 4 => {
-                    let now = [l[1].as_u64().unwrap_or(0), l[2].as_u64().unwrap_or(0)];
-                    // Numbers that do not follow each other: lines are left out.
-                    if (0..2).any(|i| now[i] > 0 && last[i] > 0 && now[i] != last[i] + 1) {
-                        out.push("…".into());
-                    }
-                    last = [0, 1].map(|i| if now[i] > 0 { now[i] } else { last[i] });
-                    out.push(format!("{}{}", l[0].as_str()?, l[3].as_str()?));
-                }
-                _ => return None,
-            }
-        }
-        if let Some(n) = c.get("more").and_then(Value::as_u64).filter(|n| *n > 0) {
-            out.push(words::more_lines(n));
-        }
-    }
-    Some(out.join("\n"))
-}
-
-/// The warning the window shows: its words, or how likely a command does what cannot be taken back.
-fn risk(v: &Value) -> String {
-    let words = v["words"].as_str().filter(|w| !w.trim().is_empty());
-    if let Some(w) = words {
-        return match v["level"].as_str() {
-            None | Some("low") => w.to_string(),
-            Some(level) => format!("{}: {w}", words::level(level)),
-        };
-    }
-    let part = |k: &str| v[k].as_f64().map(|f| (f.clamp(0.0, 1.0) * 100.0).round() as u32);
-    match (part("destructive"), part("outside"), part("network")) {
-        (Some(d), Some(o), Some(n)) => words::risk(d, o, n),
-        // In no shape this app knows: as it came, rather than left out.
-        _ => written(v),
-    }
 }
 
 /// A sign nobody sees, or one that turns the order of what is seen: with it a command reads as another one. The joiners
@@ -383,7 +352,7 @@ mod tests {
     }
 
     fn words(over: Value) -> Words {
-        Words::of(&body(over), "s1", "turn:7", false)
+        Words::of(&body(over), "SHOP-PC", "s1", "turn:7", false)
     }
 
     fn texts(w: &Words) -> Vec<&str> {
@@ -399,7 +368,7 @@ mod tests {
     #[test]
     fn the_examples_questions_make_the_examples_sheet_and_the_pages_rows() {
         let asks = examples("phone_ask.jsonl", "computer>phone");
-        let all: Vec<Question> = asks.iter().map(|m| Question::of(m, "pc", 1).unwrap()).collect();
+        let all: Vec<Question> = asks.iter().map(|m| Question::of(m, "pc", "SHOP-PC", 1).unwrap()).collect();
         let sheet = &examples("show_sheet.jsonl", "engine>shell")[0];
         let first = &all[0].words;
         assert_eq!((json!(first.title), json!(first.warning)), (sheet["title"].clone(), sheet["warning"].clone()));
@@ -433,17 +402,14 @@ mod tests {
         assert_eq!((labelled(&w, "About"), labelled(&w, "Command")), ("[no time limit] ls -a", "ls"));
         let w = words(json!({"subject": "[no time limit] ls", "timeless": true}));
         assert!(texts(&w).contains(&words::TIMELESS) && !w.rows.iter().any(|r| r["label"] == "About"));
-        // What an edit changes, in the shape the window gets it.
+        // What an edit changes, as the window has it.
         let w =
             words(json!({"tool": "edit_file", "arguments": {"path": "a.rs", "old_string": "one", "new_string": "two"},
-            "change": [{"at": "4", "lines": [[" ", 3, 3, "let a;"], ["-", 4, 0, "one"], ["+", 0, 4, "two"],
-                [" ", 9, 9, "end"]], "more": 2, "created": false}]}));
-        assert_eq!(labelled(&w, "Change"), "line 4\n let a;\n-one\n+two\n…\n end\n… 2 more changed lines");
+            "change": {"lines": ["line 4", "-one", "+two", "", "… 2 more"]}}));
+        assert_eq!((labelled(&w, "Change"), w.never), ("line 4\n-one\n+two\n\n… 2 more", None));
         assert_eq!((labelled(&w, "old_string"), labelled(&w, "new_string")), ("one", "two"));
-        // In a shape nobody told this app of, and with a field it does not know: as it came.
-        let strange = json!({"lines": [{"was": "one"}], "moved": "b.rs"});
-        let w = words(json!({"change": strange, "elsewhere": "/etc"}));
-        assert_eq!(labelled(&w, "Change"), written(&strange));
+        // A field this app does not know is there as it came.
+        let w = words(json!({"elsewhere": "/etc"}));
         assert!(labelled(&w, words::ALSO).contains("/etc"));
         // More arguments than there are rows, and a name that would hide what it is.
         let many: Map<String, Value> = (0..300).map(|n| (format!("a{n}"), json!(n))).collect();
@@ -468,35 +434,67 @@ mod tests {
         let w = words(json!({"title": "Edit \u{202e}txt.hs?"}));
         assert_eq!((w.title.as_str(), w.warning.as_deref()), ("SHOP-PC asks: may run_shell run?", Some(words::HIDDEN)));
         assert!(texts(&w).contains(&"Edit [U+202E]txt.hs?"), "{:?}", w.rows);
-        // And in the computer's name and the tool's, which stand there too.
-        let w = words(json!({"computer": "SHOP\u{202e}CP-", "tool": "run\u{200b}_shell", "title": null}));
-        assert_eq!(
-            (w.title.as_str(), w.warning.as_deref()),
-            ("The computer asks: may this tool run?", Some(words::HIDDEN))
-        );
-        assert_eq!((labelled(&w, "Computer"), labelled(&w, "Tool")), ("SHOP\u{202e}CP-", "run\u{200b}_shell"));
-        assert!(texts(&w).contains(&"SHOP[U+202E]CP-") && texts(&w).contains(&"run[U+200B]_shell"), "{:?}", w.rows);
-        assert!(!hides(&words(json!({"computer": "SHOP\u{202e}CP-"})).title));
+        // And in the tool's name, which may stand there too.
+        let w = words(json!({"tool": "run\u{200b}_shell", "title": null}));
+        assert_eq!((w.title.as_str(), w.warning.as_deref()), ("SHOP-PC asks: may this tool run?", Some(words::HIDDEN)));
+        assert_eq!(labelled(&w, "Tool"), "run\u{200b}_shell");
+        assert!(texts(&w).contains(&"run[U+200B]_shell"), "{:?}", w.rows);
     }
 
+    /// Over the sheet stands the computer this phone is paired with. What the question says of itself is a row, where it
+    /// is another name.
     #[test]
-    fn the_warning_is_the_windows() {
-        let w = |risk: Value| words(json!({"risk": risk})).warning.unwrap();
-        let said = w(json!({"destructive": 0.96, "outside": 0.934, "network": 0.03}));
-        assert!(["96%", "93%", "3%"].iter().all(|p| said.contains(p)), "{said}");
-        assert_eq!(w(json!({"level": "high", "words": "It deletes."})), "High risk: It deletes.");
-        // In another shape it is shown as it came, and never left out.
-        assert!(w(json!({"danger": "all"})).contains("danger"));
+    fn the_sheet_names_the_computer_as_it_was_paired() {
+        let w = words(json!({}));
+        assert_eq!(w.title, "SHOP-PC asks: run a command?");
+        assert!(!w.rows.iter().any(|r| r["label"] == "Computer"));
+        for (said, hides) in [("YOUR-BANK", false), ("SHOP\u{202e}CP-", true), ("", false)] {
+            let w = words(json!({"computer": said}));
+            assert_eq!((w.title.as_str(), labelled(&w, "Computer")), ("SHOP-PC asks: run a command?", said));
+            assert_eq!((w.warning.is_some(), w.never), (hides, None));
+        }
+        // A computer that was paired under a name nobody can read is named in no title.
+        let w = Words::of(&body(json!({"computer": "SHOP\u{202e}CP-"})), "SHOP\u{202e}CP-", "s1", "turn:7", false);
+        assert_eq!(w.title, "The computer asks: run a command?");
+        assert!(texts(&w).contains(&"SHOP[U+202E]CP-"), "{:?}", w.rows);
+    }
+
+    /// The warning and the change have one shape each. What comes in another is shown as it came, and is not allowed:
+    /// this app cannot say what it means.
+    #[test]
+    fn the_warning_is_the_windows_and_one_in_another_shape_allows_nothing() {
+        let well = json!({"destructive": 0.96, "outside": 0, "network": 1, "words": "It deletes."});
+        let w = words(json!({"risk": well}));
+        assert_eq!((w.warning.as_deref(), w.never), (Some("It deletes."), None));
+        for (field, strange) in [
+            ("risk", json!({"destructive": 0.96, "outside": 0.934, "network": 0.03})),
+            ("risk", json!({"level": "high", "words": "It deletes."})),
+            ("risk", json!({"destructive": 0.9, "outside": 0, "network": 0, "words": "It deletes.", "and": "more"})),
+            ("risk", json!({"destructive": 7, "outside": 0, "network": 0, "words": "It deletes."})),
+            ("risk", json!({"destructive": 0.9, "outside": 0, "network": 0, "words": " "})),
+            ("risk", json!("It deletes.")),
+            ("change", json!([{"at": "4", "lines": [["-", 4, 0, "one"]], "more": 2}])),
+            ("change", json!({"lines": [{"was": "one"}]})),
+            ("change", json!({"lines": ["-one"], "moved": "b.rs"})),
+            ("change", json!("-one")),
+        ] {
+            let mut over = json!({});
+            over[field] = strange.clone();
+            let w = words(over);
+            assert_eq!(w.never, Some(words::NOT_READ), "{strange}");
+            let shown = if field == "risk" { w.warning.as_deref().unwrap() } else { labelled(&w, "Change") };
+            assert_eq!(shown, written(&strange));
+        }
     }
 
     /// Nothing is allowed that is not here whole or not what the message around it says.
     #[test]
     fn what_cannot_be_shown_whole_or_read_is_never_allowed() {
         assert_eq!(words(json!({})).never, None);
-        assert_eq!(Words::of(&body(json!({})), "s1", "turn:7", true).never, Some(words::CUT));
+        assert_eq!(Words::of(&body(json!({})), "SHOP-PC", "s1", "turn:7", true).never, Some(words::CUT));
         assert_eq!(words(json!({"cut": true})).never, Some(words::CUT));
         for (session, id) in [("s2", "turn:7"), ("s1", "turn:8")] {
-            assert_eq!(Words::of(&body(json!({})), session, id, false).never, Some(words::NOT_READ));
+            assert_eq!(Words::of(&body(json!({})), "SHOP-PC", session, id, false).never, Some(words::NOT_READ));
         }
         for over in [
             json!({"v": 2}),
@@ -511,10 +509,10 @@ mod tests {
             assert_eq!(w.rows[0]["text"], body(over));
         }
         for text in ["", "ls", "[]", "{\"v\":1"] {
-            assert_eq!(Words::of(text, "s1", "turn:7", false).never, Some(words::NOT_READ));
+            assert_eq!(Words::of(text, "SHOP-PC", "s1", "turn:7", false).never, Some(words::NOT_READ));
         }
         // A warning too long for its line would be cut on its way to the shell.
-        let w = words(json!({"risk": {"words": "x".repeat(5000)}}));
+        let w = words(json!({"risk": {"destructive": 1, "outside": 0, "network": 0, "words": "x".repeat(5000)}}));
         assert_eq!(w.never, Some(words::NOT_WHOLE));
     }
 }

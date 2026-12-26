@@ -65,22 +65,6 @@ pub fn asks_tool(name: &str, tool: &str) -> String {
     format!("{} asks: may {tool} run?", first(name))
 }
 
-pub fn more_lines(n: u64) -> String {
-    format!("… {n} more changed line{}", if n == 1 { "" } else { "s" })
-}
-
-/// "High risk".
-pub fn level(level: &str) -> String {
-    let mut letters = level.chars();
-    let begins = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-    format!("{begins}{} risk", letters.as_str())
-}
-
-/// How likely a command does what cannot be taken back, by the reading the window shows.
-pub fn risk(destructive: u32, outside: u32, network: u32) -> String {
-    format!("How the computer reads it: destructive {destructive}%, outside the folder {outside}%, network {network}%.")
-}
-
 pub fn sent(name: &str) -> String {
     format!("Sent. {} has not taken it yet.", first(name))
 }
@@ -215,7 +199,7 @@ pub fn not_paired(why: &LineError, name: &str) -> String {
 }
 
 /// The time of day by the phone's clock, with its day when that is not today.
-fn at(since: i64, now: i64) -> String {
+pub(super) fn at(since: i64, now: i64) -> String {
     let time = |ms: i64| Local.timestamp_millis_opt(ms).single();
     match (time(since), time(now)) {
         (Some(s), Some(n)) if s.date_naive() == n.date_naive() => s.format("%H:%M").to_string(),

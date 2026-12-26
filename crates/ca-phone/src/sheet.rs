@@ -7,17 +7,17 @@
 //!   and the bytes that are signed are one [`Question`], put there when the sheet is drawn. Another string under the
 //!   same id ends it. Only how far the answer is changes under a number, which is why the shell may keep a press then.
 //!   A sheet is never put in the place of another question's that the person has open.
-//! - **Read before it is allowed.** A question's sheet comes without Allow and has it a moment later ([`READ`]). The
-//!   page may ask for a sheet whenever it likes, and may end the question that is read by stopping its turn: a finger
-//!   on its way to the Allow of the one before must not meet the Allow of this one.
+//! - **Read before it is allowed.** A question's sheet comes without Allow and has it a moment later ([`READ`]), under
+//!   every number anew. The page may ask for a sheet whenever it likes, and may end the question that is read by
+//!   stopping its turn: a finger on its way to the Allow of the one before must not meet the Allow of this one.
 //! - **Signed only from a press.** The keystore is asked as the direct work of an Allow just pressed on the open sheet,
 //!   once for each press. A press that cannot be used now is spent: the sheet gets a new number, and nothing is
 //!   signed for it later. The keystore is asked before the sheet is drawn as `signing`, so that a shell which takes a
 //!   press back with every drawing gives it all the same.
 //! - **Said only where it was signed for.** The text has the line's random number in it. A signature that comes after
 //!   its line, its sheet, the right to answer or the open app is gone is dropped, and nothing is said again by itself.
-//! - **"Taken" is the computer's word** (`answered`, yes, by this phone) for a yes that went out on that line, and
-//!   nothing else's.
+//! - **"Taken" is the computer's word** (`answered`, yes) for a yes that went out on that line, told by the number the
+//!   yes had there, and nothing else's. The name of a phone says nothing: two may have the same.
 //!
 //! All of it is under the line's lock ([`State`]), and so is what is told to the shell: no two of these cross.
 
@@ -55,10 +55,10 @@ pub(crate) enum Open {
 pub(crate) struct Ask {
     of: Arc<Question>,
     how: How,
-    /// The number the answer had on the line, and until when it is waited for.
+    /// The number the answer had on the line that is up (none was given yet: 0), and until when it is waited for.
     n: u64,
     until: Option<Instant>,
-    /// From when on it can be allowed: a moment after its words were first there.
+    /// From when on it can be allowed: a moment after its words were first there under this number.
     ready: Instant,
     /// What the shell was told last.
     told: Value,
@@ -160,13 +160,25 @@ fn draw(core: &Core, state: &mut State) {
     }
 }
 
-/// The same question under a new number: whatever was pressed on the old one is worth nothing any more.
-fn anew(core: &Core, state: &mut State) {
+/// The same question under a new number: whatever was pressed on the old one is worth nothing any more, and it has its
+/// Allow a moment later like every other.
+fn anew(core: &Arc<Core>, state: &mut State) {
+    let ready = Instant::now() + READ;
     if let Some((n, Open::Ask(ask))) = &mut state.open {
         *n = number();
-        ask.told = Value::Null;
+        (ask.told, ask.ready) = (Value::Null, ready);
     }
     draw(core, state);
+    allowed_at(core, ready);
+}
+
+/// Allow comes by itself once the moment is over, on whatever sheet is open then: each is drawn as it stands.
+fn allowed_at(core: &Arc<Core>, ready: Instant) {
+    let own = core.clone();
+    core.run(async move {
+        tokio::time::sleep_until(ready).await;
+        draw(&own, &mut own.line.held());
+    });
 }
 
 fn show(core: &Arc<Core>, state: &mut State, q: Arc<Question>) {
@@ -174,12 +186,7 @@ fn show(core: &Arc<Core>, state: &mut State, q: Arc<Question>) {
     let ask = Ask { of: q, how: How::Open, n: 0, until: None, ready, told: Value::Null };
     state.open = Some((number(), Open::Ask(Box::new(ask))));
     draw(core, state);
-    // Allow comes by itself once the moment is over, on whatever sheet is open then: each is drawn as it stands.
-    let own = core.clone();
-    core.run(async move {
-        tokio::time::sleep_until(ready).await;
-        draw(&own, &mut own.line.held());
-    });
+    allowed_at(core, ready);
 }
 
 /// The open sheet of a question, whatever became of it.
@@ -375,7 +382,7 @@ fn signed(core: &Core, number: u64, q: &Question, given: Result<Vec<u8>, No>) {
 }
 
 /// A no needs no fingerprint. Pressed while one is asked for, it takes the Allow back.
-fn deny(core: &Core, state: &mut State) {
+fn deny(core: &Arc<Core>, state: &mut State) {
     let Some(ask) = asks(state) else { return };
     match ask.how {
         How::Settled { .. } => return end(core, state),
@@ -402,7 +409,8 @@ fn deny(core: &Core, state: &mut State) {
 
 /// A question came on line number `line` (`phone_ask`), asked for or not.
 pub(crate) fn came(core: &Core, of: &str, line: u64, m: &Value) -> Option<Arc<Question>> {
-    let q = Arc::new(Question::of(m, of, line)?);
+    let name = core.line.held().name_of(of);
+    let q = Arc::new(Question::of(m, of, &name, line)?);
     let mut state = core.line.held();
     state.asked.retain(|k| !(k.of == q.of && k.is(&q.session, &q.id)));
     state.asked.push(q.clone());
@@ -431,19 +439,6 @@ fn settle_open(core: &Core, state: &mut State, text: &str) {
     draw(core, state);
 }
 
-/// Whether the phone the computer names is this one.
-fn is_ours(core: &Core, by: &str) -> bool {
-    same_name(&core.setup.name, by)
-}
-
-/// Whether `by` is this phone's name as a computer keeps it: without the spaces round it, and maybe shorter (the
-/// program keeps 60 characters of it, the last of them `…`). One that keeps it otherwise, such as with a hidden sign
-/// written out, is not known by it: its yes then reads "allowed on ...", never "Taken".
-fn same_name(name: &str, by: &str) -> bool {
-    let (name, by) = (name.trim(), by.trim());
-    !by.is_empty() && (by == name || (by.len() >= 50 && name.starts_with(by.trim_end_matches('…'))))
-}
-
 /// A question is settled there (`answered`), here or elsewhere.
 pub(crate) fn answered(core: &Arc<Core>, of: &str, m: &Value) {
     let (Some(session), Some(id)) = (m["session"].as_str(), m["id"].as_str()) else { return };
@@ -454,7 +449,8 @@ pub(crate) fn answered(core: &Arc<Core>, of: &str, m: &Value) {
     let (answer, by) = (m["answer"].as_str().unwrap_or(""), m["by"].as_str().filter(|b| !b.is_empty()));
     match ask.how {
         How::Settled { .. } => {}
-        How::Sent { yes: true } if answer == "yes" && by.is_some_and(|by| is_ours(core, by)) => {
+        // One that came late too: it is the number of this very yes.
+        _ if answer == "yes" && ask.n != 0 && m["n"] == ask.n => {
             settle(core, &mut state, true, words::line::TAKEN.into());
         }
         // What the person wanted came about: there is nothing to read.
@@ -529,9 +525,11 @@ pub(crate) fn line_is_up(core: &Arc<Core>, of: &str) {
 
 /// The line is no more, under its lock: what was on its way on it is not known to have come, and is not said again. A
 /// fingerprint that is still asked for is asked for nothing any more: the sheet gets a new number.
-pub(crate) fn line_is_gone(core: &Core, state: &mut State) {
+pub(crate) fn line_is_gone(core: &Arc<Core>, state: &mut State) {
     let Some(ask) = asks(state) else { return };
     let signing = ask.how == How::Signing;
+    // Its number was that line's: on another one it is somebody else's.
+    ask.n = 0;
     if signing || matches!(ask.how, How::Sent { .. }) {
         ask.how = How::NotSent(words::line::TRY_AGAIN.into());
         ask.until = None;
@@ -588,34 +586,4 @@ pub(crate) fn forget(core: &Core, of: Option<&str>) {
 /// The row a question belongs to, as the page has it.
 pub(crate) fn row(q: &Question) -> String {
     list::row_of_session(&q.session)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::wire::shape;
-
-    /// "Taken" is said for this phone's name alone: with or without the spaces round it, or cut as a computer keeps
-    /// it (by bytes or by characters), and for no other.
-    #[test]
-    fn the_phone_the_computer_names_is_this_one_by_the_name_it_was_paired_with() {
-        let long = "Sara's telephone for the shop, the one with the cracked glass, in the drawer by the till";
-        let persian = "فروشگاه ".repeat(12);
-        let kept: String = persian.chars().take(59).chain(['…']).collect();
-        for (name, by) in [
-            ("Pixel 8", "Pixel 8"),
-            (" Pixel 8 ", " Pixel 8 "),
-            (" Pixel 8 ", "Pixel 8"),
-            (long, shape::cut(long, 64).as_str()),
-            (long, &long[..50]),
-            (persian.as_str(), kept.as_str()),
-        ] {
-            assert!(same_name(name, by), "{name:?} {by:?}");
-        }
-        for (name, by) in
-            [("Pixel 8", "Pixel 80"), ("Pixel 8", "Pixel"), ("Pixel 8", ""), ("", ""), (" ", " "), (long, "Sara's")]
-        {
-            assert!(!same_name(name, by), "{name:?} {by:?}");
-        }
-    }
 }
