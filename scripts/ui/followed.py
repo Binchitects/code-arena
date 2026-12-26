@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""The window with a phone following its session, for the measurements of latency.sh and perf.sh: a stand-in for the
+r"""The window with a phone following its session, for the measurements of latency.sh and perf.sh: a stand-in for the
 process that answers phones, and the program beside it.
 
-    UI_BIN=scripts/ui/followed.py UI_ENV="FOLLOWED=/src/target/debug/code-arena" scripts/ui/latency.sh
-    BIN=scripts/ui/followed.py FOLLOWED=/src/target/debug/code-arena scripts/ui/perf.sh typing
+    UI_BIN=scripts/ui/followed.py UI_ENV="FOLLOWED=/src/target/debug/code-arena ARENA_PROJECT=p-test" \
+        scripts/ui/latency.sh
+    BIN=scripts/ui/followed.py FOLLOWED=target/debug/code-arena \
+        UI_ENV="FOLLOWED=/src/target/debug/code-arena ARENA_PROJECT=p-test" scripts/ui/perf.sh typing
+
+The project is needed, here and for the program it is held against: with none the window asks nothing of the model, and
+no turn goes through the line. perf.sh names this file as what it measured: say beside it which program FOLLOWED was.
 
 Phones are switched on in the settings of the test's own home. The stand-in follows whatever session the window lends,
 from its first moment to its last, and reads all it says: what a following phone costs the window, without the network

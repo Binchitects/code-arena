@@ -131,6 +131,41 @@ impl Place {
         Place::with(&json!({}))
     }
 
+    /// A chat in a terminal, and what it shows.
+    fn terminal(&self, args: &[&str]) -> (ca_pty::Pty, Receiver<String>) {
+        let env: Vec<(String, String)> = [
+            ("CODE_ARENA_HOME", self.home.path().display().to_string()),
+            ("NO_COLOR", "1".into()),
+            ("NO_PROXY", "127.0.0.1,localhost".into()),
+            ("ARENA_URL", "http://127.0.0.1:9".into()),
+            ("ARENA_API_KEY", "sk-test-only".into()),
+            ("ARENA_PROJECT", "p-test".into()),
+            ("ARENA_GATEWAY_URL", self.gateway.clone()),
+            ("ARENA_MODEL", "qwen".into()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let folder = self.folder.path().display().to_string();
+        let args: Vec<String> =
+            ["chat"].iter().chain(args).copied().chain(["-C", &folder]).map(str::to_string).collect();
+        let program = Path::new(env!("CARGO_BIN_EXE_code-arena"));
+        let others = &["ARENA_MCP_URL", "CODE_ARENA_MODE"];
+        let pty =
+            ca_pty::Pty::spawn_without(program, &args, self.folder.path(), &env, others, 200, 40).expect("a terminal");
+        let mut reader = pty.reader().expect("reader");
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+                    break;
+                }
+            }
+        });
+        (pty, rx)
+    }
+
     /// `more`: the person's settings beside those every test has.
     fn with(more: &Value) -> Place {
         let home = tempfile::tempdir().expect("home");
@@ -684,35 +719,7 @@ fn a_terminal_holds_what_a_phone_queued_when_it_is_in_yolo() {
     d.named("queued");
     let session = d.session.clone();
     d.ends();
-    let env: Vec<(String, String)> = [
-        ("CODE_ARENA_HOME", p.home.path().display().to_string()),
-        ("NO_COLOR", "1".into()),
-        ("NO_PROXY", "127.0.0.1,localhost".into()),
-        ("ARENA_URL", "http://127.0.0.1:9".into()),
-        ("ARENA_API_KEY", "sk-test-only".into()),
-        ("ARENA_PROJECT", "p-test".into()),
-        ("ARENA_GATEWAY_URL", p.gateway.clone()),
-        ("ARENA_MODEL", "qwen".into()),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v))
-    .collect();
-    let folder = p.folder.path().display().to_string();
-    let args = ["chat", "/queued send", "--resume", &session, "--mode", "yolo", "-C", &folder].map(str::to_string);
-    let program = Path::new(env!("CARGO_BIN_EXE_code-arena"));
-    let others = &["ARENA_MCP_URL", "CODE_ARENA_MODE"];
-    let mut pty =
-        ca_pty::Pty::spawn_without(program, &args, p.folder.path(), &env, others, 200, 40).expect("a terminal");
-    let mut reader = pty.reader().expect("reader");
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 4096];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
-                break;
-            }
-        }
-    });
+    let (mut pty, rx) = p.terminal(&["/queued send", "--resume", &session, "--mode", "yolo"]);
     let (mut shown, end) = (String::new(), Instant::now() + LONG);
     // Its words may be broken over two lines.
     while !shown.split_whitespace().collect::<Vec<_>>().join(" ").contains("nothing from a phone begins in yolo mode") {
@@ -979,6 +986,14 @@ fn opening_an_ide_starts_the_process_that_answers_phones_when_they_are_on() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
     };
     assert_eq!(phone("status")["process"], Value::Null);
+    /// Phones are switched off however the test ends: nothing of it is left running.
+    struct Off<'a>(&'a Place);
+    impl Drop for Off<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.command().args(["phone", "off"]).output();
+        }
+    }
+    let _off = Off(&p);
     let editor = p.editor();
     // The session does not wait for it.
     let end = Instant::now() + LONG;
@@ -1048,6 +1063,15 @@ fn a_driver_for_a_phone_never_takes_a_session_another_program_has_open() {
     assert!(said["error"].as_str().is_some_and(|e| e.contains("has it open (run")), "{said}");
     asked.says("Done alone.");
     assert!(run.wait().expect("ended").success());
+    // Nor a chat in a terminal.
+    let (mut pty, _shown) = p.terminal(&["typed there", "--resume", &session]);
+    let asked = p.asked();
+    let mut no = p.driver("phone", &["--resume", &session]);
+    let said = no.until(|v| v["type"] == "remote_refused");
+    assert!(said["error"].as_str().is_some_and(|e| e.contains("has it open (terminal")), "{said}");
+    drop(asked);
+    pty.stop();
+    // Its record goes with it, or is seen to be a dead program's.
     // Closed there, a phone opens it.
     let mut d = p.phones(&["--resume", &session]);
     assert_eq!(d.follow()["messages"][0]["text"], "mine");
