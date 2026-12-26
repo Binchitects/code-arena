@@ -240,7 +240,8 @@ class Android:
         self.reversed = port
         self.adb("uninstall", APP, may_fail=True)
         self.adb("install", "-t", str(self.apk))
-        self.shell("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+        # Android 12 and older know no such permission, and show notices without it.
+        self.shell("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS", may_fail=True)
         self.shell("logcat", "-b", "crash", "-c", may_fail=True)
         self.opens()
 
