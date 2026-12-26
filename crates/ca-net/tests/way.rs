@@ -11,6 +11,8 @@ use std::sync::atomic::Ordering;
 
 use ca_net::NetError;
 use ca_net::way::{Roots, System, Way, client_for, client_for_with_cookies};
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject as _;
 use tls::{OK, pem, serve};
 
 /// The way to the made-up Arena at this computer, trusting `ca` alone.
@@ -19,6 +21,7 @@ fn way(ca: Option<&str>) -> Way {
     Way {
         system: System::Read(Arc::default()),
         ca: ca.map(pem),
+        own: None,
         addresses: vec![("arena.invalid".into(), here), ("gateway.arena.invalid".into(), here)],
     }
 }
@@ -64,6 +67,89 @@ async fn a_ca_nobody_trusts_is_refused_before_a_byte_of_the_request() {
     assert_eq!(s.heard.load(Ordering::SeqCst), 0);
     // With that CA it goes on: the refusal was the CA's alone.
     let c = client_for(&way(Some("other-ca.pem"))).unwrap();
+    assert!(c.get(format!("https://arena.invalid:{}/", s.at.port())).send().await.is_ok());
+}
+
+/// The way there with a server's own certificate given for it, and no CA.
+fn way_own(own: &str) -> Way {
+    Way { own: Some(CertificateDer::from_pem_slice(&pem(own)).unwrap().to_vec()), ..way(None) }
+}
+
+/// Why the usual check is not enough: a self-signed certificate as openssl makes it is marked as a CA, and is refused
+/// as a server's own though it is among the roots.
+#[tokio::test]
+async fn a_certificate_marked_as_a_ca_is_refused_as_a_servers_own_by_the_usual_check() {
+    let s = serve("own-default", OK).await;
+    let url = format!("https://arena.invalid:{}/", s.at.port());
+    let err = client_for(&way(Some("own-default.pem"))).unwrap().get(&url).send().await.unwrap_err();
+    assert!(matches!(ca_net::explain(&err), NetError::Certificate { .. }), "{err:?}");
+    assert!(format!("{err:?}").contains("CaUsedAsEndEntity"), "{err:?}");
+    assert_eq!(s.heard.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_servers_own_certificate_counts_as_exactly_that_one() {
+    for own in ["own", "own-default"] {
+        let s = serve(own, OK).await;
+        let file = format!("{own}.pem");
+        for client in [client_for(&way_own(&file)).unwrap(), client_for_with_cookies(&way_own(&file)).unwrap()] {
+            for name in ["arena.invalid", "gateway.arena.invalid"] {
+                let res = client.get(format!("https://{name}:{}/", s.at.port())).send().await.unwrap();
+                assert_eq!(res.text().await.unwrap(), "ok");
+            }
+        }
+        // Its names are asked: a third one is not served by it.
+        let mut to = way_own(&file);
+        to.addresses.push(("elsewhere.invalid".into(), IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        let url = format!("https://elsewhere.invalid:{}/", s.at.port());
+        let err = client_for(&to).unwrap().get(url).send().await.unwrap_err();
+        assert!(matches!(ca_net::explain(&err), NetError::Certificate { .. }), "{err:?}");
+    }
+}
+
+/// Another one with the same names, one that is over, one that is not good yet, and one of the two names alone: each is
+/// refused before a byte of the request, though it is the very one that was given in the last three.
+#[tokio::test]
+async fn another_certificate_or_one_that_is_not_right_itself_is_refused() {
+    for (serves, given, name) in [
+        ("own-other", "own.pem", "arena.invalid"),
+        ("own-expired", "own-expired.pem", "arena.invalid"),
+        ("own-early", "own-early.pem", "arena.invalid"),
+        ("own-one-name", "own-one-name.pem", "gateway.arena.invalid"),
+        // It is a CA by its mark, and is no root for that.
+        ("arena", "own-default.pem", "arena.invalid"),
+    ] {
+        let s = serve(serves, OK).await;
+        let url = format!("https://{name}:{}/", s.at.port());
+        let err = client_for(&way_own(given)).unwrap().get(url).send().await.unwrap_err();
+        assert!(matches!(ca_net::explain(&err), NetError::Certificate { .. }), "{serves}: {err:?}");
+        assert_eq!(s.heard.load(Ordering::SeqCst), 0, "{serves}");
+    }
+}
+
+/// A server that shows the certificate and does not hold its key: the handshake's signature is another key's.
+#[tokio::test]
+async fn who_shows_the_certificate_without_its_key_is_refused() {
+    for tls12 in [false, true] {
+        let s = tls::serve_as("own", "own-other", tls12, OK).await;
+        let url = format!("https://arena.invalid:{}/", s.at.port());
+        let err = client_for(&way_own("own.pem")).unwrap().get(url).send().await.unwrap_err();
+        assert!(format!("{err:?}").contains("BadSignature"), "{err:?}");
+        assert_eq!(s.heard.load(Ordering::SeqCst), 0);
+    }
+    // With its key it is let in by the older TLS too.
+    let s = tls::serve_as("own", "own", true, OK).await;
+    let url = format!("https://arena.invalid:{}/", s.at.port());
+    assert!(client_for(&way_own("own.pem")).unwrap().get(url).send().await.is_ok());
+}
+
+/// Beside one server's own certificate the system's still count: an Arena may get a certificate everybody knows.
+#[tokio::test]
+async fn beside_it_the_systems_certificates_still_count() {
+    let s = serve("arena", OK).await;
+    let dir = folder(&["ca.pem"], false);
+    let system = System::Read(Arc::new(Roots::read(&[dir.path().into()])));
+    let c = client_for(&Way { system, ..way_own("own.pem") }).unwrap();
     assert!(c.get(format!("https://arena.invalid:{}/", s.at.port())).send().await.is_ok());
 }
 

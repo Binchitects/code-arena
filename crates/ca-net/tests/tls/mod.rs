@@ -30,14 +30,21 @@ pub struct Server {
 }
 
 pub async fn serve(cert: &str, answer: &'static str) -> Server {
+    serve_as(cert, cert, false, answer).await
+}
+
+/// One that shows the certificate `cert` and signs with the key of `key`, which may be another's: a server never does
+/// that by itself, so the two are put together by hand.
+pub async fn serve_as(cert: &str, key: &str, tls12: bool, answer: &'static str) -> Server {
     let chain = CertificateDer::pem_slice_iter(&pem(&format!("{cert}.pem"))).collect::<Result<Vec<_>, _>>().unwrap();
-    let key = PrivateKeyDer::from_pem_slice(&pem(&format!("{cert}.key"))).unwrap();
-    let config = rustls::ServerConfig::builder_with_provider(ca_net::way::crypto())
-        .with_protocol_versions(&[&rustls::version::TLS13])
+    let key = PrivateKeyDer::from_pem_slice(&pem(&format!("{key}.key"))).unwrap();
+    let crypto = ca_net::way::crypto();
+    let both = rustls::sign::CertifiedKey::new(chain, crypto.key_provider.load_private_key(key).unwrap());
+    let config = rustls::ServerConfig::builder_with_provider(crypto)
+        .with_protocol_versions(&[if tls12 { &rustls::version::TLS12 } else { &rustls::version::TLS13 }])
         .unwrap()
         .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .unwrap();
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(both)));
     let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let at = listener.local_addr().unwrap();

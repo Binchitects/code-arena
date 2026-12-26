@@ -4,6 +4,7 @@
 pub mod at_arena;
 pub mod fetch;
 pub mod guarded;
+pub mod own;
 pub mod way;
 
 use std::path::Path;

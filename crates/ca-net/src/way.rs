@@ -11,7 +11,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use rustls::RootCertStore;
+use rustls::client::WebPkiServerVerifier;
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject as _;
+
 use crate::NetError;
+use crate::own::Exactly;
 
 /// How a client finds and trusts its server.
 #[derive(Debug, Clone, Default)]
@@ -19,6 +25,8 @@ pub struct Way {
     pub system: System,
     /// One CA more, as PEM: many Arenas have a CA of their own.
     pub ca: Option<Vec<u8>>,
+    /// A server's own certificate (DER) that counts as exactly that one: see [`crate::own`]. It vouches for no other.
+    pub own: Option<Vec<u8>>,
     /// Names reached by an address given here. The certificate is still asked for and checked by the name.
     pub addresses: Vec<(String, IpAddr)>,
 }
@@ -36,7 +44,7 @@ pub enum System {
 /// The certificates of a folder.
 #[derive(Debug, Default)]
 pub struct Roots {
-    certs: Vec<reqwest::Certificate>,
+    certs: Vec<CertificateDer<'static>>,
     /// How many of the folder were no certificate that can be used: they are left out, the others are taken.
     pub spoilt: usize,
     /// Why there is none, when there is none.
@@ -55,10 +63,11 @@ impl Roots {
             for cert in found.certs {
                 // The reader takes only the PEM apart, and one certificate rustls cannot use would refuse the whole
                 // client: so each is tried by itself.
-                let good = rustls::RootCertStore::empty().add(cert.clone()).is_ok();
-                match reqwest::Certificate::from_der(&cert) {
-                    Ok(c) if good => certs.push(c),
-                    _ => spoilt += 1,
+                let good = RootCertStore::empty().add(cert.clone()).is_ok();
+                if good && reqwest::Certificate::from_der(&cert).is_ok() {
+                    certs.push(cert);
+                } else {
+                    spoilt += 1;
                 }
             }
             if !certs.is_empty() {
@@ -99,23 +108,69 @@ fn build(way: &Way, cookies: bool) -> Result<reqwest::Client, NetError> {
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
-    if let System::Read(roots) = &way.system {
-        // Else reqwest adds this system's own store to them.
-        b = b.tls_built_in_root_certs(false);
-        for c in &roots.certs {
-            b = b.add_root_certificate(c.clone());
+    if way.own.is_some() {
+        // reqwest has no word for one certificate alone: it is given the whole.
+        b = b.use_preconfigured_tls(tls(way)?);
+    } else {
+        if let System::Read(roots) = &way.system {
+            // Else reqwest adds this system's own store to them.
+            b = b.tls_built_in_root_certs(false);
+            for c in &roots.certs {
+                b = b.add_root_certificate(reqwest::Certificate::from_der(c).map_err(other)?);
+            }
         }
-    }
-    if let Some(pem) = &way.ca {
-        for c in crate::certs_of(pem).map_err(NetError::Other)? {
-            b = b.add_root_certificate(c);
+        if let Some(pem) = &way.ca {
+            for c in crate::certs_of(pem).map_err(NetError::Other)? {
+                b = b.add_root_certificate(c);
+            }
         }
     }
     for (name, address) in &way.addresses {
         // Port 0: the port is the URL's.
         b = b.resolve(name, SocketAddr::new(*address, 0));
     }
-    b.build().map_err(|e| NetError::Other(e.to_string()))
+    b.build().map_err(other)
+}
+
+fn other(e: impl std::fmt::Display) -> NetError {
+    NetError::Other(e.to_string())
+}
+
+/// Whom a client made for `way` trusts, as TLS alone: for a handshake that is only tried out, and for a client that
+/// knows a server's own certificate.
+pub fn tls(way: &Way) -> Result<rustls::ClientConfig, NetError> {
+    let mut roots = RootCertStore::empty();
+    match &way.system {
+        System::Read(read) => drop(roots.add_parsable_certificates(read.certs.iter().cloned())),
+        System::Own => drop(roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs)),
+    }
+    if let Some(pem) = &way.ca {
+        let given: Vec<_> = CertificateDer::pem_slice_iter(pem).collect::<Result<_, _>>().map_err(other)?;
+        if given.is_empty() {
+            return Err(NetError::Other("it holds no certificate".into()));
+        }
+        for c in given {
+            roots.add(c).map_err(other)?;
+        }
+    }
+    let crypto = crypto();
+    let config = rustls::ClientConfig::builder_with_provider(crypto.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(other)?;
+    let mut config = match &way.own {
+        None => config.with_root_certificates(roots).with_no_client_auth(),
+        Some(own) => {
+            // It says no when there is no root: then there is nobody else to be trusted.
+            let others = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), crypto.clone()).build().ok();
+            config
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(Exactly::new(own.clone(), others, crypto)))
+                .with_no_client_auth()
+        }
+    };
+    // As reqwest's own say them.
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
 }
 
 /// The cryptography of every TLS line Code Arena makes by itself (a phone's, a bare handshake): ring's, named so that no
