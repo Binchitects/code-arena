@@ -190,6 +190,11 @@ fn allow_sleeps_for_a_moment_and_the_prompt_ends_with_its_question() {
     let sheet = method(app, "private void sheet(");
     assert!(sheet.contains("asked != null && at != Answer.SIGNING"), "{sheet}");
     assert!(method(app, "private void draw(").contains("shown.open() != askedFor || away.locked()"));
+    // Behind another app nobody sees the sheet: the moment is counted in front alone, and begins anew there.
+    assert!(buttons.contains("&& app.isFront()") && buttons.contains("moment.drawn(seen, now)"), "{buttons}");
+    assert!(method(app, "void front(").contains("shown.isQuestion()) draw()"));
+    // One the person closed changes nothing that stands there: no sign-in and no pairing is given up for it.
+    assert!(sheet.find("shown.isClosed(").unwrap() < sheet.find("leavesSignIn()").unwrap(), "{sheet}");
 }
 
 /// What the engine's parts begin with: the keys, then that the app is locked, before anything can be opened. And the
