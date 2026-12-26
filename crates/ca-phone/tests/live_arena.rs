@@ -48,7 +48,6 @@ fn live() {
 
 /// The steps themselves, tried against the stand-in: they are not to be found wrong on somebody's credit.
 #[test]
-#[ignore = "NEEDS the one list (list.rs): until it is there no line of the page's reaches a chat of Arena's"]
 fn the_same_steps_against_the_stand_in() {
     let arena = stand_in::Arena::with("other-ca-arena", &["other-ca"], 0);
     arena.give_key("own", "sk-for-the-test");
