@@ -374,15 +374,27 @@ fn words_for_a_chat_of_arenas_say_that_arena_is_away() {
     arena.drop_line("POST /", 100_000);
     p.page(json!({"type": "phone_list"}));
     p.shell.page(|m| m["type"] == "app_state" && m["arena"]["away"] == true);
-    p.page(json!({"type": "phone_send", "n": 7, "row": row, "text": "A fourth?", "key": "k7", "when": "now"}));
-    let note = p.shell.page(|m| m["type"] == "app_note" && m["n"] == 7);
+    // A look that was on its way to Arena when its lines were cut may still be answered, and says once more that Arena
+    // is there: words that are said just then are taken, and lost on the way. They are said until Arena is away for
+    // good, which it is once nothing is on its way any more.
+    let until = Instant::now() + shell::WAIT;
+    let said = |n: u64| {
+        let key = format!("k{n}");
+        p.page(json!({"type": "phone_send", "n": n, "row": row, "text": "A fourth?", "key": key, "when": "now"}));
+        let told = p
+            .shell
+            .page(|m| (m["type"] == "app_note" && m["n"] == n) || (m["type"] == "took" && m["key"] == key.as_str()));
+        assert!(Instant::now() < until, "Arena is not away for good: {told}");
+        (told["type"] == "app_note").then_some((told, key))
+    };
+    let (note, key) = (7..).find_map(said).unwrap();
     assert_eq!(note["text"], ca_phone::words::lists::ARENA_AWAY, "{note}");
-    assert_eq!((&note["key"], &note["row"]), (&json!("k7"), &json!(row)));
+    assert_eq!((&note["key"], &note["row"]), (&json!(key), &json!(row)));
     // Signed out, it is not Arena that is away.
     p.says(json!({"type": "shell_forget", "what": "arena"}), None);
     p.shell.page(|m| m["type"] == "app_state" && m["arena"]["known"] == false);
-    p.page(json!({"type": "phone_send", "n": 8, "row": row, "text": "A fourth?", "key": "k8", "when": "now"}));
-    let note = p.shell.page(|m| m["type"] == "app_note" && m["n"] == 8);
+    p.page(json!({"type": "phone_send", "n": 1, "row": row, "text": "A fourth?", "key": "k1", "when": "now"}));
+    let note = p.shell.page(|m| m["type"] == "app_note" && m["n"] == 1);
     assert_eq!(note["text"], arena_words::NOT_SIGNED_IN, "{note}");
     assert!(!c.names().iter().any(|n| n == "phone_send"));
 }
