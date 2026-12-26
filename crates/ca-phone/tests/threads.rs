@@ -32,9 +32,16 @@ fn its_threads_are_there_from_start_to_stop() {
     s.page(|m| m["type"] == "app_state");
     // The four that stay. Beside them the runtime may have a thread for a moment, numbered on, for something that
     // blocks (a file read at the start): whether one is there just now depends on the machine, and it ends by itself.
-    // Until such a one has set its own name it has the name of the thread that made it, so a name may be there twice.
-    let mut there = ours();
-    there.dedup();
+    // Until such a one has set its own name it has the name of the thread that made it: it is looked at once more then.
+    let until = Instant::now() + shell::WAIT;
+    let there = loop {
+        let there = ours();
+        if there.windows(2).all(|two| two[0] != two[1]) {
+            break there;
+        }
+        assert!(Instant::now() < until, "two of one name: {there:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
     for name in ["phone-1", "phone-2", "phone-calls", "phone-keep"] {
         assert!(there.iter().any(|t| t == name), "{name} is not among {there:?}");
     }
