@@ -281,7 +281,7 @@ function back(key: unknown, why: string): boolean {
 
 export type Folder = { path: string; name: string; model?: string; used?: number };
 /** What New is set to; its words are the box `new`. */
-export const [fresh_, setFresh] = createStore<{ kind: "chat" | "task"; folder?: string; edits: boolean; model?: string }>({ kind: "chat", edits: false });
+export const [fresh_, setFresh] = createStore<{ kind: "chat" | "task"; folder?: string; edits: boolean; arena: boolean; model?: string }>({ kind: "chat", edits: false, arena: false });
 
 /** Begins what New is set to; `arena`: a chat through Arena. */
 export function begin(arena: boolean): void {

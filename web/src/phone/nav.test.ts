@@ -30,7 +30,7 @@ function browser(hash = "") {
 
 test("every screen has an address, and is read back from it", () => {
   const screens: Screen[] = [
-    { at: "work" }, { at: "history" }, { at: "new" }, { at: "search" }, { at: "schedules" },
+    { at: "work" }, { at: "history" }, { at: "new" }, { at: "search" }, { at: "schedules" }, { at: "folders" }, { at: "models", of: "new" },
     { at: "chat", row: "s:7f3a9c1e" }, { at: "chat", row: "c:a/b", before: "5" }, { at: "about", row: "s:1" }, { at: "task", row: "s:1", id: "task:x/2" },
     { at: "changes", row: "j:schedule:nightly:1" }, { at: "change", row: "s:1", path: "src/سبد خرید #1.ts" }, { at: "log", id: "schedule:nightly", run: "20261225-0300" },
   ];

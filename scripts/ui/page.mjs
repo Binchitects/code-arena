@@ -6,6 +6,9 @@
 //   await page.until("document.querySelector('.box textarea')");   // waits until it is true
 //   await page.click(".tree button"); await page.type("text"); await page.key("Enter", ["Control"]);
 //   await page.shot("a.png"); await page.close();
+//
+// `touch: true` is a phone's browser: fingers instead of a mouse (`tap`, `swipe`), its own bars over the page, and two
+// pixels a point. `before` runs in the page ahead of its own scripts; `hears` are functions the page can call.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,9 +18,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MODIFIERS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
 const CODES = { Enter: 13, Escape: 27, Tab: 9, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35 };
 
-export async function open(url, { width = 1280, height = 800, dark = true, contrast = false, reduce = false, chrome = process.env.CHROME ?? "google-chrome" } = {}) {
+export async function open(url, { width = 1280, height = 800, dark = true, contrast = false, reduce = false, touch = false, shown = false, before = "", hears = {}, chrome = process.env.CHROME ?? "google-chrome" } = {}) {
   const profile = mkdtempSync(join(tmpdir(), "arena-page-"));
-  const child = spawn(chrome, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--hide-scrollbars=false", "--remote-debugging-port=0", `--user-data-dir=${profile}`, `--window-size=${width},${height}`, "about:blank"], { stdio: "ignore" });
+  const child = spawn(chrome, [...(shown ? [] : ["--headless=new"]), "--no-sandbox", "--disable-gpu", "--no-first-run", "--hide-scrollbars=false", "--remote-debugging-port=0", `--user-data-dir=${profile}`, `--window-size=${width},${height}`, "about:blank"], { stdio: "ignore" });
   // A run that ends in the middle leaves no browser behind.
   const kill = () => child.kill();
   process.once("exit", kill);
@@ -41,6 +44,7 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
     else if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push(m.params.args.map((a) => a.value ?? a.description).join(" "));
     else if (m.method === "Log.entryAdded" && m.params.entry.level === "error") said.push(`${m.params.entry.text} ${m.params.entry.url ?? ""}`);
     else if (m.method === "Network.responseReceived") loads.push(m.params.response.url);
+    else if (m.method === "Runtime.bindingCalled") hears[m.params.name]?.(m.params.payload);
   };
   const cdp = (method, params = {}) => new Promise((ok, no) => (waiting.set(++id, [ok, no]), ws.send(JSON.stringify({ id, method, params }))));
   await cdp("Page.enable");
@@ -49,7 +53,11 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
   await cdp("Network.enable");
   const seen = (v) => cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: v.dark ? "dark" : "light" }, { name: "prefers-contrast", value: v.contrast ? "more" : "no-preference" }, { name: "prefers-reduced-motion", value: v.reduce ? "reduce" : "no-preference" }] });
   await seen({ dark, contrast, reduce });
-  await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  const sized = (width, height) => cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: touch ? 2 : 1, mobile: touch });
+  await sized(width, height);
+  if (touch) await cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  for (const name of Object.keys(hears)) await cdp("Runtime.addBinding", { name });
+  if (before) await cdp("Page.addScriptToEvaluateOnNewDocument", { source: before });
   await cdp("Page.navigate", { url });
   const evaluate = async (expression) => {
     const r = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
@@ -62,7 +70,7 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
     loads,
     evaluate,
     seen,
-    resize: (w, h) => cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false }),
+    resize: sized,
     async until(expression, most = 20_000) {
       for (let t = 0; t < most; t += 50) {
         if (await evaluate(`!!(${expression})`).catch(() => false)) return;
@@ -78,6 +86,25 @@ export async function open(url, { width = 1280, height = 800, dark = true, contr
       await mouse("mouseReleased", x, y, { button: "left", clickCount: 1 });
     },
     move: (x, y) => mouse("mouseMoved", x, y),
+    /** A finger on the middle of an element, as a person puts it: what lies over it is what is touched. */
+    async tap(selector, nth = 0) {
+      await page.until(`document.querySelectorAll(${JSON.stringify(selector)})[${nth}]`);
+      const [x, y] = await evaluate(`(() => { const e = document.querySelectorAll(${JSON.stringify(selector)})[${nth}]; const h = innerHeight; const r = e.getBoundingClientRect(); if (r.top < 0 || r.bottom > h) e.scrollIntoView({ block: "center" }); const q = e.getBoundingClientRect(); return [q.x + q.width / 2, q.y + q.height / 2]; })()`);
+      await cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    },
+    /** A finger drawn from one place to another, in some steps. */
+    async swipe([x, y], [toX, toY], steps = 12, hold = false) {
+      await cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      for (let i = 1; i <= steps; i++) {
+        await cdp("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + ((toX - x) * i) / steps, y: y + ((toY - y) * i) / steps }] });
+        await sleep(16);
+      }
+      if (!hold) await cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    },
+    release: () => cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }),
+    back: () => evaluate("history.back()"),
+    reload: () => cdp("Page.reload"),
     type: (text) => cdp("Input.insertText", { text }),
     async key(key, held = []) {
       const modifiers = held.reduce((n, k) => n | MODIFIERS[k], 0);

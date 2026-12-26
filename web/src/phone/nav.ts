@@ -9,6 +9,10 @@ export type Screen =
   | { at: "new" }
   | { at: "search" }
   | { at: "schedules" }
+  /** The folders to begin something new in. */
+  | { at: "folders" }
+  /** Arena's models, for the chat `of`; for New where it is `new`. */
+  | { at: "models"; of: string }
   /** `before`: a hit of the search, the page of the thread that ends with it. */
   | { at: "chat"; row: string; before?: string }
   | { at: "about"; row: string }
@@ -19,7 +23,7 @@ export type Screen =
 
 export type Tab = "work" | "history" | "new";
 
-const plain = ["work", "history", "new", "search", "schedules"] as const;
+const plain = ["work", "history", "new", "search", "schedules", "folders"] as const;
 
 export function hashOf(s: Screen): string {
   const parts: string[] =
@@ -27,6 +31,7 @@ export function hashOf(s: Screen): string {
     : s.at === "about" || s.at === "changes" ? [s.row]
     : s.at === "task" ? [s.row, s.id]
     : s.at === "change" ? [s.row, s.path]
+    : s.at === "models" ? [s.of]
     : s.at === "log" ? [s.id, s.run]
     : [];
   return `#${[s.at, ...parts].map(encodeURIComponent).join("/")}`;
@@ -45,6 +50,7 @@ export function screenOf(hash: string): Screen {
   if (!a) return { at: "work" };
   if (at === "chat") return b ? { at, row: a, before: b } : { at, row: a };
   if (at === "about" || at === "changes") return { at, row: a };
+  if (at === "models") return { at, of: a };
   if (!b) return { at: "work" };
   if (at === "task") return { at, row: a, id: b };
   if (at === "change") return { at, row: a, path: b };
@@ -53,7 +59,7 @@ export function screenOf(hash: string): Screen {
 }
 
 /** The row a screen is about: it is followed as long as one of its screens is there. */
-export const rowOf = (s: Screen): string | undefined => ("row" in s ? s.row : undefined);
+export const rowOf = (s: Screen): string | undefined => ("row" in s ? s.row : s.at === "models" && s.of !== "new" ? s.of : undefined);
 
 /** What of the window the way needs; a test has its own. */
 export type Past = {
@@ -120,7 +126,7 @@ export class Nav {
   /** A row has another name since: the shown address follows it. Those below are read through the list's names. */
   renamed(was: string, now: string): void {
     const s = screenOf(this.#hash);
-    if (rowOf(s) === was) this.instead({ ...s, row: now } as Screen);
+    if (rowOf(s) === was) this.instead((s.at === "models" ? { ...s, of: now } : { ...s, row: now }) as Screen);
   }
 
   #show(hash: string): void {

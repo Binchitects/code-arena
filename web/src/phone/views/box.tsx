@@ -1,0 +1,206 @@
+// The box under a chat: the words, the ways they go, Stop, what waits, and how a chat through Arena stands.
+import { For, type JSX, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { Codicon } from "../../icon";
+import { type Row as Waiting, moveOf, notesOf, rowsOf } from "../../queue";
+import { send, session } from "../../stream";
+import { tooLong } from "../box";
+import { app, boxFor, goTo, keepDrafts, open, openRow, queue, sendTo, setQueue, stop, stopping, turn, write } from "../phone";
+import { boxOf } from "../may";
+import { IconButton } from "./parts";
+
+/** Words of the person's: as tall as they are, up to some lines; 16 px, so that no phone zooms into it. */
+export function Words(props: { value: string; label: string; hint: string; locked?: boolean; onInput: (text: string) => void; rows?: number; focus?: boolean }) {
+  let area!: HTMLTextAreaElement;
+  const fit = () => {
+    // What the browser does by itself where it can (`field-sizing`), asked for once an input elsewhere.
+    if (CSS.supports("field-sizing", "content")) return;
+    area.style.height = "auto";
+    area.style.height = `${area.scrollHeight}px`;
+  };
+  createEffect(on(() => props.value, (v) => {
+    if (area.value !== v) area.value = v;
+    fit();
+  }));
+  onMount(() => props.focus && area.focus());
+  return (
+    <textarea
+      ref={area}
+      dir="auto"
+      rows={props.rows ?? 1}
+      placeholder={props.hint}
+      aria-label={props.label}
+      readOnly={props.locked}
+      onInput={(e) => props.onInput(e.currentTarget.value)}
+      onBlur={keepDrafts}
+    />
+  );
+}
+
+export function BoxView() {
+  const may = createMemo(() => boxOf(app, openRow(), open(), session.mode));
+  const row = () => open()!.row;
+  const box = () => boxFor(row());
+  const words = () => box().text.trim() !== "";
+  const arena = () => (open()!.way === "arena" ? open()!.arena : undefined);
+  const running = () => session.running && open()!.lost === undefined;
+  const on_ = () => box().sent !== undefined;
+  const ready = () => may().goes && words() && !on_() && !tooLong(box().text);
+  const queues = () => may().queue && running();
+  /** The way the setting on the computer names stands last, as the button. */
+  const steers = () => !queues() || app.whileWorking === "steer";
+  const send_ = (when: "now" | "after") => sendTo(row(), when);
+  const hint = () => (!may().goes ? "Write, to send it later" : running() ? "Write to it while it works" : "Write a message");
+  const way = (label: string, when: "now" | "after", main: boolean): JSX.Element => (
+    <button type="button" classList={{ primary: main }} disabled={!ready()} onClick={() => send_(when)}>{label}</button>
+  );
+  return (
+    <div class="ph-box">
+      <Show when={may().queue}><Waits /></Show>
+      <Show when={may().says}><p class="ph-says" classList={{ strong: !!arena()?.again || !!arena()?.keep }} role="status">{may().says}</p></Show>
+      <Show when={arena()?.again || arena()?.keep}>
+        <div class="buttons ph-again">
+          <Show when={arena()?.keep}><button type="button" onClick={() => send({ type: "arena_keep", row: row() })}>Keep this part</button></Show>
+          <Show when={arena()?.again}><button type="button" class="primary" onClick={() => send({ type: "arena_again", row: row() })}>{again(arena()!.state)}</button></Show>
+        </div>
+      </Show>
+      <Show when={box().said}><p class="ph-says danger" role="alert">{box().said}</p></Show>
+      <Show when={may().there || (may().stop && running())}>
+        <div class="ph-write" classList={{ sent: on_() }}>
+          <Show when={may().there}>
+            <Words value={box().text} label="Message" hint={hint()} locked={on_()} onInput={(t) => write(row(), t)} />
+          </Show>
+          <div class="ph-ways">
+            <Show when={arena()}>
+              <button type="button" class="quiet ph-model" disabled={running()} onClick={() => goTo({ at: "models", of: row() })}>
+                <span>{arena()!.model ?? "Choose a model"}</span> <Codicon name="chevron-down" />
+              </button>
+            </Show>
+            <Show when={running() && may().stop}>
+              <button type="button" class="ph-stop" classList={{ alone: !words() }} disabled={turn() === undefined || stopping() === turn()} onClick={stop}>
+                <span class="ph-square" aria-hidden="true" /> {stopping() !== undefined && stopping() === turn() ? "Stopping" : "Stop"}
+              </button>
+            </Show>
+            <span class="ph-gap" />
+            <Show when={on_()}><span class="muted ph-small" role="status">Sending</span></Show>
+            <Show when={may().there && running() && words()}>
+              <Show when={open()!.way !== "arena"} fallback={way("Queue", "after", true)}>
+                <Show when={queues()} fallback={way("Into this run", "now", true)}>
+                  <Show when={steers()} fallback={<>{way("Into this run", "now", false)}{way("Queue", "after", true)}</>}>
+                    {way("Queue", "after", false)}{way("Into this run", "now", true)}
+                  </Show>
+                </Show>
+              </Show>
+            </Show>
+            <Show when={may().there && !running()}>{way("Send", "now", true)}</Show>
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+const again = (state: string) => (state === "not_sent" ? "Send it again" : state === "beside" ? "Add it to Arena" : "Ask again");
+
+/** What waits, each a turn of its own once the work is over: in order, with what can be done with it. */
+function Waits() {
+  const rows = createMemo(() => rowsOf(queue.items));
+  const [unfolded, setUnfolded] = createSignal(false);
+  const [chosen, setChosen] = createSignal<number>();
+  const many = () => (rows().length === 1 ? "1 message waits" : `${rows().length} messages wait`);
+  // A word on what could not be done stands until the next thing is tried.
+  const say = (m: Record<string, unknown>) => {
+    setQueue("error", undefined);
+    send(m);
+  };
+  createEffect(on(() => open()?.row, () => (setUnfolded(false), setChosen(undefined)), { defer: true }));
+  const [sure, setSure] = createSignal(false);
+  createEffect(() => {
+    if (!sure()) return;
+    const t = setTimeout(() => setSure(false), 4000);
+    onCleanup(() => clearTimeout(t));
+  });
+  return (
+    <Show when={rows().length}>
+      <div class="ph-queue">
+        <div class="ph-queue-head">
+          <button type="button" class="ph-queue-open" aria-expanded={unfolded()} onClick={() => setUnfolded(!unfolded())}>
+            <Codicon name={unfolded() ? "chevron-down" : "chevron-right"} />
+            <span class="ph-queue-words">
+              <span>{many()}</span>
+              <span class="muted ph-small" dir="auto">{queue.says ?? (unfolded() ? "" : rows()[0]!.text)}</span>
+            </span>
+          </button>
+          <Show when={queue.held} fallback={<Show when={unfolded()}><button type="button" onClick={() => say({ type: "queue_hold" })}>Hold</button></Show>}>
+            <button type="button" class="primary" onClick={() => say({ type: "queue_continue" })}>Continue</button>
+          </Show>
+        </div>
+        <Show when={queue.error}><p class="ph-says danger" role="alert">{queue.error}</p></Show>
+        <Show when={unfolded()}>
+          <ol>
+            <For each={rows().map((r) => r.id)}>
+              {(id) => (
+                <Show when={rows().find((r) => r.id === id)}>
+                  {(r) => <OneWaits row={r()} rows={rows()} chosen={chosen() === id} choose={() => setChosen(chosen() === id ? undefined : id)} say={say} />}
+                </Show>
+              )}
+            </For>
+          </ol>
+          <Show when={rows().length > 1}>
+            <div class="ph-queue-foot">
+              <button type="button" class="quiet" classList={{ danger: sure() }} onClick={() => (sure() ? (setSure(false), say({ type: "queue_clear", only: "after" })) : setSure(true))}>
+                {sure() ? "Really remove them all?" : "Remove all"}
+              </button>
+            </div>
+          </Show>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+function OneWaits(props: { row: Waiting; rows: Waiting[]; chosen: boolean; choose: () => void; say: (m: Record<string, unknown>) => void }) {
+  const [text, setText] = createSignal<string>();
+  const id = () => props.row.id;
+  const move = (up: boolean) => {
+    const m = moveOf(props.rows, id(), up);
+    // Last: said without a `before`.
+    if (m) props.say({ type: "queue_move", id: m.id, ...(m.before === null ? {} : { before: m.before }) });
+  };
+  const save = () => {
+    const now = text()!;
+    if (!now.trim() || tooLong(now)) return;
+    props.say({ type: "queue_edit", id: id(), text: now });
+    setText(undefined);
+    props.choose();
+  };
+  return (
+    <li>
+      <Show when={text() !== undefined} fallback={
+        <button type="button" class="ph-wait" aria-expanded={props.chosen} onClick={props.choose}>
+          <span class="ph-wait-words" classList={{ whole: props.chosen }} dir="auto">{props.row.text}</span>
+          <Show when={notesOf(props.row)}><span class="muted ph-small">{notesOf(props.row)}</span></Show>
+        </button>
+      }>
+        <div class="ph-write">
+          <Words value={text()!} label="The waiting message" hint="" onInput={setText} focus />
+          <Show when={tooLong(text()!)}>{(s) => <p class="ph-says danger" role="alert">{s()}</p>}</Show>
+          <div class="ph-ways">
+            <span class="ph-gap" />
+            <button type="button" onClick={() => setText(undefined)}>Cancel</button>
+            <button type="button" class="primary" disabled={!text()!.trim() || !!tooLong(text()!)} onClick={save}>Save</button>
+          </div>
+        </div>
+      </Show>
+      <Show when={props.chosen && text() === undefined}>
+        <div class="ph-wait-tools">
+          <button type="button" onClick={() => props.say({ type: "queue_now", id: id() })}>{session.running ? (open()?.way === "arena" ? "Next" : "Into this run now") : "Send now"}</button>
+          <span class="ph-gap" />
+          <IconButton icon="edit" label="Change" onClick={() => setText(props.row.text)} />
+          <IconButton icon="chevron-up" label="Up" disabled={!moveOf(props.rows, id(), true)} onClick={() => move(true)} />
+          <IconButton icon="chevron-down" label="Down" disabled={!moveOf(props.rows, id(), false)} onClick={() => move(false)} />
+          <IconButton icon="trash" label="Remove" onClick={() => props.say({ type: "queue_cancel", id: id() })} />
+        </div>
+      </Show>
+    </li>
+  );
+}
