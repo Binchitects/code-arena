@@ -325,10 +325,36 @@ struct Reader {
 /// What a search ended with, for the phone that asked: its message, and the answer.
 type Found = (u64, Value, Value);
 
+/// What hears once how something that is done beside the desk ended. Dropped unsaid (a thread that did not begin, a
+/// fault there), it hears `unsaid`: the desk counts what it waits for, and would wait for ever.
+struct Once<T, F: FnOnce(T)>(Option<(F, T)>);
+
+impl<T, F: FnOnce(T)> Once<T, F> {
+    fn new(hears: F, unsaid: T) -> Self {
+        Once(Some((hears, unsaid)))
+    }
+
+    fn say(mut self, what: T) {
+        if let Some((hears, _)) = self.0.take() {
+            hears(what);
+        }
+    }
+}
+
+impl<T, F: FnOnce(T)> Drop for Once<T, F> {
+    fn drop(&mut self) {
+        if let Some((hears, unsaid)) = self.0.take() {
+            hears(unsaid);
+        }
+    }
+}
+
+const NOT_DONE: &str = "It could not be done on the computer just now: try it again.";
+
 /// What was asked for beside the desk, done.
 enum Later {
-    /// The answer to a phone's message.
-    Answer(u64, Value, Value),
+    /// The answer to a phone's message; none: it could not be made.
+    Answer(u64, Value, Option<Value>),
     /// The answer to a schedule's run, taken or not: whose, its message, whether it was a yes, and the phone's name.
     Ran(u64, Value, bool, String, Result<(), Refused>),
 }
@@ -661,9 +687,12 @@ impl Desk {
         }
         let (paths, later) = (self.paths.clone(), self.later.clone());
         let (session, id) = (session.to_string(), id.to_string());
-        flows::answer(paths, session, id, a.yes, move |end| {
-            let _ = later.send(Later::Ran(number, m, a.yes, a.by, end));
-        });
+        let (yes, by) = (a.yes, a.by);
+        let said = Once::new(
+            move |end| drop(later.send(Later::Ran(number, m, yes, by, end))),
+            Err(Refused { why: "failed", text: NOT_DONE.into() }),
+        );
+        flows::answer(paths, session, id, yes, move |end| said.say(end));
     }
 
     /// What is done beside the desk: Arena is asked, or a schedule's run waited for.
@@ -675,9 +704,8 @@ impl Desk {
         p.beside += 1;
         let (paths, later) = (self.paths.clone(), self.later.clone());
         let asked = m.clone();
-        let said = move |a: Value| {
-            let _ = later.send(Later::Answer(number, m, a));
-        };
+        let said = Once::new(move |a| drop(later.send(Later::Answer(number, m, a))), None);
+        let said = move |a: Value| said.say(Some(a));
         match what.name {
             "phone_flows" => drop(tokio::spawn(async move { said(flows::listed(paths).await) })),
             "phone_arena" => drop(tokio::spawn(async move { said(arena::reached(paths).await) })),
@@ -692,7 +720,10 @@ impl Desk {
                 if let Some(p) = self.phones.get_mut(&number) {
                     p.beside -= 1;
                 }
-                self.answer(number, &m, Some(a));
+                match a {
+                    Some(a) => self.answer(number, &m, Some(a)),
+                    None => self.refuse(number, &m, "failed", NOT_DONE),
+                }
             }
             Later::Ran(number, m, yes, by, end) => {
                 let session = m["session"].as_str().unwrap_or("").to_string();
@@ -935,6 +966,22 @@ fn unzip<A, B>(both: Option<(A, B)>) -> (Option<A>, Option<B>) {
 mod tests {
     use super::*;
     use ca_llm::Message as Words;
+
+    #[test]
+    fn what_is_done_beside_the_desk_is_heard_once_though_it_ended_unsaid() {
+        let heard = std::sync::Mutex::new(Vec::new());
+        Once::new(|end| heard.lock().expect("heard").push(end), "unsaid").say("said");
+        drop(Once::new(|end| heard.lock().expect("heard").push(end), "unsaid"));
+        // On a thread that ends by a fault before it says anything.
+        let (to, from) = std::sync::mpsc::channel();
+        let once = Once::new(move |end| to.send(end).unwrap_or(()), "unsaid");
+        let fault = std::thread::spawn(move || {
+            let _once = once;
+            std::panic::resume_unwind(Box::new("a fault for a test"));
+        });
+        assert!(fault.join().is_err());
+        assert_eq!((heard.into_inner().expect("heard"), from.recv()), (vec!["said", "unsaid"], Ok("unsaid")));
+    }
 
     /// A line that has room for so many, and what came on it; the reason it was ended with.
     struct Line(mpsc::Sender<Value>);
