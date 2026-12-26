@@ -883,7 +883,8 @@ fn a_search_gives_all_its_hits_over_its_pages() {
 /// A driver of the phone process' own as far as it lends its session (docs/phone-protocol.md, "On the computer"): a
 /// process of its own, begun by the desk in the place of `ide --stdio --client phone`. Words that hold `work` begin a
 /// turn that goes on, `rest` ends it, `die` ends the process. In a folder whose name holds `refuses` it says that it
-/// does not begin, and in one with `ends-early` it ends before it says anything.
+/// does not begin, in one with `ends-early` it ends before it says anything, and in one with `lingers` it does not end
+/// with its input before the file `go` is in the test's folder.
 #[test]
 #[ignore = "no test: a program the tests here begin"]
 fn bare_driver() {
@@ -944,6 +945,13 @@ fn bare_driver() {
         }
     }
     keeps(&json!("end"));
+    // One that takes its time to end after its input did: until the test lets it.
+    if args.iter().any(|a| a.contains("lingers")) {
+        let until = Instant::now() + NEVER;
+        while !home.join("go").exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 /// How long the desk takes with ten thousand sessions, one of them of 10,000 messages. It proves nothing and passes

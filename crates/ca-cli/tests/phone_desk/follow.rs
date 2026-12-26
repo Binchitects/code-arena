@@ -340,6 +340,36 @@ fn four_phones_on_four_sessions_have_three_drivers_and_none_at_work_is_cut_off()
     assert!(of(&ids[1])[0].last() != Some(&json!("end")));
 }
 
+/// Words for a new chat that wait for room, as a driver that was let go has not ended yet, are begun for the right the
+/// phone has when there is room, not for the one it had when it said them.
+#[test]
+fn a_new_chat_that_waited_for_room_is_not_begun_for_a_phone_whose_right_was_taken_away_meanwhile() {
+    let home = Home::new();
+    home.bare_drivers();
+    let (s, slow, folder) = (home.store(), home.trusted("lingers"), home.trusted("shop"));
+    let ids = [asked(&s, &slow, "one", "two"), asked(&s, &slow, "one", "two"), asked(&s, &folder, "one", "two")];
+    let mut desk = Desk::of(&home);
+    desk.may(1, &ALL);
+    for id in &ids {
+        desk.say(1, &follow(id));
+        desk.next(1, "state");
+    }
+    // Three are there, and the two that nobody follows rest: one is let go for the new chat, and takes its time.
+    let new = json!({"type": "phone_new", "n": 77, "kind": "chat", "folder": folder, "text": "hello", "key": "k1"});
+    desk.say(1, &new);
+    until("one is let go", || home.driven().iter().any(|d| d.last() == Some(&json!("end"))).then_some(()));
+    assert_eq!(home.driven().len(), 3, "the fourth waits for its end");
+    desk.may(1, &["look"]);
+    desk.ask(1, json!({"type": "phone_list"}));
+    std::fs::write(home.0.path().join("own/go"), "").expect("written");
+    let no = desk.next(1, "phone_refused");
+    assert_eq!(
+        (&no["n"], &no["of"], &no["key"], &no["why"]),
+        (&json!(77), &json!("phone_new"), &json!("k1"), &json!("rights"))
+    );
+    assert_eq!(home.driven().len(), 3, "nothing was begun for it");
+}
+
 #[test]
 fn a_driver_that_dies_is_said_and_the_session_is_opened_again() {
     let home = Home::new();

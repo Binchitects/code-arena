@@ -621,7 +621,14 @@ impl Desk {
         let (paths, folder) = (self.paths.clone(), m["folder"].as_str().unwrap_or("").to_string());
         let at = folder.clone();
         let model = self.read(move |r| logged(folders::begins_in(&r.store, &paths, &at))).await.flatten();
+        // Looked at here too: words that waited for room are begun later than they were said.
+        let right = self.phones.get(&number).map_or(Right::Nobody, Phone::may);
+        if right < Right::Work {
+            // The answer itself is one for a phone that may work: this one is told why there is none.
+            self.refuse(number, &m, "rights", "This phone may not do that any more.");
+        }
         let c = match model {
+            _ if right < Right::Work => Err("This phone may not do that any more.".into()),
             None => Err("The sessions on the computer could not be read just now.".into()),
             Some(None) => Err("This folder is not trusted on the computer.".into()),
             Some(Some(model)) => self.command(&folder).map(|mut c| {
@@ -633,7 +640,6 @@ impl Desk {
                 c
             }),
         };
-        let right = self.phones.get(&number).map_or(Right::Nobody, Phone::may);
         let desk = self.lends.clone();
         self.follow.new_one(number, right, &m, c, |n, c| begin(n, c, desk));
     }
