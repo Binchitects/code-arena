@@ -357,6 +357,85 @@ fn a_yes_is_known_by_its_number_on_the_line_that_gave_it_and_each_follow_is_answ
     assert_eq!((&no["n"], &no["why"]), (&json!(9), &json!("gone")));
 }
 
+/// What somebody who holds the phone's line, or a copy of what went over it, may try against a real driver: a yes said
+/// again on another line of the same phone, a yes after the right to answer was taken from it, and the good yes twice.
+/// Nothing runs but once, by the yes that was signed on its line for the question shown there.
+#[test]
+fn a_yes_said_again_on_another_line_or_after_the_right_was_taken_runs_nothing() {
+    let model = flows::model(vec![flows::writes("c1", "x.txt"), flows::says_words("Written.")]);
+    let on = On::with(flows::vars(&model));
+    let folder = on.0.path().join("shop");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let folder = std::fs::canonicalize(folder).expect("real");
+    let trust = json!({"folders": {folder.display().to_string(): true}}).to_string();
+    std::fs::write(on.0.path().join("data/trust.json"), trust).expect("trust");
+    let Paired { mut phone, code, nonce, who, yes, .. } = paired(&on, &follow::ALL);
+    phone.say(&json!({"type": "phone_new", "n": 1, "kind": "chat", "folder": folder, "text": "write it", "key": "k1"}));
+    let made = phone.next("phone_new");
+    let session = made["session"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
+    phone.say(&json!({"type": "phone_follow", "n": 2, "session": session}));
+    let ask = phone.next("phone_ask");
+    let (id, body) = (ask["id"].as_str().expect("its id"), ask["body"].as_str().expect("its string"));
+    let good = signed(&yes.1, &texts::yes(&code.computer, &nonce, &session, id, body));
+    let answer =
+        |n: u64| json!({"type": "phone_answer", "n": n, "session": session, "id": id, "answer": "yes", "sign": good});
+    let written = || folder.join("x.txt").exists();
+
+    // The same phone on a second line, which is shown the same question: the yes of the first line is none there.
+    let phone_id = keys::phone_id(&who.0);
+    let mut second = Tls::dial(code.port);
+    second.say(&json!({"type": "phone_hello", "low": 1, "high": 1, "app": "x"}));
+    let other = second.next("phone_challenge")["nonce"].as_str().map(|n| STANDARD.decode(n).expect("base64"));
+    let other: [u8; 32] = other.expect("a number").try_into().expect("32 bytes");
+    assert_ne!(other, nonce);
+    let proof = signed(&who.1, &texts::who(&code.computer, &other, &phone_id));
+    second.say(&json!({"type": "phone_proof", "id": phone_id, "sign": proof}));
+    second.next("phone_welcome");
+    second.say(&json!({"type": "phone_follow", "n": 1, "session": session}));
+    let again = second.next("phone_ask");
+    assert_eq!((&again["id"], &again["body"]), (&ask["id"], &ask["body"]));
+    second.say(&answer(5));
+    let no = second.next("phone_refused");
+    assert_eq!((&no["n"], &no["why"]), (&json!(5), &json!("wrong")), "{no}");
+    // Nor for a question of another name, or with another string under its name.
+    let mut other_id = answer(6);
+    other_id["id"] = json!("turn:999");
+    second.say(&other_id);
+    assert_ne!(second.next("phone_refused")["why"], "rights");
+    assert!(!written());
+
+    // The person takes the right to answer away: the good yes on its own line is refused, and gives nothing later.
+    let mut person = on.line(json!({"verb": "words"})).expect("it is there");
+    person.say(&json!({"type": "phone_rights", "id": phone_id, "rights": ["look"]}));
+    assert_eq!(phone.next("phone_rights")["rights"], json!(["look"]));
+    phone.say(&answer(7));
+    let no = phone.next("phone_refused");
+    assert_eq!((&no["n"], &no["why"]), (&json!(7), &json!("rights")), "{no}");
+    assert!(!written());
+    person.say(&json!({"type": "phone_rights", "id": phone_id, "rights": follow::ALL}));
+    assert_eq!(phone.next("phone_rights")["rights"], json!(follow::ALL));
+    assert!(!written(), "what was refused is not kept for the day the right is back");
+
+    // The good yes, twice in one breath: the call runs once, and the second is a yes to nothing.
+    phone.say(&answer(8));
+    phone.say(&answer(9));
+    let mut heard = Vec::new();
+    loop {
+        let m = phone.any();
+        match m["type"].as_str() {
+            Some("answered" | "phone_refused") => heard.push(m),
+            Some("turn_end") => break,
+            _ => {}
+        }
+    }
+    let taken: Vec<&Value> = heard.iter().filter(|m| m["type"] == "answered").collect();
+    let not: Vec<&Value> = heard.iter().filter(|m| m["type"] == "phone_refused").collect();
+    assert_eq!((taken.len(), not.len()), (1, 1), "{heard:?}");
+    assert_eq!((&taken[0]["n"], &not[0]["n"], &not[0]["why"]), (&json!(8), &json!(9), &json!("gone")), "{heard:?}");
+    assert_eq!(std::fs::read_to_string(folder.join("x.txt")).expect("written"), "hi\n");
+    assert_eq!(model.asked().len(), 2, "one call, one answer after it");
+}
+
 /// A schedule's run begun by a paired phone through the door, against a model that never answers: the phone's line, the
 /// process that answers phones, and the run's own process.
 fn runs_through_the_door(on: &On) -> (Tls, u64, u64) {
