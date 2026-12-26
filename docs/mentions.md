@@ -50,7 +50,7 @@ drop or a paste in the window, `/image` in the terminal, or a mention anywhere. 
 
 ## Pictures that tools make
 
-The model is shown the pictures its tools make, with Arena and without, when it sees pictures:
+The model is shown the pictures its tools make, with Arena and without, unless its server refused pictures:
 
 | Tool | What is shown |
 |---|---|
@@ -69,8 +69,8 @@ were saved.
 - Past 16 pictures of tools in a conversation, or 10 MB of them, the oldest are no longer sent, down to half of that.
   They go earlier where the model's window needs the room. Each is named as no longer shown, and its file can be read
   again. Those you attached stay.
-- A model that does not see pictures is told so in the result. When you change to such a model, it is given the
-  pictures' names, and they are shown again to one that sees.
+- A model whose server refused pictures is told in the result that it is not shown them. When you change to such a model,
+  it is given the pictures' names, and they are shown again to one that sees.
 - The session keeps the pictures with the results they came with.
 
 ## A picture of your screen

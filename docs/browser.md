@@ -91,7 +91,7 @@ What a call gives back is bounded like the other tools' (40,000 characters at mo
 kept for a page are bounded too: 1,000 of each, a line, an address or a body sent kept to 16 KB (its middle cut out,
 its secrets hidden before).
 
-A picture goes to you, in the chat and in `.code-arena/media`, and to the model, when it sees pictures
+A picture goes to you, in the chat and in `.code-arena/media`, and to the model, unless its server refused pictures
 ([what tools show it](mentions.md#pictures-that-tools-make)). It reads the page through `browser_snapshot`,
 `browser_eval` and the console too.
 
