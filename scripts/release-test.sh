@@ -436,7 +436,7 @@ check "  leaves no certificate" is "$(cat "$cert")" ""
 rm -f "$GH_OWNER/refuses"
 # As after a run that was cut off between the key and the certificate: the file is there, the certificate is not.
 check "a run after one that was cut off makes no second key over the first" fails app_key
-check "  and says that nothing was signed with it, and how to go on" grep -q "no app was signed with that key yet.*move the file away" "$app/said"
+check "  and says that nothing was signed with it, and how to go on" grep -q "no app was signed with that key.*Move the file away" "$app/said"
 rm -f "$app/key.pem"
 check "the app's key is made" app_key
 check "  its private half is the secret of the release's environment, by its name" \
@@ -449,6 +449,14 @@ lasts() { openssl x509 -in "$cert" -noout -checkend $((29 * 365 * 86400)) >/dev/
 check "  the certificate holds for 30 years" lasts
 check "  and is public: no private key stands beside it" fails grep -q PRIVATE "$cert"
 cp "$cert" "$app/was"
+# As in another checkout, or with the certificate lost here: the key's file says that the key is made.
+: >"$cert"
+sets=$(grep -c '^secret set' "$GH_OWNER/log")
+check "with the certificate gone from here and the key's file there, no other key is made" fails app_key
+check "  it says that the key is made, and how its certificate comes back" grep -q "the key is made, and no other is" "$app/said"
+check "  which that file gives as it was" sh -c 'sed -n "/BEGIN CERTIFICATE/,/END CERTIFICATE/p" "$1" | cmp -s - "$2"' - "$app/key.pem" "$app/was"
+check "  and nothing was set at GitHub again" is "$(grep -c '^secret set' "$GH_OWNER/log")" "$sets"
+cp "$app/was" "$cert"
 rm "$app/key.pem"
 check "a second key is never made over it" fails app_key
 check "  and nothing is changed" cmp -s "$app/was" "$cert"

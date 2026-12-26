@@ -98,6 +98,10 @@ If the secret is lost at GitHub, that file gives it back (the certificate is in 
     openssl pkcs8 -topk8 -nocrypt -outform DER -in code-arena-android-key.pem | openssl base64 -A |
       gh secret set CODE_ARENA_ANDROID_KEY --repo Binchitects/code-arena --env release
 
+The script makes no second key while that file is there. With the certificate in it the key is made, and the script says how
+`keys/android-cert.pem` is put back from it. With a key alone in it, a run was cut off before anything was signed: move the file
+away and run the script again.
+
 If the file is lost and GitHub's copy too, nobody who has the app can ever get a newer one: it would have to be another app, with another
 id. If somebody else got it, they can make an app that phones take for an update of ours: say so publicly, and give out an app under
 another id.

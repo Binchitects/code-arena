@@ -23,9 +23,15 @@ fail() {
 
 [ -f "$cert" ] || fail "$cert is not there."
 ! grep -q . "$cert" || fail "$cert holds a certificate already, and the app's key cannot be changed for another."
-# A run that was cut off after the key was made leaves the file and no certificate: nothing was signed with it.
-[ ! -e "$backup" ] ||
-  fail "$backup is there already: not overwritten. $cert is empty, so no app was signed with that key yet: if a run of this script was cut off, move the file away and run it again, which sets the secret anew."
+# The file of a run that ended well holds the certificate too: then the key is made, whatever this checkout's $cert says,
+# and another one would be a key no phone takes. A run that was cut off leaves the key alone: nothing was signed with it.
+if [ -e "$backup" ]; then
+  if grep -q '^-----BEGIN CERTIFICATE-----$' "$backup"; then
+    fail "$backup holds the app's key and its certificate: the key is made, and no other is. $cert is empty here: put the certificate back with
+  sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' $backup > $cert"
+  fi
+  fail "$backup is there already: not overwritten. It holds a key and no certificate, as after a run of this script that was cut off: no app was signed with that key. Move the file away and run this again, which sets the secret anew."
+fi
 command -v openssl >/dev/null 2>&1 || fail "it needs openssl."
 gh auth status >/dev/null 2>&1 || fail "sign in first: gh auth login"
 
