@@ -46,6 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ide_ext::{Area, Rule, Shared, kind, send};
+use crate::ide_phone::question::{From, Whole};
 use crate::schedules::{self, Outcome, Proc};
 
 /// This area in the driver.
@@ -114,6 +115,11 @@ impl Area for Here {
                     Ok(text) => json!({"type": "job_answer", "id": id, "text": text}),
                     Err(e) => json!({"type": "job_answer", "id": id, "error": e}),
                 };
+                // For those who know the question by its number alone (a phone that was told it).
+                if reply["error"].is_null() {
+                    let (ask, said) = (&m["ask"], &m["answer"]);
+                    send(&sh.out, json!({"type": "answered", "id": ask, "job": id, "answer": said}));
+                }
                 // The list follows from the job, as its waiting ends.
                 send(&sh.out, reply);
             }
@@ -281,7 +287,9 @@ impl Approver for JobAsker {
             arguments: crate::ide::shown_arguments(q.arguments),
             change: crate::chat::asked_change(q, SHOWN_CHANGE),
         };
-        let (id, rx) = self.sh.kept.of::<crate::ide::Asks>().put(Some(asked));
+        let phones = self.sh.kept.of::<crate::ide_phone::Phones>();
+        let whole = Whole::of(q, From::Job(self.job.clone()), phones.on());
+        let (id, rx) = self.sh.kept.of::<crate::ide::Asks>().put(Some(asked), whole);
         let waiting = Waiting { asker: self, id };
         let told = crate::ide_notify::job_waits(&self.sh);
         (self.told)(Some(&question));

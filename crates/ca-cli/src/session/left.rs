@@ -33,6 +33,17 @@ pub struct Queued {
     /// know the queue reads the words, and offers them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<InLine>,
+    /// The phone that sent it, by its name. In a session that is in yolo mode by then it does not begin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+}
+
+/// Words that wait for the running turn's next step, or its end.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Words {
+    pub text: String,
+    /// The phone that sent them, by its name.
+    pub phone: Option<String>,
 }
 
 /// What a message of the queue is kept with.
@@ -130,6 +141,12 @@ pub fn last_seq(store: &Store, session: &str) -> i64 {
 
 /// The messages that wait now: `texts` for the running turn's next step or its end, and the queue's (`line`).
 pub fn keep_queued(store: &Store, session: &str, texts: &[String], line: &[Queued]) {
+    let words: Vec<Words> = texts.iter().map(|t| Words { text: t.clone(), phone: None }).collect();
+    keep_words(store, session, &words, line);
+}
+
+/// [`keep_queued`], each of the words with who sent it.
+pub fn keep_words(store: &Store, session: &str, texts: &[Words], line: &[Queued]) {
     let had: Vec<Queued> = read(store, session, QUEUED);
     if had.is_empty() && texts.is_empty() && line.is_empty() {
         return;
@@ -138,9 +155,13 @@ pub fn keep_queued(store: &Store, session: &str, texts: &[String], line: &[Queue
     let now = last_seq(store, session);
     let mut all: Vec<Queued> = texts
         .iter()
-        .map(|t| match had.iter().position(|q| q.text == *t) {
-            Some(i) => had.remove(i),
-            None => Queued { text: t.clone(), after: now, line: None },
+        .map(|t| {
+            let mut q = match had.iter().position(|q| q.text == t.text) {
+                Some(i) => had.remove(i),
+                None => Queued { text: t.text.clone(), after: now, ..Default::default() },
+            };
+            q.phone.clone_from(&t.phone);
+            q
         })
         .collect();
     let me = super::holder();
@@ -392,7 +413,7 @@ mod tests {
 
     fn lined(text: &str, began: Option<i64>) -> Queued {
         let line = InLine { uid: super::super::line::uid(), began, ..Default::default() };
-        Queued { text: text.into(), after: -1, line: Some(line) }
+        Queued { text: text.into(), after: -1, line: Some(line), phone: None }
     }
 
     #[test]
@@ -444,7 +465,7 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&[lined("go", None)]).expect("json")).expect("read");
         assert_eq!((all[0].text.as_str(), all[0].after), ("go", -1));
         let now: Vec<Queued> = serde_json::from_str(r#"[{"text":"go","after":3}]"#).expect("read");
-        assert_eq!(now, [Queued { text: "go".into(), after: 3, line: None }]);
+        assert_eq!(now, [Queued { text: "go".into(), after: 3, ..Default::default() }]);
     }
 
     #[test]

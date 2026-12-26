@@ -345,12 +345,18 @@ pub struct Driving {
 /// after it was asked at the latest.
 pub const TAKE_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a driver a phone opens waits for the lock of one that is ending.
+const LET_GO: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How long a driver asked to stop by a take-over is given to end as `quit` ends it, before its process ends.
 pub(crate) const TAKEN_UP_END: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// What a driver whose session an editor's client had took up says to it as it ends (`remote_refused`).
 pub const TAKEN_UP_EDITOR: &str =
     "Another window took this session up on this computer: Restart Code Arena takes it back here.";
+
+/// What the driver of a phone's session says as it ends for a program on the computer that opens it.
+pub const TAKEN_UP_PHONE: &str = "The session was opened on the computer.";
 
 /// What a driver whose session another window took up says to its window as it ends (`remote_refused`).
 pub const TAKEN_UP: &str = "Another window took this session up on the host: Reconnect takes it back here.";
@@ -424,8 +430,9 @@ impl Driving {
     }
 }
 
-/// Starts a thread that tells `taken` once when another driver has asked any lock `held` holds to stop.
-fn watch_requests(held: Held, taken: tokio::sync::mpsc::UnboundedSender<()>) {
+/// Starts a thread that tells `taken` when another driver has asked any lock `held` holds to stop: once, or (`again`)
+/// each time, for one that does not stop while a turn runs.
+fn watch_requests(held: Held, taken: tokio::sync::mpsc::UnboundedSender<()>, again: bool) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(TAKE_POLL);
@@ -434,9 +441,25 @@ fn watch_requests(held: Held, taken: tokio::sync::mpsc::UnboundedSender<()>) {
             }
             if locked(&held).iter().any(Driving::asked) {
                 let _ = taken.send(());
-                return;
+                if !again {
+                    return;
+                }
             }
         }
+    });
+}
+
+/// The process ends by itself a while from now, whatever its session does: the program that takes it up waits for its
+/// lock.
+pub(crate) fn ends_soon() {
+    std::thread::spawn(|| {
+        std::thread::sleep(TAKEN_UP_END);
+        #[cfg(unix)]
+        if let Some(h) = crate::remote_hold::host::current() {
+            h.finish();
+        }
+        crate::end_started();
+        std::process::exit(128 + 10);
     });
 }
 
@@ -910,11 +933,7 @@ pub async fn serve(
     #[cfg(unix)]
     if let Ok(mut signal) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()) {
         let tx = taken_tx.clone();
-        tokio::spawn(async move {
-            if signal.recv().await.is_some() {
-                let _ = tx.send(());
-            }
-        });
+        tokio::spawn(async move { while signal.recv().await.is_some() && tx.send(()).is_ok() {} });
     }
     // A session taken up (a link that dropped, the folder's latest) is this driver's alone: the one that runs it is
     // stopped first.
@@ -958,7 +977,26 @@ pub async fn serve(
         }
         word = Some((id.clone(), key.to_string()));
     }
+    // One that a phone works in is not taken from it; and a phone's own driver takes none from any other program.
+    if let crate::session::Resume::Id(id) = &resume
+        && !folders_only
+        && let Err(e) = crate::phone::lend::line::yields_here(&data, id).await
+    {
+        return refuse(Box::new(output), e);
+    }
     let held = match &resume {
+        crate::session::Resume::Id(id) if client == Client::Phone => {
+            // The one before it, of the phone process' too, may be ending just now.
+            let end = std::time::Instant::now() + LET_GO;
+            loop {
+                match drive(&data, id) {
+                    Ok(Some(d)) => break vec![d],
+                    Ok(None) if std::time::Instant::now() < end => tokio::time::sleep(LET_GO / 100).await,
+                    Ok(None) => return refuse(Box::new(output), "Another Code Arena runs it.".into()),
+                    Err(e) => return refuse(Box::new(output), format!("The session's lock could not be taken: {e}")),
+                }
+            }
+        }
         crate::session::Resume::Id(id) if !folders_only => {
             // The driver before may take a while to end: the window hears this one is there meanwhile.
             let taking = || saying_alive(&mut output, ALIVE_EVERY, || take_over(&data, id, TAKE_OVER_WAIT));
@@ -991,7 +1029,7 @@ pub async fn serve(
     let held: Held = std::sync::Arc::new(std::sync::Mutex::new(held));
     let _ = DRIVER.set((data.clone(), held.clone()));
     if !quiet() {
-        watch_requests(held.clone(), taken_tx.clone());
+        watch_requests(held.clone(), taken_tx.clone(), phone());
     }
     drop(taken_tx);
     // With a window that can take its session up again the links are the holder's to read and write; where the session
@@ -1032,6 +1070,18 @@ pub async fn serve(
         }
         #[cfg(not(unix))]
         Some(never) => match never {},
+        // The phone process hears a session in a phone's words (`phone/lend.rs`), from when it stands.
+        None if client == Client::Phone => {
+            let to = to_driver.clone();
+            std::thread::spawn(move || lines_in(input, to, |v| crate::ide_phone::for_driver(&v)));
+            let quit = to_driver.clone();
+            crate::phone::lend::pipe(recv, output, follow_session(data, held.clone()), move |broke| {
+                if broke {
+                    let _ = quit.send((0, json!({"type": "quit"})));
+                }
+                let _ = wrote.send(());
+            });
+        }
         None => {
             let quit = to_driver.clone();
             let passes = move |v: Value| match client {
@@ -1059,6 +1109,11 @@ pub async fn serve(
         let (told, quit) = (to_ui.downgrade(), to_driver.downgrade());
         let words = if client == Client::Window { TAKEN_UP } else { TAKEN_UP_EDITOR };
         tokio::spawn(async move {
+            // A phone's turn is never cut: its session hears it between turns, and the one that waits asks again.
+            while phone() {
+                let (Some(()), Some(q)) = (taken.recv().await, quit.upgrade()) else { return };
+                let _ = q.send((0, json!({"type": crate::ide_phone::WANTED})));
+            }
             if taken.recv().await.is_none() {
                 return;
             }
@@ -1073,15 +1128,7 @@ pub async fn serve(
             if let Some(q) = quit.upgrade() {
                 let _ = q.send((0, json!({"type": "quit"})));
             }
-            std::thread::spawn(|| {
-                std::thread::sleep(TAKEN_UP_END);
-                #[cfg(unix)]
-                if let Some(h) = crate::remote_hold::host::current() {
-                    h.finish();
-                }
-                crate::end_started();
-                std::process::exit(128 + 10);
-            });
+            ends_soon();
         });
     }
     drop(to_driver);
@@ -1116,7 +1163,7 @@ fn stopped_by(_: &std::path::Path, _: &str, _: &Value) -> Value {
 }
 
 /// The folder's latest session on this host (`--continue`), as the session's preparing finds it.
-fn latest(app: &crate::app::App, opts: &crate::session::Opts) -> Option<String> {
+pub(crate) fn latest(app: &crate::app::App, opts: &crate::session::Opts) -> Option<String> {
     let cwd = match &opts.cwd {
         Some(c) => c.clone(),
         None => std::env::current_dir().ok()?,
@@ -1550,7 +1597,7 @@ mod tests {
             drive(data.path(), "s2").expect("lock").expect("free"),
         ]));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        watch_requests(held, tx);
+        watch_requests(held, tx, false);
         assert!(rx.try_recv().is_err());
         requested(data.path(), "s2", "1", std::time::SystemTime::now() + std::time::Duration::from_secs(1));
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);

@@ -116,9 +116,21 @@ pub struct Push {
     token: Token,
     /// The person let this one host be on this machine or its network.
     private: bool,
+    /// Phones are switched on: a press on the notice opens the app for them ([`WAITING`]).
+    phones: bool,
 }
 
+/// The app's own address for what waits for the person. It says nothing of what that is: it goes through somebody's
+/// server, as the words do.
+const WAITING: &str = "codearena://waiting";
+
 impl Push {
+    /// As the person set it.
+    fn set(settings: &Settings) -> Result<Option<Push>, String> {
+        let push = Push::of(&settings.persons(&schema::NOTIFY_PUSH), ca_settings::env::named)?;
+        Ok(push.map(|p| Push { phones: crate::phone::on(settings), ..p }))
+    }
+
     /// `notify.push` read, a `${NAME}` as `var` gives it: none when it names no address; else why it cannot be used, in
     /// words that never have the address or the token.
     pub fn of(v: &Value, var: impl Fn(&str) -> Option<String>) -> Result<Option<Push>, String> {
@@ -157,7 +169,7 @@ impl Push {
                 );
             }
         };
-        Ok(Some(Push { address: Secret::new(address), host, token, private }))
+        Ok(Some(Push { address: Secret::new(address), host, token, private, phones: false }))
     }
 
     /// Whether the address itself is one a push may not go to, before any name is looked up.
@@ -202,6 +214,9 @@ impl Push {
             .header("Priority", if what == What::Waits { "4" } else { "3" })
             .header("Content-Type", "text/plain; charset=utf-8")
             .body(text.to_string());
+        if self.phones {
+            r = r.header("Click", WAITING);
+        }
         if let Some(t) = token {
             r = r.bearer_auth(t.expose());
         }
@@ -327,7 +342,7 @@ impl Sender {
         if crate::bench::on() {
             return None;
         }
-        let push = Push::of(&settings.persons(&schema::NOTIFY_PUSH), ca_settings::env::named);
+        let push = Push::set(settings);
         let desktop = (desktop && settings.bool(&schema::NOTIFY_DESKTOP))
             .then(|| desktop_of(settings.env(), std::io::IsTerminal::is_terminal(&std::io::stdout())));
         if matches!(push, Ok(None)) && desktop.is_none() {
@@ -406,8 +421,7 @@ impl Sender {
 /// What the person's settings of the push hold that works as a password, for who looks for such in a text: the address,
 /// and a token that a variable gives. Not the topic alone, which may be a word that stands in many a text.
 pub fn secrets(settings: &Settings) -> Vec<String> {
-    let v = settings.persons(&schema::NOTIFY_PUSH);
-    let Ok(Some(p)) = Push::of(&v, ca_settings::env::named) else { return vec![] };
+    let Ok(Some(p)) = Push::set(settings) else { return vec![] };
     let token = match &p.token {
         Token::Given(t) => Some(t.expose().to_string()),
         Token::None | Token::Keyring => None,
@@ -417,7 +431,7 @@ pub fn secrets(settings: &Settings) -> Vec<String> {
 
 /// The pushes an outage left unsent, sent now (`schedule due`); waits for it.
 pub fn send_kept(settings: &Settings, config: &Path) {
-    let Ok(Some(push)) = Push::of(&settings.persons(&schema::NOTIFY_PUSH), ca_settings::env::named) else { return };
+    let Ok(Some(push)) = Push::set(settings) else { return };
     if !crate::bench::on() && !kept::all(config).is_empty() {
         let config = config.to_path_buf();
         // A thread of its own: the caller may be a runtime's.

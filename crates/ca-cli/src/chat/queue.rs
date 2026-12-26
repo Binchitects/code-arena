@@ -109,7 +109,8 @@ impl Queue {
     /// not offer it again once the session has its request (`left::was_read`). Nothing else waits where this is called:
     /// what was typed for the turn before went first.
     pub fn next(&mut self, p: &Prepared) -> Option<String> {
-        if !self.line.ready(waits(p)) || self.line.lacks_files() {
+        let yolo = p.agent.policy.mode() == ca_agent::Mode::Yolo;
+        if !self.line.ready(waits(p)) || self.line.lacks_files() || yolo && self.line.phone_held() {
             return None;
         }
         let seq = p.store.lock().map(|s| left::last_seq(&s, &p.session)).unwrap_or(-1);
@@ -146,6 +147,7 @@ impl Queue {
             && let Some(item) = n.checked_sub(1).and_then(|at| self.line.items().get(at))
             && !item.is_command()
             && !item.msg.is_object()
+            && item.phone.is_none()
         {
             let id = item.id;
             if let (Some(item), Ok(mut q)) = (self.line.take(id), inbox.lock()) {

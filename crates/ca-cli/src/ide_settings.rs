@@ -454,6 +454,7 @@ pub fn kept(sh: &Shared, settings: &Settings) {
         seen.stamps[..3].copy_from_slice(&now[..3]);
         seen.now = Some(Arc::new(settings.clone()));
     }
+    crate::ide_phone::set(sh, settings, true);
     send(&sh.out, message(settings, &files));
     crate::ide_look::changed(sh);
 }
@@ -476,6 +477,8 @@ fn look(sh: &Shared, run: Option<u64>) {
         // Read with the lock held, so that a setting kept meanwhile is never said over by what was read before it.
         let fresh = Arc::new(files.read(&before));
         seen.now = Some(fresh.clone());
+        // Phones switched on or off hold at once, also while a turn runs.
+        crate::ide_phone::set(sh, &fresh, false);
         send(&sh.out, message(&fresh, &files));
         let theme = |s: &Settings| s.string(&schema::COLOR_THEME).unwrap_or_default();
         if theme(&before) != theme(&fresh) {
@@ -589,6 +592,7 @@ impl Area for Here {
                 let now = ctx.sh.kept.of::<Live>().seen().now.clone();
                 if let Some(now) = now {
                     let before = std::mem::replace(&mut ctx.app.settings, (*now).clone());
+                    crate::ide_phone::set(ctx.sh, &now, true);
                     changed(ctx, &before);
                 }
             }

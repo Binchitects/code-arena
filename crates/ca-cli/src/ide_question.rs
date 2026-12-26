@@ -62,6 +62,11 @@ impl Questions {
         rx.await.unwrap_or(Reply::Skipped)
     }
 
+    /// Whether question `id` waits.
+    pub(crate) fn waits(&self, id: u64) -> bool {
+        self.held().contains_key(&id)
+    }
+
     /// What a face said of a question: the message that closes it in every face. None when it changes nothing: none
     /// waits by that number, or it is no answer.
     fn settle(&self, m: &Value) -> Option<Value> {

@@ -34,8 +34,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde_json::{Map, Value, json};
 
 use crate::ide_ext::{Sent, Shared, kind, send};
-use crate::session::left;
-use crate::session::line::{Held, Item, Line, Waits};
+use crate::ide_phone::PHONE;
+use crate::session::left::{self, Words};
+use crate::session::line::{FROM_A_PHONE, Held, Item, Line, Waits};
 
 /// One message waiting for the running turn, or its end.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,11 +52,21 @@ struct Waiting {
     later: bool,
     /// What the areas added to its `queued` (its quote, its files).
     fields: Map<String, Value>,
+    /// The phone that sent it ([`PHONE`]).
+    phone: Option<String>,
+}
+
+/// The phone a message is from, as the driver marked it.
+fn phone_of(m: &Value) -> Option<String> {
+    m[PHONE].as_str().map(str::to_string)
 }
 
 impl Waiting {
     fn item(&self) -> Value {
         let mut v = json!({"id": self.id, "text": self.shown, "later": self.later});
+        if let Some(phone) = &self.phone {
+            v["phone"] = json!(phone);
+        }
         if let Some(o) = v.as_object_mut() {
             for (k, f) in &self.fields {
                 o.entry(k.clone()).or_insert_with(|| f.clone());
@@ -106,7 +117,8 @@ impl Queue {
         let mut fields = sent.fields.clone();
         fields.remove("id");
         let (msg, shown, model) = (sent.msg.clone(), sent.shown.clone(), sent.model.clone());
-        l.waiting.push(Waiting { id, msg, shown, model, later, fields });
+        let phone = phone_of(&msg);
+        l.waiting.push(Waiting { id, msg, shown, model, later, fields, phone });
         id
     }
 
@@ -126,8 +138,34 @@ impl Queue {
     }
 
     /// The words of all that waits, as the model is to read them.
-    fn words(&self) -> Vec<String> {
-        self.list().waiting.iter().map(|w| w.model.clone()).collect()
+    fn words(&self) -> Vec<Words> {
+        self.list().waiting.iter().map(|w| Words { text: w.model.clone(), phone: w.phone.clone() }).collect()
+    }
+
+    /// The session goes into yolo mode: what a phone sent for the running turn, and that did not read it yet, waits in
+    /// the queue instead, before all others. Whether there was any.
+    fn out_of_the_run(&self, inbox: &Mutex<Vec<String>>, after: i64) -> bool {
+        let mut l = self.list();
+        let Ok(mut i) = inbox.lock() else { return false };
+        let mut out = Vec::new();
+        let waiting = std::mem::take(&mut l.waiting);
+        for w in waiting {
+            // What is no more in the inbox the turn has read, in the mode before.
+            let at = i.iter().position(|m| *m == w.model).filter(|_| w.phone.is_some() && !w.later);
+            let Some(at) = at else {
+                l.waiting.push(w);
+                continue;
+            };
+            i.remove(at);
+            let Waiting { id, mut msg, shown, fields, phone, .. } = w;
+            if let Some(o) = msg.as_object_mut() {
+                o.retain(|k, _| !k.starts_with('_'));
+            }
+            out.push(Item { msg, fields, phone, after, ..Item::new(id, &shown) });
+        }
+        let any = !out.is_empty();
+        l.line.put_first(out);
+        any
     }
 
     /// What still waits, as the faces are told it.
@@ -160,7 +198,8 @@ impl Queue {
 
     /// Changes a waiting message's words (as the thread shows them, and as the model reads them), or (`None`) takes it
     /// back. `false`: it waits no more (it was read).
-    fn change(&self, inbox: &Mutex<Vec<String>>, id: u64, text: Option<(&str, &str)>) -> bool {
+    /// The words are `phone`'s then, or (none) the person's at this computer.
+    fn change(&self, inbox: &Mutex<Vec<String>>, id: u64, text: Option<(&str, &str)>, phone: Option<&str>) -> bool {
         let mut l = self.list();
         let Some(at) = l.waiting.iter().position(|w| w.id == id) else { return false };
         if !l.waiting[at].later {
@@ -180,6 +219,7 @@ impl Queue {
             Some((shown, model)) => {
                 let w = &mut l.waiting[at];
                 (w.shown, w.model) = (shown.to_string(), model.to_string());
+                w.phone = phone.map(str::to_string);
                 if w.msg.is_object() {
                     w.msg["text"] = json!(shown);
                 }
@@ -211,7 +251,7 @@ fn keep(sh: &Shared) {
     let queue = sh.kept.of::<Queue>();
     let (words, line) = (queue.words(), queue.list().line.kept());
     if let Ok(s) = sh.store.lock() {
-        left::keep_queued(&s, &sh.session, &words, &line);
+        left::keep_words(&s, &sh.session, &words, &line);
     }
 }
 
@@ -265,7 +305,7 @@ pub fn ready(sh: &Shared, hinders: Option<Hinders>) -> bool {
         l.line.hold_for(Held::Refused(why));
         ready = false;
     }
-    if ready && l.line.lacks_files() {
+    if ready && (l.line.lacks_files() || yolo(sh) && l.line.phone_held()) {
         ready = false;
     }
     if !ready && !l.line.is_empty() && l.line.says(waits, false) != l.told {
@@ -273,6 +313,31 @@ pub fn ready(sh: &Shared, hinders: Option<Hinders>) -> bool {
         said_as(sh, None, waits);
     }
     ready
+}
+
+fn yolo(sh: &Shared) -> bool {
+    sh.mode.as_ref().is_some_and(|m| m.get() == ca_agent::Mode::Yolo)
+}
+
+/// The session is in yolo mode, or is in it in a moment: nothing a phone sent begins there or is read by its turn. What
+/// waited for the turn goes back to the queue, which is held and says why.
+pub fn in_yolo(sh: &Shared) {
+    let queue = sh.kept.of::<Queue>();
+    // Looked at whenever the driver has nothing to do: most of the time nothing here is a phone's.
+    let any = {
+        let l = queue.list();
+        l.waiting.iter().any(|w| w.phone.is_some())
+            || l.line.held().is_none() && l.line.items().iter().any(|i| i.phone.is_some())
+    };
+    if !any {
+        return;
+    }
+    let after = sh.store.lock().map(|s| left::last_seq(&s, &sh.session)).unwrap_or(-1);
+    let moved = queue.out_of_the_run(&sh.inbox, after);
+    if queue.list().line.phone_held() || moved {
+        keep(sh);
+        said(sh, None);
+    }
 }
 
 /// Why no message can be sent now.
@@ -345,11 +410,12 @@ pub fn after(sh: &Shared, m: &Value, text: String) -> bool {
         fields.remove(k);
     }
     let note = crate::ide_editor::queued_note(sh, &sent.model);
-    let item = Item { msg, note, after, fields, ..Item::new(id, &sent.shown) };
+    let item = Item { msg, note, after, fields, phone: phone_of(m), ..Item::new(id, &sent.shown) };
     let mut told = item.json();
     if let Err(why) = l.line.add(item) {
         drop(l);
         crate::ide_ext::refuse(&sh.out, m, &why);
+        sh.kept.of::<crate::ide_phone::Phones>().forget(&m["key"]);
         return false;
     }
     drop(l);
@@ -575,6 +641,9 @@ fn now(sh: &Shared, id: u64) -> Result<(), String> {
     if item.has_files() {
         return Err("A message with files cannot go into a run: it runs when the answer is over.".into());
     }
+    if item.phone.is_some() && yolo(sh) {
+        return Err(format!("It cannot go into this run: {FROM_A_PHONE}"));
+    }
     let item = l.line.take(id).ok_or(GONE)?;
     drop(l);
     let mut msg = item.msg;
@@ -585,7 +654,8 @@ fn now(sh: &Shared, id: u64) -> Result<(), String> {
     let mut sent = Sent::new(&msg, item.text, true);
     crate::ide_ext::shape(sh, &mut sent);
     let (shown, model) = (sent.shown, sent.model);
-    queue.put_in_run(&sh.inbox, Waiting { id, msg, shown, model, later: false, fields: item.fields });
+    queue
+        .put_in_run(&sh.inbox, Waiting { id, msg, shown, model, later: false, fields: item.fields, phone: item.phone });
     Ok(())
 }
 
@@ -600,7 +670,14 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
     let yes = |done: bool| if done { Ok(()) } else { Err(GONE.to_string()) };
     let done: Result<(), String> = match kind(m) {
         "queue_edit" => match m["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
-            Some(t) if of_line() => queue.list().line.edit(id, t),
+            Some(t) if of_line() => {
+                let mut l = queue.list();
+                let done = l.line.edit(id, t);
+                if done.is_ok() {
+                    l.line.sent_by(id, phone_of(m).as_deref());
+                }
+                done
+            }
             Some(t) => {
                 // The quote and the lines of files that go with it stay with it.
                 let mut sent = Sent::new(&queue.sent(id).unwrap_or_default(), t.to_string(), true);
@@ -608,13 +685,13 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
                     sent.msg["late"] = json!(true);
                     crate::ide_ext::shape(sh, &mut sent);
                 }
-                yes(queue.change(&sh.inbox, id, Some((t, &sent.model))))
+                yes(queue.change(&sh.inbox, id, Some((t, &sent.model)), phone_of(m).as_deref()))
             }
             None => Err("A message has words: remove it instead.".into()),
         },
         "queue_cancel" => {
             let taken = queue.list().line.take(id).is_some();
-            yes(taken || queue.change(&sh.inbox, id, None))
+            yes(taken || queue.change(&sh.inbox, id, None, None))
         }
         // A word this version does not know clears nothing: it may have meant less than everything.
         "queue_clear" => match (m["only"].is_null(), m["only"].as_str()) {
@@ -677,15 +754,15 @@ mod tests {
             ["and the tests", "from the web", "then commit"],
             "a command waits apart"
         );
-        assert!(q.change(&inbox, b, Some(("then commit and push", "then commit and push"))));
+        assert!(q.change(&inbox, b, Some(("then commit and push", "then commit and push")), None));
         assert_eq!(*inbox.lock().expect("inbox"), ["and the tests", "from the web", "then commit and push"]);
-        assert!(q.change(&inbox, a, None));
+        assert!(q.change(&inbox, a, None, None));
         assert_eq!(*inbox.lock().expect("inbox"), ["from the web", "then commit and push"]);
-        assert!(q.change(&inbox, c, Some(("/explain the parser", "/explain the parser"))));
+        assert!(q.change(&inbox, c, Some(("/explain the parser", "/explain the parser")), None));
         // The turn's next step reads the inbox: what waited is read and can no longer change.
         std::mem::take(&mut *inbox.lock().expect("inbox"));
-        assert!(!q.change(&inbox, b, Some(("no", "no"))), "read already");
-        assert!(!q.change(&inbox, 99, None), "none such");
+        assert!(!q.change(&inbox, b, Some(("no", "no")), None), "read already");
+        assert!(!q.change(&inbox, 99, None, None), "none such");
         assert_eq!(q.read("then commit and push").map(|(w, _)| w.id), Some(b));
         assert_eq!(q.read("then commit and push"), None, "read once");
         let ids: Vec<u64> = q.items().iter().filter_map(|i| i["id"].as_u64()).collect();
@@ -723,14 +800,34 @@ mod tests {
             model: "mind the tests".into(),
             later: false,
             fields: Map::new(),
+            phone: None,
         };
         q.put_in_run(&inbox, w);
         assert_eq!(*inbox.lock().expect("inbox"), ["mind the tests"]);
-        assert_eq!(q.words(), ["mind the tests"]);
+        assert_eq!(q.words(), [Words { text: "mind the tests".into(), phone: None }]);
         // The step reads the inbox, and says so: it waits no more, and is not kept to be offered again.
         std::mem::take(&mut *inbox.lock().expect("inbox"));
         assert_eq!(q.read("mind the tests").map(|(w, _)| w.id), Some(7));
         assert!(q.words().is_empty() && q.unread().is_empty());
+    }
+
+    #[test]
+    fn what_a_phone_sent_for_the_turn_waits_in_the_queue_once_the_session_goes_into_yolo() {
+        let (q, inbox) = (Queue::default(), Mutex::new(Vec::new()));
+        let phone = |t: &str| Sent::new(&json!({"type": "send", "text": t, PHONE: "Pixel"}), t.into(), true);
+        let read = q.wait(&inbox, &phone("read already"), false);
+        std::mem::take(&mut *inbox.lock().expect("inbox"));
+        let mine = q.wait(&inbox, &sent("mine"), false);
+        let (a, b) = (q.wait(&inbox, &phone("one"), false), q.wait(&inbox, &phone("two"), false));
+        assert_eq!(q.words()[2], Words { text: "one".into(), phone: Some("Pixel".into()) });
+        assert!(q.out_of_the_run(&inbox, 4));
+        assert_eq!(*inbox.lock().expect("inbox"), ["mine"]);
+        let l = q.list();
+        assert_eq!(l.waiting.iter().map(|w| w.id).collect::<Vec<_>>(), [read, mine]);
+        let queued: Vec<_> = l.line.items().iter().map(|i| (i.id, i.phone.as_deref(), i.msg.get(PHONE))).collect();
+        assert_eq!(queued, [(a, Some("Pixel"), None), (b, Some("Pixel"), None)]);
+        drop(l);
+        assert!(!q.out_of_the_run(&inbox, 4));
     }
 
     #[test]

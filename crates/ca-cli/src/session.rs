@@ -2407,6 +2407,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     };
     let (session, history, resumed) = match (session, resumed) {
         (Some(id), Some(())) => {
+            // A phone's driver that has it lets it go between turns, before anything of it is read here.
+            crate::phone::lend::line::yields_here(&app.paths.data, &id).await.map_err(anyhow::Error::msg)?;
             // A turn still open is one Code Arena closed during: what its answer got to is kept, and how it ended. Not
             // one that runs still, in another Code Arena that has the session open.
             if open_turn(&store, &id).is_some() && !cut_off::held_elsewhere(&store, &id) {
@@ -3049,6 +3051,11 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         loop_reports: Arc::new(Mutex::new(Vec::new())),
         project: Default::default(),
     };
+    // Said open by now: a phone's driver that opened it in the same moment is seen here, or sees this one.
+    if prepared.resumed.is_some() {
+        let yields = crate::phone::lend::line::yields_here(&app.paths.data, &prepared.session);
+        yields.await.map_err(anyhow::Error::msg)?;
+    }
     // With Farzan: the session's project, else Arena's models held until one is picked.
     crate::projects::start(&mut prepared, app);
     crate::chat_backlog::start(&prepared, app);

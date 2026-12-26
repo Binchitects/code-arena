@@ -34,7 +34,9 @@ In your own `settings.json`:
 - **A project cannot set any of this**: these settings are read from your own file only.
 
 What a push is: a POST to the address, the words as its body, the headers `Title: Code Arena` and `Priority` (4 when it
-waits for you, else 3), and `Authorization: Bearer` with the token.
+waits for you, else 3), and `Authorization: Bearer` with the token. While phones are switched on (`phone.enabled`) it has
+`Click: codearena://waiting` too, with which a press on the notice in the ntfy app opens Code Arena's own on the phone. It
+names no session.
 
 ## On the desktop
 

@@ -187,6 +187,7 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
         }
         // A host's driver runs its session alone: the driver of another window that runs it is asked to stop first
         // (before this one reads it, or closes a turn it left open).
+        crate::phone::lend::line::yields_here(&ctx.app.paths.data, id).await?;
         if crate::remote_face::serving() && tokio::task::block_in_place(|| crate::remote_face::take_up(id))? {
             taken = Some(id.clone());
         }

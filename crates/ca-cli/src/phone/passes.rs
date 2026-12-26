@@ -14,7 +14,7 @@ pub struct Refused {
 }
 
 impl Refused {
-    fn new(why: &'static str, text: impl Into<String>) -> Refused {
+    pub fn new(why: &'static str, text: impl Into<String>) -> Refused {
         Refused { why, text: text.into() }
     }
 
