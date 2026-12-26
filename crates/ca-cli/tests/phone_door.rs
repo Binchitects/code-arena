@@ -1611,3 +1611,72 @@ fn a_phone_that_asks_without_end_and_reads_nothing_holds_no_other_up_and_is_let_
         assert_eq!(bye["why"], "full", "{bye}");
     }
 }
+
+#[test]
+#[ignore = "a measurement, which says numbers and proves nothing"]
+fn how_long_a_phone_waits_at_the_door_with_thousands_of_sessions() {
+    const SESSIONS: usize = 10_000;
+    let home = Home::on();
+    let port = home.port();
+    let store = ca_session::Store::open(&home.data().join("sessions.db")).expect("store");
+    let some = "The lexer gives tokens and the tree is made of them; nothing is read twice. ".repeat(12);
+    let mut one = String::new();
+    for n in 0..SESSIONS {
+        one = store.create(&format!("/w/{}", n % 50), "m", "ask").expect("create");
+        store.append(&one, &ca_llm::Message::user(format!("session {n}: look at part{n}")), true).expect("user");
+        for _ in 0..3 {
+            store.append(&one, &ca_llm::Message::assistant(some.clone()), false).expect("assistant");
+        }
+    }
+    let phone = home.paired("Pixel 8", &["look"]);
+    let began = Instant::now();
+    let (mut line, _) = phone.comes(port);
+    println!("{SESSIONS} sessions, through the door; the median of 15");
+    println!("{:<44} {:8.1} ms", "signing in, to the welcome", began.elapsed().as_secs_f64() * 1000.0);
+    let mut number = 0;
+    let mut took = |line: &mut Line, what: &str, m: Value| {
+        let mut times = Vec::new();
+        let mut a = Value::Null;
+        for _ in 0..15 {
+            number += 1;
+            let mut m = m.clone();
+            m["n"] = json!(number);
+            let began = Instant::now();
+            line.say(&m);
+            a = line.answer(number);
+            times.push(began.elapsed().as_secs_f64() * 1000.0);
+        }
+        let first = times[0];
+        times.sort_by(f64::total_cmp);
+        println!("{what:<44} {:8.1} ms (the first {first:.1}, the slowest {:.1})", times[7], times[14]);
+        a
+    };
+    let a = took(&mut line, "the list, its first page", json!({"type": "phone_list"}));
+    took(&mut line, "the page after it", json!({"type": "phone_list", "after": a["after"]}));
+    took(&mut line, "a session's thread", json!({"type": "phone_thread", "session": one}));
+    took(&mut line, "search: a word in one session", json!({"type": "phone_find", "words": "part7777"}));
+    took(&mut line, "search: a word in 30,000 messages", json!({"type": "phone_find", "words": "tokens"}));
+    // The phone has the list and says nothing but that it is there: what the process spends on looking by itself.
+    #[cfg(target_os = "linux")]
+    {
+        let pid = home.status()["process"]["pid"].as_u64().expect("pid");
+        let ticks = || {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("stat");
+            let after = stat.rsplit_once(')').expect("its name").1;
+            let fields: Vec<u64> = after.split_whitespace().skip(11).take(2).map(|f| f.parse().expect("ticks")).collect();
+            fields[0] + fields[1]
+        };
+        let before = ticks();
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_secs(5));
+            line.say(&json!({"type": "alive"}));
+        }
+        println!("{:<44} {:8} ticks of 10 ms in 30 s", "at rest, a phone holding the list", ticks() - before);
+        for _ in 0..3 {
+            store.append(&one, &ca_llm::Message::user("more"), true).expect("user");
+            std::thread::sleep(Duration::from_secs(5));
+            line.say(&json!({"type": "alive"}));
+        }
+        println!("{:<44} {:8} ticks of 10 ms in 45 s", "the same, with 3 changes of the list", ticks() - before);
+    }
+}
