@@ -121,7 +121,9 @@ pub fn yields(data: &Path, session: &str) -> Result<(), String> {
     if there.state != live::State::Idle {
         return Err(AT_WORK.into());
     }
-    let asked = lender().clone().and_then(|l| {
+    // The lock is let go of before the wait: who switches phones on meanwhile is not held up by it.
+    let lender = lender().clone();
+    let asked = lender.and_then(|l| {
         let (tx, said) = std::sync::mpsc::channel();
         l.send(News::Want(session.to_string(), tx)).ok()?;
         said.recv_timeout(FREE).ok()
