@@ -1183,6 +1183,56 @@ fn phones_switched_on_while_an_ide_is_open_are_lent_its_session_at_once_and_off_
     editor.ends();
 }
 
+/// Phones are switched off while a phone's words wait: nothing of them begins by itself any more, neither in the turn
+/// that runs nor after it. The person at the computer sees whose they are and lets them go on, or not.
+#[test]
+fn phones_switched_off_hold_what_a_phone_left_waiting() {
+    let p = Place::with(&on());
+    let file = p.home.path().join("config/settings.json");
+    let desk = Desk::new(&p);
+    let mut editor = p.editor();
+    let mut line = desk.lent();
+    line.follow();
+    line.phone(&json!({"type": "phone_send", "text": "go", "key": "k1", "when": "now"}));
+    let asked = p.asked();
+    line.phone(&json!({"type": "phone_send", "text": "for the step", "key": "k2", "when": "now"}));
+    editor.until(|v| v["type"] == "queued" && v["text"] == "for the step");
+    line.phone(&json!({"type": "phone_send", "text": "for after", "key": "k3", "when": "after"}));
+    editor.until(|v| v["type"] == "queued" && v["text"] == "for after");
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("read")).expect("json");
+    v["phone.enabled"] = json!(false);
+    std::fs::write(&file, v.to_string()).expect("written");
+    line.over_now();
+    let held = |v: &Value| {
+        v["type"] == "queue"
+            && v["held"] == "refused"
+            && v["says"].as_str().is_some_and(|s| s.contains("phones were switched off"))
+            && v["items"].as_array().is_some_and(|i| i.len() == 2 && i.iter().all(|i| i["phone"] == "Pixel"))
+    };
+    editor.until(held);
+    // The turn's next step does not read what the phone sent for it, and its end begins nothing.
+    asked.calls("run_shell", &json!({"command": "echo yes"}));
+    let seen = editor.until(|v| v["type"] == "ask");
+    editor.say(&json!({"type": "answer", "id": seen["id"], "answer": "yes"}));
+    let asked = p.asked();
+    assert!(!asked.body.to_string().contains("for the step"), "{}", asked.body);
+    asked.says("Done.");
+    editor.until(|v| v["type"] == "turn_end");
+    editor.say(&json!({"type": "state"}));
+    let state = editor.until(|v| v["type"] == "state" && v["running"] == false);
+    assert_eq!((&state["queue"]["held"], state["queued"].as_array().map(Vec::len)), (&json!("refused"), Some(2)));
+    p.not_asked();
+    // Continued at the computer, they run in their order.
+    editor.say(&json!({"type": "queue_continue"}));
+    for words in ["for the step", "for after"] {
+        let asked = p.asked();
+        assert_eq!(asked.words(), words);
+        asked.says("Done.");
+    }
+    editor.until(|v| v["type"] == "queue" && v["items"] == json!([]));
+    editor.ends();
+}
+
 /// After an update of the program nothing answers phones where that does not come at login.
 #[test]
 fn opening_an_ide_starts_the_process_that_answers_phones_when_they_are_on() {

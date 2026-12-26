@@ -146,6 +146,8 @@ pub enum Held {
     Left,
     /// The first of them could not be sent, and why.
     Refused(String),
+    /// Phones were switched off while words of a phone's waited here.
+    PhonesOff,
 }
 
 impl Held {
@@ -156,7 +158,7 @@ impl Held {
             Held::Stopped => "stopped",
             Held::Failed => "failed",
             Held::Left => "left",
-            Held::Refused(_) => "refused",
+            Held::Refused(_) | Held::PhonesOff => "refused",
         }
     }
 }
@@ -464,6 +466,9 @@ impl Line {
             (Some(Held::Failed), _) => "Held, as the last answer failed: continue, or clear.".into(),
             (Some(Held::Left), _) => "Held: Code Arena ended before these were sent. Continue, or clear.".into(),
             (Some(Held::Refused(why)), _) => format!("Held, as the first could not be sent: {why}"),
+            (Some(Held::PhonesOff), _) => "Held, as phones were switched off and a phone's messages wait here: continue \
+                                           to send them all the same, change them, or remove them."
+                .into(),
             (None, Some(Waits::Goal)) => format!("{runs} when the goal is met or paused."),
             (None, Some(Waits::Plan)) if !busy => format!("{runs} once you have answered the plan."),
             (None, Some(Waits::Models)) => format!("{runs} once the models are listed."),

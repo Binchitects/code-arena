@@ -104,6 +104,7 @@ pub(crate) fn set(sh: &Shared, settings: &ca_settings::Settings, now: bool) {
     if on {
         lend::line::lends(sh, now);
     } else if was {
+        crate::ide_chat::queue::phones_off(sh);
         lend::line::off(&sh.paths);
     }
 }
