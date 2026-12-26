@@ -36,6 +36,10 @@ pub const FILES_GONE: &str = "its attached files were lost when Code Arena ended
 pub const FROM_A_PHONE: &str = "it is from a phone, and nothing from a phone begins in yolo mode. Choose another mode \
                                 and continue, change its words to make them yours, or remove it.";
 
+/// How a queue stands that was held as phones were switched off.
+const PHONES_OFF: &str = "Held, as phones were switched off and a phone's messages wait here: continue to send them all \
+                          the same, change them, or remove them.";
+
 /// A name for a message, its own in every run.
 pub fn uid() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -466,9 +470,7 @@ impl Line {
             (Some(Held::Failed), _) => "Held, as the last answer failed: continue, or clear.".into(),
             (Some(Held::Left), _) => "Held: Code Arena ended before these were sent. Continue, or clear.".into(),
             (Some(Held::Refused(why)), _) => format!("Held, as the first could not be sent: {why}"),
-            (Some(Held::PhonesOff), _) => "Held, as phones were switched off and a phone's messages wait here: continue \
-                                           to send them all the same, change them, or remove them."
-                .into(),
+            (Some(Held::PhonesOff), _) => PHONES_OFF.into(),
             (None, Some(Waits::Goal)) => format!("{runs} when the goal is met or paused."),
             (None, Some(Waits::Plan)) if !busy => format!("{runs} once you have answered the plan."),
             (None, Some(Waits::Models)) => format!("{runs} once the models are listed."),
