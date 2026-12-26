@@ -41,18 +41,26 @@ impl Approver for Person {
     }
 }
 
+/// A stand-in's program. A process of its own writes it: one this program had open could be held by a process another
+/// test is starting, and running it then fails with "Text file busy".
+fn program(path: &std::path::Path, text: &str) {
+    let ok = std::process::Command::new("sh")
+        .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
+        .arg(path)
+        .status()
+        .expect("sh");
+    assert!(ok.success());
+}
+
 struct Desk(tempfile::TempDir);
 
 impl Desk {
     fn new() -> Desk {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().expect("temp");
         std::fs::write(d.path().join("made.png"), PNG).expect("written");
-        let grim = d.path().join("grim");
         let at = d.path().display();
         let text = format!("#!/bin/sh\nPATH=/usr/bin:/bin\necho ran >> '{at}/ran'\ncp '{at}/made.png' \"$1\"\n");
-        std::fs::write(&grim, text).expect("written");
-        std::fs::set_permissions(&grim, std::fs::Permissions::from_mode(0o755)).expect("made to run");
+        program(&d.path().join("grim"), &text);
         Desk(d)
     }
 

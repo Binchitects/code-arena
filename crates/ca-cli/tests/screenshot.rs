@@ -48,6 +48,17 @@ fn event(delta: &Value, finish: &str) -> ResponseTemplate {
         .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
 }
 
+/// A stand-in's program. A process of its own writes it: one this program had open could be held by a process another
+/// test is starting, and running it then fails with "Text file busy".
+fn program(path: &Path, text: &str) {
+    let ok = std::process::Command::new("sh")
+        .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
+        .arg(path)
+        .status()
+        .expect("sh");
+    assert!(ok.success());
+}
+
 /// What llama.cpp without a projector says of a picture. Arena's own gateway hands it on as it came; one built on
 /// another wraps it.
 const NO_PROJECTOR: &str =
@@ -74,7 +85,6 @@ impl Place {
 
     /// The same; `blind`: its engine takes no pictures, and says this of one.
     async fn with(settings: Value, blind: Option<&'static str>) -> Place {
-        use std::os::unix::fs::PermissionsExt;
         let server = MockServer::start().await;
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
         let to = seen.clone();
@@ -110,11 +120,9 @@ impl Place {
         std::fs::write(config.join("settings.json"), all.to_string()).expect("settings");
         let desk = tempfile::tempdir().expect("desk");
         std::fs::write(desk.path().join("made.png"), PNG).expect("written");
-        let grim = desk.path().join("grim");
         let at = desk.path().display();
-        std::fs::write(&grim, format!("#!/bin/sh\necho ran >> '{at}/ran'\ncp '{at}/made.png' \"$1\"\n"))
-            .expect("written");
-        std::fs::set_permissions(&grim, std::fs::Permissions::from_mode(0o755)).expect("made to run");
+        let grim = format!("#!/bin/sh\necho ran >> '{at}/ran'\ncp '{at}/made.png' \"$1\"\n");
+        program(&desk.path().join("grim"), &grim);
         Place { home, folder: tempfile::tempdir().expect("folder"), desk, server, seen }
     }
 

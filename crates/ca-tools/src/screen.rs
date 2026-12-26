@@ -231,10 +231,21 @@ mod tests {
         assert!(tool.outside() && tool.kind() == Kind::Shell);
     }
 
+    /// A stand-in's program. A process of its own writes it: one this program had open could be held by a process another
+    /// test is starting, and running it then fails with "Text file busy".
+    #[cfg(target_os = "linux")]
+    fn program(path: &std::path::Path, text: &str) {
+        let ok = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
+            .arg(path)
+            .status()
+            .expect("sh");
+        assert!(ok.success());
+    }
+
     /// A desktop whose only program is a stand-in for grim, which gives this.
     #[cfg(target_os = "linux")]
     fn desk(does: &str) -> (tempfile::TempDir, Here) {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().expect("temp");
         let mut png = Vec::new();
         // 2 × 1 pixels, one black and one white.
@@ -245,10 +256,8 @@ mod tests {
         )
         .expect("base64");
         std::fs::write(d.path().join("made.png"), png).expect("written");
-        let program = d.path().join("grim");
-        std::fs::write(&program, format!("#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{}'\n{does}\n", d.path().display()))
-            .expect("written");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("made to run");
+        let text = format!("#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{}'\n{does}\n", d.path().display());
+        program(&d.path().join("grim"), &text);
         let here = Here::with(&[("WAYLAND_DISPLAY", "x"), ("PATH", &d.path().to_string_lossy())]);
         (d, here)
     }

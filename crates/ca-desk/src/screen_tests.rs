@@ -128,6 +128,17 @@ fn programs_of_x11_are_not_asked_under_wayland_nor_waylands_under_x11() {
 mod by_a_program {
     use super::*;
 
+    /// A stand-in's program. A process of its own writes it: one this program had open could be held by a process another
+    /// test is starting, and running it then fails with "Text file busy".
+    fn program(path: &Path, text: &str) {
+        let ok = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
+            .arg(path)
+            .status()
+            .expect("sh");
+        assert!(ok.success());
+    }
+
     struct Desk {
         _d: tempfile::TempDir,
         bin: PathBuf,
@@ -154,14 +165,11 @@ mod by_a_program {
 
         /// A program of this name: `does` is what it does, `$MADE` a picture, `$RAN` a file each run leaves a line in.
         fn has(&self, name: &str, does: &str) {
-            use std::os::unix::fs::PermissionsExt;
             let at = self._d.path().display();
             let text = format!(
                 "#!/bin/sh\nPATH=/usr/bin:/bin\nMADE='{at}/made.png'\necho \"{name} $*\" >> '{at}/ran'\n{does}\n"
             );
-            let file = self.bin.join(name);
-            std::fs::write(&file, text).expect("written");
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("made to run");
+            program(&self.bin.join(name), &text);
         }
 
         fn ran(&self) -> Vec<String> {
@@ -170,14 +178,7 @@ mod by_a_program {
         }
 
         fn take(&self, what: What, stop: &AtomicBool) -> Result<Taken, String> {
-            // A file being written by another test's fork may be busy for a moment: that is Linux's, not ours.
-            loop {
-                let ask = Ask { what, full: false, folder: &self.folder, project: &self.project, stop };
-                match self.here.take(&ask) {
-                    Err(e) if e.contains("Text file busy") => std::thread::yield_now(),
-                    other => return other,
-                }
-            }
+            self.here.take(&Ask { what, full: false, folder: &self.folder, project: &self.project, stop })
         }
 
         fn left(&self) -> usize {
