@@ -177,6 +177,22 @@ check "no draft any more" grep -q false "$GH_FAKE/draft"
 check "but not the latest" fails test -e "$GH_FAKE/latest"
 unset GH_TAGS
 
+# The Android app could not be signed in this try (scripts/android-sign.sh leaves none), and the draft still has the one
+# an earlier try put there.
+GH_FAKE=$work/release-app
+release_without none
+check "a release with its app is published" publish
+echo true >"$GH_FAKE/draft"
+rm "$GH_FAKE/latest"
+: >"$GH_FAKE.log"
+release_without "code-arena-android-$V.apk"
+check "a try that signed no app fails, though the draft has one from before" fails publish
+check "  and names the app" grep -q "::error::code-arena-android-$V.apk: missing" "$work/out"
+check "  it stays a draft" grep -q true "$GH_FAKE/draft"
+check "  and is not made public" fails grep -q "release edit" "$GH_FAKE.log"
+GH_FAKE=$work/release-2
+release_without none
+
 # What GitHub does not answer is no answer: neither "there is none" nor "none is newer".
 : >"$GH_FAKE.log"
 GH_DOWN="release view"
@@ -489,7 +505,14 @@ apk "$app/un.apk" 2.13.0 "" lib/x86_64/libca_phone_jni.so
 check "and one with the emulator's library in it" refused "not the engine for arm64 alone"
 apk "$app/un.apk" 2.13.0 "" crooked
 check "and one that is not laid out for 16 KB" refused "pages of 16 KB"
-rm "$app/un.apk"
+apk "$app/un.apk" 2.13.0-rc1 ""
+check "and a pre-release's, for the release itself" refused "the app's version is not 2.13.0"
+pre_signs() {
+  CODE_ARENA_ANDROID_KEY=$(cat "$app/secret") ANDROID_BUILD_TOOLS="$app/bin" \
+    sh "$app/repo/scripts/android-sign.sh" sign "$app/un.apk" 2.13.0-rc1 "$app/out.apk" >"$app/said" 2>&1
+}
+check "a pre-release has its own app, with the number of the release it leads to" pre_signs
+rm "$app/un.apk" "$app/out.apk"
 check "and none at all, when its build failed" refused "is not there, or empty"
 certifies() { sh "$app/repo/scripts/android-sign.sh" cert >"$app/said" 2>&1; }
 check "the owner's certificate is one" certifies
@@ -510,6 +533,12 @@ at() { job release "$2" | grep -n -- "$1" | head -n 1 | cut -d: -f1; }
 check "the app's private key is in one workflow, once" is "$(cat "$flows"/*.yml | grep -v '^ *#' | count 'secrets.CODE_ARENA_ANDROID_KEY')" 1
 check "  in the job that has the environment \"release\"" is \
   "$(job release release | count 'secrets.CODE_ARENA_ANDROID_KEY\|^    environment: release$')" 2
+# A step of the job "release", by its name: from it to the next step.
+step() { job release release | awk -v s="      - name: $1" '/^      - / { inside = ($0 == s) } inside'; }
+check "  and there in the one step that signs, which no other step can read" is \
+  "$(step "The Android app's signature" | count 'secrets.CODE_ARENA_ANDROID_KEY\|android-sign.sh sign ')" 2
+check "a release is begun by a tag alone" is "$(sed -n '/^on:$/,/^$/p' "$flows/release.yml" | tr -d ' \n')" 'on:push:tags:["v*"]'
+check "  and neither it nor the try-out runs for a pull request" is "$(grep -v '^ *#' "$flows/release.yml" "$flows/android.yml" | count 'pull_request')" 0
 check "the job that builds the app has no key, no environment and only reads" is \
   "$(job release android | count 'secrets\.\|environment:\|: write')$(job release android | count 'contents: read')" 01
 check "the release waits for the app's job" is "$(job release release | sed -n 's/^    needs: //p')" "[build, vsix, packages, android]"
@@ -550,7 +579,7 @@ check "the app's page is built for a release as it is tried" is "$(job release a
 check "  and its engine by the same script" is "$(job release android | count 'phone-tree.sh && sh scripts/android-engine.sh arm64$')$(job android build | count 'scripts/android-engine.sh arm64')" 11
 for name in applicationId versionName buildToolsVersion; do
   check "  $name is in build.gradle as android-sign.sh reads it" is \
-    "$(sed -n "s/^ *$name = '\([^']*\)'.*/\1/p" "$root/android/app/build.gradle" | grep -c '^[a-z0-9.]\{3,\}$')" 1
+    "$(sed -n "s/^ *$name = '\([^']*\)'.*/\1/p" "$root/android/app/build.gradle" | grep -c '^[a-z0-9.-]\{3,\}$')" 1
 done
 # A change to one of the app's own crates, or to a script of its build, is one android.yml builds for on main.
 touched=$(sed -n "s/^ *'\(\^(android.*)\)' ||\$/\1/p" "$flows/android.yml")
