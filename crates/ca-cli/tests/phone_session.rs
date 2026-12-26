@@ -797,6 +797,32 @@ fn a_stop_that_comes_as_its_turn_ended_holds_what_waits() {
     editor.ends();
 }
 
+/// Words a phone named by a key and that came to nothing are new when they are sent again under that key: a task that
+/// was not begun in plan mode is begun once the session is in another.
+#[test]
+fn what_was_refused_is_not_remembered_as_taken() {
+    let mut settings = on();
+    settings["agent.mode"] = json!("plan");
+    let p = Place::with(&settings);
+    let desk = Desk::new(&p);
+    let mut editor = p.editor();
+    let mut line = desk.lent();
+    assert_eq!(line.follow()["mode"], "plan");
+    let task = json!({"type": "agent_task_new", "prompt": "Tidy the store.", "edits": true, "key": "t1"});
+    line.phone(&task);
+    let no = line.named("agent_task_new");
+    assert!(no["error"].is_string() && no["key"] == "t1" && no["id"].is_null(), "{no}");
+    editor.say(&json!({"type": "mode", "mode": "ask"}));
+    line.until(|v| v["type"] == "lend_session" && v["mode"] == "ask");
+    line.phone(&task);
+    let begun = line.told(|m| (m["type"] == "agent_task_new" || m["type"] == "took") && m["key"] == "t1");
+    assert!(begun["type"] == "agent_task_new" && begun["id"].is_string(), "{begun}");
+    assert_eq!(p.asked().words(), "Tidy the store.");
+    // Begun, the same once more is taken once.
+    line.phone(&task);
+    assert_eq!(line.named("took")["key"], "t1");
+}
+
 /// The program that ran a phone's session is killed in the middle of its turn: what the phone left waiting is still
 /// the phone's in the next program, and begins nothing there in yolo mode.
 #[test]
