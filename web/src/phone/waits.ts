@@ -9,3 +9,11 @@ export function wordsOf(row: Row, item: Waiting | undefined, pc: string | undefi
   const whose = pc === undefined ? "" : `From ${phone || pc}`;
   return [whose, notesOf({ ...row, again: false }), row.again && "was cut off when Code Arena closed"].filter(Boolean).join(" · ");
 }
+
+/** The sentence over what waits. `only`: the queue is only told here, as the computer takes no word of this phone's on
+ * it (a chat that does everything without asking): its sentence may name buttons that are not here, and then says where
+ * they are instead. */
+export function saysOf(queue: { held?: string; says?: string }, only: boolean, pc: string): string | undefined {
+  if (!only || !queue.held || !/continue|clear/i.test(queue.says ?? "")) return queue.says;
+  return `Held. Continue it or clear it on ${pc}.`;
+}

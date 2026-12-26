@@ -6,7 +6,7 @@ import { send, session } from "../../stream";
 import { tooLong } from "../box";
 import { app, boxFor, goTo, keepDrafts, open, openRow, queue, sendTo, setQueue, stop, stopping, turn, write } from "../phone";
 import { boxOf, pcName, saidToo } from "../may";
-import { wordsOf } from "../waits";
+import { saysOf, wordsOf } from "../waits";
 import { IconButton } from "./parts";
 
 /** Words of the person's: as tall as they are, up to some lines; 16 px, so that no phone zooms into it. */
@@ -134,7 +134,7 @@ function Waits(props: { only: boolean }) {
             <Codicon name={unfolded() ? "chevron-down" : "chevron-right"} />
             <span class="ph-queue-words" classList={{ whole: unfolded() }}>
               <span>{many()}</span>
-              <span class="muted ph-small" dir="auto">{queue.says ?? (unfolded() ? "" : rows()[0]!.text)}</span>
+              <span class="muted ph-small" dir="auto">{saysOf(queue, props.only, pcName(app)) ?? (unfolded() ? "" : rows()[0]!.text)}</span>
             </span>
           </button>
           <Show when={!props.only}><Show when={queue.held} fallback={<Show when={unfolded()}><button type="button" onClick={() => say({ type: "queue_hold" })}>Hold</button></Show>}>
