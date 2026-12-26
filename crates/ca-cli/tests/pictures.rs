@@ -112,6 +112,31 @@ async fn a_print_run_sends_the_picture_and_the_symbol_its_prompt_names_and_reads
     assert!(asked.iter().all(|r| r.url.path() != "/page"));
 }
 
+/// The driver of a window on this project, started by `c`, and a page of it.
+async fn window(mut c: Command, project: &Path) -> (Kill, Page) {
+    let mut child = c
+        .args(["ide", "--no-open", "-C"])
+        .arg(project)
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("runs");
+    let stderr = child.stderr.take().expect("stderr");
+    let child = Kill(child);
+    let address = std::io::BufReader::new(stderr)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| l.split("The IDE: ").nth(1).map(str::to_string))
+        .expect("the address");
+    let (base, key) = address.split_once("/?k=").expect("key in it");
+    let ws = format!("ws://{}/ws", base.trim_start_matches("http://"));
+    let mut r = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(ws.as_str()).expect("r");
+    r.headers_mut().insert("cookie", format!("code_arena={key}").parse().expect("h"));
+    r.headers_mut().insert("origin", base.parse().expect("h"));
+    let (page, _) = tokio_tungstenite::connect_async(r).await.expect("connects");
+    (child, page)
+}
+
 /// The next message that is the one waited for; the others are passed over.
 async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
     loop {
@@ -137,26 +162,7 @@ async fn the_window_attaches_pictures_without_arena_and_says_that_other_files_ne
     let shot = project.path().join("shot.dat");
     std::fs::write(&shot, PNG).expect("write");
     std::fs::write(project.path().join("notes.png"), "words").expect("write");
-    let mut child = code_arena(home.path())
-        .args(["ide", "--no-open", "-C"])
-        .arg(project.path())
-        .stderr(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .expect("runs");
-    let stderr = child.stderr.take().expect("stderr");
-    let _child = Kill(child);
-    let address = std::io::BufReader::new(stderr)
-        .lines()
-        .map_while(Result::ok)
-        .find_map(|l| l.split("The IDE: ").nth(1).map(str::to_string))
-        .expect("the address");
-    let (base, key) = address.split_once("/?k=").expect("key in it");
-    let ws = format!("ws://{}/ws", base.trim_start_matches("http://"));
-    let mut r = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(ws.as_str()).expect("r");
-    r.headers_mut().insert("cookie", format!("code_arena={key}").parse().expect("h"));
-    r.headers_mut().insert("origin", base.parse().expect("h"));
-    let (mut page, _) = tokio_tungstenite::connect_async(r).await.expect("connects");
+    let (_child, mut page) = window(code_arena(home.path()), project.path()).await;
 
     say(&mut page, json!({"type": "state"})).await;
     let state = until(&mut page, |v| v["type"] == "state" && v["attach"].is_object()).await;
@@ -255,4 +261,54 @@ async fn the_window_attaches_pictures_without_arena_and_says_that_other_files_ne
     let sent = asked("m")["messages"].as_array().and_then(|m| m.last().cloned()).expect("a question").to_string();
     assert!(sent.contains("PIECE @kept.txt") && sent.contains("see @kept.txt"), "{sent}");
     assert!(!sent.contains("the secret line"), "{sent}");
+}
+
+/// Signed in to Arena, whose gateway says of the model that it sees no images though its engine takes them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_attached_with_arena_goes_to_a_model_its_gateway_says_does_not_see() {
+    let (server, seen, _) = provider().await;
+    let json = |v: Value| ResponseTemplate::new(200).set_body_json(v);
+    let get = |at: &str| Mock::given(wiremock::matchers::path(at.to_string()));
+    let info = json!({"data": [{"model_name": "m", "model_info": {"supports_vision": false}}]});
+    get("/v1/model/info").respond_with(json(info)).mount(&server).await;
+    let file =
+        json!({"id": "f-1", "fileName": "shot.png", "size": PNG.len(), "kind": "image", "contentType": "image/png"});
+    get("/api/chat/attachments").respond_with(json(file)).mount(&server).await;
+    get("/api/chat/attachments/f-1/content")
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG))
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().expect("home");
+    std::fs::create_dir_all(home.path().join("config")).expect("config");
+    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
+        "tools.sandbox": "off"});
+    std::fs::write(home.path().join("config/settings.json"), settings.to_string()).expect("settings");
+    let project = tempfile::tempdir().expect("project");
+    let mut c = code_arena(home.path());
+    c.env("ARENA_URL", server.uri()).env("ARENA_GATEWAY_URL", server.uri());
+    c.env("ARENA_API_KEY", "sk-test-only").env("ARENA_MODEL", "m").env("ARENA_PROJECT", "p-test");
+    let (_child, mut page) = window(c, project.path()).await;
+
+    // The list is read beside the start: what it says of the model is waited for.
+    let listed = async {
+        loop {
+            say(&mut page, json!({"type": "state"})).await;
+            let state = until(&mut page, |v| v["model_info"].is_array()).await;
+            let row = state["model_info"].as_array().into_iter().flatten().find(|m| m["id"] == "m").cloned();
+            if let Some(told) = row.filter(|m| m["vision_listed"] == false) {
+                return told;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let told = tokio::time::timeout(Duration::from_secs(60), listed).await.expect("the list is read");
+    assert_eq!((&told["vision"], &told["vision_unsaid"]), (&json!(false), &json!(true)), "{told}");
+    let data = base64::engine::general_purpose::STANDARD.encode(PNG);
+    say(&mut page, json!({"type": "attach", "key": "a", "name": "shot.png", "data": data})).await;
+    let kept = until(&mut page, |v| v["type"] == "attached_file" && v["key"] == "a").await;
+    say(&mut page, json!({"type": "send", "text": "What is it?", "attachments": [kept["id"]]})).await;
+    until(&mut page, |v| v.to_string().contains("m's list says it does not see images. They are sent")).await;
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    let first = seen.lock().expect("seen")[0].clone();
+    assert_eq!(pictures(&first), [url()], "{first}");
 }
