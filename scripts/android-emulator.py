@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = "io.github.binchitects.codearena.debug"
 SCREEN = f"{APP}/codearena.shell.Main"
 PIN = "1234"
-TITLE = "Tidy the basket"
+# Without a word the stand-in for a model does something by (scripts/ui/fake-model.py): it only answers.
+TITLE = "Count the shelves"
 # What a wait for something that must come gives up after: never what is measured.
 LONG = 60
 PAIR = re.compile(os.environ.get("PAIR_WORDS") or r"connect a computer|pair a computer|add a computer", re.IGNORECASE)
@@ -249,7 +250,7 @@ class Android:
         self.shell("wm", "dismiss-keyguard")
 
         def open_() -> bool:
-            if "isKeyguardShowing=true" not in self.shell("dumpsys", "activity", "activities"):
+            if not re.search(r"[Kk]eyguardShowing=true", self.shell("dumpsys", "activity", "activities")):
                 return True
             self.pin()
             return False
@@ -353,12 +354,13 @@ class Engine:
         self.bridge = bridge.resolve()
         self.folder = folder
         self.runs: subprocess.Popen | None = None
+        self.lines: list[tuple[str, dict]] = []
 
     def begins(self, port: int) -> None:
         self.opens()
 
     def opens(self) -> None:
-        self.lines: list[tuple[str, dict]] = []
+        self.lines = []
         self.runs = subprocess.Popen(
             [self.bridge, self.folder, "--name", "Emulator"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
             encoding="utf-8",
@@ -406,8 +408,7 @@ class Engine:
             call == "toPage" and m.get("type") == "phone_list" and any(title in row["title"] for row in m["rows"])
             for call, m in list(self.lines)))
 
-    def turned_and_back(self, title: str) -> None:
-        """Nothing of the engine's turns with the phone."""
+    turned_and_back = None  # Nothing of the engine's turns with the phone.
 
     def killed_and_opened(self, title: str) -> None:
         self.runs.kill()
@@ -447,8 +448,11 @@ def walk(computer: Computer, phone: Android | Engine) -> None:
     phone.paired()
     phone.shows(TITLE)
     step("paired by the pasted code, and the computer's list is there")
-    phone.turned_and_back(TITLE)
-    step("turned, turned back, put behind by Back and opened again")
+    if phone.turned_and_back:
+        phone.turned_and_back(TITLE)
+        step("turned, turned back, put behind by Back and opened again")
+    else:
+        print("not tried here: turning the phone and Back", flush=True)
     phone.killed_and_opened(TITLE)
     step("killed and opened again, the list is there")
     if fell := phone.fell():
