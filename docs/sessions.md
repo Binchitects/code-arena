@@ -47,8 +47,9 @@ that of all its starts once it has gone on.
 
 A paired phone shows the same sessions, with tasks, loops, schedules and Arena's chats in one list with them. One that a window,
 the page or an editor has open is followed and written in there, together with it; one nobody has open is taken up by the process
-that answers phones. One that is open in a terminal, a `-p` run, a task another agent gave and a window on another computer can only
-be read on the phone ([phone.md](phone.md)).
+that answers phones, three at most at one time, and goes on in the window when you open it there between two turns. One that is open
+in a terminal, a `-p` run, a task another agent gave, a schedule's run at work, a window on another computer and a session of a folder
+you do not trust can only be read on the phone ([phone.md](phone.md)).
 
 The page in a browser and the editor extension show the states in the list they had, which is their own folder's sessions.
 They are not told of other folders'. Sessions of another computer (an SSH host) are listed by the window that is on it.

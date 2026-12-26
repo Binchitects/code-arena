@@ -51,13 +51,16 @@ nobody can read). In the app are, beside our own code:
   shown in the app. `android.yml` fails when the app has any other library, or this one in another version.
 
 The Android plugin for Gradle and JUnit take part in the build and the tests and are not in the app. Gradle fetches these from Google's
-and Maven Central's repositories and its own plugin portal, by their versions; their hashes are not kept in the repository, and Dependabot is not told of them.
+and Maven Central's repositories and its own plugin portal, by their versions; their hashes are not kept in the repository. Dependabot is told to look for newer ones (below); it has not run yet, so whether it finds the plugin, which is named in `settings.gradle`, is not known.
 
 ### Dependabot
 
-`.github/dependabot.yml` groups each ecosystem (cargo, the web page's npm, the extension's npm, GitHub Actions) into one
-pull request, on four different weekdays (Monday to Thursday), with one open at a time, so that a week does not open
-four or more at once. Security updates are opened by GitHub apart from this schedule.
+`.github/dependabot.yml` groups each ecosystem (cargo, the web page's npm, the extension's npm, GitHub Actions, the Android
+app's Gradle) into one pull request, each on a weekday of its own, with one open at a time, so that a week does not open
+five or more at once. Security updates are opened by GitHub apart from this schedule, but not for Gradle: GitHub finds
+those only in a list of dependencies sent to it, and none is sent. A newer version of the app's library or of the Android
+plugin is not taken by itself: `android.yml` names the one with its version and `scripts/android-gradle.sh` the Gradle the
+other wants, so its check may be red until somebody has looked at it.
 
 ### Status of this check
 
@@ -130,11 +133,13 @@ A program that replaces itself with nobody looking is worth attacking, so:
   makes the key is in `docs/releasing.md`.
 - **The Android app has no key yet.** `keys/android-cert.pem` is empty, and until the owner has made the key (`docs/releasing.md`) no
   release from 2.13.0 on can be published.
+- **What builds the Android app is not checked by hash.** Gradle and the SDK are the runner's own, and what Gradle fetches is taken
+  by its version.
 - **No SBOM.** No software bill of materials is generated or attached to releases.
 - **No build provenance attestations.** Releases carry no attestation that links an archive to the commit and workflow
   that built it.
-- **Actions are pinned by version tag, not by commit.** A moved tag would change what runs. Pinning by commit hash and
-  automated update pull requests (Dependabot) are not set up.
+- **Actions are pinned by version tag, not by commit.** A moved tag would change what runs. Dependabot asks for
+  newer versions of them (above); pinning by commit hash is not set up.
 - **The release does not wait for tests.** See step 2 above.
 - **Windows and macOS packages are not signed** with Authenticode or an Apple developer identity.
 - **No reproducibility claim.** Two builds of the same tag have not been compared byte for byte.
