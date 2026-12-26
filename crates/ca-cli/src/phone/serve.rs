@@ -525,6 +525,7 @@ impl Desk {
                     Do::To(line, m) => self.tell(line, &m),
                     Do::Of(line, m) => self.of_followed(line, &m),
                     Do::Open(session) => self.opens(session).await,
+                    Do::New(line, m) => self.begins_new(line, m).await,
                 }
             }
         }
@@ -583,9 +584,12 @@ impl Desk {
     }
 
     async fn new_one(&mut self, number: u64, m: Value) {
-        if !self.follow.is_new(number, &m) {
-            return;
+        if self.follow.is_new(number, &m) {
+            self.begins_new(number, m).await;
         }
+    }
+
+    async fn begins_new(&mut self, number: u64, m: Value) {
         let (paths, folder) = (self.paths.clone(), m["folder"].as_str().unwrap_or("").to_string());
         let at = folder.clone();
         let model = self.read(move |r| logged(folders::begins_in(&r.store, &paths, &at))).await.flatten();

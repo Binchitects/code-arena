@@ -3,7 +3,8 @@
 //! - A driver is lent: by a program that has the session open (a window, a page, an editor), over the line on 127.0.0.1;
 //!   or it is one of this process' own, a child (`ide --stdio --client phone`), for a session nobody has open. Both say
 //!   and hear the same (docs/phone-protocol.md, "On the computer"), so one [`Lender`] stands for either.
-//! - At most [`MOST`] are the process' own. One is let go, by the end of its input, once nobody follows it and nothing
+//! - At most [`MOST`] are the process' own, those counted that were let go and have not ended yet: what would be one
+//!   too many waits for such a one's end. One is let go, by the end of its input, once nobody follows it and nothing
 //!   of it works; never while a turn runs.
 //! - A question is kept for each line it was told on, by its string: a yes is taken for that string, on that
 //!   line, with that line's own number, and for nothing else.
@@ -70,6 +71,16 @@ pub enum Do {
     Of(u64, Value),
     /// Nobody has this session open: looked at, and begun if it may be ([`Follow::stands`]).
     Open(String),
+    /// A line's `phone_new` that waited for room: begun now ([`Follow::new_one`]).
+    New(u64, Value),
+}
+
+/// Whether one more driver of the process' own can be begun.
+enum Room {
+    Is,
+    /// Once one that was let go has ended.
+    Soon,
+    No,
 }
 
 /// How a session that no lender has stands.
@@ -184,6 +195,10 @@ pub struct Follow {
     joins: HashMap<String, Instant>,
     news: HashMap<(String, String), Newly>,
     told: VecDeque<(String, String)>,
+    /// What waits for a driver that was let go to end, as there are no more than [`MOST`] at once: the sessions asked
+    /// for, and the new ones with their name, line and message.
+    held: Vec<String>,
+    held_new: Vec<((String, String), u64, Value)>,
     does: Vec<Do>,
 }
 
@@ -284,11 +299,15 @@ impl Follow {
         !self.joins.is_empty() || self.lenders.values().any(|l| l.own.is_some())
     }
 
-    /// Whether one more of its own can be begun, one that has nothing to do let go for it.
-    fn room(&mut self) -> bool {
-        let own = |f: &Follow| f.lenders.values().filter(|l| l.own.is_some()).count();
-        if own(self) < MOST {
-            return true;
+    /// Whether one more of its own can be begun, one that has nothing to do let go for it. One that was let go is a
+    /// process until it has ended, and counts.
+    fn room(&mut self) -> Room {
+        let own = self.lenders.values().filter(|l| l.own.is_some()).count();
+        if own + self.ending.len() < MOST {
+            return Room::Is;
+        }
+        if !self.ending.is_empty() {
+            return Room::Soon;
         }
         let now = Instant::now();
         let idle = self
@@ -299,9 +318,27 @@ impl Follow {
         match longest {
             Some(n) => {
                 self.lets_go(n);
-                true
+                Room::Soon
             }
-            None => false,
+            None => Room::No,
+        }
+    }
+
+    /// What waited for room is tried again.
+    fn again(&mut self) {
+        for session in std::mem::take(&mut self.held) {
+            let waits = |l: &Line| l.follows.as_ref().is_some_and(|f| f.session == session && f.on.is_none());
+            if self.lines.values().any(waits) && !self.moves(&session) {
+                self.does.push(Do::Open(session));
+            }
+        }
+        for (name, line, m) in std::mem::take(&mut self.held_new) {
+            if self.lines.contains_key(&line) {
+                self.does.push(Do::New(line, m));
+            } else {
+                // Its line ended meanwhile: whoever else said these words is told, and may say them again.
+                self.newly(name, Err(NOT_OPENED.into()));
+            }
         }
     }
 
@@ -320,6 +357,7 @@ impl Follow {
     fn moves(&self, session: &str) -> bool {
         self.ending.values().any(|s| s.as_deref() == Some(session))
             || self.joins.contains_key(session)
+            || self.held.iter().any(|s| s == session)
             || self
                 .lenders
                 .values()
@@ -391,10 +429,13 @@ impl Follow {
         let (why, error) = match stand {
             Stand::Gone => (None, Some(GONE.to_string())),
             Stand::Read(why) => (Some(why), None),
-            Stand::Free(_) if !self.room() => (Some(FULL.to_string()), None),
-            Stand::Free(c) => match self.begins(*c, Some(session.into()), None, start) {
-                Ok(()) => return,
-                Err(e) => (None, Some(e)),
+            Stand::Free(c) => match self.room() {
+                Room::No => (Some(FULL.to_string()), None),
+                Room::Soon => return self.held.push(session.into()),
+                Room::Is => match self.begins(*c, Some(session.into()), None, start) {
+                    Ok(()) => return,
+                    Err(e) => (None, Some(e)),
+                },
             },
         };
         self.not_followed(session, why, error);
@@ -739,6 +780,11 @@ impl Follow {
 
     /// A lender's line, or its process, has ended.
     pub fn gone(&mut self, lender: u64) {
+        self.ended(lender);
+        self.again();
+    }
+
+    fn ended(&mut self, lender: u64) {
         self.wanted.retain(|(n, _)| *n != lender);
         if let Some(session) = self.ending.remove(&lender) {
             let Some(session) = session else { return };
@@ -836,16 +882,18 @@ impl Follow {
         start: impl FnOnce(u64, Command) -> std::io::Result<Tells>,
     ) {
         let name = self.name_of(line, m);
-        self.news.insert(name.clone(), Newly::Begins(vec![(line, m["n"].clone())]));
+        // One that waited for room has its lines already.
+        self.news.entry(name.clone()).or_insert_with(|| Newly::Begins(vec![(line, m["n"].clone())]));
         let words = if m["kind"] == "task" {
             json!({"type": "agent_task_new", "prompt": m["text"], "edits": m["edits"] == true, "key": m["key"]})
         } else {
             json!({"type": "phone_send", "text": m["text"], "key": m["key"], "when": "now"})
         };
         let new = New { name: name.clone(), from: self.from(line, right), words };
-        let begun = match c {
-            Ok(_) if !self.room() => Err(FULL.into()),
-            Ok(c) => self.begins(c, None, Some(new), start),
+        let begun = match c.map(|c| (self.room(), c)) {
+            Ok((Room::No, _)) => Err(FULL.into()),
+            Ok((Room::Soon, _)) => return self.held_new.push((name, line, m.clone())),
+            Ok((Room::Is, c)) => self.begins(c, None, Some(new), start),
             Err(why) => Err(why),
         };
         if let Err(why) = begun {
@@ -982,6 +1030,72 @@ mod tests {
         assert!(f.does().is_empty());
         f.gone(n);
         assert!(matches!(&f.does()[..], [Do::Open(s)] if s == "s1"));
+    }
+
+    /// A session followed on `line` and begun, as far as it may be: the number of its driver, when one was begun.
+    fn opened(f: &mut Follow, line: u64, session: &str) -> Option<u64> {
+        f.follows(line, &json!({"type": "phone_follow", "session": session}));
+        let mut number = None;
+        for d in f.does() {
+            let Do::Open(s) = d else { continue };
+            let its = Rc::new(RefCell::new(None));
+            let got = its.clone();
+            f.stands(&s, Stand::Free(Box::new(Command::new("nothing"))), move |n, _| {
+                *got.borrow_mut() = Some(n);
+                Ok(Box::new(|_| true))
+            });
+            number = *its.borrow();
+        }
+        number
+    }
+
+    fn lends(f: &mut Follow, n: u64, session: &str, state: &str) {
+        let m = json!({"type": "lend_session", "session": session, "folder": "/w", "mode": "ask", "state": state});
+        f.heard(n, &m);
+    }
+
+    #[test]
+    fn no_more_than_three_are_processes_at_once_though_one_was_let_go_and_has_not_ended() {
+        let mut f = Follow::default();
+        f.comes(1, Who { id: "p".into(), ..Who::default() });
+        let mut all = Vec::new();
+        for session in ["s1", "s2", "s3"] {
+            let n = opened(&mut f, 1, session).expect("there is room");
+            lends(&mut f, n, session, "idle");
+            all.push(n);
+        }
+        // A fourth: one that rests is let go for it, and is a process still.
+        assert_eq!(opened(&mut f, 1, "s4"), None, "not begun beside the three");
+        let ends: Vec<u64> = f.ending.keys().copied().collect();
+        assert_eq!((ends.len(), f.lenders.len()), (1, 2));
+        assert!(told(&mut f).iter().all(|m| m["type"] != "phone_follow" || m["session"] != "s4"), "it waits");
+        // New words wait the same way, and are begun once for their key.
+        let new = json!({"type": "phone_new", "n": 5, "kind": "chat", "folder": "/w", "text": "x", "key": "k"});
+        for _ in 0..2 {
+            assert_eq!(f.is_new(1, &new), f.news.is_empty());
+            if f.news.is_empty() {
+                f.new_one(1, Right::Work, &new, Ok(Command::new("nothing")), |_, _| panic!("no room yet"));
+            }
+        }
+        assert!(f.does().is_empty());
+        // It has ended: the session is looked at again and begun, and the new words after it wait for the next end.
+        f.gone(ends[0]);
+        let does = f.does();
+        assert!(matches!(&does[..], [Do::Open(s), Do::New(1, m)] if s == "s4" && m["key"] == "k"));
+        let began = Rc::new(RefCell::new(0));
+        let its = began.clone();
+        f.stands("s4", Stand::Free(Box::new(Command::new("nothing"))), move |n, _| {
+            *its.borrow_mut() = n;
+            Ok(Box::new(|_| true))
+        });
+        assert!(*began.borrow() > 0 && f.lenders.len() == 3 && f.ending.is_empty());
+        f.new_one(1, Right::Work, &new, Ok(Command::new("nothing")), |_, _| panic!("three are there"));
+        assert_eq!((f.ending.len(), f.lenders.len(), f.held_new.len()), (1, 2, 1));
+        // Its line ends before there is room: nothing is begun for it, and nothing of it is kept.
+        f.goes(1);
+        let ends: Vec<u64> = f.ending.keys().copied().collect();
+        f.gone(ends[0]);
+        assert!(f.does().is_empty() && f.news.is_empty() && f.held_new.is_empty() && f.held.is_empty());
     }
 
     #[test]
