@@ -655,6 +655,26 @@ fn a_pairing_ends_when_the_person_closes_the_six_digits() {
     p.up();
 }
 
+/// What is read after a Close is answered as ever, also where no sheet and no Allow come before the answer: the shell
+/// passes over what it is shown only until the next code is read.
+#[test]
+fn a_code_read_after_the_digits_were_closed_is_answered_with_no_sheet_too() {
+    let (c, other) = (Computer::start(), Computer::other(([127, 0, 0, 1], 0).into()));
+    let p = Phone::paired(&c);
+    other.lets(Lets::Asks);
+    p.reads(&other.code(), "allow");
+    p.pairing("waits");
+    p.says(json!({"type": "shell_pairing_end"}));
+    other.ended(1);
+    p.shell.forget();
+    p.says(json!({"type": "shell_code", "text": "not a code"}));
+    p.pairing("failed");
+    p.shell.forget();
+    p.says(json!({"type": "shell_code", "text": c.code_again()}));
+    p.pairing("paired");
+    assert!(!p.shell.shells().iter().any(|m| m["type"] == "show_sheet"), "{:?}", p.shell.shells());
+}
+
 /// With no pairing under way it does nothing, and one that was gone through with stays.
 #[test]
 fn closing_the_digits_after_the_pairing_leaves_the_computer_paired() {

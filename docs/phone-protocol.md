@@ -36,7 +36,7 @@ thread and the search (`can` holds `find`). Every other message of a signed-in p
 | A line from a known phone | 512 KB |
 | A line of the app's own page, or of its shell, to its engine | 508 KB: one of the page's always fits the line to the computer once the engine put its own number and the session's name in. A longer one is not read, and the page is told so |
 | A line from the computer | 1 MB |
-| A message of the person's | 64 KB |
+| A message of the person's | 64 KB; a longer one of the app's own page is not sent, and the page is told so |
 | A question's string | 256 KB; a longer one is sent cut, with `cut`, and can only be denied on the phone |
 | A page of a thread | 10 turns and 768 KB: fewer turns when they are longer; one turn alone that is longer has its longest texts cut |
 | One answer of `phone_change` | 256 KB, the rest with `next` |
@@ -320,8 +320,9 @@ the object given at the start. Text goes as bytes of UTF-8, lines of JSON as abo
   paired with. When `give` says `gone` for one, the shell makes it anew and says `shell_keys` again; a computer paired
   with the old one then refuses the phone (`not_paired`, or `wrong` for a yes) until it is paired anew.
 - **The six digits closed.** `shell_pairing_end` ends the pairing under way: the engine closes that line and keeps
-  nothing. A `show_pairing` that was on its way to the shell when it said so is passed over there, until the next
-  Allow on pairing's sheet.
+  nothing. A `show_pairing` that was on its way to the shell when it said so is passed over there, until the next code
+  is read (`shell_code`): what the engine says of that one is shown, also where no sheet comes before it (a text that is
+  no code, the present addresses of a paired computer).
 - **Back** goes through the shell's own screens first, then through the page's own history, then puts the app behind.
   The page adds an entry for each screen it opens, with an address behind `#` or with `pushState` on its one address
   (`phone.html`), and draws the screen before when it is gone back to; the shell tells it nothing of a Back.
