@@ -148,11 +148,13 @@ jobs:
           PATH="$try:$PATH" sh scripts/android-key.sh "$try/key.pem" "$try/cert.pem" >/dev/null
           sh scripts/android-gradle.sh :app:assembleRelease
           # What lets a screen with a secret be pictured is the try-out build's alone (res/values/bools.xml).
-          if "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump resources android/app/build/outputs/apk/release/app-release-unsigned.apk |
-            grep -A 2 'bool/pictures' | grep -q true; then
-            echo "::error::The release's APK lets its screens with a secret be pictured."
-            exit 1
-          fi
+          said=$("$ANDROID_HOME/build-tools/37.0.0/aapt2" dump resources \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk | grep -A 2 'bool/pictures' || true)
+          case $said in
+            *true*) echo "::error::The release's APK lets its screens with a secret be pictured."; exit 1 ;;
+            *false*) ;;
+            *) echo "::warning::What the release's APK says of pictures was not found in it: $said" ;;
+          esac
           version=$(sed -n "s/^ *versionName = '\(.*\)'/\1/p" android/app/build.gradle)
           CODE_ARENA_ANDROID_KEY=$(cat "$try/secret") sh scripts/android-sign.sh sign \
             android/app/build/outputs/apk/release/app-release-unsigned.apk "$version" "$try/app.apk" "$try/cert.pem"

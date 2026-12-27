@@ -651,6 +651,17 @@ def read_right() -> None:
     assert said == [("shell", f"am start -W -n {SCREEN} --ez pictures true")], said
     text = json.loads(CERT.read_text("utf-8").splitlines()[0])["m"]
     assert text["state"] == "look" and re.fullmatch(r"[A-Za-z0-9+/=]{100,1000}", text["der"]), text
+    # The way through the certificate, on a screen that has every part of it at once: what is typed and pressed.
+    held = "".join(
+        f'<node text="{words}" resource-id="io.github.x.debug:id/{name}" enabled="true" bounds="[0,{at}][200,{at + 100}]"/>'
+        for at, (name, words) in enumerate([("cert_paste", ""), ("cert_text", text["der"]), ("cert_read", ""),
+                                            ("cert_yes", ""), ("arena_address", ""), ("", text["name"])]))
+    full = f'<?xml version="1.0"?><hierarchy><node text="" resource-id="" enabled="true" bounds="[0,0][1080,2400]">{held}</node></hierarchy>'
+    said = []
+    phone.adb = lambda *args, may_fail=False: full if args[0] == "exec-out" else said.append(args[1]) or "mInputShown=true"
+    phone.certificate()
+    assert said == ["input tap 100 50", "input tap 100 51", f"input text {text['der']}", "dumpsys input_method",
+                    "input keyevent KEYCODE_BACK", "input tap 100 52", "input tap 100 53"], said
 
 
 def main() -> int:

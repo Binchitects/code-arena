@@ -280,12 +280,23 @@ fn pictures(set: &str) -> String {
 #[test]
 fn only_the_try_out_build_in_the_emulator_lets_a_secret_be_pictured() {
     assert_eq!((pictures("main").as_str(), pictures("debug").as_str()), ("false", "true"));
-    // No other kind of build has files of its own, and the build's own words make none and turn nothing round.
+    // No other kind of build has a file that says anything of it, and the build's own words turn nothing round.
     let sets = main_folder().join("..");
-    let mut kinds: Vec<String> =
-        std::fs::read_dir(&sets).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    kinds.sort();
-    assert_eq!(kinds, ["debug", "main", "test"]);
+    for set in std::fs::read_dir(&sets).unwrap() {
+        let set = set.unwrap();
+        let name = set.file_name().to_string_lossy().into_owned();
+        let mut left = vec![set.path().join("res")];
+        while let Some(folder) = left.pop().filter(|_| name != "main" && name != "debug") {
+            for file in std::fs::read_dir(&folder).into_iter().flatten().map(|f| f.unwrap().path()) {
+                if file.is_dir() {
+                    left.push(file);
+                } else {
+                    let text = std::fs::read_to_string(&file).unwrap_or_default();
+                    assert!(!text.contains("\"pictures\""), "{}", file.display());
+                }
+            }
+        }
+    }
     let build = std::fs::read_to_string(sets.join("../build.gradle")).unwrap();
     for never in ["pictures", "resValue", "sourceSets", "buildConfig", "debuggable", "initWith"] {
         assert!(!build.contains(never), "{never}");
@@ -320,9 +331,8 @@ fn the_form_under_a_certificate_is_drawn_anew_when_its_words_changed() {
     let text = |name: &str| -> &str { &files.iter().find(|(n, _)| n == name).unwrap().1 };
     let heard = method(text("App.java"), "private void signin(JSONObject m)");
     let there = heard.find("if (shown.what() == Shown.What.ARENA) {").unwrap();
-    let under = heard.find("} else if (shown.isIn(Shown.What.ARENA)) {").unwrap();
-    let stales = heard.find("screen.stales()").unwrap();
-    assert!(there < under && under < stales && stales < heard.find("tell(").unwrap(), "{heard}");
+    let stales = heard.find("if (shown.isIn(Shown.What.ARENA) && screen != null) screen.stales();").unwrap();
+    assert!(there < stales && stales < heard.find("tell(").unwrap(), "{heard}");
     let draw = method(text("Main.java"), "private void draw(boolean anew)");
     assert!(draw.contains("what == keptOf && !stale"), "{draw}");
     assert!(draw.contains("if (!locked && kept != null && what == keptOf) typed = kept;"), "{draw}");
