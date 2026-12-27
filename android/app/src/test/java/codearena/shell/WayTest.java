@@ -47,6 +47,20 @@ public class WayTest {
     }
 
     @Test
+    public void onlyACertificateThePersonSaidYesToBearsTheSignOfIt() {
+        assertFalse(way.isBrought());
+        way.knows("192.168.1.20", shop, "SHOP-PC", "");
+        assertTrue(way.isBrought());
+        way.types("10.0.0.7");
+        assertTrue("the address is theirs, the certificate still the computer's", way.isBrought());
+        way.uses(home);
+        assertFalse(way.isBrought());
+        Way own = new Way();
+        own.knows("", home, "", "");
+        assertFalse(own.isBrought());
+    }
+
+    @Test
     public void aFieldThatWasEmptyAndIsEmptyIsNotSaid() {
         way.types("10.");
         way.types("");

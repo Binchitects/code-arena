@@ -252,12 +252,12 @@ final class Connect extends Parts {
             String until = day.format(new Date(there.until));
             String line = screen.getString(R.string.cert_until, until, Signs.brief(there.sha256));
             String name = there.name.isEmpty() ? say(R.string.cert) : Signs.seen(there.name);
-            kept(in, name, line, () -> app.facts(there));
+            kept(in, name, line, !way.isBrought(), () -> app.facts(there));
             if (!way.from().isEmpty()) {
                 over(muted(in, screen.getString(R.string.cert_came_from, Signs.seen(way.from())), 13), 6);
             }
         } else if (way.isTheirs()) {
-            kept(in, screen.getString(R.string.cert_theirs, Signs.seen(way.offer)), "", null);
+            kept(in, screen.getString(R.string.cert_theirs, Signs.seen(way.offer)), "", false, null);
         } else {
             Twins both = new Twins(screen, dp(8));
             in.addView(both);
@@ -275,8 +275,11 @@ final class Connect extends Parts {
         if (!way.refused.isEmpty()) fails(in, way.refused);
     }
 
-    /** One the person said yes to, or their computer brought; pressed: shows what stands in it, or null. */
-    private void kept(LinearLayout in, String name, String line, Runnable pressed) {
+    /**
+     * One the person said yes to (mine), or their computer brought: only the first bears the sign of a yes. pressed:
+     * shows what stands in it, or null.
+     */
+    private void kept(LinearLayout in, String name, String line, boolean mine, Runnable pressed) {
         LinearLayout all = new LinearLayout(screen);
         all.setGravity(Gravity.CENTER_VERTICAL);
         all.setMinimumHeight(dp(60));
@@ -296,8 +299,8 @@ final class Connect extends Parts {
             card.setOnClickListener(v -> pressed.run());
             acts(card, Button.class);
         }
-        ImageView verified = icon(card, Icon.VERIFIED, 20, R.color.ok);
-        ((LinearLayout.LayoutParams) verified.getLayoutParams()).setMarginEnd(dp(12));
+        ImageView kind = icon(card, mine ? Icon.VERIFIED : Icon.REMOTE, 20, mine ? R.color.ok : R.color.muted);
+        ((LinearLayout.LayoutParams) kind.getLayoutParams()).setMarginEnd(dp(12));
         LinearLayout words = column();
         card.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         words(words, name, 16, NORMAL, R.color.text, 1.35f);
