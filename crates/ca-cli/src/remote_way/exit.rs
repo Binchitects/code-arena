@@ -26,6 +26,8 @@ pub const MOST_ASKED: usize = 16;
 pub const MOST_BODY: u64 = 100 * 1024 * 1024;
 /// The longest value of a query's key, or of a header.
 const MOST_VALUE: usize = 4096;
+/// How many different requests that were refused are said in the log for one window.
+const MOST_SAID: usize = 16;
 
 /// Said for what a host may not ask.
 pub const NOT_FROM_A_HOST: &str = "Not from a window on a host: do it in a window on this computer.";
@@ -367,8 +369,8 @@ pub struct Exit {
     under_way: Arc<tokio::sync::Semaphore>,
     /// The most data of a request, and of an answer.
     most: u64,
-    /// It was said in the log that the host asked what it may not.
-    said: AtomicBool,
+    /// What the log was told the host asked that it may not.
+    said: Mutex<HashSet<String>>,
 }
 
 impl Exit {
@@ -383,7 +385,7 @@ impl Exit {
             asked: AtomicU64::new(0),
             under_way: Arc::new(tokio::sync::Semaphore::new(MOST_ASKED)),
             most: MOST_BODY,
-            said: AtomicBool::new(false),
+            said: Mutex::default(),
         }
     }
 
@@ -415,6 +417,28 @@ impl Exit {
             Ok(rt) => drop(rt.spawn_blocking(keep)),
             Err(_) => keep(),
         }
+    }
+
+    /// Whether the tools alone are what a request lacks.
+    fn with_the_tools(&self, to: &To, method: &str, path: &str) -> bool {
+        verdict(to, method, path, &[], May::Tools, &self.its).is_ok()
+    }
+
+    /// The log's line for a request that was refused, where one is due: each different one once, [`MOST_SAID`] of them
+    /// for a window, and none for what only lacks the tools (`tools`): a host's own program asks that as it begins,
+    /// and would use up what is there to be seen.
+    fn odd(&self, method: &str, path: &str, tools: bool) -> Option<String> {
+        if tools {
+            return None;
+        }
+        let what: String = path.split('?').next().unwrap_or("").chars().take(120).collect();
+        let what = format!("{} {}", crate::remote_face::plain(method), crate::remote_face::plain(&what));
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        if said.len() >= MOST_SAID || !said.insert(what.clone()) {
+            return None;
+        }
+        let last = if said.len() == MOST_SAID { ", and no more of them are" } else { "" };
+        Some(format!("{} asked what a host may not ({what}): refused, and said once{last}", self.host))
     }
 
     /// What the host opened a channel for, once: a request of `ask` (`{to, method, path, headers, length?}`), its body
@@ -449,16 +473,14 @@ impl Exit {
         let to = ask["to"].as_str().and_then(To::named);
         let headers: Vec<(String, String)> = serde_json::from_value(ask["headers"].clone()).unwrap_or_default();
         let (method, path) = (ask["method"].as_str().unwrap_or(""), ask["path"].as_str().unwrap_or(""));
-        let looked = to.ok_or_else(No::not_from_a_host);
+        let looked = to.clone().ok_or_else(No::not_from_a_host);
         let looked = looked.and_then(|to| Ok((verdict(&to, method, path, &headers, may, &self.its)?, to)));
-        if looked.is_err() && !self.said.swap(true, Ordering::Relaxed) {
-            let what: String = path.split('?').next().unwrap_or("").chars().take(120).collect();
-            crate::log::line(&format!(
-                "{} asked what a host may not ({} {}): refused, and said once",
-                self.host,
-                crate::remote_face::plain(method),
-                crate::remote_face::plain(&what)
-            ));
+        if looked.is_err() {
+            // What the tools would let is asked by its own program too, whether or not they are let.
+            let tools = may == May::Models && to.as_ref().is_some_and(|to| self.with_the_tools(to, method, path));
+            if let Some(words) = self.odd(method, path, tools) {
+                crate::log::line(&words);
+            }
         }
         let (call, to) = or_no!(looked);
         let length = ask["length"].as_u64();

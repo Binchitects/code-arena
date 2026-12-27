@@ -87,6 +87,27 @@ fn rows() -> impl Iterator<Item = (To, &'static Row)> {
     of(To::Gateway, GATEWAY).chain(of(To::Provider("gpu".into()), PROVIDER)).chain(of(To::Arena, ARENA))
 }
 
+/// The log is where a person looks for a host that asks what it may not: what a host's own program asks every time it
+/// starts must not use up the one line there is.
+#[tokio::test]
+async fn what_a_host_may_not_ask_is_said_in_the_log_whatever_its_own_program_asked_before() {
+    let data = tempfile::tempdir().expect("data");
+    let exit = Exit::new(Own::default(), "dev@box".into(), data.path().to_path_buf());
+    exit.lets(May::Models);
+    // Asked by every session as it begins, with the tools or without: no sign of anything.
+    let memories = "/api/code-arena/memories?project=p";
+    assert!(exit.with_the_tools(&To::Arena, "GET", memories));
+    assert_eq!(exit.odd("GET", memories, true), None);
+    assert!(!exit.with_the_tools(&To::Arena, "GET", "/api/auth/me"));
+    let said = exit.odd("GET", "/api/auth/me?all=1", false).expect("it is said");
+    assert!(said.contains("dev@box") && said.contains("GET /api/auth/me") && !said.contains("all=1"), "{said}");
+    assert_eq!(exit.odd("GET", "/api/auth/me?all=2", false), None, "the same is said once");
+    assert!(exit.odd("POST", "/api/auth/logout", false).is_some(), "another is said too");
+    // A host that asks a thousand things fills no log.
+    let more = (0..1000).filter(|n| exit.odd("GET", &format!("/api/x/{n}"), false).is_some()).count();
+    assert!((1..=MOST_SAID).contains(&more), "{more}");
+}
+
 #[test]
 fn every_row_is_let_through_as_it_stands_and_no_other_method_of_it() {
     let its = its(&["chat-1"], &["file-1"]);
