@@ -319,11 +319,13 @@ Your own computer may run Linux, macOS or Windows. The host:
 
 **Tried by a person** so far: nothing of 2.14's way of connecting.
 
-**Tried by a machine only**, on Linux with OpenSSH 10.2, against real sshds on the same computer: signing in with a key;
-the program there finding what bash's and Alpine's shell files add; a shell that hangs; ports listed, offered and
-refused; a host with no sign-in; a connection cut, silent for 90 seconds, or ended by the host. The checks are
-`scripts/quality/ssh_drop.sh` and `scripts/quality/ssh_ask.sh`; once a week they are to run at GitHub too, on Linux and
-in part on a Mac.
+**Tried by a machine only**, on Linux with OpenSSH 10.2, against real sshds on the same computer: signing in with a
+password (wrong, then right), a key, a passphrase and a second factor; a new host's key and a changed one; Cancel; sending
+the build to a host with no internet that forbids port forwarding; the way through the window from the first question to an
+edited file, a command of the agent's and an open port; the program there finding what bash's and Alpine's shell files
+add; a shell that hangs; ports listed, offered and refused; a host with no sign-in; a connection cut (in an answer too),
+silent for 90 seconds, or ended by the host. The checks are `scripts/quality/ssh_drop.sh` and `scripts/quality/ssh_ask.sh`;
+once a week they are to run at GitHub too, on Linux and in part on a Mac.
 
 **Not tried**: two computers with a real network between them; zsh, fish and tcsh as login shells there; an ssh before
 8.4; a Mac as the host.
