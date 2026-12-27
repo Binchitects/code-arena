@@ -43,3 +43,14 @@ test("the frame, the words and the accents are the window's own", () => {
       assert.equal(of[name], its[key]?.toLowerCase(), `${look}: ${name}`);
   }
 });
+
+test("the app's screens in Java have the same colours", () => {
+  // What is pressed has another name there; the rest go by one.
+  const NAMES: Record<string, string> = { "button2-pressed": "button2-on", "accent-pressed": "accent-on", "row-pressed": "row-on" };
+  for (const [folder, of] of [["values-night", LOOKS.dark], ["values", LOOKS.light]] as const) {
+    const xml = readFileSync(new URL(`../../../android/app/src/main/res/${folder}/colors.xml`, import.meta.url), "utf8");
+    const there = [...xml.matchAll(/<color name="(\w+)">(#[0-9A-F]{6})<\/color>/g)].map((m) => [m[1]!.replaceAll("_", "-"), m[2]!.toLowerCase()] as const);
+    assert.ok(there.length >= 21 && there.length === xml.split("<color ").length - 1, `${folder}: each is read`);
+    for (const [name, colour] of there) assert.equal(colour, of[NAMES[name] ?? name], `${folder}: ${name}`);
+  }
+});
