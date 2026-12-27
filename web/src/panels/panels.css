@@ -15,6 +15,11 @@
   cursor: pointer;
 }
 
+/* Beside another thing a button is as wide as its words. */
+.pn-view .pn-row > .vs-button {
+  width: auto;
+}
+
 .pn-view .vs-button.secondary {
   background: transparent;
   color: var(--text);
