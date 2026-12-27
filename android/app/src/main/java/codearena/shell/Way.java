@@ -153,9 +153,9 @@ final class Way {
         return choice.equals(THEIRS);
     }
 
-    /** Whether the certificate that is there is one a computer brought, and the person said nothing of. */
-    boolean isBrought() {
-        return cert != null && choice.isEmpty() && !from.isEmpty();
+    /** The computer that brought the certificate that is there, and the person said nothing of it; none: empty. */
+    String brought() {
+        return cert != null && choice.isEmpty() ? cert.from : "";
     }
 
     /** The computer that brought all of it that is there; none: empty. */

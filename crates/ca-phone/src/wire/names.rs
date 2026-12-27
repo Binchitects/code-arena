@@ -1446,6 +1446,10 @@ const CERT: &[Field] = &[
     note(must("until", Number), "the last moment it is good"),
     note(must("kind", Word(&["ca", "own"])), "a CA, or a server's own that counts as exactly itself"),
     note(must("der", Bytes(1, 64 * 1024)), "the certificate, for Android's own reader"),
+    note(
+        may("from", Text(LINE)),
+        "the computer that brought it, by its name; none: the person gave it, or said yes to it",
+    ),
 ];
 const FROM: &str =
     "the computer that brought what is there of address and certificate, by its name; none: the person gave some of it";

@@ -510,7 +510,8 @@ public final class App extends Application implements Engine.Calls {
     }
 
     private static Cert certOf(JSONObject m) {
-        return new Cert(word(m, "sha256"), word(m, "name"), m.optLong("until"), word(m, "kind"), word(m, "der"));
+        String kind = word(m, "kind");
+        return new Cert(word(m, "sha256"), word(m, "name"), m.optLong("until"), kind, word(m, "der"), word(m, "from"));
     }
 
     /** The engine is asked for the names of that address, unless it was already. */

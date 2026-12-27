@@ -206,9 +206,15 @@ pub(super) fn told(place: &Place, computer: Option<&Place>) -> Value {
         // It does not answer now, and what it brought was taken away: it is asked when the person wants it back.
         None => place.from.as_ref().filter(|_| place.mine_cert && cert.is_none()),
     };
+    // Whose the certificate is, by itself: the address beside it may be the person's.
+    let cert = cert.as_ref().map(|c| {
+        let mut m = shown(c);
+        m["from"] = json!(place.from.as_ref().filter(|_| !place.mine_cert));
+        m
+    });
     json!({
         "address": place.address.map(|a| a.to_string()), "gateway": place.hosts()[1],
-        "cert": cert.as_ref().map(shown), "from": place.from.as_ref().filter(|_| theirs), "offer": offer,
+        "cert": cert, "from": place.from.as_ref().filter(|_| theirs), "offer": offer,
     })
 }
 
@@ -504,6 +510,12 @@ mod tests {
         assert_eq!(told(&p, Some(&k))["from"], "SHOP-PC", "the address is still its");
         let own = with(&json!({"cert": cert("own.pem").sha256()}), Some(&k), None, Some(&cert("own.pem")));
         assert_eq!(told(&own, Some(&k))["from"], Value::Null, "the certificate is not");
+        // The person's own address beside the computer's certificate: the certificate is still said to be the computer's.
+        let mixed = with(&json!({"address": "10.0.0.5"}), Some(&k), None, None);
+        let m = told(&mixed, Some(&k));
+        assert_eq!((&m["from"], &m["cert"]["from"]), (&Value::Null, &json!("SHOP-PC")));
+        assert_eq!(told(&k, Some(&k))["cert"]["from"], "SHOP-PC");
+        assert_eq!(told(&own, Some(&k))["cert"]["from"], Value::Null);
         let back = with(&json!({"cert": "theirs"}), Some(&k), Some(&p), None);
         assert_eq!((back.ca, back.mine_cert), (k.ca.clone(), false));
         let silent = merged(&p, &json!({"cert": "theirs"}), None, Some(&p), None);

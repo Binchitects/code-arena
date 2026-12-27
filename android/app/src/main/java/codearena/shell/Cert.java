@@ -34,15 +34,23 @@ final class Cert {
     /** A CA, which vouches for others; else a server's own, which counts as exactly itself. */
     final boolean ca;
 
+    /** The computer that brought it, by its name; empty: the person gave it, or said yes to it. */
+    final String from;
+
     private final String der;
 
     /** der: its bytes in base64. */
     Cert(String sha256, String name, long until, String kind, String der) {
+        this(sha256, name, until, kind, der, "");
+    }
+
+    Cert(String sha256, String name, long until, String kind, String der, String from) {
         this.sha256 = sha256;
         this.name = name;
         this.until = until;
         this.ca = kind.equals("ca");
         this.der = der;
+        this.from = from;
     }
 
     /** Whom it is for, and who made it: empty where that cannot be read. itself: nobody else made it. */

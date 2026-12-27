@@ -236,7 +236,7 @@ final class Connect extends Parts {
             sign.setImageDrawable(new Icon(screen, theirs ? Icon.REMOTE : Icon.PLUG, dp(20), colour(colour)));
         }
         String number = way.cert == null ? String.valueOf(way.isTheirs()) : way.cert.sha256;
-        String now = String.join("\n", number, way.offer, way.from(), way.refused, way.warns);
+        String now = String.join("\n", number, way.offer, way.brought(), way.refused, way.warns);
         if (now.equals(shown)) return;
         shown = now;
         cert.removeAllViews();
@@ -252,9 +252,10 @@ final class Connect extends Parts {
             String until = day.format(new Date(there.until));
             String line = screen.getString(R.string.cert_until, until, Signs.brief(there.sha256));
             String name = there.name.isEmpty() ? say(R.string.cert) : Signs.seen(there.name);
-            kept(in, name, line, !way.isBrought(), () -> app.facts(there));
-            if (!way.from().isEmpty()) {
-                over(muted(in, screen.getString(R.string.cert_came_from, Signs.seen(way.from())), 13), 6);
+            String brought = way.brought();
+            kept(in, name, line, brought.isEmpty(), () -> app.facts(there));
+            if (!brought.isEmpty()) {
+                over(muted(in, screen.getString(R.string.cert_came_from, Signs.seen(brought)), 13), 6);
             }
         } else if (way.isTheirs()) {
             kept(in, screen.getString(R.string.cert_theirs, Signs.seen(way.offer)), "", false, null);

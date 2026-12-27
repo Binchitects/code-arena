@@ -48,16 +48,18 @@ public class WayTest {
 
     @Test
     public void onlyACertificateThePersonSaidYesToBearsTheSignOfIt() {
-        assertFalse(way.isBrought());
-        way.knows("192.168.1.20", shop, "SHOP-PC", "");
-        assertTrue(way.isBrought());
-        way.types("10.0.0.7");
-        assertTrue("the address is theirs, the certificate still the computer's", way.isBrought());
+        Cert theirs = new Cert("9f9f", "Shop CA", 1, "ca", "", "SHOP-PC");
+        assertEquals("", way.brought());
+        way.knows("192.168.1.20", theirs, "SHOP-PC", "");
+        assertEquals("SHOP-PC", way.brought());
+        // The engine says whose the certificate is, also when the address beside it is the person's.
+        way.knows("10.0.0.7", theirs, "", "");
+        assertEquals("SHOP-PC", way.brought());
         way.uses(home);
-        assertFalse(way.isBrought());
+        assertEquals("", way.brought());
         Way own = new Way();
         own.knows("", home, "", "");
-        assertFalse(own.isBrought());
+        assertEquals("", own.brought());
     }
 
     @Test
