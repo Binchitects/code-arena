@@ -392,6 +392,12 @@ async fn changed(core: &Arc<Core>, m: &Value, screen: u64) -> Result<Option<Stri
 /// Makes the connection to Arena's two names the way its clients would, and closes it: no request, no key and no name of
 /// the person's is sent. The sentence says what is wrong, and at which of the two.
 pub(super) async fn tried(core: &Arc<Core>, place: &Place) -> Result<(), String> {
+    // By the clock the handshake goes by. One whose time is over vouches for nothing, and whoever answers would only
+    // be called unknown.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    if place.cert().is_some_and(|c| !c.is_valid(i64::try_from(now).unwrap_or(i64::MAX))) {
+        return Err(words::EXPIRED.into());
+    }
     let (own, to) = (core.clone(), place.clone());
     let config = tokio::task::spawn_blocking(move || way::tls(&to.way(&own))).await;
     let config = config.ok().and_then(Result::ok).ok_or(words::UNREADABLE)?;
@@ -535,12 +541,6 @@ mod tests {
         assert_eq!(silent, Err(words::computer_silent(Some("SHOP-PC"))));
     }
 
-    #[test]
-    fn without_the_computer_what_was_used_goes_on() {
-        let before = with(&json!({}), Some(&computer()), None, None);
-        let p = with(&json!({"address": "192.168.1.20"}), None, Some(&before), None);
-        assert_eq!(p, before);
-        // A yes to a certificate is the person's own.
     /// What a computer says is its CA is held as a person's file is: of several the one on top, which is the one that is
     /// shown; and one that is no CA counts as the server's own.
     #[test]
@@ -573,6 +573,12 @@ mod tests {
         assert!(!named.mine_cert && !leaf.mine_cert);
     }
 
+    #[test]
+    fn without_the_computer_what_was_used_goes_on() {
+        let before = with(&json!({}), Some(&computer()), None, None);
+        let p = with(&json!({"address": "192.168.1.20"}), None, Some(&before), None);
+        assert_eq!(p, before);
+        // A yes to a certificate is the person's own.
         let mut yes = typed();
         yes.trusts(&cert("other-ca.pem"));
         assert_eq!(with(&json!({}), Some(&computer()), Some(&yes), None).cert(), Some(cert("other-ca.pem")));

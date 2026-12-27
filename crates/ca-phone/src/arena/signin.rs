@@ -709,14 +709,21 @@ fn ca_of<'a>(
             Err(e) => Err(why_not(&e).unwrap_or(why)),
         };
     }
+    let now = UnixTime::now();
     for ca in shown.iter().rev() {
+        // One that is not marked as a CA vouches for nothing: Arena's own certificate behind one that its key made.
+        let Some(read) = ca_net::own::read(ca).filter(|r| r.ca) else { continue };
+        if !i64::try_from(now.as_secs()).is_ok_and(|now| (read.from..=read.until).contains(&now)) {
+            why = words::EXPIRED;
+            continue;
+        }
         let mut roots = RootCertStore::empty();
         if roots.add(ca.clone()).is_err() {
             continue;
         }
         let checks = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), way::crypto()).build();
         let Ok(checks) = checks else { continue };
-        match checks.verify_server_cert(&shown[0], &shown[1..], name, &[], UnixTime::now()) {
+        match checks.verify_server_cert(&shown[0], &shown[1..], name, &[], now) {
             Ok(_) => return Ok(ca),
             Err(e) => why = why_not(&e).unwrap_or(why),
         }

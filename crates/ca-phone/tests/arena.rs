@@ -845,6 +845,44 @@ fn a_servers_own_certificate_that_was_kept_as_a_ca_counts_as_itself() {
     assert!(p.settings()["arena"].is_null());
 }
 
+/// Arena's own certificate, shown behind one that its key made: it is no CA, and is not offered as one.
+#[test]
+fn a_certificate_that_is_no_ca_is_not_offered_as_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("by-arena", &["arena"], 0);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    p.says("failed", words::NO_CA_SHOWN);
+    assert_eq!(arena.world().bytes, 0);
+}
+
+/// A CA whose time is over is not offered, and one that was given before its time was over does not count after it.
+#[test]
+fn a_ca_whose_time_is_over_is_not_offered_and_does_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("old-ca-arena", &["old-ca"], 0);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    p.says("failed", words::EXPIRED);
+    assert_eq!(arena.world().bytes, 0);
+    assert_eq!(p.gives(&arena, &stand_in::pem("old-ca.pem"))["state"], "not_valid");
+    drop(p);
+
+    // Signed in while it was good, as the version before wrote it down.
+    let (dir, certs, good) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&good, PASSWORD);
+    p.done();
+    drop(p);
+    std::fs::write(dir.path().join("arena-ca.pem"), stand_in::pem("old-ca.pem")).unwrap();
+    let gateway = arena.url().replace("arena", "gateway.arena");
+    rewritten(dir.path(), |w| (w["v"], w["url"], w["gateway"]) = (json!(1), json!(arena.url()), json!(gateway)));
+    let p = phone(dir.path(), &[]);
+    let said = p.connection(&json!({"address": arena.at.ip(), "cert": "keep"}));
+    assert_eq!(said, ("failed".into(), words::EXPIRED.into()));
+    assert_eq!(arena.world().bytes, 0);
+}
+
 #[test]
 fn a_phone_whose_certificates_cannot_be_read_says_so() {
     let (empty, missing) = (tempfile::tempdir().unwrap(), Path::new("/there/is/no/such/folder"));
