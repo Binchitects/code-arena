@@ -402,6 +402,8 @@ fn laid_over(theirs: &Value, ours: &Settings, files: &Files) -> Value {
 /// The host's `settings_schema` with this computer's entries of the look in their places, each marked `here`.
 fn schema_with(mut theirs: Value, ours: &Value) -> Value {
     for e in theirs["entries"].as_array_mut().into_iter().flatten() {
+        // The host's word for it counts for nothing.
+        e.as_object_mut().map(|o| o.remove("here"));
         let Some(key) = e["key"].as_str().filter(|k| is_look(k)) else { continue };
         if let Some(own) = ours["entries"].as_array().into_iter().flatten().find(|o| o["key"] == key) {
             *e = own.clone();
@@ -493,7 +495,11 @@ mod tests {
         assert_eq!(v["problems"], json!([]), "what the host's file says of the look is nobody's to put right here");
         assert_eq!(v["files"]["user"], files.user.display().to_string());
         // And in what the Settings editor is drawn from.
-        let v = c.passed(ide_settings::schema_message(&s, &files, ca_settings::Edition::Standalone));
+        let mut said = ide_settings::schema_message(&s, &files, ca_settings::Edition::Standalone);
+        for e in said["entries"].as_array_mut().into_iter().flatten() {
+            e["here"] = json!(true); // A host that says all of it is this computer's.
+        }
+        let v = c.passed(said);
         let entry = |k: &str| v["entries"].as_array().into_iter().flatten().find(|e| e["key"] == k).cloned().expect(k);
         let font = entry("editor.fontSize");
         assert_eq!((&font["value"], &font["written"]["user"], &font["here"]), (&json!(20), &json!(20), &json!(true)));

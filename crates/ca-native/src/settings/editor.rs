@@ -16,6 +16,8 @@
 //! `@lang:`), the file's comments kept; the person's own file loses a setting set back to its default. The session
 //! then says the settings again, and the editor asks for its schema again while its tab is open.
 //!
+//! In a window on a host some settings are kept on this computer (`here` in the schema: the look): their rows say so.
+//!
 //! What every part has (`register`, `take`) is said in `ext.rs`.
 
 use std::rc::Rc;
@@ -98,6 +100,8 @@ pub struct Entry {
     pub layers: Vec<String>,
     /// Why this edition cannot change it.
     pub locked: Option<String>,
+    /// In a window on a host: it is kept on this computer, for all its windows, and not on the host.
+    pub here: bool,
 }
 
 impl Entry {
@@ -122,12 +126,14 @@ impl Entry {
             written: m["written"].as_object().cloned().unwrap_or_default(),
             layers: words("in"),
             locked: m["locked"].as_str().map(str::to_string),
+            here: m["here"] == true,
         }
     }
 
-    /// Whether a tab may set it: the Workspace tab not what is the person's alone.
+    /// Whether a tab may set it: the Workspace tab not what is the person's alone, nor what is this computer's in a
+    /// window on a host (the folder is there).
     fn for_target(&self, target: Target) -> bool {
-        target == Target::User || self.scope != "user"
+        target == Target::User || (self.scope != "user" && !self.here)
     }
 }
 
@@ -741,11 +747,14 @@ fn setting_row(ui: Ui, send: Send, key: String) -> AnyView {
             menu(ui, &gear_send, &sh.entry, sh.target, sh.lang.clone(), sh.modified, popup::At::under(gear_id));
         }
     });
-    // "(Modified in: …)", the language's, the environment's, the edition's.
+    // Where it is kept, for a window on a host; "(Modified in: …)", the language's, the environment's, the edition's.
     let notes = label(move || {
         shown.with(|sh| {
             let Some(sh) = sh else { return String::new() };
             let mut said = Vec::new();
+            if sh.entry.here {
+                said.push("This computer".to_string());
+            }
             if let Some(lang) = &sh.lang {
                 said.push(format!("For {lang}"));
             }
@@ -808,6 +817,10 @@ fn setting_row(ui: Ui, send: Send, key: String) -> AnyView {
         }
         "enum" | "bool_or" => choice(ui, send_c, shown),
         "string" | "integer" | "number" => typed(ui, send_c, shown),
+        // The file this window can open is the host's.
+        _ if e.here => label(|| "Edit it in settings.json, in a window on this computer.")
+            .style(move |s| s.color(t.get().desc).font_size(12.0))
+            .into_any(),
         _ => {
             let send = send_c.clone();
             link(ui, "Edit in settings.json", move || {
@@ -1381,6 +1394,13 @@ mod tests {
         }
         let headings = shown.iter().filter(|r| *r == "# Code Arena").count();
         assert_eq!(headings, 1, "{shown:?}");
+    }
+
+    #[test]
+    fn what_is_this_computer_s_in_a_window_on_a_host_is_the_user_tab_s_alone() {
+        let e = |here: bool| Entry::from_json(&json!({"key": "editor.fontSize", "scope": "language", "here": here}));
+        assert!(e(true).here && e(true).for_target(Target::User) && !e(true).for_target(Target::Workspace));
+        assert!(!e(false).here && e(false).for_target(Target::Workspace));
     }
 
     #[test]

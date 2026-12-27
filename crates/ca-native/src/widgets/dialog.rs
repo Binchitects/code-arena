@@ -486,7 +486,8 @@ fn body(ui: Ui, state: Open, d: Dialog, buttons: Vec<Button>, b: Buttons, first:
                         .color(c.checkbox_fg)
                 },
             ),
-            label(move || text.clone()).style(|s| s.margin_left(look::GAP).min_width(0.0)),
+            label(move || text.clone())
+                .style(|s| s.margin_left(look::GAP).min_width(0.0).line_height(1.4).text_overflow(TextOverflow::Wrap)),
         ))
         .on_click_stop(move |_| {
             state.checked.update(|on| *on = !*on);

@@ -29,6 +29,9 @@ use crate::widgets::{action, caps, cover, dialog, solid, window_size};
 pub const SHOW_HELP: &str = "codeArena.showHelp";
 /// VS Code's Help: Documentation, the manual on the web.
 pub const DOCUMENTATION: &str = "workbench.action.openDocumentationUrl";
+/// Help: Working on an SSH Host, this version's page about it.
+pub const SSH: &str = "codeArena.openSshDocumentation";
+const SSH_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/v", env!("CARGO_PKG_VERSION"), "/docs/ssh.md");
 /// VS Code's Help: View License.
 pub const LICENSE: &str = "workbench.action.openLicenseUrl";
 
@@ -237,6 +240,7 @@ pub fn register(_ui: Ui, _send: &Send) {
         }
     })
     .enabled(|ui| ui.state::<Help>().facts.with_untracked(|f| f.book().is_some())));
+    add(command(SSH, "Help", "Working on an SSH Host", |_, _| crate::citations::browse(SSH_PAGE)));
     add(command(LICENSE, "Help", "View License", |ui, _| licence(ui)));
     for v in VIEWS {
         let Some(part) = help_text::part_of_view(v) else { continue };
@@ -249,6 +253,7 @@ pub fn register(_ui: Ui, _send: &Send) {
     row(bar, item(crate::workbench::SHOW_COMMANDS).title("Show All Commands").group("1_welcome").order(1));
     row(bar, item(SHOW_HELP).title("Code Arena Help").group("1_welcome").order(2));
     row(bar, item(DOCUMENTATION).group("2_docs"));
+    row(bar, item(SSH).group("2_docs"));
     row(bar, item(LICENSE).group("4_legal"));
     // About last, as VS Code's (the window gave it no group, which comes first).
     row(bar, item(crate::workbench::ABOUT).group("z_about"));
