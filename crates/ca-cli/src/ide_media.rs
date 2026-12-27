@@ -199,7 +199,9 @@ fn media(side: &Side, path: &str, with_data: bool) -> Value {
 
 /// The system's own program for a file started on it, as the page's "open with the system" is.
 pub(crate) fn system_open(real: &Path) -> Result<(), String> {
-    let (program, before) = opens_with(std::env::consts::OS);
+    let at = real.to_string_lossy();
+    let web = at.starts_with("http://") || at.starts_with("https://");
+    let (program, before) = opens_with(std::env::consts::OS, web);
     std::process::Command::new(program)
         .args(before)
         .arg(real)
@@ -213,10 +215,12 @@ pub(crate) fn system_open(real: &Path) -> Result<(), String> {
 
 /// The program of a system (`std::env::consts::OS`) that opens a file or an address, and what it is given before it.
 /// Never a shell: what is opened may be a file of a host's or a link in its terminal, and `cmd /C start` would run what
-/// stands after an `&` in its name.
-fn opens_with(system: &str) -> (&'static str, &'static [&'static str]) {
+/// stands after an `&` in its name. On Windows a web address goes to the handler of addresses, as Explorer splits its
+/// command line at commas and a host chooses what a link holds.
+fn opens_with(system: &str, web: bool) -> (&'static str, &'static [&'static str]) {
     match system {
         "macos" => ("open", &[]),
+        "windows" if web => ("rundll32", &["url.dll,FileProtocolHandler"]),
         "windows" => ("explorer", &[]),
         _ => ("xdg-open", &[]),
     }
@@ -1062,9 +1066,11 @@ cp '{}' out.svg"#,
     #[test]
     fn what_the_system_opens_is_never_read_by_a_shell() {
         for system in ["linux", "macos", "windows", "freebsd"] {
-            let (program, before) = opens_with(system);
-            assert!(!["cmd", "cmd.exe", "sh", "powershell"].contains(&program), "{system}: {program}");
-            assert!(before.is_empty(), "{system}: {before:?}");
+            for web in [false, true] {
+                let (program, before) = opens_with(system, web);
+                assert!(!["cmd", "cmd.exe", "sh", "powershell"].contains(&program), "{system}: {program}");
+                assert_eq!(before.is_empty(), !(web && system == "windows"), "{system}: {before:?}");
+            }
         }
     }
 }

@@ -233,7 +233,13 @@ pub fn show_page(file: &std::path::Path) {
 /// (Off the window's thread: the program it starts is waited for there.)
 fn given_to_the_system(address: String) {
     std::thread::spawn(move || {
-        let mut command = if cfg!(target_os = "windows") {
+        let web = address.starts_with("http://") || address.starts_with("https://");
+        // A web address has a handler of its own on Windows: Explorer splits its command line at commas.
+        let mut command = if cfg!(target_os = "windows") && web {
+            let mut c = std::process::Command::new("rundll32");
+            c.arg("url.dll,FileProtocolHandler").arg(&address);
+            c
+        } else if cfg!(target_os = "windows") {
             let mut c = std::process::Command::new("explorer");
             c.arg(&address);
             c

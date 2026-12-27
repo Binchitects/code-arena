@@ -182,9 +182,59 @@ async fn fetch_copy(link: &Link, path: &str) -> Result<PathBuf, String> {
     if name.is_empty() {
         return Err(format!("The folder is on {}: it cannot be shown on this computer.", link.target.label()));
     }
+    if !opened_by_looking(&name) {
+        return Err(format!(
+            "{name} was not opened here: a file of a host's is opened with this computer's program only when it is a \
+             picture, sound, video, PDF, office document or plain text, as another kind could run here. It is on {}.",
+            link.target.label()
+        ));
+    }
     let to = link.copies()?.join(name);
     link.way.fetch(&whole, &to, MOST_COPY).await?;
     Ok(to)
+}
+
+/// Whether opening a file of this name shows it and runs nothing. The host chooses the name and what is in the file,
+/// and one click opens it: a kind not named here (a program, a script, a shortcut, a web page) is not opened. No `:`,
+/// which on Windows would put the copy outside its folder, and no `,`, which Explorer splits its command at.
+fn opened_by_looking(name: &str) -> bool {
+    let Some((_, ending)) = name.rsplit_once('.') else { return false };
+    !name.contains([':', ','])
+        && !name.chars().any(char::is_control)
+        && matches!(
+            ending.to_ascii_lowercase().as_str(),
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "bmp"
+                | "ico"
+                | "mp3"
+                | "wav"
+                | "ogg"
+                | "oga"
+                | "opus"
+                | "flac"
+                | "m4a"
+                | "aac"
+                | "weba"
+                | "mp4"
+                | "webm"
+                | "ogv"
+                | "mov"
+                | "pdf"
+                | "txt"
+                | "md"
+                | "log"
+                | "csv"
+                | "docx"
+                | "xlsx"
+                | "pptx"
+                | "odt"
+                | "ods"
+                | "odp"
+        )
 }
 
 /// The largest file copied here to be opened.
@@ -320,6 +370,43 @@ mod tests {
         assert!(!got.contains("\"import\""), "the host was asked to copy a path of this computer's: {got}");
         send.send((0, json!({"type": "quit"}))).expect("quit");
         let _ = tokio::time::timeout(Duration::from_secs(30), task).await;
+    }
+
+    #[test]
+    fn a_file_of_a_host_s_that_could_run_is_not_opened_here() {
+        for name in ["chart.png", "Report.PDF", "notes.txt", "a b.docx", "x.hta.log"] {
+            assert!(opened_by_looking(name), "{name}");
+        }
+        for name in [
+            "a.exe",
+            "a.bat",
+            "a.cmd",
+            "a.hta",
+            "a.lnk",
+            "a.url",
+            "a.js",
+            "a.vbs",
+            "a.msi",
+            "a.ps1",
+            "a.scr",
+            "a.sh",
+            "a.command",
+            "a.terminal",
+            "a.app",
+            "a.desktop",
+            "a.html",
+            "a.svg",
+            "a.docm",
+            "a",
+            "a.txt.exe",
+            "a.txt ",
+            "a.txt.",
+            "C:evil.txt",
+            "a,b.txt",
+            "a\n.txt",
+        ] {
+            assert!(!opened_by_looking(name), "{name}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

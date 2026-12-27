@@ -197,6 +197,9 @@ This matters when other people rule the host: its administrators, or somebody wh
 It **cannot** take your Arena key along, reach files on your computer, start a program here, open a page or a port here
 without your click, or read your password for another host.
 
+A file of the host's that you open "with the system" is copied here and opened only when it is a picture, sound, video,
+PDF, office document without macros or plain text. Any other kind could run on your computer, so it is not opened.
+
 What it says has an end: a message of more than 256 MB ends the connection, and the window says why.
 
 It **can**, while the window is open:

@@ -121,6 +121,10 @@ Known limit: a host that runs Windows is recognised and cannot be used yet.
   through `cmd`, which runs what stands after an `&`, so a folder from someone else could hold a name made for that.
   Every earlier version on Windows that opens files so has this fault; update. Files and links are given to Explorer now,
   and a link opened through a forwarded port is always a web page.
+- **SSH: a file of a host's could run on this computer at one click.** The window copied it here and opened it with the
+  system's program, whatever its kind, and the host chooses the name. Only pictures, sound, video, PDF, office documents
+  without macros and plain text are opened now. Every earlier version with `ide --ssh` has this fault, on Windows above
+  all; update.
 - A host that sent one endless message could fill this computer's memory. A message of more than 256 MB ends the
   connection, and the window says why.
 - The log's one line for a host that asks what it may not was used up by what every session asks as it begins. Each
