@@ -9,19 +9,14 @@
 //! - [`ask`]: ssh's questions (a password, a new host's key), asked in the window.
 //! - [`build`]: where a host's build comes from: this computer, or a release it fetches. Nothing is ever downloaded on
 //!   the host.
-//! - forward: `ssh -L` for a port of the host's localhost, at the same port here when it is free. It is open once the
-//!   host's command says so: ssh binds its local forwards before it runs the command (`ExitOnForwardFailure`: or
-//!   ends), so the words prove the port here is ssh's, not another program's that took it first.
-//! - fetch: a file of the host's copied here (`cat`), to be opened here.
 //!
-//! The last two, and a Stop brought to a host once the window has gone, are an ssh of their own with `BatchMode=yes`:
-//! nobody is asked anything there.
+//! The host's ports and files come over that ssh too (`remote_way`). A Stop brought to a host once the window has gone is
+//! an ssh of its own with `BatchMode=yes`: nobody is asked anything there.
 //!
 //! `CODE_ARENA_SSH` names another ssh program (a test's).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
 
 use serde_json::{Map, Value};
 use tokio::process::Command;
@@ -267,13 +262,6 @@ impl Ssh {
         c
     }
 
-    /// A shell script run on the host (in `sh`, whatever the person's login shell is).
-    pub fn command(&self, t: &Target, script: &str) -> Command {
-        let mut c = self.unasked(3);
-        c.args(t.args()).arg(format!("sh -c {}", quote(script)));
-        c
-    }
-
     /// Why ssh did not start here: this computer's to mend, never tried again by itself.
     pub fn not_started(&self, e: &std::io::Error) -> Failed {
         let text = if e.kind() == std::io::ErrorKind::NotFound {
@@ -290,133 +278,6 @@ impl Ssh {
         c.stdin(Stdio::piped());
         c.args(t.args()).arg(session_words(program, folder, more));
         c
-    }
-
-    /// The host's `remote_port` on its localhost, here at 127.0.0.1: at the same port when it is free, else any.
-    /// The forward lasts as long as the process returned is kept.
-    pub async fn forward(&self, t: &Target, remote_port: u16) -> Result<(u16, tokio::process::Child), String> {
-        self.forward_from(t, remote_port, free_port).await
-    }
-
-    /// The same, its port here picked by `pick`: a port another program took before ssh could bind it is given up
-    /// for another, a few times at most; any other end is said as it is (a sign-in refused is never tried again).
-    async fn forward_from(
-        &self,
-        t: &Target,
-        remote_port: u16,
-        mut pick: impl FnMut(u16) -> Option<u16>,
-    ) -> Result<(u16, tokio::process::Child), String> {
-        let mut taken = String::new();
-        for _ in 0..FORWARD_TRIES {
-            let local = pick(remote_port).ok_or("No port is free here for the forward.")?;
-            match self.forward_at(t, local, remote_port).await {
-                Ok(child) => return Ok((local, child)),
-                Err(f) if f.why == Why::PortTaken => taken = f.text,
-                Err(f) => return Err(f.text),
-            }
-        }
-        Err(taken)
-    }
-
-    /// `ssh -L 127.0.0.1:local:localhost:remote_port`, once the host's command says it runs (the forward is bound
-    /// by then); its input is kept open, which keeps the command waiting. Never through a shared connection (a
-    /// `ControlMaster` of the person's): the forward would be the master's then, and outlive this ssh.
-    async fn forward_at(&self, t: &Target, local: u16, remote_port: u16) -> Result<tokio::process::Child, Failed> {
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
-        let mut c = self.unasked(3);
-        c.stdin(Stdio::piped());
-        c.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
-        c.args(["-o", "ExitOnForwardFailure=yes", "-L", &format!("127.0.0.1:{local}:localhost:{remote_port}")]);
-        c.args(t.args()).arg(format!("echo {FORWARD_OPEN}; exec cat"));
-        let mut child = c.spawn().map_err(|e| self.not_started(&e))?;
-        let stdout = child.stdout.take().ok_or_else(|| Failed::new(Why::Other, "ssh gave no output"))?;
-        let mut lines = tokio::io::BufReader::new(stdout).lines();
-        // What a login's files print before it is passed over.
-        let open = async {
-            while let Ok(Some(l)) = lines.next_line().await {
-                if l.trim() == FORWARD_OPEN {
-                    return true;
-                }
-            }
-            false
-        };
-        match tokio::time::timeout(Duration::from_secs(CONNECT_TIMEOUT + 5), open).await {
-            Ok(true) => {
-                // Read to its end, so nothing the host says later fills the pipe.
-                tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-                Ok(child)
-            }
-            Ok(false) => {
-                let code =
-                    tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|s| s.ok()?.code());
-                let mut err = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    let _ = tokio::time::timeout(Duration::from_secs(2), e.read_to_string(&mut err)).await;
-                }
-                Err(why_not(t, code, &err))
-            }
-            Err(_) => Err(Failed::new(
-                Why::Unreachable,
-                format!("The forward to {}:{remote_port} did not open in time.", t.label()),
-            )),
-        }
-    }
-
-    /// A file of the host's copied to `to` here, `most` bytes at most, readable by the person only; a folder says so.
-    /// The host's word for its size is not taken for it: no more than `most` is read, nor waited for longer than
-    /// [`FETCH_IDLE`] between two pieces; a copy there before is replaced only by a whole one.
-    pub async fn fetch(&self, t: &Target, path: &str, to: &Path, most: u64) -> Result<(), String> {
-        use tokio::io::AsyncReadExt;
-        let p = quote(path);
-        let script = format!(
-            "if [ -d {p} ]; then exit 4; fi; s=$(wc -c < {p}) || exit 5; if [ \"$s\" -gt {most} ]; then exit 6; fi; \
-             exec cat -- {p}"
-        );
-        let mut child = self.command(t, &script).spawn().map_err(|e| self.not_started(&e).text)?;
-        let (Some(out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
-            return Err(format!("ssh gave no output for {path}."));
-        };
-        // Its words read meanwhile (a host that filled its stderr would stop its output), a little of them kept.
-        let words = tokio::spawn(async move {
-            let mut said = Vec::new();
-            let _ = (&mut err).take(64 * 1024).read_to_end(&mut said).await;
-            let _ = tokio::io::copy(&mut err, &mut tokio::io::sink()).await;
-            said
-        });
-        // Copied beside it first, under a name of this fetch's own (another of the same file may be on its way): a
-        // copy there before is replaced only by a whole one.
-        let part = part_of(to);
-        let copied = copy_most(out, &part, most, FETCH_IDLE).await;
-        if copied.is_err() {
-            let _ = child.start_kill();
-        }
-        let code = match tokio::time::timeout(FETCH_IDLE, child.wait()).await {
-            Ok(Ok(s)) => s.code(),
-            _ => {
-                let _ = child.start_kill();
-                None
-            }
-        };
-        let large = || format!("{path} is larger than {} MB: it is not copied here.", most / (1024 * 1024));
-        let failed = match (code, copied) {
-            (Some(0), Ok(())) => match std::fs::rename(&part, to) {
-                Ok(()) => return Ok(()),
-                Err(e) => format!("{}: {e}", to.display()),
-            },
-            (Some(4), _) => {
-                format!("{path} is a folder on {}: this computer's file manager cannot show it.", t.label())
-            }
-            (Some(5), _) => format!("{path} could not be read on {}.", t.label()),
-            (Some(6), _) | (_, Err(Cut::Large)) => large(),
-            (_, Err(Cut::Idle)) => format!("{} stopped sending {path}: it is not copied here.", t.label()),
-            (_, Err(Cut::Io(e))) => format!("{}: {e}", part.display()),
-            (code, Ok(())) => {
-                let said = words.await.unwrap_or_default();
-                why_not(t, code, &String::from_utf8_lossy(&said)).text
-            }
-        };
-        let _ = std::fs::remove_file(&part);
-        Err(failed)
     }
 }
 
@@ -467,8 +328,10 @@ pub enum Why {
     Windows,
     /// The host said more than it may.
     Much,
-    /// The port here a forward was to listen on was taken first by another program.
+    /// A port here that the person's `~/.ssh/config` forwards was taken first by another program.
     PortTaken,
+    /// Nothing failed: another window has that host and folder.
+    Elsewhere,
     /// Anything else ssh or the host said.
     Other,
 }
@@ -487,7 +350,7 @@ impl Why {
             Why::NoSsh => "no_ssh",
             Why::NoProgram => "no_program",
             Why::Windows => "windows",
-            Why::NoShell | Why::Much | Why::PortTaken | Why::Other => "other",
+            Why::NoShell | Why::Much | Why::PortTaken | Why::Elsewhere | Why::Other => "other",
         }
     }
 }
@@ -683,77 +546,6 @@ fn probe_of(text: &str) -> Probe {
         }
     }
     p
-}
-
-/// What the forward's command on the host says once it runs.
-const FORWARD_OPEN: &str = "ca_forward_open";
-
-/// How many ports here a forward tries when each was taken before ssh bound it.
-const FORWARD_TRIES: usize = 3;
-
-/// A port here for a forward: `wanted` when it is free on 127.0.0.1, else one the system gives.
-fn free_port(wanted: u16) -> Option<u16> {
-    let free = |p: u16| std::net::TcpListener::bind(("127.0.0.1", p)).ok().and_then(|l| l.local_addr().ok());
-    free(wanted).or_else(|| free(0)).map(|a| a.port())
-}
-
-/// Where a fetch to `to` is copied before it is whole: beside it, a name of this process's and this fetch's own.
-fn part_of(to: &Path) -> PathBuf {
-    static FETCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = FETCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    to.with_file_name(format!(".{name}.{}-{n}.part", std::process::id()))
-}
-
-/// The longest a fetch waits for the host's next piece of a file.
-pub const FETCH_IDLE: Duration = Duration::from_secs(60);
-
-/// Why a copy stopped before its end.
-#[derive(Debug)]
-pub(crate) enum Cut {
-    /// More than the most was said.
-    Large,
-    /// Nothing was said for the while given.
-    Idle,
-    Io(std::io::Error),
-}
-
-/// What `from` says written to a new file at `to` (one there before taken away), readable by the person only:
-/// `most` bytes at most, each piece within `idle` of the one before. A copy cut short is taken away.
-pub(crate) async fn copy_most(
-    mut from: impl tokio::io::AsyncRead + Unpin,
-    to: &Path,
-    most: u64,
-    idle: Duration,
-) -> Result<(), Cut> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let copied = async {
-        let _ = tokio::fs::remove_file(to).await;
-        let mut open = tokio::fs::OpenOptions::new();
-        open.write(true).create_new(true);
-        #[cfg(unix)]
-        open.mode(0o600);
-        let mut file = open.open(to).await.map_err(Cut::Io)?;
-        let mut piece = vec![0u8; 64 * 1024];
-        let mut total = 0u64;
-        loop {
-            let n = tokio::time::timeout(idle, from.read(&mut piece)).await.map_err(|_| Cut::Idle)?.map_err(Cut::Io)?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
-            if total > most {
-                return Err(Cut::Large);
-            }
-            file.write_all(&piece[..n]).await.map_err(Cut::Io)?;
-        }
-        file.flush().await.map_err(Cut::Io)
-    }
-    .await;
-    if copied.is_err() {
-        let _ = tokio::fs::remove_file(to).await;
-    }
-    copied
 }
 
 /// `bytes` written to a new file at `to` (one there before taken away), readable by the person only.

@@ -328,7 +328,6 @@ async fn sign_out(ctx: &mut Ctx<'_>) {
 
 /// The session taken up again with the Arena key its window's new link brought, or with the host's own login once the
 /// window forwards none any more (`remote_hold`). Between turns: a turn at work ends with the key it began with.
-#[cfg(unix)]
 pub(crate) async fn key_changed(ctx: &mut Ctx<'_>) {
     match Connection::load(&ctx.app.paths.credentials_file(), ctx.app.settings.env()) {
         Ok(mut c) => {

@@ -400,73 +400,16 @@ async fn the_session_is_started_with_its_folder_and_session_quoted_for_the_host(
     assert_eq!(String::from_utf8_lossy(&out.stdout), "[ide]\n[--stdio]\n[-C]\n[/srv/my app's]\n[--resume]\n[s-1]\n");
     // An ssh of its own asks nothing.
     assert!(h.runs().contains("BatchMode=yes"), "{}", h.runs());
-    let out = h.ssh.command(&target(), &folders_words(&program.display().to_string())).output().await.expect("ran");
+    let mut c = h.ssh.unasked(3);
+    let out = c.args(target().args()).arg(folders_words(&program.display().to_string())).output().await.expect("ran");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "[ide]\n[--stdio]\n[--folders]\n");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_port_of_the_host_s_is_forwarded_here_and_its_link_rewritten() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let h = host();
-    // The host's dev server: it counts who connects, and answers each.
-    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let port = server.local_addr().expect("addr").port();
-    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = seen.clone();
-    tokio::spawn(async move {
-        while let Ok((mut c, _)) = server.accept().await {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            tokio::spawn(async move {
-                let mut b = [0u8; 5];
-                if c.read_exact(&mut b).await.is_ok() {
-                    let _ = c.write_all(b"pong").await;
-                }
-            });
-        }
-    });
-    // Another program here took the first port picked before ssh could bind it (it answers nobody): the forward
-    // is not taken for open by the port being taken, and another port is tried.
-    let other = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let theirs = other.local_addr().expect("addr").port();
-    let mut picks = vec![theirs];
-    let pick = move |wanted| picks.pop().or_else(|| free_port(wanted));
-    let (local, child) = h.ssh.forward_from(&target(), port, pick).await.expect("forwarded");
-    // The host's port is taken here (the host is this machine): another is given.
-    assert_ne!(local, port);
-    assert_ne!(local, theirs, "the port another program holds is not the forward's");
-    let mut c = tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("connects");
-    c.write_all(b"ping\n").await.expect("write");
-    let mut got = String::new();
-    c.read_to_string(&mut got).await.expect("read");
-    assert_eq!(got, "pong");
-    // Seeing the forward open reached nobody on the host: the one connection is the test's.
-    assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
-    drop(child);
-    let url = format!("http://localhost:{port}/app?x=1#top");
-    assert_eq!(local_port(&url), Some(port));
-    assert_eq!(forwarded_url(&url, local), format!("http://127.0.0.1:{local}/app?x=1#top"));
-    assert!(h.runs().contains(&format!("-L 127.0.0.1:{theirs}:localhost:{port}")), "{}", h.runs());
-    assert!(h.runs().contains(&format!("-L 127.0.0.1:{local}:localhost:{port}")), "{}", h.runs());
-    // Each forward is an ssh of its own, never one through a connection the person shares (it would outlive it).
-    for run in h.runs().lines().filter(|l| l.contains(" -L ")) {
-        assert!(run.contains("-o ControlMaster=no -o ControlPath=none") && run.contains("BatchMode=yes"), "{run}");
-    }
-    drop(other);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_forward_whose_ports_here_are_all_taken_says_so_and_one_refused_is_not_tried_again() {
-    let h = host();
-    let other = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let theirs = other.local_addr().expect("addr").port();
-    let e = h.ssh.forward_from(&target(), 9, |_| Some(theirs)).await.expect_err("taken");
-    assert!(e.contains("was taken") && e.contains("Address already in use"), "{e}");
-    assert_eq!(h.runs().lines().count(), FORWARD_TRIES, "{}", h.runs());
-    std::fs::write(h.dir.path().join("deny"), "").expect("deny");
-    let e = h.ssh.forward_from(&target(), 9, |_| Some(theirs)).await.expect_err("refused");
-    assert!(e.contains("ssh-copy-id"), "{e}");
-    assert_eq!(h.runs().lines().count(), FORWARD_TRIES + 1, "a refused sign-in is tried once: {}", h.runs());
-    drop(other);
+#[test]
+fn a_link_to_a_port_of_the_host_s_is_rewritten_to_the_port_here() {
+    let url = "http://localhost:5173/app?x=1#top";
+    assert_eq!(local_port(url), Some(5173));
+    assert_eq!(forwarded_url(url, 40_001), "http://127.0.0.1:40001/app?x=1#top");
 }
 
 #[test]
@@ -480,81 +423,6 @@ fn cargo_s_own_build_is_offered_only_when_it_is_this_version() {
     assert_eq!(local_build("linux-x64-static", std::slice::from_ref(&here)), None);
     write_program(&cargo_s, &says_version(ca_core::VERSION));
     assert_eq!(local_build("linux-x64-static", std::slice::from_ref(&here)), Some(cargo_s));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_file_of_the_host_s_is_fetched_and_a_folder_or_a_large_file_is_not() {
-    let h = host();
-    std::fs::write(h.home().join("chart.png"), b"\x89PNG data").expect("file");
-    std::fs::create_dir(h.home().join("out")).expect("folder");
-    let to = h.dir.path().join("copy.png");
-    let whole = |n: &str| h.home().join(n).display().to_string();
-    h.ssh.fetch(&target(), &whole("chart.png"), &to, 1024).await.expect("fetched");
-    assert_eq!(std::fs::read(&to).expect("copy"), b"\x89PNG data");
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&to).expect("copy").permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "the copy is the person's alone");
-    }
-    // Fetched again over the copy before.
-    h.ssh.fetch(&target(), &whole("chart.png"), &to, 1024).await.expect("fetched again");
-    let e = h.ssh.fetch(&target(), &whole("out"), &to, 1024).await.expect_err("folder");
-    assert!(e.contains("is a folder on dev@box"), "{e}");
-    let e = h.ssh.fetch(&target(), &whole("chart.png"), &to, 4).await.expect_err("large");
-    assert!(e.contains("is larger than"), "{e}");
-    assert_eq!(std::fs::read(&to).expect("copy"), b"\x89PNG data", "a fetch that failed leaves the copy before");
-    let beside = |dir: &Path, of: &str| -> Vec<String> {
-        std::fs::read_dir(dir)
-            .expect("dir")
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| n.starts_with(&format!(".{of}.")))
-            .collect()
-    };
-    assert_eq!(beside(h.dir.path(), "copy.png"), Vec::<String>::new(), "nothing is left beside it");
-    // Two fetches of one file at once (opened twice while it comes): each copies to its own part, both whole.
-    std::fs::write(h.home().join("big.bin"), vec![9u8; 4 << 20]).expect("file");
-    let big = h.dir.path().join("big.bin");
-    let (t, path) = (target(), whole("big.bin"));
-    let (a, b) = tokio::join!(h.ssh.fetch(&t, &path, &big, 8 << 20), h.ssh.fetch(&t, &path, &big, 8 << 20));
-    assert_eq!((a, b), (Ok(()), Ok(())));
-    assert_eq!(std::fs::read(&big).expect("copy").len(), 4 << 20);
-    assert_eq!(beside(h.dir.path(), "big.bin"), Vec::<String>::new());
-    // A copy that cannot be put in place (a folder of the person's is there) leaves nothing beside it.
-    let taken = h.dir.path().join("taken.png");
-    std::fs::create_dir_all(taken.join("inside")).expect("folder");
-    let e = h.ssh.fetch(&target(), &whole("chart.png"), &taken, 1024).await.expect_err("a folder is there");
-    assert!(e.starts_with(&taken.display().to_string()), "{e}");
-    assert_eq!(beside(h.dir.path(), "taken.png"), Vec::<String>::new(), "the part is taken away");
-}
-
-#[test]
-fn each_fetch_copies_to_a_part_of_its_own_beside_the_copy() {
-    let to = Path::new("/c/copies/chart.png");
-    let (a, b) = (part_of(to), part_of(to));
-    assert_ne!(a, b);
-    for p in [&a, &b] {
-        assert_eq!(p.parent(), to.parent());
-        let name = p.file_name().and_then(|n| n.to_str()).expect("name");
-        assert!(name.starts_with(".chart.png.") && name.ends_with(".part"), "{name}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_copy_is_never_larger_than_its_most_nor_waits_for_a_host_that_stopped_sending() {
-    let dir = tempfile::tempdir().expect("dir");
-    let to = dir.path().join("copy");
-    // A host that says more than it said it would (the size its own script checked is its word alone).
-    let said = vec![7u8; 3000];
-    let cut = copy_most(&said[..], &to, 1024, Duration::from_secs(5)).await;
-    assert!(matches!(cut, Err(Cut::Large)), "{cut:?}");
-    assert!(!to.exists(), "what was copied of it is taken away");
-    // One that stops sending without ending.
-    let (_kept_open, quiet) = tokio::io::duplex(64);
-    let cut = copy_most(quiet, &to, 1024, Duration::from_millis(100)).await;
-    assert!(matches!(cut, Err(Cut::Idle)), "{cut:?}");
-    assert!(!to.exists());
-    copy_most(&said[..1024], &to, 1024, Duration::from_secs(5)).await.expect("as much as the most");
-    assert_eq!(std::fs::read(&to).expect("copy").len(), 1024);
 }
 
 #[cfg(unix)]

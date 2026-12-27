@@ -109,12 +109,10 @@ impl Area for Here {
         }
         let said = crate::remote_way::there::current().is_some_and(|t| t.way_changed());
         #[cfg(unix)]
-        if host::current().is_some_and(|h| h.key_changed()) || said {
+        let said = host::current().is_some_and(|h| h.key_changed()) || said;
+        if said {
             crate::ide_account::key_changed(ctx).await;
         }
-        #[cfg(not(unix))]
-        let _ = said;
-        let _ = ctx;
         true
     }
 }

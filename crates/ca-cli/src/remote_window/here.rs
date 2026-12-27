@@ -5,7 +5,6 @@ use super::*;
 
 /// What the window asks that is this computer's to do: true when `m` was one, done off the window's way.
 pub(super) fn here(
-    _ctx: &Arc<Ctx>,
     link: &Arc<Link>,
     m: &Value,
     again: &mpsc::UnboundedSender<Msg>,
@@ -199,13 +198,6 @@ fn forward(link: &Link, url: &str, port: Option<u16>) -> Result<u16, String> {
         return Err(format!("The link to {} is down: do it again once it is up.", link.target.label()));
     }
     link.way.forward(port)
-}
-
-/// An ssh for each port and each file, as it was before the line carried them: only its own tests ask for them still.
-#[allow(dead_code)]
-async fn by_ssh(ctx: &Ctx, link: &Link, port: u16, path: &str, to: &Path) {
-    let _ = ctx.ssh.forward(&link.target, port).await;
-    let _ = ctx.ssh.fetch(&link.target, path, to, MOST_COPY).await;
 }
 
 #[cfg(all(test, target_os = "linux"))]
