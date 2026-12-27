@@ -46,12 +46,16 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-agent/src/code_mode.rs", "safe_env(std::env::vars()"),
     // Whether a test writes the page's lists again, or only compares them.
     ("ca-native/src/page_lists.rs", "std::env::var_os(\"WRITE_PAGE_LISTS\")"),
-    // The same for the lists in docs/phone-protocol.md, and the folder a test gives the program it starts anew. Tests: the
+    // The same for the lists in docs/phone-protocol.md, and the folder a test gives the program it starts anew (the
+    // third is another such test's). Tests: the
     // app's engine itself is kept from the environment by crates/ca-phone/clippy.toml.
     ("ca-phone/tests/protocol.rs", "std::env::var_os(\"PHONE_DOC\")"),
     ("ca-phone/tests/engine.rs", "std::env::var_os(HERE)"),
     // The folder the desk's tests give the stand-in driver they start, which is this same test program.
     ("ca-cli/tests/phone_desk.rs", "std::env::var(\"CODE_ARENA_HOME\")"),
+    ("ca-tools/tests/vm_screen.rs", "std::env::var_os(INSIDE)"),
+    // A test that puts a stand-in of a program first on PATH.
+    ("ca-cli/tests/screenshot.rs", "std::env::var(\"PATH\")"),
     // The file that names a real Arena for the engine's test against one, which is run by hand alone.
     ("ca-phone/tests/live_arena.rs", "std::env::var(\"LIVE_ARENA\")"),
     // Whether the safe-run tests must run (the builder with bubblewrap), in a test.
@@ -118,6 +122,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // Where the person's session bus is, which the desktop's tray is told of the icon by: the system's to say.
     ("ca-desk/src/bus.rs", "std::env::var(\"DBUS_SESSION_BUS_ADDRESS\")"),
     ("ca-desk/src/bus.rs", "std::env::var(\"XDG_RUNTIME_DIR\")"),
+    // Whose screen a picture would be of (SSH's names), whether there is one (the displays', WSL's), and where the program
+    // is that takes it: the names in that file's list, each the system's.
+    ("ca-desk/src/screen.rs", "std::env::var_os(name)"),
     // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.
     ("ca-tools/src/browser/launch.rs", "std::env::var_os(\"CA_BROWSER_PARENT\")"),
     // A test's own: it runs itself as a process with a limit on file sizes, told the folder to write in.

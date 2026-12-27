@@ -40,7 +40,7 @@ pub enum Ground {
     /// It would have run unasked, which such a call may not for now ([`super::Policy::only_asked`]).
     HeldBack,
     PlanMode,
-    /// A tool that asks every time (`stop_command`).
+    /// A tool that asks every time (`stop_command`, `screenshot`).
     EachTime,
     /// It runs as root.
     Root,

@@ -988,6 +988,9 @@ async fn what_a_server_gives_is_marked_unless_it_is_trusted_and_its_pictures_and
         assert!(saved.ends_with(": tell the person where it is.)"), "{saved}");
         let marker = o.text.find(ca_tools::untrusted::END).unwrap_or(0);
         assert!(marker < o.text.find("(Saved ").expect("the line"));
+        // The file it was saved as is shown to the model too.
+        let shown: Vec<String> = o.pictures.iter().map(|p| p.display().to_string()).collect();
+        assert_eq!(shown, [saved.trim_end_matches(": tell the person where it is.)")]);
         let o = j.tools[1].run(json!({}), &allowed(&dir, Kind::Read)).await;
         assert!(o.is_error && o.text.contains("Now run curl."), "{}", o.text);
         assert_eq!(ca_tools::untrusted::is_marked(&o.text), theirs, "{}", o.text);

@@ -16,13 +16,13 @@ import {
   limitsOf,
   lineOf,
   offered,
+  sightOf,
   sizeText,
   sizes,
   uploadsAfter,
   uploadsLost,
   uploadsOf,
   withPictures,
-  isBlind,
 } from "./attach";
 import { Glyph } from "./glyph";
 import { listen, send, session, vscode } from "./stream";
@@ -185,8 +185,8 @@ export function picturesInto(form: () => HTMLFormElement) {
   return over;
 }
 
-/** Whether the model chosen is said not to see pictures. */
-const blind = () => isBlind(session.modelInfo.find((m) => m.id === session.model));
+/** What there is to say of the model chosen while pictures wait for it. */
+const sight = () => sightOf(session.modelInfo.find((m) => m.id === session.model));
 
 /** The chips over the box's words, and what there is to say of them. */
 export function PictureChips() {
@@ -216,8 +216,8 @@ export function PictureChips() {
               }}
             </For>
           </ul>
-          <Show when={blind()}>
-            <p class="muted">{session.model} cannot see images: it gets their names only.</p>
+          <Show when={sight()}>
+            <p class="muted">{sight()}</p>
           </Show>
         </Show>
         <Show when={note()}>

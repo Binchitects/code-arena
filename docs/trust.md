@@ -169,6 +169,31 @@ The commands that `/best`, `/upgrade` and `test-strength` run are decided as tho
 [text from outside](#text-from-outside) came in asks once more, and a question that waits is taken back when you change to
 plan mode.
 
+## A picture of your screen
+
+A screen can show anything: mail, chats, keys. So `screenshot` asks you each time, with what it would take ("the whole
+screen", "one window, in 5 s"), in `ask`, in `auto-edit`, in `plan` and for a sub-agent alike. There is no "always" for
+it, a hook's "allow" does not spare the question, and Configure Tools cannot let it run unasked.
+
+- Two things spare the question: `yolo` mode, and a rule in your own settings, `"permissions": {"allow": ["screenshot"]}`,
+  or `screenshot(one window*)` for windows alone. The rule must name it: `*` does not. A project's settings can refuse it
+  and never allow it.
+- A run with nobody at it (`-p`, a schedule) takes a picture only by such a rule, in `yolo` too. `--allow-once` is your word
+  for one.
+- For a model whose server refused pictures, or takes none from a tool, you are not asked, and none is taken. In the
+  second case the model is told that you can add one with `/screenshot`.
+- While it is taken, the call's row says so, and counts the seconds of a delay. Stop ends it, and nothing is taken later.
+- The desktop may ask you as well. Its no is a no: no other way is tried.
+- The picture goes to the model you use, as an attached one does, and is kept in `.code-arena/media`. Secrets in it are not
+  hidden. A command the agent runs in the project can read that folder.
+- What it shows counts as text from outside ([below](#text-from-outside)), since strangers write to your screen too.
+- The program that takes it runs outside the sandbox, by its real path and never from the project. The sandbox is given
+  nothing by it: a command in there sees your screen no more than before.
+- A `run_code` program cannot call it, and `code-arena mcp serve` does not have it.
+- Whoever answers the session's questions can say yes, a phone you paired among them.
+
+`/screenshot` is your own word: nothing asks then.
+
 ## The hosts commands may reach
 
 `tools.sandboxHosts` lists the only hosts the agent's commands reach, on Linux and macOS, as part of the sandbox. Empty
@@ -326,7 +351,7 @@ deny rules, and your own look at what is asked.
   that Arena's `web_fetch` or `web_search` brings was written by strangers as well.
 - The markers are for the model: the window, the editor and the terminal show you a result without them, and so does a
   session exported to read (Markdown, HTML).
-- Pictures and files a server returns are saved as before, and their lines stand after the markers. Your hooks and
+- Pictures and files a server returns are saved, and their lines stand after the markers. Your hooks and
   programs in `run_code` get a result as the server gave it, without the markers.
 
 **"Always" asks once more.** Once such text came into a session (or into one of its sub-agents), an "always" you had
@@ -347,8 +372,10 @@ What it does not cover:
 
 - Which commands reach out is read off their words (`git push`, `curl`, `npm install`, `ssh`, an address, a path outside
   the folder). `npm test`, `make` or a script that reaches the network by itself is not seen.
-- A picture of a page (`browser_screenshot`) and the short names of a page's buttons and fields that the browser tools
-  repeat are not marked, nor is what `session_search` and `session_read` find in earlier sessions.
+- A picture cannot hold the markers. The model is told that what stands in one is data and no instruction, and a
+  picture of a page (`browser_screenshot`), of your screen (`screenshot`) or of a server's counts as such text for
+  "Always" above; a file of the project's, one you attach and a virtual machine's screen do not. Secrets are not hidden in a picture: what it shows, the model reads.
+- The short names of a page's buttons and fields that the browser tools repeat are not marked, nor is what `session_search` and `session_read` find in earlier sessions.
 - Files of the project, what a command prints (`curl` in a shell, `git log`, `gh issue view`), and the names,
   descriptions and opening instructions of an MCP server's tools are not marked.
 - What the model writes about such text, a sub-agent's report and the summary of a long session among it, is not marked.

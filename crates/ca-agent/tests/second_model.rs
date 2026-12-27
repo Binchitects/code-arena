@@ -311,6 +311,19 @@ async fn a_conversation_with_pictures_is_planned_by_the_sessions_model_where_the
 }
 
 #[tokio::test]
+async fn the_sessions_own_model_is_asked_with_the_pictures_where_every_list_says_no() {
+    let d = tempfile::tempdir().expect("temp");
+    let (server, seen) = models(&[("quick", vec![Ok(say("No."))]), ("m", vec![Ok(say("A red square."))])]).await;
+    let mut a = agent(&server, d.path(), file_tools(), Window::default(), Mode::Ask, "sys");
+    routed(&mut a, json!({"turn": {"model": "quick"}}));
+    sight(&a, &[("quick", false), ("m", false)]);
+    a.attached.images = vec![PICTURE.into()];
+    let out = a.turn("what does it show?", &mut Quiet).await.expect("turn");
+    assert_eq!(out.answer, "A red square.");
+    assert_eq!((asked(&seen), pictures_in(&seen)), (vec!["m".to_string()], vec![true]));
+}
+
+#[tokio::test]
 async fn a_routed_step_whose_model_takes_no_pictures_leaves_them_to_the_sessions_and_in_the_conversation() {
     for known in [true, false] {
         let d = tempfile::tempdir().expect("temp");

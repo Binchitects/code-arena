@@ -1701,6 +1701,8 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
         "model" => {
             if let Some(name) = m["model"].as_str().filter(|n| !n.is_empty()) {
                 p.agent.model = name.to_string();
+                // Chosen by the person, again or anew: what its server did with pictures is found out with the next.
+                p.agent.gateway.ask_pictures_anew(name);
                 p.defaulted = false;
                 let _ = p.store.lock().map(|s| s.set_model(&p.session, name, p.agent.policy.mode().name()));
                 if let Some(s) = &p.sync {
@@ -1709,6 +1711,8 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
                 // A level the new model does not offer: the nearest lower one it does.
                 session::fit_thinking(p);
                 send(out, status(p, sh));
+                // The menu no longer says what is not known any more.
+                crate::ide_chat::pickers::tell_sight(sh);
             }
         }
         "thinking" => {
@@ -1875,6 +1879,9 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         Face::Browser { port, open, connect } => {
             if connect && (app.connection.url.is_none() || app.connection.api_key.is_none()) {
                 anyhow::bail!("Code Studio is Arena's: sign in first, code-arena login --url https://YOUR-ARENA");
+            }
+            if connect {
+                crate::screen::in_studio();
             }
             let s = ca_server::start(port, ca_server::built_page()).await?;
             (s.from_page, s.to_pages, Some((s.url, open)), connect.then_some(s.local), Some(s.writers))
@@ -2131,6 +2138,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                     }
                     if sent.done {
                         if !sent.took {
+                            crate::screen::back(&sh, &sent.msg);
                             ide_ext::took(&out, &msg);
                         }
                     } else {
@@ -2294,6 +2302,12 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
                 ide_ext::took(out, m);
                 return false;
             }
+            // And a picture of the screen, which may be of what the turn does.
+            if let Some(rest) = crate::screen::is_ours(&text, &sh.sources) {
+                crate::screen::in_driver(sh, m, rest);
+                ide_ext::took(out, m);
+                return false;
+            }
             if !text.is_empty() && m["when"] == "after" {
                 crate::ide_chat::queue::after(sh, m, text);
             } else if !text.is_empty() {
@@ -2351,6 +2365,7 @@ async fn turn(
         ide_ext::say(&out, &why);
         crate::ide_pr_watch::not_begun(sh, &sent.model, "Pick the project first.");
         sh.kept.of::<Phones>().forget(&sent.msg["key"]);
+        crate::screen::back(sh, &sent.msg);
         return Some(why);
     }
     // `/NAME words`: a command or a skill of the project's or yours (`/one /two words`: each of them).
@@ -2375,6 +2390,7 @@ async fn turn(
                 let why = format!("No command or skill {name}.");
                 ide_ext::say(&out, &why);
                 // What was sent with it went nowhere: a face that holds it may give it back.
+                crate::screen::back(sh, &sent.msg);
                 ide_ext::took(&out, &sent.msg);
                 return Some(why);
             }

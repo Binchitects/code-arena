@@ -117,6 +117,9 @@ fn lock(name: &str, group: &str, kind: Kind, servers: &[ServerRow]) -> Option<&'
     if name == "stop_command" {
         return Some(ts::ALWAYS_ASKS);
     }
+    if name == ca_tools::screen::NAME {
+        return Some(ts::SCREEN_ASKS);
+    }
     let arena_asks = group == "arena" && kind != Kind::Read && !servers.iter().any(|s| s.name == "arena" && s.trusted);
     arena_asks.then_some(ts::ARENA_ASKS)
 }
@@ -217,7 +220,7 @@ fn kind_word(k: Kind) -> &'static str {
 /// How a tool asks now, as the dialog says it.
 fn asks(name: &str, kind: Kind, c: &Choice) -> &'static str {
     match (name, c.approval, kind) {
-        ("stop_command", _, _) => "ask",
+        ("stop_command" | ca_tools::screen::NAME, _, _) => "ask",
         (_, Some(Approval::Ask), _) => "ask",
         (_, Some(Approval::Allow), Kind::Read) | (_, None, Kind::Read) => "never",
         (_, Some(Approval::Allow), _) => "allow",
@@ -417,6 +420,7 @@ mod tests {
         let arena =
             ServerRow { name: "arena".into(), title: "Arena's tools".into(), trusted: false, connected: Some(1) };
         assert_eq!(lock("stop_command", OWN, Kind::Shell, &[]), Some(ts::ALWAYS_ASKS));
+        assert_eq!(lock("screenshot", OWN, Kind::Shell, &[]), Some(ts::SCREEN_ASKS));
         assert_eq!(lock("post", "arena", Kind::Edit, std::slice::from_ref(&arena)), Some(ts::ARENA_ASKS));
         assert_eq!(lock("look", "arena", Kind::Read, &[arena]), None);
         let c = |v: Value| Choice::from_value(&v);
@@ -425,6 +429,7 @@ mod tests {
         assert_eq!(asks("run_shell", Kind::Shell, &c(json!({}))), "mode");
         assert_eq!(asks("run_shell", Kind::Shell, &c(json!({"approval": "allow"}))), "allow");
         assert_eq!(asks("stop_command", Kind::Shell, &c(json!({}))), "ask");
+        assert_eq!(asks("screenshot", Kind::Shell, &c(json!({}))), "ask");
     }
 
     #[test]

@@ -80,4 +80,6 @@ test("a model's one line is its description, or why it cannot be chosen", () => 
   const infos: Info[] = [{ id: "a", description: "Fast and cheap\nmore" }, { id: "b", loaded: false }, { id: "c", loaded: false, on_request: true }];
   const got = modelsOf(["a", "b", "c", "d"], "a", infos);
   assert.deepEqual(got.map((m) => [m.note, m.enabled]), [["Fast and cheap", true], ["Not loaded now", false], ["Loads when asked", true], ["", true]]);
+  const learned: Info[] = [{ id: "a", vision_learned: true }, { id: "b", description: "Fast", vision_learned: false }];
+  assert.deepEqual(modelsOf(["a", "b"], "a", learned).map((m) => m.note), ["Sees images", "Fast · Cannot see images"]);
 });

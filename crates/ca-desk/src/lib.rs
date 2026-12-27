@@ -1,6 +1,6 @@
-//! The desktop's tray behind one interface: an icon, its menu, and what the person presses there. It knows no agent,
-//! no settings and no protocol of ours, and it has no unsafe code: Windows' and macOS' own calls are
-//! `ca_pty::tray`'s, and Linux' tray is spoken to over the session bus, by hand.
+//! The desktop's tray behind one interface: an icon, its menu, and what the person presses there; and a picture of the
+//! screen ([`screen`]). It knows no agent, no settings and no protocol of ours, and it has no unsafe code: Windows' and
+//! macOS' own calls are `ca_pty::tray`'s, and Linux' tray is spoken to over the session bus, by hand.
 //!
 //! Each system's part is taken out by its line in ca-pty's `Cargo.toml` (`ca_pty::tray`); [`Desk::tray`] then says
 //! [`Why::NotHere`] and everything else holds. The parts for Windows and macOS were written without a desktop of theirs to look at.
@@ -23,6 +23,7 @@ mod menu;
 pub mod pet;
 #[cfg(any(target_os = "linux", windows, target_os = "macos", test))]
 mod picture;
+pub mod screen;
 #[cfg(any(target_os = "linux", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod wire;

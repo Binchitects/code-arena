@@ -1,6 +1,6 @@
 //! read_file, write_file, edit_file and list_dir.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ca_llm::ToolDef;
 use serde_json::{Value, json};
@@ -235,6 +235,35 @@ fn asked(args: &Value, shown: &str, total: usize) -> Result<(usize, usize), Stri
     Ok((offset, (offset - 1 + limit.unwrap_or(PAGE)).min(total)))
 }
 
+/// The type of picture a file is, by its first bytes; none for any other file, or one that cannot be read.
+fn picture(real: &Path) -> Option<&'static str> {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(real).ok()?.take(16).read_to_end(&mut head).ok()?;
+    ca_llm::pictures::kind_of(&head)
+}
+
+/// A read of a picture: the turn shows it, and says after these words that it does, and its size. It has no lines to read a part of.
+fn read_picture(real: PathBuf, shown: &str, kind: &str, args: &Value, ctx: &Context) -> Output {
+    // A program of the model's reads text, and is shown nothing.
+    if ctx.result_chars == usize::MAX {
+        return Output::error(format!(
+            "{shown} is not text: it is a picture ({kind}). A read_file call of its own, outside a program, shows it to you."
+        ));
+    }
+    let part = arg_bool(args, "outline")
+        || ["tail", "around"].iter().any(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+        || arg_u64(args, "offset").is_some_and(|n| n > 1);
+    if part {
+        return Output::error(format!(
+            "{shown} is a picture ({kind}): it has no lines. Give its path alone to be shown it."
+        ));
+    }
+    let mut o = Output::ok(format!("{shown} is a picture ({kind})."));
+    o.pictures.push(real);
+    o
+}
+
 /// The file's lines as a read has them: all of them (a file read whole) or an index to read pages by.
 enum Source {
     Whole(String),
@@ -246,13 +275,13 @@ impl Tool for ReadFile {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "read_file".into(),
-            description: "Reads a text file of any size, its lines numbered: from offset (else its first line), as many whole lines as fit in one result (2,000 at most, or limit), then the offset to read on from. A big file: outline it, grep it, read around a line.".into(),
+            description: "Reads a text file of any size, its lines numbered: from offset (else its first line), as many whole lines as fit in one result (2,000 at most, or limit), then the offset to read on from. A big file: outline it, grep it, read around a line. A picture is shown to you.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": path_schema(),
                     "offset": {"type": "integer", "description": "The first line to read, from 1."},
-                    "limit": {"type": "integer", "description": "How many lines to read (2,000 at most)."},
+                    "limit": {"type": "integer", "description": "How many lines to read."},
                     "tail": {"type": "integer", "description": "Read its last N lines."},
                     "around": {"type": "integer", "description": "Read limit lines (40) about this line."},
                     "outline": {"type": "boolean", "description": "Not its lines: its size, lines and kind, and a log's levels and kinds of line, CSV columns, JSON keys, a diff's files or test failures."}
@@ -277,6 +306,9 @@ impl Tool for ReadFile {
             Err(e) => return Output::error(e.to_string()),
         };
         let size = std::fs::metadata(&real).ok().filter(|m| m.is_file()).map(|m| m.len());
+        if let Some(kind) = size.and_then(|_| picture(&real)) {
+            return read_picture(real, &shown, kind, &args, ctx);
+        }
         if arg_bool(&args, "outline") {
             if ["offset", "limit", "tail", "around"].iter().any(|k| args.get(*k).is_some_and(|v| !v.is_null())) {
                 return Output::error("outline goes alone: not with offset, limit, tail or around");
@@ -1387,6 +1419,31 @@ mod tests {
         std::fs::write(d.path().join("bin"), b"\x00\x01\x02").expect("write");
         assert!(ReadFile.run(json!({"path": "bin"}), &ctx).await.text.contains("not text"));
         assert!(ReadFile.run(json!({"path": "../../etc/passwd"}), &ctx).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_given_whole_by_its_bytes_and_a_part_of_it_is_answered_in_words() {
+        let (d, mut ctx) = context();
+        std::fs::write(d.path().join("shot"), b"\x89PNG\r\n\x1a\nbytes").expect("write");
+        std::fs::write(d.path().join("words.png"), "not a picture\n").expect("write");
+        for args in [json!({"path": "shot"}), json!({"path": "shot", "offset": 1, "limit": 2000})] {
+            let o = ReadFile.run(args, &ctx).await;
+            assert_eq!((o.text.as_str(), o.is_error), ("shot is a picture (image/png).", false));
+            assert_eq!(o.pictures, [ctx.workspace.resolve("shot").expect("real")]);
+        }
+        for part in [json!({"offset": 2}), json!({"tail": 5}), json!({"around": 3}), json!({"outline": true})] {
+            let mut args = part;
+            args["path"] = json!("shot");
+            let o = ReadFile.run(args, &ctx).await;
+            assert!(o.is_error && o.pictures.is_empty() && o.text.contains("it has no lines"), "{}", o.text);
+        }
+        let o = ReadFile.run(json!({"path": "words.png"}), &ctx).await;
+        assert!(o.pictures.is_empty() && o.text.contains("not a picture"), "a name makes no picture: {}", o.text);
+        assert!(ReadFile.run(json!({"path": "../shot"}), &ctx).await.pictures.is_empty(), "outside the folder");
+        // A program of the model's reads text.
+        ctx.result_chars = usize::MAX;
+        let o = ReadFile.run(json!({"path": "shot"}), &ctx).await;
+        assert!(o.is_error && o.pictures.is_empty() && o.text.contains("outside a program"), "{}", o.text);
     }
 
     #[tokio::test]

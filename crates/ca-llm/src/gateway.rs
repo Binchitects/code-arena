@@ -8,6 +8,7 @@ use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde_json::Value;
 
+use crate::pictures::{Learned, Sight};
 use crate::providers::{self, AnthropicStream, Kind, Provider};
 use crate::sse::SseReader;
 use crate::types::{Completion, Finish, Message, Request, Role, Sink, Thinking, ToolCall, Usage};
@@ -57,9 +58,31 @@ impl LlmError {
         match self {
             LlmError::Refused(m) => crate::pictures::refused(m),
             LlmError::Status { status: 413, .. } => true,
-            // A server away or overloaded passes with time, whatever its page of HTML holds (`<img`, `image/…`).
-            LlmError::Status { status: 408 | 502..=504 | 529, .. } => false,
+            // A server away or overloaded passes with time, whatever its page of HTML holds (`<img`, `image/…`): there
+            // only the plain words count, which a gateway may hand on under a status of its own.
+            LlmError::Status { status: 408 | 502..=504 | 529, .. } => self.takes_no_pictures(),
             LlmError::Status { message, .. } => crate::pictures::refused(message),
+            _ => false,
+        }
+    }
+
+    /// Whether the refusal says that the model or its server takes no picture at all, for a request that held some: not
+    /// one picture too large or broken, nor too many, and in doubt no.
+    pub fn takes_no_pictures(&self) -> bool {
+        match self {
+            LlmError::Status { status: 413, .. } => false,
+            LlmError::Refused(m) | LlmError::Status { message: m, .. } => crate::pictures::takes_none(m),
+            _ => false,
+        }
+    }
+
+    /// Whether the refusal is of the pictures of tools' results alone, as the gateway says it that knows what the
+    /// request held: a chat template that takes no message between a tool's result and the model's answer.
+    pub fn refuses_tool_pictures(&self) -> bool {
+        match self {
+            LlmError::Refused(m) | LlmError::Status { message: m, .. } => {
+                m.starts_with(crate::pictures::RESULTS_REFUSED)
+            }
             _ => false,
         }
     }
@@ -173,9 +196,11 @@ pub struct Gateway {
     pub agent: Option<String>,
     /// Which model answers a kind of request, how much it thinks, and what is asked when it fails (see [`crate::route`]).
     pub router: crate::route::Router,
-    /// Whether each model sees pictures, as the list last taken said it; one it says nothing of is not in it. Shared
-    /// by every clone.
-    sight: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, bool>>>,
+    /// Whether each model sees pictures, as the list last taken said it; one it says nothing of is not in it. None: no
+    /// list was taken yet. Shared by every clone.
+    sight: std::sync::Arc<std::sync::RwLock<Option<std::collections::HashMap<String, bool>>>>,
+    /// Which models' servers took pictures or refused them in this process.
+    learned: Learned,
     /// What Arena's chat config says of thinking (its presets and default level), when it said it.
     arena_thinking: Option<std::sync::Arc<crate::thinking::Arena>>,
     /// What is known of each model's window and of those that lately did not answer, shared by every clone.
@@ -234,6 +259,7 @@ impl Gateway {
             agent: None,
             router: Default::default(),
             sight: Default::default(),
+            learned: Default::default(),
             arena_thinking: None,
             known: Default::default(),
             tally: None,
@@ -248,8 +274,10 @@ impl Gateway {
 
     /// The servers that answered are kept in `file` and known from it at the next start, so that after a reboot a
     /// name that does not resolve yet, or a captive portal's certificate, at a server that answered before is waited
-    /// for as an outage. Only scheme, host and port are written.
+    /// for as an outage. Only scheme, host and port are written. What is learned of the models' sight is shared with
+    /// this process's other gateways of the same file, and never written.
     pub fn remember_reached(&mut self, file: std::path::PathBuf) {
+        self.learned = Learned::kept_beside(&file);
         if let (Ok(text), Ok(mut r)) = (std::fs::read_to_string(&file), self.reached.lock()) {
             r.extend(text.lines().filter(|l| !l.is_empty()).map(str::to_string));
         }
@@ -288,7 +316,14 @@ impl Gateway {
     /// it says of which models see pictures is kept (see [`Gateway::sees_pictures`]).
     pub fn with_levels(&self, mut models: Vec<ModelInfo>) -> Vec<ModelInfo> {
         if let Ok(mut sight) = self.sight.write() {
-            *sight = models.iter().filter(|m| !m.vision_unsaid).map(|m| (m.id.clone(), m.vision)).collect();
+            *sight = Some(models.iter().filter(|m| !m.vision_unsaid).map(|m| (m.id.clone(), m.vision)).collect());
+        }
+        let mut servers: std::collections::HashMap<String, Vec<ModelInfo>> = Default::default();
+        for m in &models {
+            servers.entry(self.server_of(&m.id).0).or_default().push(m.clone());
+        }
+        for (server, theirs) in servers {
+            self.learned.list(server, theirs);
         }
         self.known.list(&models);
         for m in &mut models {
@@ -299,9 +334,44 @@ impl Gateway {
         models
     }
 
-    /// Whether a model sees pictures, as its list says; none: nothing is said of it.
-    pub fn sees_pictures(&self, model: &str) -> Option<bool> {
-        self.sight.read().ok()?.get(model).copied()
+    /// Whether a model is sent pictures. This is the one place that decides it, for the turn and for every face: yes,
+    /// unless its server refused them for it in this process. Its list's "no" is a hint ([`Sight::ListedNot`]).
+    pub fn sees_pictures(&self, model: &str) -> Sight {
+        match self.took_pictures(model) {
+            Some(true) => return Sight::Sees,
+            Some(false) => return Sight::Refused,
+            None => {}
+        }
+        match self.sight.read().ok().and_then(|s| s.as_ref()?.get(model).copied()) {
+            Some(true) => Sight::Sees,
+            Some(false) => Sight::ListedNot,
+            None => Sight::Unsaid,
+        }
+    }
+
+    /// What came of the pictures a model was last sent in this process: taken, or refused; none: it was sent none yet.
+    pub fn took_pictures(&self, model: &str) -> Option<bool> {
+        self.learned.took(&self.server_of(model))
+    }
+
+    /// Whether the pictures of tools' results are sent to a model: yes, unless its server refused them there in this
+    /// process while it takes a person's (a chat template that wants the roles to alternate).
+    pub fn takes_tool_pictures(&self, model: &str) -> bool {
+        !self.learned.results_refused(&self.server_of(model))
+    }
+
+    /// What was learned of a model's sight is let go, and found out with the next picture: the person chose the model
+    /// again, which is their way to say that its server is another now (a projector added).
+    pub fn ask_pictures_anew(&self, model: &str) {
+        self.learned.unlearn(&self.server_of(model));
+    }
+
+    /// The server a model is asked of, and its name there.
+    fn server_of(&self, model: &str) -> crate::pictures::Of {
+        match self.route(model) {
+            Some((p, _, name)) => (p.url.clone(), name.to_string()),
+            None => (self.base.clone(), model.to_string()),
+        }
     }
 
     /// A model's window and its longest answer, in tokens, as the list last taken says them, the window less where an
@@ -580,7 +650,14 @@ impl Gateway {
     /// are not for chat (embeddings, speech) are left out.
     /// Arena and each provider are asked at once, so a slow one costs its own wait only; the list keeps Arena's
     /// first, then the providers' in their order.
+    ///
+    /// Asked of a gateway whose list was taken already ([`Gateway::with_levels`]), the person wants it read anew (a
+    /// server started again, a provider added): what was learned of the models' sight is forgotten, and found out anew.
     pub async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        if self.sight.read().is_ok_and(|s| s.is_some()) {
+            self.learned.forget(&self.base);
+            self.providers.iter().for_each(|(p, _)| self.learned.forget(&p.url));
+        }
         let providers = futures_util::future::join_all(self.providers.iter().map(|(p, k)| self.provider_models(p, k)));
         let arena = async { if self.primary { Some(self.arena_models().await) } else { None } };
         let (answers, mine) = futures_util::future::join(providers, arena).await;
@@ -699,6 +776,8 @@ impl Gateway {
             at += 1;
         }
         let mut own_failed = None;
+        // The fallback model asked again without the pictures it refused.
+        let mut named_only = None;
         loop {
             let model = chain[at].clone();
             asked.model.clone_from(&model);
@@ -718,6 +797,14 @@ impl Gateway {
             self.learn_window(&model, &failed.error);
             let shown = watched.any && sink.keeps();
             let other = model != *own;
+            let refuses = failed.error.takes_no_pictures();
+            // The request's own model failed before this one, and there is no other to look at the pictures: it is asked
+            // again with their names. A route's model leaves them to the session's own, which its caller asks.
+            if refuses && other && at > 0 && request.routed_from.is_none() && !asked.brief && named_only != Some(at) {
+                named_only = Some(at);
+                sink.notice(&format!("{model} refused the pictures ({}): asking again without them.", failed.error));
+                continue;
+            }
             let next = if let LlmError::ContextOverflow { overflow, .. } = &mut failed.error {
                 overflow.other_model = other;
                 // The shared cache full is a wait, not a window: the caller asks again.
@@ -727,7 +814,8 @@ impl Gateway {
                 }
                 on && at + 1 < chain.len()
             } else {
-                if asked.brief {
+                // One that takes no pictures did answer.
+                if asked.brief && !refuses {
                     self.rest(&model);
                 }
                 at + 1 < chain.len()
@@ -802,6 +890,32 @@ impl Gateway {
         if let Some(why) = self.held_for(&request.model) {
             return Err(Failed { error: LlmError::Refused(why), another: Another::No });
         }
+        let named;
+        let mut request = request;
+        // What was learned of it before this request: refused all the same without them, the pictures were not why.
+        let sees = self.sees_pictures(&request.model);
+        let (none_taken, no_results) = (sees == Sight::Refused, !self.takes_tool_pictures(&request.model));
+        if request.messages.iter().any(|m| !m.images.is_empty()) {
+            if none_taken || no_results {
+                // Its server takes none, or none of a tool's: what is still in the conversation is not sent to be
+                // refused again (the turn names them itself; this is for every other request).
+                let mut r = request.clone();
+                match none_taken {
+                    true => crate::pictures::leave_out(&mut r.messages),
+                    false => crate::pictures::leave_out_results(&mut r.messages),
+                };
+                named = r;
+                request = &named;
+            }
+            // Kept for a request that shows what it is told.
+            if sees == Sight::ListedNot
+                && request.messages.iter().any(|m| !m.images.is_empty())
+                && sink.keeps()
+                && self.learned.tell(self.server_of(&request.model))
+            {
+                sink.notice(&crate::pictures::doubted(&request.model));
+            }
+        }
         let (url, auth, mut body) = match self.route(&request.model) {
             Some((p, key, model)) => match p.kind {
                 Kind::OpenAi => (
@@ -812,7 +926,7 @@ impl Gateway {
                 Kind::Anthropic => (
                     format!("{}/v1/messages", p.url),
                     Auth::Anthropic(key.clone()),
-                    providers::anthropic_body(&request.to_wire(), model, &request.thinking),
+                    providers::anthropic_body(&request.to_wire_in_results(), model, &request.thinking),
                 ),
             },
             None if !self.primary => {
@@ -894,6 +1008,40 @@ impl Gateway {
                 Err(Attempt::Fail(_)) => {}
             }
             drop(open);
+            let failed = match &answered {
+                Err(Attempt::Http { error, .. } | Attempt::Fail(error)) => Some(error),
+                _ => None,
+            };
+            // One that is of a result's pictures alone, or may be, says nothing of a person's.
+            let of_results = failed.is_some_and(|e| {
+                e.refuses_tool_pictures()
+                    || e.refuses_pictures() && crate::pictures::of_a_result(&e.to_string(), pictures_in_results(&body))
+            });
+            // Nor, where its words are of one picture (too large, broken), of the next result's.
+            let no_results_now = of_results && !failed.is_some_and(|e| crate::pictures::of_one(&e.to_string()));
+            // The same words for a request that held none of what was taken for their cause.
+            let not_why = failed.is_some_and(|e| {
+                let pictures = !has_pictures(&body) && e.refuses_pictures();
+                none_taken && pictures
+                    || no_results
+                        && !(step_pictures(&body) || pictures_in_results(&body))
+                        && (pictures || crate::pictures::after_results(&e.to_string(), true))
+            });
+            let took = match failed {
+                None if answered.is_ok() => Some(true),
+                Some(e) if e.takes_no_pictures() && !of_results => Some(false),
+                _ => None,
+            };
+            let of = || self.server_of(&request.model);
+            if no_results_now {
+                self.learned.learn_results_refused(of());
+            } else if let Some(took) = took.filter(|_| has_pictures(&body)) {
+                self.learned.learn(of(), took);
+            } else if not_why {
+                // Refused in such words without them too (a template's, with no message of a step's pictures): the
+                // pictures were not why, and nothing is known of them.
+                self.learned.unlearn(&of());
+            }
             match answered {
                 Err(Attempt::Busy { message, .. }) if brief => {
                     return Err(Failed { error: LlmError::Away(message), another: Another::No });
@@ -1163,6 +1311,18 @@ impl Gateway {
                 return Err(Attempt::Busy { message: m, again });
             }
             let refusal = failure(status, &text, &url);
+            // A template that takes no message after a tool's result, where the step's pictures go: said before its
+            // words, which name no picture.
+            let results = crate::pictures::after_results(&refusal.to_string(), step_pictures(body));
+            let refusal = match refusal {
+                LlmError::Status { status, message } if results => {
+                    LlmError::Status { status, message: format!("{}: {message}", crate::pictures::RESULTS_REFUSED) }
+                }
+                LlmError::Refused(m) if results => {
+                    LlmError::Refused(format!("{}: {m}", crate::pictures::RESULTS_REFUSED))
+                }
+                other => other,
+            };
             // A server that takes no pictures says so with a 500 (llama.cpp): asked again as it is, it says it again.
             let pictures = refusal.refuses_pictures() && status != StatusCode::TOO_MANY_REQUESTS && has_pictures(body);
             if !matches!(refusal, LlmError::ContextOverflow { .. }) && !pictures && transient(status, &text) {
@@ -1183,7 +1343,9 @@ impl Gateway {
                 let status = Some(status.as_u16());
                 return Err(Attempt::Retry { why, after, outage, status, lasting: false, takes });
             }
-            let another = another_for_status(status.as_u16(), &text);
+            // Nor is it an outage, which a fallback model is asked for: the caller asks again without them.
+            let none = pictures && (refusal.takes_no_pictures() || refusal.refuses_tool_pictures());
+            let another = if none { Another::No } else { another_for_status(status.as_u16(), &text) };
             return Err(Attempt::Http { error: refusal, another });
         }
         let mut answer = Assembly { tool_names: names.to_vec(), ..Default::default() };
@@ -1236,6 +1398,10 @@ impl Gateway {
                         first.get_or_insert_with(|| started.elapsed());
                     }
                     Ok(false) => {}
+                    // The pictures refused, however the server names the failure.
+                    Err(LlmError::Away(m)) if !shown && no_pictures_taken(&m, body) => {
+                        return Err(Attempt::Fail(LlmError::Refused(m)));
+                    }
                     // An overload or a server's failure said in the stream, or an event garbled, before any of the
                     // answer: tried again as a failed request is. After some of it, it ends the request as a failure
                     // that time may cure ([`LlmError::Away`]): a run that goes on asks again.
@@ -1259,6 +1425,7 @@ impl Gateway {
                 None => answer.take(&data, sink),
             }
             .map_err(|e| match e {
+                LlmError::Away(m) if !shown && no_pictures_taken(&m, body) => Attempt::Fail(LlmError::Refused(m)),
                 LlmError::Away(m) if !shown => Attempt::retry(m),
                 e => Attempt::Fail(e),
             })?;
@@ -1288,10 +1455,38 @@ fn listed_window(m: &Value) -> Option<u64> {
     ["max_model_len", "context_length", "context_window"].iter().find_map(|k| m.get(*k)?.as_u64()).filter(|w| *w > 0)
 }
 
-/// Whether a request's body holds a picture, as either kind of provider is sent one.
+/// Whether a request's body holds a picture, as either kind of provider is sent one: a part of a message, or (Anthropic's)
+/// of a tool's result in one.
 fn has_pictures(body: &Value) -> bool {
-    let mut parts = body["messages"].as_array().into_iter().flatten().filter_map(|m| m["content"].as_array()).flatten();
-    parts.any(|p| p["type"] == "image_url" || p["type"] == "image")
+    parts(body).any(is_picture) || pictures_in_results(body)
+}
+
+/// Whether one of them is inside a tool's result, as Anthropic's API takes them.
+fn pictures_in_results(body: &Value) -> bool {
+    parts(body).any(|p| p["content"].as_array().is_some_and(|c| c.iter().any(is_picture)))
+}
+
+/// Whether it holds the message that carries the pictures of a step's results, as OpenAI's shape has them.
+fn step_pictures(body: &Value) -> bool {
+    let messages = body["messages"].as_array().into_iter().flatten();
+    messages.filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_array()).any(|parts| {
+        parts.iter().any(is_picture)
+            && parts.iter().any(|p| p["text"].as_str().is_some_and(|t| t.starts_with(crate::pictures::STEP_PICTURES)))
+    })
+}
+
+fn parts(body: &Value) -> impl Iterator<Item = &Value> {
+    body["messages"].as_array().into_iter().flatten().filter_map(|m| m["content"].as_array()).flatten()
+}
+
+fn is_picture(part: &Value) -> bool {
+    part["type"] == "image_url" || part["type"] == "image"
+}
+
+/// Whether a failure the stream sent says that the model takes none of the request's pictures, whatever kind of failure
+/// it is called. An outage whose words only name an image is one all the same.
+fn no_pictures_taken(words: &str, body: &Value) -> bool {
+    crate::pictures::takes_none(words) && has_pictures(body)
 }
 
 fn local_engine(p: &Provider) -> bool {
@@ -1962,6 +2157,19 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_in_a_tools_result_is_seen_in_the_body_of_either_kind() {
+        let mut shown = Message::tool("a", "x.png");
+        let holds = |m: &Message| {
+            let r = Request { messages: vec![Message::user("look"), m.clone()], ..Default::default() };
+            let inside = providers::anthropic_body(&r.to_wire_in_results(), "m", &Thinking::Default);
+            [has_pictures(&r.to_wire()), has_pictures(&inside)]
+        };
+        assert_eq!(holds(&shown), [false, false]);
+        shown.images = vec!["data:image/png;base64,AAAA".into()];
+        assert_eq!(holds(&shown), [true, true]);
+    }
+
+    #[test]
     fn a_server_that_is_away_refuses_no_picture_whatever_its_page_says() {
         let page = "<html><style>.a{background-image:url(x)}</style>Bad gateway</html>";
         let said = |n: u16| failure(StatusCode::from_u16(n).expect("status"), page, "u").refuses_pictures();
@@ -1969,6 +2177,315 @@ mod tests {
             assert!(!said(away), "{away}");
         }
         assert!(said(500) && said(422) && said(413));
+    }
+
+    /// A server of `/v1/chat/completions` that answers each request by `says` (its body, and whether it holds a picture),
+    /// and the models asked, each with whether it was sent a picture.
+    async fn sighted(
+        says: impl Fn(&str, bool) -> ResponseTemplate + Send + Sync + 'static,
+    ) -> (MockServer, std::sync::Arc<std::sync::Mutex<Vec<(String, bool)>>>) {
+        let server = MockServer::start().await;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let to = seen.clone();
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(move |r: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&r.body).expect("json");
+                let model = body["model"].as_str().unwrap_or_default().to_string();
+                let holds = has_pictures(&body);
+                to.lock().expect("lock").push((model.clone(), holds));
+                says(&model, holds)
+            })
+            .mount(&server)
+            .await;
+        (server, seen)
+    }
+
+    fn fine() -> ResponseTemplate {
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(sse(&[r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#, "[DONE]"]))
+    }
+
+    fn refusal(status: u16, words: &str) -> ResponseTemplate {
+        ResponseTemplate::new(status).set_body_json(serde_json::json!({"error": {"message": words}}))
+    }
+
+    const NO_PROJECTOR: &str = "litellm.InternalServerError: InternalServerError: OpenAIException - image input is not supported - hint: if this is unexpected, you may need to provide the mmproj. Received Model Group=m";
+
+    fn with_picture(model: &str) -> Request {
+        let mut m = Message::user("this?");
+        m.images = vec!["data:image/png;base64,AAAA".into()];
+        Request { model: model.into(), messages: vec![m], ..Default::default() }
+    }
+
+    fn listed(id: &str, vision: bool) -> ModelInfo {
+        ModelInfo { id: id.into(), vision, ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn a_model_its_list_says_does_not_see_is_sent_the_picture_and_the_person_is_told_once() {
+        let (server, seen) = sighted(|_, _| fine()).await;
+        let g = gateway(&server);
+        g.with_levels(vec![listed("m", false)]);
+        assert_eq!(g.sees_pictures("m"), Sight::ListedNot);
+        // One that shows nothing is not what tells it.
+        g.complete(&Request { messages: vec![Message::user("hi")], ..with_picture("m") }, &mut Quiet)
+            .await
+            .expect("answers");
+        assert_eq!(g.took_pictures("m"), None, "nothing is learned without a picture");
+        let mut sink = Collect::default();
+        g.complete(&with_picture("m"), &mut sink).await.expect("answers");
+        assert_eq!(sink.notices, ["m's list says it does not see images. They are sent to find out."]);
+        assert_eq!(g.clone().sees_pictures("m"), Sight::Sees, "it took them");
+        g.complete(&with_picture("m"), &mut sink).await.expect("answers");
+        assert_eq!(sink.notices.len(), 1, "no more is said of it");
+        assert_eq!(seen.lock().expect("lock").iter().filter(|(_, holds)| *holds).count(), 2);
+        // The same list taken again changes nothing; read anew by the person, it is found out anew.
+        g.with_levels(vec![listed("m", false)]);
+        assert_eq!(g.sees_pictures("m"), Sight::Sees);
+        let _ = g.models().await;
+        assert_eq!(g.sees_pictures("m"), Sight::ListedNot);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_takes_no_pictures_is_asked_once_and_from_then_on_given_their_names() {
+        // A server's own 500, and the statuses a gateway may hand it on under.
+        for status in [400, 500, 503] {
+            let (server, seen) =
+                sighted(move |_, holds| if holds { refusal(status, NO_PROJECTOR) } else { fine() }).await;
+            let g = gateway(&server);
+            // Nor is it an outage: no fallback is asked, and the list is not looked at.
+            let request = Request { fallback: vec!["other".into()], ..with_picture("m") };
+            let mut sink = Collect::default();
+            let e = g.complete(&request, &mut sink).await.expect_err("refused");
+            assert!(e.refuses_pictures() && e.takes_no_pictures(), "{status}: {e}");
+            assert!(sink.notices.is_empty(), "{:?}", sink.notices);
+            assert_eq!(g.sees_pictures("m"), Sight::Refused);
+            g.complete(&request, &mut sink).await.expect("answers without them");
+            assert_eq!(*seen.lock().expect("lock"), [("m".to_string(), true), ("m".to_string(), false)], "{status}");
+            let all = server.received_requests().await.expect("kept");
+            assert!(all[1].body_json::<Value>().expect("json").to_string().contains(crate::pictures::REFUSED));
+            // Another list is another engine.
+            g.with_levels(vec![listed("m", false)]);
+            assert_eq!(g.sees_pictures("m"), Sight::Refused, "the first list taken");
+            g.with_levels(vec![listed("m", true)]);
+            assert_eq!(g.sees_pictures("m"), Sight::Sees);
+        }
+    }
+
+    #[tokio::test]
+    async fn one_picture_refused_is_not_the_models_blindness() {
+        for (status, words) in [
+            (413, "Request Entity Too Large"),
+            (400, "messages.0.content.1.image.source.base64: image exceeds 5 MB maximum"),
+            (500, "Failed to load image or audio file"),
+            (400, "At most 1 image(s) may be provided in one prompt."),
+        ] {
+            let (server, seen) = sighted(move |_, _| refusal(status, words)).await;
+            let g = gateway(&server);
+            let e = g.complete(&with_picture("m"), &mut Quiet).await.expect_err("refused");
+            assert!(e.refuses_pictures() && !e.takes_no_pictures(), "{e}");
+            assert_eq!(seen.lock().expect("lock").len(), 1, "asked once: {words}");
+            assert_eq!(g.sees_pictures("m"), Sight::Unsaid, "{words}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_said_in_the_stream_is_not_waited_out() {
+        for error in [
+            serde_json::json!({"error": {"code": 500, "type": "server_error", "message": NO_PROJECTOR}}),
+            serde_json::json!({"error": {"code": "500", "type": "internal_error", "message": NO_PROJECTOR}}),
+        ] {
+            let (server, seen) = sighted(move |_, _| {
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse(&[&error.to_string()]))
+            })
+            .await;
+            let g = gateway(&server);
+            let e = g.complete(&with_picture("m"), &mut Quiet).await.expect_err("refused");
+            assert!(e.takes_no_pictures(), "{e}");
+            assert_eq!(seen.lock().expect("lock").len(), 1);
+            assert_eq!(g.sees_pictures("m"), Sight::Refused);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_outage_said_in_the_stream_that_names_an_image_is_waited_out_with_the_pictures() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let (server, seen) = sighted(move |_, _| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0 {
+                return fine();
+            }
+            let error = serde_json::json!({"error": {"code": 503, "type": "server_error",
+                "message": "The server is overloaded. Received Model Group=qwen-image"}});
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse(&[&error.to_string()]))
+        })
+        .await;
+        let g = gateway(&server);
+        g.complete(&with_picture("m"), &mut Quiet).await.expect("answers after it");
+        assert_eq!(*seen.lock().expect("lock"), [("m".to_string(), true), ("m".to_string(), true)]);
+        assert_eq!(g.sees_pictures("m"), Sight::Sees);
+    }
+
+    #[tokio::test]
+    async fn anthropics_shape_of_a_refusal_is_known() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/messages"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"type": "error",
+                "error": {"type": "invalid_request_error", "message": "'old' does not support image input."}})))
+            .mount(&server)
+            .await;
+        let (p, _) = provider("theirs", &server, None);
+        let p = Provider { kind: Kind::Anthropic, ..p };
+        let g = Gateway::standalone(vec![(p, Secret::new("k"))], None).expect("gateway");
+        let e = g.complete(&with_picture("theirs:old"), &mut Quiet).await.expect_err("refused");
+        assert!(e.takes_no_pictures(), "{e}");
+        assert_eq!(g.sees_pictures("theirs:old"), Sight::Refused);
+        assert_eq!(g.sees_pictures("old"), Sight::Unsaid, "that server's model of the name, no other");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_that_may_be_of_a_results_picture_alone_teaches_nothing_of_the_model() {
+        let shown = |inside: bool| {
+            let (mut asked, mut result) = (Message::assistant(""), Message::tool("c1", "x.png"));
+            asked.tool_calls = vec![ToolCall { id: "c1".into(), name: "read_file".into(), arguments: "{}".into() }];
+            let mut person = Message::user("this?");
+            let holds = if inside { &mut result } else { &mut person };
+            holds.images = vec!["data:image/png;base64,AAAA".into()];
+            vec![person, asked, result]
+        };
+        let large = "messages.2.content.0.tool_result.content.1.image.source.base64: image exceeds 5 MB maximum";
+        for (words, inside, learned, results) in [
+            ("messages.2.content.0.tool_result.content must be a string", true, Sight::Unsaid, false),
+            ("tool_result does not support image content", true, Sight::Unsaid, false),
+            // One picture's fault says nothing of the next result's.
+            (large, true, Sight::Unsaid, true),
+            ("'old' does not support image input.", true, Sight::Refused, true),
+            ("messages.0.content must be a string", false, Sight::Refused, true),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(path("/v1/messages"))
+                .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"type": "error",
+                    "error": {"type": "invalid_request_error", "message": words}})))
+                .mount(&server)
+                .await;
+            let (p, _) = provider("theirs", &server, None);
+            let p = Provider { kind: Kind::Anthropic, ..p };
+            let g = Gateway::standalone(vec![(p, Secret::new("k"))], None).expect("gateway");
+            let request = Request { model: "theirs:old".into(), messages: shown(inside), ..Default::default() };
+            let e = g.complete(&request, &mut Quiet).await.expect_err("refused");
+            assert!(e.refuses_pictures(), "asked again without them either way: {e}");
+            assert_eq!(g.sees_pictures("theirs:old"), learned, "{words}");
+            // What is of a result's alone is known of the results from then on, and the person's are sent.
+            assert_eq!(g.takes_tool_pictures("theirs:old"), results, "{words}");
+        }
+        // As OpenAI's shape has it, a step's pictures are a message as a person's are: the words are about them.
+        let (server, _) =
+            sighted(|_, holds| if holds { refusal(400, "messages[3].content must be a string") } else { fine() }).await;
+        let g = gateway(&server);
+        let request = Request { model: "m".into(), messages: shown(true), ..Default::default() };
+        g.complete(&request, &mut Quiet).await.expect_err("refused");
+        assert_eq!(g.sees_pictures("m"), Sight::Refused);
+    }
+
+    /// A person's picture, then a step whose result shows one.
+    fn with_a_tools_picture(model: &str) -> Request {
+        let mut r = with_picture(model);
+        let (mut asked, mut result) = (Message::assistant(""), Message::tool("c1", "x.png"));
+        asked.tool_calls = vec![ToolCall { id: "c1".into(), name: "read_file".into(), arguments: "{}".into() }];
+        result.images = vec!["data:image/png;base64,BBBB".into()];
+        r.messages.extend([asked, result]);
+        r
+    }
+
+    const STRICT: &str =
+        "After the optional system message, conversation roles must alternate user/assistant/user/assistant/...";
+
+    #[tokio::test]
+    async fn a_template_that_takes_no_message_after_a_result_is_asked_once_and_keeps_the_persons_pictures() {
+        // llama.cpp says a template's refusal with a 500, vLLM with a 400.
+        for status in [500, 400] {
+            let server = MockServer::start().await;
+            Mock::given(path("/v1/chat/completions"))
+                .respond_with(move |r: &wiremock::Request| {
+                    let body: Value = serde_json::from_slice(&r.body).expect("json");
+                    if step_pictures(&body) { refusal(status, STRICT) } else { fine() }
+                })
+                .mount(&server)
+                .await;
+            let g = gateway(&server);
+            let request = Request { fallback: vec!["other".into()], ..with_a_tools_picture("m") };
+            let e = g.complete(&request, &mut Quiet).await.expect_err("refused");
+            assert!(e.refuses_tool_pictures() && e.refuses_pictures() && !e.takes_no_pictures(), "{status}: {e}");
+            assert_eq!(server.received_requests().await.expect("kept").len(), 1, "no outage, no other model");
+            assert!(g.sees_pictures("m").sent() && !g.takes_tool_pictures("m"));
+            g.complete(&request, &mut Quiet).await.expect("answers");
+            let all = server.received_requests().await.expect("kept");
+            let sent = all[1].body_json::<Value>().expect("json").to_string();
+            assert!(sent.contains("base64,AAAA") && !sent.contains("base64,BBBB"), "the person's goes: {sent}");
+            assert!(sent.contains(crate::pictures::RESULT_UNTAKEN), "{sent}");
+            assert_eq!(g.sees_pictures("m"), Sight::Sees);
+            // Chosen again by the person, it is found out anew.
+            g.ask_pictures_anew("m");
+            assert!(g.takes_tool_pictures("m") && g.sees_pictures("m") == Sight::Unsaid);
+        }
+        // The same words where the request held no such message are no word on pictures.
+        let (server, _) = sighted(|_, _| refusal(400, STRICT)).await;
+        let g = gateway(&server);
+        let e = g.complete(&with_picture("m"), &mut Quiet).await.expect_err("refused");
+        assert!(!e.refuses_pictures() && g.takes_tool_pictures("m"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn what_is_refused_without_the_pictures_too_was_not_refused_for_them() {
+        // A server that says of every request what others say of a picture.
+        // Asked again as it was, or as the turn asks again: with the pictures named already.
+        for (words, named) in [("messages[1].content must be a string", false), (STRICT, false), (STRICT, true)]
+            .into_iter()
+            .chain([("messages[1].content must be a string", true)])
+        {
+            let (server, _) = sighted(move |_, _| refusal(400, words)).await;
+            let g = gateway(&server);
+            let mut request = with_a_tools_picture("m");
+            g.complete(&request, &mut Quiet).await.expect_err("refused");
+            assert!(!g.sees_pictures("m").sent() || !g.takes_tool_pictures("m"), "taken for the pictures: {words}");
+            if named && g.sees_pictures("m").sent() {
+                crate::pictures::leave_out_results(&mut request.messages);
+            } else if named {
+                crate::pictures::leave_out(&mut request.messages);
+            }
+            g.complete(&request, &mut Quiet).await.expect_err("refused again");
+            let sent = server.received_requests().await.expect("kept");
+            let last = sent[1].body_json::<Value>().expect("json");
+            assert!(sent.len() == 2 && !step_pictures(&last), "asked without what was taken for the cause: {words}");
+            assert!(g.sees_pictures("m").sent() && g.takes_tool_pictures("m"), "nothing is known of them: {words}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fallback_that_takes_no_pictures_answers_without_them_where_the_requests_own_model_is_gone() {
+        let (server, seen) = sighted(|model, holds| match (model, holds) {
+            ("m", _) => refusal(404, "The model `m` does not exist"),
+            (_, true) => refusal(400, "small is not a multimodal model"),
+            _ => fine(),
+        })
+        .await;
+        let g = gateway(&server);
+        let mut sink = Collect::default();
+        let request = Request { fallback: vec!["small".into()], ..with_picture("m") };
+        g.complete(&request, &mut sink).await.expect("answers");
+        let small = |holds| ("small".to_string(), holds);
+        assert_eq!(*seen.lock().expect("lock"), [("m".to_string(), true), small(true), small(false)]);
+        assert!(sink.notices.last().is_some_and(|n| n.starts_with("small refused the pictures")), "{:?}", sink.notices);
+        assert_eq!(g.sees_pictures("m"), Sight::Unsaid);
+        // A preference is passed over for the next, and does not rest: it answered.
+        let brief = Request { brief: true, fallback: vec!["m".into()], ..with_picture("small2") };
+        let _ = g.complete(&brief, &mut sink).await;
+        assert!(!g.resting("small2"));
+        assert_eq!(seen.lock().expect("lock").last(), Some(&("m".to_string(), true)));
     }
 
     #[test]
@@ -1984,7 +2501,7 @@ mod tests {
         let copy = g.clone();
         assert_eq!(
             ["sees", "blind", "new", "other"].map(|m| copy.sees_pictures(m)),
-            [Some(true), Some(false), None, None]
+            [Sight::Sees, Sight::ListedNot, Sight::Unsaid, Sight::Unsaid]
         );
     }
 

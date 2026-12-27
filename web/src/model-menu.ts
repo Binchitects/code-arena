@@ -27,8 +27,12 @@ export type Info = {
   default_thinking?: string;
   /** Whether it sees pictures. */
   vision?: boolean;
-  /** With `vision: false`: nothing says whether it sees them, so it is sent them. */
+  /** With `vision: false`: nothing tells whether it sees them, so it is sent them. */
   vision_unsaid?: boolean;
+  /** False beside it: its list says that it does not see them. */
+  vision_listed?: boolean;
+  /** What came of the pictures it was sent: taken, or refused. */
+  vision_learned?: boolean;
 };
 
 export type Model = { id: string; note: string; enabled: boolean };
@@ -105,12 +109,14 @@ export function found(models: Model[], now: string, recent: string[], typed: str
   return rows.length > 0 ? rows : [{ kind: "empty", text: "No match" }];
 }
 
-/** The models as the menu takes them: each with the one line the session says of it. */
+/** The models as the menu takes them: each with the one line the session says of it, and what was learned of its sight. */
 export function modelsOf(ids: string[], now: string, infos: Info[]): Model[] {
   const all = now && !ids.includes(now) ? [now, ...ids] : ids;
   return all.map((id) => {
     const i = infos.find((x) => x.id === id);
-    const note = i?.description?.trim() ? i.description.trim().split("\n")[0] : i?.loaded === false ? (i.on_request ? "Loads when asked" : "Not loaded now") : "";
+    const said = i?.description?.trim() ? i.description.trim().split("\n")[0] : i?.loaded === false ? (i.on_request ? "Loads when asked" : "Not loaded now") : "";
+    const sees = i?.vision_learned === undefined ? "" : i.vision_learned ? "Sees images" : "Cannot see images";
+    const note = [said, sees].filter(Boolean).join(" · ");
     return { id, note, enabled: !i || i.loaded !== false || !!i.on_request };
   });
 }

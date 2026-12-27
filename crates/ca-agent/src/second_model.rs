@@ -5,7 +5,8 @@
 //! model cannot answer the session's own takes the work over from where it stands. The session's own steps in plan
 //! mode keep the session's conversation: one that does not fit the plan's model is asked of the session's, so
 //! planning neither overflows a smaller window nor has the conversation summarized for it. Nor is a conversation with
-//! pictures asked of a model that does not see them.
+//! pictures asked of a model whose list says that it does not see them: the list's word is enough where the session's own
+//! model can look instead, which is sent them whatever its list says.
 
 use std::sync::Arc;
 
@@ -168,13 +169,10 @@ impl Agent {
         events: &mut dyn Events,
     ) -> Option<Thinking> {
         let router = &self.gateway.router;
-        // Where the session's own model does not see either, no other is kept from its work for them.
-        let pictures = request.messages.iter().any(|m| !m.images.is_empty())
-            && self.gateway.sees_pictures(&self.model) != Some(false);
+        // Where the session's own model takes none either, no other is kept from its work for them.
+        let pictures = request.messages.iter().any(|m| !m.images.is_empty()) && self.sees().sent();
         let blind = |model: &str| {
-            pictures
-                && model != self.model
-                && (steps.refused_pictures || self.gateway.sees_pictures(model) == Some(false))
+            pictures && model != self.model && (steps.refused_pictures || self.gateway.sees_pictures(model).says_no())
         };
         let mut unseen = None;
         request.plan = self.policy.mode() == crate::policy::Mode::Plan && router.get("plan").is_some();

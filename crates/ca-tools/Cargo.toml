@@ -11,6 +11,8 @@ rust-version.workspace = true
 # The browser tools' pictures and traces, as the DevTools protocol sends them.
 base64 = "0.22"
 ca-core.workspace = true
+# A picture of the screen, by the desktop's own way.
+ca-desk.workspace = true
 ca-llm.workspace = true
 # Which addresses are no public host's, as web_fetch has it.
 ca-net.workspace = true

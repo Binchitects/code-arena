@@ -411,8 +411,9 @@ impl Tool for VmScreenshot {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "vm_screenshot".into(),
-            description: "Saves a running virtual machine's screen as a picture in .code-arena/vm, and says where."
-                .into(),
+            description:
+                "Shows you a running virtual machine's screen, saves the picture in .code-arena/vm, and says where."
+                    .into(),
             parameters: schema(json!({}), &[]),
         }
     }
@@ -428,7 +429,10 @@ impl Tool for VmScreenshot {
             Err(o) => return o,
         };
         match save_screen(&mut vm, ctx).await {
-            Ok(f) => vm.told(format!("The screen of {} is in {}.", vm.name, shown(&f, ctx))),
+            Ok(f) => {
+                let o = vm.told(format!("The screen of {} is in {}.", vm.name, shown(&f, ctx)));
+                Output { pictures: vec![f], ..o }
+            }
             Err(o) => o,
         }
     }
@@ -595,7 +599,8 @@ impl Tool for VmTest {
         let os = Os::of(args["os"].as_str());
         let snap = s(&args, "snapshot").trim().to_string();
         let mut steps: Vec<String> = vec![];
-        let result = test(&mut vm, ctx, &args, os, &snap, &command, &mut steps).await;
+        let mut pictures = vec![];
+        let result = test(&mut vm, ctx, &args, os, (&snap, &command), &mut steps, &mut pictures).await;
         // The machine goes back to the snapshot, whatever the test did.
         if !snap.is_empty() && args["keep"] != true {
             let _ = vm.call(power_call(vm.hv, &vm.name, Power::Off)).await;
@@ -610,20 +615,21 @@ impl Tool for VmTest {
         if let Err(e) = result {
             steps.push(e);
         }
-        let o = vm.told(steps.join("\n"));
+        let o = Output { pictures, ..vm.told(steps.join("\n")) };
         if ok { o } else { Output { is_error: true, ..o } }
     }
 }
 
-/// The test's steps, each said in `steps`; the first that fails ends it, said in the error.
+/// The test's steps, each said in `steps`; the first that fails ends it, said in the error. The machine's screen, when
+/// it was brought back, goes into `pictures`.
 async fn test(
     vm: &mut Vm,
     ctx: &Context,
     args: &Value,
     os: Os,
-    snap: &str,
-    command: &str,
+    (snap, command): (&str, &str),
     steps: &mut Vec<String>,
+    pictures: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     let why = |o: Output| o.text;
     if !snap.is_empty() {
@@ -666,7 +672,10 @@ async fn test(
     }
     if args["screenshot"] != false {
         match save_screen(vm, ctx).await {
-            Ok(f) => steps.push(format!("The screen is in {}.", shown(&f, ctx))),
+            Ok(f) => {
+                steps.push(format!("The screen is in {}.", shown(&f, ctx)));
+                pictures.push(f);
+            }
             Err(o) => steps.push(format!("No screen: {}", o.text)),
         }
     }

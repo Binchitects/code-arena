@@ -20,11 +20,11 @@ const PICTURES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"
 pub struct Prompt {
     pub words: String,
     pub attached: ca_agent::Attached,
-    /// Pictures came, and the model sees none.
+    /// Pictures came, and the model takes none.
     pub unseen: bool,
 }
 
-/// What a prompt is read with: the session's folders, whether its model sees pictures, and the characters one file
+/// What a prompt is read with: the session's folders, whether its model is sent pictures, and the characters one file
 /// and all of a message's files may take of its window.
 pub struct With<'a> {
     pub workspace: &'a Workspace,

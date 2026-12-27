@@ -174,6 +174,8 @@ async fn first_request_with(settings: Option<Value>) -> Value {
         .args(["-p", "hi", "--output", "json", "-C"])
         .arg(project.path())
         .env("PATH", path_var)
+        // No screen of the person's, on any machine: `screenshot` is offered where there is one.
+        .env("SSH_CONNECTION", "x")
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_PROJECT", "p-test")

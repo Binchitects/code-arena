@@ -29,7 +29,35 @@ const ALIASES: &[(&str, &str)] = &[
     ("search", "grep"),
     ("search_files", "grep"),
     ("ripgrep", "grep"),
+    ("screen", "screenshot"),
+    ("screen_shot", "screenshot"),
+    ("take_screenshot", "screenshot"),
+    ("take_a_screenshot", "screenshot"),
+    ("get_screenshot", "screenshot"),
+    ("capture_screenshot", "screenshot"),
+    ("desktop_screenshot", "screenshot"),
+    ("computer_screenshot", "screenshot"),
+    ("screen_capture", "screenshot"),
+    ("screencapture", "screenshot"),
+    ("capture_screen", "screenshot"),
+    ("look_at_screen", "screenshot"),
+    ("see_screen", "screenshot"),
 ];
+
+/// The tool that is meant by words that name none ("take a screenshot", "look at my screen"): asked of what is loaded by
+/// name, and of a skill nobody has.
+pub(crate) fn meant(words: &str) -> Option<&'static str> {
+    let lower = words.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    if let Some((_, tool)) = ALIASES.iter().find(|(a, _)| *a == lower) {
+        return Some(tool);
+    }
+    // A page's picture, or a virtual machine's, is another tool's.
+    let others = ["browser", "page", "vm", "web", "url", "site"];
+    let of = |part: &str| lower.split('_').any(|w| w == part);
+    let looked_at = of("screen") && ["my", "the", "look", "see", "show", "capture", "picture"].iter().any(|w| of(w));
+    let screen = lower.contains("screenshot") || lower.contains("screen_shot") || looked_at;
+    (screen && !others.iter().any(|o| of(o))).then_some(ca_tools::screen::NAME)
+}
 
 /// Another harness's name for an argument.
 const ARG_ALIASES: &[(&str, &str)] = &[
@@ -302,6 +330,30 @@ mod tests {
                 json!({"type": "object", "properties": {"path": {"type": "string"}, "old_string": {"type": "string"}, "new_string": {"type": "string"}, "replace_all": {"type": "boolean"}}, "required": ["path", "old_string", "new_string"]}),
             ),
         ]
+    }
+
+    #[test]
+    fn a_picture_of_the_screen_is_meant_by_the_words_it_is_asked_for_in() {
+        for words in [
+            "take a screenshot",
+            "Take-Screenshot",
+            "look at my screen",
+            "what is on my screen",
+            "screen_capture",
+            "screenshot-tool",
+        ] {
+            assert_eq!(meant(words), Some("screenshot"), "{words}");
+        }
+        for words in
+            ["browser screenshot", "screenshot of the page", "vm_screenshot", "screen-reader-check", "grepping"]
+        {
+            assert_eq!(meant(words), None, "{words}");
+        }
+        let mut all = tools();
+        all.push(("screenshot".into(), json!({"type": "object", "properties": {"what": {"type": "string"}}})));
+        assert_eq!(mend("take_screenshot", "{}", &all).expect("mended").name, "screenshot");
+        // Where there is no screen there is no such tool, and none is made up.
+        assert!(mend("take_screenshot", "{}", &tools()).is_err());
     }
 
     #[test]

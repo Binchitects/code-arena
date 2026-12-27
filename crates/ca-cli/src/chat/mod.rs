@@ -484,6 +484,7 @@ fn help() -> &'static str {
 /output-style [NAME]  how the agent talks: default, explanatory, learning, or one of yours\n\
 /fork [N]             carry on in a copy of this session (of before question N); this one stays as it was\n\
 /image [PATH | clear] a picture for your next message (@picture.png in it does the same); alone, what waits\n\
+/screenshot [window] [SECONDS] [full] a picture of your screen, or of one window, for your next message\n\
 /jobs [stop N]        commands run with no time limit or in the background; stop N stops one (stop-left: those from before)\n\
 /tools [on|off NAME]  the tools, by group; turn a tool or a server's tools on or off for this session\n\
 /index [off|on|rebuild] the code index: what it holds; off or on for this session, or read again whole\n\
@@ -887,6 +888,22 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 pictures.command(trimmed, &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees))
         {
             ui.say(&said);
+            continue;
+        }
+        if !carry_on && let Some(rest) = crate::screen::is_ours(trimmed, &p.sources) {
+            // Then as `/image` adds one.
+            let (told, image) = match rest {
+                "clear" => (None, "/image clear".to_string()),
+                _ => match crate::screen::in_terminal(rest, &p.agent.ctx.workspace, ui, &mut keys).await {
+                    Ok(shot) => (Some(shot.text), format!("/image {}", shot.file.display())),
+                    Err(why) => {
+                        ui.say(&why);
+                        continue;
+                    }
+                },
+            };
+            let said = pictures.command(&image, &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees));
+            ui.say(&[told, said].into_iter().flatten().collect::<Vec<_>>().join(" "));
             continue;
         }
         // The whole test suite: the keys are read beside it, so that it can be stopped.
@@ -1768,6 +1785,8 @@ pub(crate) async fn command(
         },
         "/model" => {
             p.agent.model = rest.to_string();
+            // Chosen by the person, again or anew: what its server did with pictures is found out with the next.
+            p.agent.gateway.ask_pictures_anew(rest);
             let _ = p.store.lock().map(|s| s.set_model(&p.session, rest, p.agent.policy.mode().name()));
             if let Some(s) = &p.sync {
                 s.set_model(rest);

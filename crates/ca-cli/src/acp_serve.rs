@@ -558,14 +558,6 @@ impl Session {
         }
     }
 
-    /// Whether the model is shown a prompt's pictures: one of Arena's when its list says that it sees, a provider's of
-    /// the person's own unless its list says that it does not (a refusal is seen to by the turn).
-    fn sees(&self, model: &str) -> bool {
-        let gateway = &self.p.agent.gateway;
-        let of_arena = self.app.arena().is_ok() && !gateway.is_providers(model);
-        gateway.sees_pictures(model).unwrap_or(!of_arena)
-    }
-
     fn set_mode(&mut self, word: &str, reply: Reply) {
         match allowed_mode(&self.p.agent.policy, word) {
             Ok(mode) => {
@@ -600,7 +592,7 @@ impl Session {
         let model = self.p.agent.model.clone();
         let with = prompt::With {
             workspace: &self.p.agent.ctx.workspace,
-            sees: self.sees(&model),
+            sees: self.p.agent.gateway.sees_pictures(&model).sent(),
             chars: self.p.agent.window.mention_chars(),
         };
         let asked = match prompt::read(parts, &with) {
@@ -609,7 +601,7 @@ impl Session {
         };
         self.say_waiting();
         if asked.unseen {
-            self.to.notice(&format!("{model} does not see pictures: it is told that there is one."));
+            self.to.notice(&format!("{model} cannot see images: it gets their names only."));
         }
         let worded = self.worded(&asked.words);
         // `/continue`, unless the person or the project has a command of that name.

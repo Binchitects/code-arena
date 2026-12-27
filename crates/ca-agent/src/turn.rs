@@ -1023,6 +1023,7 @@ impl Agent {
             // rewrite next is kept here): only where there is pressure, which is where they rewrite.
             let sent =
                 (self.context_used() * 100 > self.window.threshold() * CONDENSE_FROM).then(|| self.history.clone());
+            crate::shown::within_budget(&mut self.history);
             self.condense_used_results();
             self.make_room(events, false, &mut pressure, sent.as_deref()).await;
             let defs = self.defs();
@@ -1111,7 +1112,7 @@ impl Agent {
                         && request.routed_from.is_some()
                         && !request.plan
                         && !routes.refused_pictures
-                        && self.gateway.sees_pictures(&self.model) != Some(false)
+                        && self.sees().sent()
                         && self.history.iter().any(|m| !m.images.is_empty()) =>
                 {
                     routes.refused_pictures = true;
@@ -1121,13 +1122,30 @@ impl Agent {
                     ));
                     continue;
                 }
-                // The model or its server takes no pictures (nothing said so before), or not these: asked again once
-                // without them, each named as refused where it stood. With none left, it is not come to again.
-                Err(e) if e.refuses_pictures() && crate::pictures::drop_refused(&mut self.history) => {
-                    events.notice(&format!(
-                        "{} refused the pictures ({e}): asking again without them. It is given their names only.",
-                        request.model
-                    ));
+                // The model or its server takes no pictures, or none of a tool's, which the gateway has learned now: asked
+                // again once with their names (`Agent::request`), and the conversation keeps them for a model that sees.
+                // Or not these: those its server has not taken before (the step's, or the person's new ones) are named
+                // as refused where they stood, and only if it refuses again the older ones too, so that a tool's
+                // picture does not cost the person's. With none left, it is not come to again.
+                Err(e)
+                    if e.refuses_pictures()
+                        && request.messages.iter().any(|m| !m.images.is_empty())
+                        && (!self.sees().sent()
+                            || !self.shows_results() && request.messages.iter().any(shows_a_tools)
+                            || ca_llm::pictures::leave_out_new(&mut self.history)
+                            || ca_llm::pictures::leave_out(&mut self.history)) =>
+                {
+                    events.notice(&if self.sees().sent() && !self.shows_results() {
+                        format!(
+                            "{} takes no pictures from tools ({e}): asking again without them. Attach a picture, or type /screenshot, to show it one.",
+                            request.model
+                        )
+                    } else {
+                        format!(
+                            "{} refused the pictures ({e}): asking again without them. It is given their names only.",
+                            request.model
+                        )
+                    });
                     continue;
                 }
                 // llama.cpp's cache, shared by the requests it runs at once, was full (others filled it): asked
@@ -1811,6 +1829,12 @@ impl Agent {
         let mut messages = Vec::with_capacity(self.history.len() + 1);
         messages.push(Message::system(self.system.clone()));
         messages.extend(self.history.iter().cloned());
+        // A model that takes no pictures (chosen since they came) is sent their names; the conversation keeps them.
+        if !self.sees().sent() {
+            crate::pictures::unseen(&mut messages);
+        } else if !self.shows_results() {
+            crate::pictures::untaken(&mut messages);
+        }
         Request {
             model: self.model.clone(),
             messages,
@@ -2044,6 +2068,12 @@ impl Agent {
         request.what = Some("summary");
         request.messages.truncate(1);
         request.messages.extend(prefix.iter().cloned());
+        // As the turn's own requests hold them.
+        if !self.sees().sent() {
+            crate::pictures::unseen(&mut request.messages);
+        } else if !self.shows_results() {
+            crate::pictures::untaken(&mut request.messages);
+        }
         request.messages.push(Message::user(ask));
         match self.gateway.router.resolve(&mut request) {
             Some(level) if level != Thinking::Off => request.thinking = level,
@@ -2067,8 +2097,7 @@ impl Agent {
             first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
         }
         // A summary may go to a model that takes no pictures: it is asked again once with their names alone.
-        if first.as_ref().is_err_and(LlmError::refuses_pictures) && crate::pictures::drop_refused(&mut request.messages)
-        {
+        if first.as_ref().is_err_and(LlmError::refuses_pictures) && ca_llm::pictures::leave_out(&mut request.messages) {
             first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
         }
         let mut first = first?;
@@ -2180,7 +2209,7 @@ impl Agent {
     }
 
     /// Results older than the person's last two messages (past 1,000 characters) are kept aside and replaced by a
-    /// line saying how to read them again. Gives the characters freed.
+    /// line saying how to read them again; their pictures are no longer shown. Gives the characters freed.
     fn clear_old_results(&mut self) -> usize {
         let mut persons = 0;
         let mut cut_at = None;
@@ -2197,6 +2226,7 @@ impl Agent {
         let reads = self.reads_shown();
         let mut freed = 0;
         for i in 0..cut {
+            freed += crate::shown::let_go(&mut self.history[i]);
             let m = &self.history[i];
             if m.role == ca_llm::Role::Tool && m.content.len() > 1_000 && !m.content.starts_with(context::CLEARED) {
                 freed += self.clear_result(i, &reads);
@@ -2373,10 +2403,14 @@ impl Agent {
         let mut would_free = 0usize;
         for i in superseded.iter().copied().chain(others) {
             let m = &self.history[i];
-            if m.role != ca_llm::Role::Tool || m.content.len() <= 1_000 || m.content.starts_with(context::CLEARED) {
+            let words = m.content.len() > 1_000 && !m.content.starts_with(context::CLEARED);
+            if m.role != ca_llm::Role::Tool || !(words || !m.images.is_empty()) {
                 continue;
             }
-            let freed = m.content.len().saturating_sub(context::cleared(m.content.len(), Some("r999")).len());
+            let mut freed = m.images.len() * context::PICTURE_CHARS;
+            if words {
+                freed += m.content.len().saturating_sub(context::cleared(m.content.len(), Some("r999")).len());
+            }
             pick.push(i);
             would_free += freed;
             if used.saturating_sub(self.window.tokens(would_free)) <= target {
@@ -2390,7 +2424,10 @@ impl Agent {
         pick.sort_unstable();
         let mut freed = 0;
         for i in pick {
-            freed += self.clear_result(i, &reads);
+            freed += crate::shown::let_go(&mut self.history[i]);
+            if self.history[i].content.len() > 1_000 && !self.history[i].content.starts_with(context::CLEARED) {
+                freed += self.clear_result(i, &reads);
+            }
         }
         freed
     }
@@ -3032,15 +3069,14 @@ impl Agent {
         calls
             .iter()
             .map(|c| {
-                let result = results
-                    .iter()
-                    .find(|m| m.tool_call_id.as_deref() == Some(c.id.as_str()))
-                    .map_or("", |m| m.content.as_str());
+                let result = results.iter().find(|m| m.tool_call_id.as_deref() == Some(c.id.as_str()));
+                // A picture is what it shows: the same words of another one are another result.
+                let result = result.map_or_else(String::new, |m| format!("{}{}", m.content, m.images.concat()));
                 let did = ran.iter().find(|r| r.call == c.id);
                 crate::repeats::Made::new(
                     &c.name,
                     &c.arguments,
-                    result,
+                    &result,
                     did.is_some_and(|r| r.ran && r.error),
                     did.is_some_and(|r| r.wrote),
                 )
@@ -3072,8 +3108,15 @@ impl Agent {
             self.sync_planning();
             if calls[i].name == LOAD_TOOLS {
                 let began = crate::call_times::Began::now();
-                let (loaded, unknown): (Vec<String>, Vec<String>) =
-                    listed_names(&calls[i].arguments).into_iter().partition(|n| self.load(n) || self.tool(n).is_some());
+                let (mut loaded, mut unknown) = (Vec::new(), Vec::new());
+                for name in listed_names(&calls[i].arguments) {
+                    // By its name, else by the words it is asked for in ("take a screenshot").
+                    let mut names = std::iter::once(name.as_str()).chain(mend::meant(&name));
+                    match names.find(|n| self.load(n) || self.tool(n).is_some()).map(str::to_string) {
+                        Some(n) => loaded.push(n),
+                        None => unknown.push(name),
+                    }
+                }
                 let mut text = if loaded.is_empty() {
                     "Nothing loaded.".to_string()
                 } else {
@@ -3185,7 +3228,7 @@ impl Agent {
                     if crate::task::HANDS_ON.contains(&m.name.as_str()) {
                         out.has_written(&o.wrote);
                     }
-                    self.push_result(&calls[idx], o, &words, mend::note(&m));
+                    self.push_shown(&calls[idx], &m.name, o, &words, mend::note(&m)).await;
                 }
                 self.ctx.result_chars = budget;
                 i = j;
@@ -3311,7 +3354,7 @@ impl Agent {
                                 + &self.rules_for(&m.args, &o)
                                 + &checked;
                             out.has_written(&o.wrote);
-                            self.push_result(call, o, &words, mend::note(&m));
+                            self.push_shown(call, &m.name, o, &words, mend::note(&m)).await;
                         }
                     }
                 }
@@ -3347,6 +3390,11 @@ impl Agent {
     ) -> Result<Allowed, Decided> {
         if let Some(why) = self.tool(said.name).and_then(|t| t.refuses(said.subject)) {
             return Err(Decided::refused(Ground::SkillLimit, why));
+        }
+        // Nobody's screen is taken, nor are they asked, for a model that is not shown it.
+        if said.name == ca_tools::screen::NAME && !self.shows_results() {
+            let why = if self.sees().sent() { policy::SCREEN_UNTAKEN } else { policy::SCREEN_UNSEEN };
+            return Err(Decided::refused(Ground::NotAsGiven, why));
         }
         // Watched from before it is decided, so that no change of the mode is missed while it waits.
         let changes = self.policy.live().map(|l| l.watch());
@@ -3408,6 +3456,12 @@ impl Agent {
             && self.approver.has_a_person()
             && self.policy.asks_again(said.name, kind, said.subject);
         let decision = if again { Decision::Ask } else { decision };
+        let away =
+            decision == Decision::Run && self.policy.wants_a_person(said.name, &ground, self.approver.has_a_person());
+        if away {
+            ground = Ground::EachTime;
+        }
+        let decision = if away { Decision::Ask } else { decision };
         match decision {
             Decision::Run => Ok(Allowed { decided: Decided::runs(ground) }),
             Decision::Refuse(why) => Err(Decided::refused(ground, why)),
@@ -3487,6 +3541,7 @@ impl Agent {
                         format!("{SAID_NO}: ask what they would like instead, or find another way.")
                     }
                     None if root => policy::ROOT_REFUSAL.to_string(),
+                    None if said.name == ca_tools::screen::NAME => policy::SCREEN_REFUSAL.to_string(),
                     None if laya_asks => format!(
                         "This run cannot ask, and Laya reads this command as risky ({}): it was not run. Say what you would have done, or find a safer way.",
                         risk.map(|r| r.line()).unwrap_or_default()
@@ -4079,6 +4134,21 @@ impl Agent {
     /// whole, and the view is of the whole, with the lines it leaves out that look like errors. The size is the
     /// tool's own: a hook's `words`, then `note`, follow what it gives.
     fn push_result(&mut self, call: &ToolCall, o: Output, words: &str, note: Option<String>) {
+        self.push(call, o, words, note, crate::shown::Shown::default());
+    }
+
+    /// [`Agent::push_result`] of a call that ran, with the pictures `tool` made for the model to see: shown with the
+    /// result, or said in it why not.
+    async fn push_shown(&mut self, call: &ToolCall, tool: &str, o: Output, words: &str, note: Option<String>) {
+        let shown = self.shown(&o.pictures).await;
+        // A page's picture, or a server's, holds what strangers wrote as their text does.
+        if !shown.images.is_empty() && self.tool(tool).is_some_and(|t| t.outside()) {
+            self.policy.outside_text();
+        }
+        self.push(call, o, words, note, shown);
+    }
+
+    fn push(&mut self, call: &ToolCall, o: Output, words: &str, note: Option<String>, shown: crate::shown::Shown) {
         if ca_tools::untrusted::is_marked(&o.text) {
             self.policy.outside_text();
         } else if call.name == "ask_person" && o.text.starts_with(crate::ask_person::ANSWERED) {
@@ -4095,24 +4165,32 @@ impl Agent {
         } else {
             ca_tools::text::cut_middle(&o.text, most)
         };
+        text.push_str(&shown.lines);
         text.push_str(words);
         if let Some(n) = note {
             text.push_str("\n\n");
             text.push_str(&n);
         }
-        self.add(Message::tool(call.id.clone(), text), false);
+        let mut result = Message::tool(call.id.clone(), text);
+        result.images = shown.images;
+        self.add(result, false);
     }
 }
 
+/// Whether a message is a tool's result that shows a picture.
+fn shows_a_tools(m: &Message) -> bool {
+    m.role == ca_llm::Role::Tool && !m.images.is_empty()
+}
+
 /// `messages` as the last request held them: where the same message (its place, its kind and the call it answers)
-/// was sent as `sent` has it, its words, which condensing or clearing may have rewritten since.
+/// was sent as `sent` has it, its words and pictures, which condensing or clearing may have changed since.
 fn as_sent(messages: &[Message], sent: &[Message]) -> Vec<Message> {
     messages
         .iter()
         .enumerate()
         .map(|(i, m)| match sent.get(i) {
             Some(old) if old.role == m.role && old.tool_call_id == m.tool_call_id => {
-                Message { content: old.content.clone(), ..m.clone() }
+                Message { content: old.content.clone(), images: old.images.clone(), ..m.clone() }
             }
             _ => m.clone(),
         })
@@ -6027,7 +6105,7 @@ pub(crate) mod tests {
             ];
             a.notes = vec![false; 4];
             if refused {
-                crate::pictures::drop_refused(&mut a.history);
+                ca_llm::pictures::leave_out(&mut a.history);
             }
             for _ in 0..2 {
                 a.restart_context(&[crate::pictures::words_alone(&words)], &[], "why", "advice");

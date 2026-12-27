@@ -202,6 +202,8 @@ async fn run(window: u64) -> Run {
     let out = c
         .args(["-p", "repair the lexer", "--mode", "yolo", "--output", "json", "-C"])
         .arg(&project)
+        // No screen of the person's, on any machine: `screenshot` is offered where there is one.
+        .env("SSH_CONNECTION", "x")
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_PROJECT", "p-test")

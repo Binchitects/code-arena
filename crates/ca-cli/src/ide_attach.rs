@@ -1,8 +1,9 @@
 //! Files attached to a message in the IDE (the paperclip, a paste, a drop on the chat's box), as Arena's web chat
 //! attaches them: each sent to Arena as soon as it is added, which reads a document's text (PDF, Word, Excel,
 //! PowerPoint, text, code) and keeps a picture, a sound or a video. The model reads a document's text after the
-//! message, between `<uploaded>` and `</uploaded>`, and sees a picture when it can (a part of its own; named
-//! otherwise). The session keeps that, and the request's details keep the files for its bubble.
+//! message, between `<uploaded>` and `</uploaded>`, and is sent a picture as a part of its own, unless its server
+//! refused pictures (it is named then: `Gateway::sees_pictures`). The session keeps that, and the request's details
+//! keep the files for its bubble.
 //!
 //! Without Arena (the person's own key, a local model) pictures alone may be attached: PNG, JPEG, GIF and WebP, known by
 //! their first bytes. The driver keeps them itself under the same messages, and they go as the message's images
@@ -32,7 +33,7 @@ use ca_agent::pictures::{self, END, MARKER, Picture, SHOWN, UNSEEN};
 use ca_arena::attachments::{DEFAULT_MOST_BYTES, MOST_FILES, Uploaded};
 use serde_json::{Value, json};
 
-use crate::ide_ext::{Area, Rule, Sent, Shared, send};
+use crate::ide_ext::{Area, Ctx, Rule, Sent, Shared, TurnEnd, send};
 use crate::ide_files::Side;
 use crate::session::Prepared;
 
@@ -116,20 +117,16 @@ impl Area for Here {
     }
 
     fn shape(sh: &Shared, sent: &mut Sent) {
+        // What `/screenshot` took goes with it as the files the person attached do.
+        crate::screen::shape(sh, sent);
         // An answer asked again of another model is that one's to see.
         let once = crate::ide_chat::rewind::for_once(&sent.msg).0;
         let model = once.as_ref().unwrap_or(&sh.was.model);
-        let said = sh.gateway.sees_pictures(model);
-        // A provider's model of which nothing is said is shown them: a refusal is seen to by the turn.
-        let sees = if sh.arena.is_none() {
-            said != Some(false)
-        } else {
-            sh.kept.of::<crate::ide_chat::pickers::Infos>().sees(model)
-                || (sh.gateway.is_providers(model) && said != Some(false))
-        };
+        // Whatever its list says: a refusal is seen to by the turn, and learned.
+        let sees = sh.gateway.sees_pictures(model);
         // A question asked again as it was: its words name its files already, and its pictures are with it.
         let named = sent.model.contains(MARKER);
-        if !sees && !sent.attached.images.is_empty() {
+        if !sees.sent() && !sent.attached.images.is_empty() {
             sent.attached.images.clear();
             sent.model = sent.model.replace(SHOWN, UNSEEN);
             crate::ide_ext::say(&sh.out, &ca_agent::mention_extras::blind(model, "the question's pictures"));
@@ -164,27 +161,31 @@ impl Area for Here {
             // One of a run before is named as its question named it.
             .map(|up| files.get(&up.id).unwrap_or_else(|| Kept { up: up.clone(), ..Default::default() }))
             .collect();
+        let names: Vec<&str> = kept.iter().filter(|k| k.up.kind == "image").map(|k| k.up.file_name.as_str()).collect();
+        if !sees.sent() && !sent.meanwhile && !names.is_empty() {
+            crate::ide_ext::say(&sh.out, &ca_agent::mention_extras::blind(model, &names.join(", ")));
+        }
         sent.attached = if sh.arena.is_none() {
             let pictures: Vec<Picture> = kept.iter().map(as_picture).collect();
-            if said == Some(false) && !sent.meanwhile {
-                let names: Vec<&str> = pictures.iter().map(|p| p.name.as_str()).collect();
-                crate::ide_ext::say(&sh.out, &ca_agent::mention_extras::blind(model, &names.join(", ")));
-            }
-            let attached = pictures::attached(&pictures, said, &[]);
+            let attached = pictures::attached(&pictures, sees, &[]);
             if !sent.meanwhile
-                && let Some(why) = pictures::left_out(&pictures, said, &attached)
+                && let Some(why) = pictures::left_out(&pictures, sees, &attached)
             {
                 crate::ide_ext::say(&sh.out, &why);
             }
             attached
         } else {
-            read(&kept, sees)
+            read(&kept, sees.sent())
         };
         sent.fields.insert("attachments".into(), kept.iter().map(shown).collect());
         // The running turn reads only words: files wait for a turn of their own.
         if sent.meanwhile {
             sent.later = true;
         }
+    }
+
+    async fn after_turn(ctx: &mut Ctx<'_>, _end: &TurnEnd) {
+        crate::ide_chat::pickers::tell_sight(ctx.sh);
     }
 
     fn state(sh: &Shared, _p: Option<&Prepared>, v: &mut Value) {
@@ -440,6 +441,30 @@ async fn upload(sh: Shared, m: Value) {
     }
     files.keep(kept);
     send(&out, reply);
+}
+
+/// A picture `/screenshot` took, kept as an attached one is (sent up to Arena where there is one): its id.
+pub(crate) async fn taken(sh: &Shared, file: &std::path::Path) -> Result<String, String> {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "screen.png".into());
+    let bytes = tokio::fs::read(file).await.map_err(|e| format!("{name} could not be read: {e}"))?;
+    let kept = match &sh.arena {
+        None => tokio::task::spawn_blocking(move || kept_here(&name, &bytes)).await,
+        Some(arena) => {
+            let mime = "image/png";
+            let up = arena.upload(&name, mime, &bytes, |_, _| ()).await.map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || {
+                let small = bytes.len() as u64 <= MOST_PICTURE_BYTES;
+                let url = || format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+                let thumb = thumb(&bytes).unwrap_or_default();
+                Ok(Kept { up, thumb, text: None, picture: small.then(url) })
+            })
+            .await
+        }
+    };
+    let kept = kept.map_err(|_| "The picture could not be read.".to_string())??;
+    let id = kept.up.id.clone();
+    sh.kept.of::<Files>().keep(kept);
+    Ok(id)
 }
 
 /// The system's own dialog for choosing files: the paths chosen (none when it was cancelled).

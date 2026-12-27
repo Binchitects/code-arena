@@ -375,6 +375,8 @@ async fn echoed(trust: bool, more: &[&str]) -> (String, String) {
         .args(["-p", "shout hello", "--output", "json", "-C"])
         .arg(folder.path())
         .args(more)
+        // No screen of the person's: a picture of one would be text of strangers too.
+        .env("SSH_CONNECTION", "x")
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_PROJECT", "p-test")
@@ -2333,10 +2335,10 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
     assert_eq!(listed["models"], json!(["qwen", "small"]), "{listed}");
     assert_eq!(
         listed["model_info"],
-        json!([{"id": "qwen", "tools": true, "thinking": true, "vision": false, "levels": [{"level": "off"},
+        json!([{"id": "qwen", "tools": true, "thinking": true, "vision": false, "vision_unsaid": true, "levels": [{"level": "off"},
                 {"level": "low"}, {"level": "medium"}, {"level": "high"}, {"level": "xhigh"}]},
             {"id": "small", "context": 32768, "max_output": 4096, "tools": true, "thinking": false, "vision": false,
-                "levels": []}])
+                "vision_unsaid": true, "levels": []}])
     );
     assert_eq!(first["thinking_levels"][0], "default");
     let modes: Vec<&str> =

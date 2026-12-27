@@ -157,8 +157,13 @@ person reads them (the first character of a file is line 1, column 1; the editor
 - `attach{key, name, from? | data?}` gives a file by its path or its bytes in base64. It is answered with
   `attached_file{key, id, name, size, kind, cut, content_type, thumb?}`, or `{key, error}` with words to show. The `id`s
   go in `send{text, attachments:[id]}`. The messages are the same with Arena and without.
-- `model_info[]` says `vision` and, with `vision: false`, may say `vision_unsaid: true`: nothing tells whether the model
-  sees pictures, and it is sent them. A face warns that a model does not see only when both are false or missing.
+- `model_info[]` says `vision` and, with `vision: false`, may say `vision_unsaid: true`: nothing tells yet whether the
+  model sees pictures, and it is sent them. With `vision_listed: false` beside it, its list says that it does not see: a
+  face says "MODEL's list says it does not see images. They are sent to find out." A face warns that a model cannot see
+  only when `vision` and `vision_unsaid` are both false or missing: its server refused pictures, and it is given their
+  names. `vision_learned: true | false` says what came of the pictures it was sent (missing: it was sent none yet). When
+  that changes, `settings_changed{models, model_info}` is sent after the turn, or after the PET's answer. A `model`
+  message lets go of what was learned of the model it names: its server is asked anew with the next picture.
 - `attached{q, labels}` names what the `@` mentions of question `q` sent from this machine: `src/a.rs:12-30`, `src/`, a
   picture's path, the lines of a symbol. What could not be sent, and a picture refused by the provider, is a `notice`.
 - `symbols{q, limit}` lists the names for `@sym:`.
@@ -389,6 +394,9 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
   key}`: a `refused` or a `took` with that `key` puts the pictures back over the box (`took`: the session answered by
   itself, a command of the chat's or one nobody knows, and no question went). The `attachments` of `user`, `queued` and
   `state.messages` are shown under the question; a `thumb` is drawn only when it is a `data:` picture.
+- `/screenshot` typed (a `send` like any other) takes a picture of the person's screen, says so in `notice`s, and gives it
+  to the next `send` of words from any face but a phone. So a `user` may carry an attachment that the face did not send.
+  Words sent while a turn runs wait for its end then (`queued{later}`), since a running turn reads only words.
 - Answer again sends `again{q}` with no text, so the question goes as it was sent, its files too. Edit puts words and files
   back in the box and names each file whole in `attachments` (`{id, name, size, kind}` in place of the `id`), for a session
   started since. A stored message shows its `typed` words where the model read others. `user{late, queued}` takes the place

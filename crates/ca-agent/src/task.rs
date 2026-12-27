@@ -857,8 +857,10 @@ impl TaskTool {
         if named.is_some() {
             gateway.router.keep_model(&["turn", "followup"]);
         }
-        // The skill's model may be another than the one the message was made for.
-        if !with.images.is_empty() && gateway.sees_pictures(&model) == Some(false) {
+        // The skill's model may be another than the one the message was made for: its list's word is enough then, as the
+        // session's own can look.
+        let sees = gateway.sees_pictures(&model);
+        if !with.images.is_empty() && if model == crew.model { !sees.sent() } else { sees.says_no() } {
             with.images.clear();
             with.section = with.section.replace(crate::pictures::SHOWN, crate::pictures::UNSEEN);
         }

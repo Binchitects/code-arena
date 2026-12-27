@@ -736,7 +736,10 @@ impl Tool for SkillTool {
                 ));
             }
             let names: Vec<&str> = loadable.iter().map(|k| k.name.as_str()).collect();
-            return Output::error(format!("No skill named {name}. The skills: {}.", names.join(", ")));
+            // Asked for as a skill, and a tool of ours where there is a screen.
+            let tool = crate::mend::meant(name).filter(|t| *t == ca_tools::screen::NAME);
+            let tool = tool.map(|t| format!(" {t} is a tool, where you have it: call that.")).unwrap_or_default();
+            return Output::error(format!("No skill named {name}.{tool} The skills: {}.", names.join(", ")));
         };
         let dir = k.path.parent().unwrap_or(Path::new("."));
         if let Some(file) = args.get("file").and_then(Value::as_str) {

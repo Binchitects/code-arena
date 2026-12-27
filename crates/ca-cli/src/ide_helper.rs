@@ -407,6 +407,43 @@ impl ca_llm::Sink for Words {
     }
 }
 
+/// Whom a question is asked of, and with what of the session's.
+struct To<'a> {
+    gateway: ca_llm::Gateway,
+    /// The session's model, and the one that the question goes to (the route's, where there is one).
+    own: &'a str,
+    model: String,
+    tags: &'a [String],
+    hooks: &'a ca_agent::hooks::Hooks,
+    secrets: &'a ca_tools::secrets::Secrets,
+}
+
+impl To<'_> {
+    /// The question asked. Where the server refuses its pictures, the session's own model looks at them, when it was
+    /// another one's; else it is asked once more with their names alone (`named`: its files so). It is not lost for them.
+    async fn ask(mut self, quick: &Quick, mut asked: Asked, named: String, sink: &mut Words) -> Result<Answer, String> {
+        loop {
+            let again = asked.clone();
+            let said = quick.ask(&self.gateway, self.own, self.tags, self.hooks, self.secrets, asked, sink).await;
+            if said.is_ok() || again.images.is_empty() || self.gateway.sees_pictures(&self.model).sent() {
+                return said;
+            }
+            asked = again;
+            let model = &self.model;
+            if model != self.own && self.gateway.sees_pictures(self.own).sent() {
+                ca_llm::Sink::notice(sink, &format!("{model} refused the pictures: {} looks at them.", self.own));
+                self.gateway.router.keep_model(&["quick"]);
+                self.model = self.own.to_string();
+            } else {
+                let said = format!("{model} refused the pictures: it is asked again with their names only.");
+                ca_llm::Sink::notice(sink, &said);
+                asked.files.clone_from(&named);
+                asked.images.clear();
+            }
+        }
+    }
+}
+
 async fn asked(
     sh: &Shared,
     mine: &Arc<Mine>,
@@ -416,21 +453,49 @@ async fn asked(
     files: Vec<String>,
 ) -> Result<Answer, String> {
     let model = sh.gateway.router.get("quick").and_then(|r| r.model.clone()).unwrap_or_else(|| sh.was.model.clone());
-    let (sh2, mine2, model2) = (sh.clone(), mine.clone(), model.clone());
+    let (sh2, mine2) = (sh.clone(), mine.clone());
     if !files.is_empty() && !is_own() {
         return Err("Files go with a question from the program's own window only. Use the chat's box for them.".into());
     }
     let made = tokio::task::spawn_blocking(move || -> Result<_, String> {
-        let (files, images) = given(&files, &model2, sees(&sh2, &model2))?;
+        let (mut gateway, mut model) = (sh2.gateway.clone(), model);
+        let mut shown = given(&files, true)?;
+        // The route's model is passed over for pictures by its list's word: the session's own can look.
+        let own = &sh2.was.model;
+        if shown.pictures
+            && model != *own
+            && gateway.sees_pictures(&model).says_no()
+            && gateway.sees_pictures(own).sent()
+        {
+            gateway.router.keep_model(&["quick"]);
+            model.clone_from(own);
+        }
+        // The same with its pictures named: for a server that refuses them.
+        let named = if shown.pictures { given(&files, false)?.text } else { String::new() };
+        let unseen = shown.pictures && !gateway.sees_pictures(&model).sent();
+        if unseen {
+            shown = Given { text: named.clone(), ..Default::default() };
+        }
         let quick = Talk::now(&sh2, &mine2).quick.clone();
         let (jobs, others) = (at_work(&sh2), elsewhere(&sh2));
         let note = note(chrono::Local::now().naive_local(), &held(&mine2.work), &jobs, &others);
-        Ok((quick, Asked { words, note, files, images }))
+        Ok((gateway, model, quick, Asked { words, note, files: shown.text, images: shown.images }, named, unseen))
     });
-    let (quick, asked) = made.await.map_err(|e| e.to_string())??;
+    let (gateway, model, quick, asked, named, unseen) = made.await.map_err(|e| e.to_string())??;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut sink = Words(tx);
-    let answer = quick.ask(&sh.gateway, &sh.was.model, &sh.tags, &sh.hooks, &sh.secrets, asked, &mut sink);
+    if unseen {
+        ca_llm::Sink::notice(&mut sink, &format!("{model} cannot see images: it gets their names only."));
+    }
+    let to = To {
+        gateway,
+        own: &sh.was.model,
+        model: model.clone(),
+        tags: &sh.tags,
+        hooks: &sh.hooks,
+        secrets: &sh.secrets,
+    };
+    let answer = to.ask(&quick, asked, named, &mut sink);
     tokio::pin!(answer);
     let told = |kind: &str, field: &str, text: &str| {
         let mut v = json!({"type": kind, "key": key});
@@ -499,26 +564,25 @@ async fn asked(
     if !unsent.is_empty() {
         told("pet_words", "delta", &unsent);
     }
+    crate::ide_chat::pickers::tell_sight(sh);
     said
 }
 
-/// Whether the model sees pictures, as the chat's box decides it: only one that is listed as seeing where there is an
-/// Arena, and one of which nothing is said where there is none.
-fn sees(sh: &Shared, model: &str) -> bool {
-    let said = sh.gateway.sees_pictures(model);
-    if sh.arena.is_none() {
-        return said != Some(false);
-    }
-    sh.kept.of::<crate::ide_chat::pickers::Infos>().sees(model)
-        || (sh.gateway.is_providers(model) && said != Some(false))
+/// The files given with a question, as the model reads them.
+#[derive(Debug, Default, PartialEq)]
+struct Given {
+    text: String,
+    images: Vec<String>,
+    /// There are pictures among them, shown or only named.
+    pictures: bool,
 }
 
-/// The files given with a question, as the model reads them, and its pictures; the first that cannot go, and why.
-fn given(paths: &[String], model: &str, sees: bool) -> Result<(String, Vec<String>), String> {
+/// The files given with a question, its pictures shown (`sent`) or only named; the first that cannot go, and why.
+fn given(paths: &[String], sent: bool) -> Result<Given, String> {
     if paths.len() > MOST_FILES {
         return Err(format!("{MOST_FILES} files go with one question at most."));
     }
-    let (mut text, mut images) = (Vec::new(), Vec::new());
+    let (mut text, mut images, mut pictures) = (Vec::new(), Vec::new(), false);
     for path in paths {
         let path = Path::new(path);
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -537,8 +601,10 @@ fn given(paths: &[String], model: &str, sees: bool) -> Result<(String, Vec<Strin
             return no("is no file that can be read.");
         }
         if let Some(p) = ca_agent::pictures::Picture::read(&real, &name)? {
-            if !sees {
-                return no(&format!("is a picture, and the model {model} cannot see pictures: nothing was sent."));
+            pictures = true;
+            if !sent {
+                text.push(quick::file(&name, ca_agent::pictures::UNSEEN));
+                continue;
             }
             if images.len() >= ca_agent::pictures::MOST {
                 return no("is one picture too many for one question.");
@@ -555,7 +621,7 @@ fn given(paths: &[String], model: &str, sees: bool) -> Result<(String, Vec<Strin
             }
         }
     }
-    Ok((text.join("\n\n"), images))
+    Ok(Given { text: text.join("\n\n"), images, pictures })
 }
 
 /// A file's first [`MOST_FILE`] bytes as text, and whether there is more of it; none: it is not text.
@@ -931,18 +997,22 @@ mod tests {
             p.display().to_string()
         };
         let png = at("shot.png", b"\x89PNG\r\n\x1a\n and so on");
-        let give = |paths: &[String], sees: bool| given(paths, "qwen", sees);
-        let why = |path: &str, sees: bool| give(&[path.to_string()], sees).expect_err("refused");
-        assert!(why(&png, false).contains("shot.png is a picture, and the model qwen cannot see"));
-        let (text, images) = give(&[at("a.txt", b"one"), png], true).expect("given");
-        assert_eq!((text.as_str(), images.len()), ("<file name=\"a.txt\">\none\n</file>", 1));
-        assert!(images[0].starts_with("data:image/png;base64,"));
+        let give = |paths: &[String], sent: bool| given(paths, sent);
+        let why = |path: &str, sent: bool| give(&[path.to_string()], sent).expect_err("refused");
+        let text = at("a.txt", b"one");
+        let g = give(&[text.clone(), png.clone()], true).expect("given");
+        assert_eq!((g.text.as_str(), g.images.len(), g.pictures), ("<file name=\"a.txt\">\none\n</file>", 1, true));
+        assert!(g.images[0].starts_with("data:image/png;base64,"));
+        // To a model that takes none, a picture goes by its name.
+        let g = give(&[text, png], false).expect("given");
+        assert!(g.images.is_empty() && g.pictures);
+        assert!(g.text.contains("<file name=\"shot.png\">") && g.text.contains("cannot see pictures"), "{}", g.text);
         assert!(why(&at(".env", b"KEY=1"), true).contains("secrets"));
         assert!(why(&at("a.zip", b"PK\0\x03"), true).contains("neither text nor a picture"));
         assert!(why(&dir.path().display().to_string(), true).contains("is a folder"));
         assert!(why("/nothing/here.txt", true).contains("here.txt could not be read"));
         let long = at("long.txt", "x".repeat(MOST_FILE + 1).as_bytes());
-        assert!(give(&[long], true).expect("given").0.contains("only its first 24 KB"));
+        assert!(give(&[long], true).expect("given").text.contains("only its first 24 KB"));
         assert!(give(&vec!["a".to_string(); MOST_FILES + 1], true).expect_err("many").contains("5 files"));
         // A name that says nothing leads to one that does.
         #[cfg(unix)]
@@ -952,6 +1022,58 @@ mod tests {
             assert!(why(&link.display().to_string(), true).contains("secrets"));
         }
         assert_eq!(give(&[], false), Ok(Default::default()));
+    }
+
+    #[tokio::test]
+    async fn a_picture_the_routes_model_refuses_is_looked_at_by_the_sessions_and_named_where_that_refuses_too() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(|r: &wiremock::Request| {
+                if String::from_utf8_lossy(&r.body).contains("image_url") {
+                    return wiremock::ResponseTemplate::new(500)
+                        .set_body_json(json!({"error": {"message": "image input is not supported"}}));
+                }
+                let event = json!({"choices": [{"delta": {"content": "What does it show?"}, "finish_reason": "stop"}]});
+                wiremock::ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+            })
+            .mount(&server)
+            .await;
+        let mut gateway = ca_llm::Gateway::new(&server.uri(), ca_core::Secret::new("k"), None).expect("gateway");
+        gateway.router = ca_llm::route::Router::parse(&json!({"quick": {"model": "small"}})).expect("routes");
+        let (hooks, secrets) = (Default::default(), Default::default());
+        let to = To {
+            gateway: gateway.clone(),
+            own: "qwen",
+            model: "small".into(),
+            tags: &[],
+            hooks: &hooks,
+            secrets: &secrets,
+        };
+        let asked = Asked {
+            words: "What is it?".into(),
+            images: vec!["data:image/png;base64,AA".into()],
+            ..Default::default()
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let named = quick::file("shot.png", ca_agent::pictures::UNSEEN);
+        let said = to.ask(&Quick::default(), asked, named, &mut Words(tx)).await.expect("answered");
+        assert_eq!(said.text, "What does it show?");
+        let notes: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).filter(|n| !n.0).map(|n| n.1).collect();
+        assert_eq!(
+            notes,
+            [
+                "small refused the pictures: qwen looks at them.",
+                "qwen refused the pictures: it is asked again with their names only."
+            ]
+        );
+        let sent = server.received_requests().await.expect("kept");
+        let bodies: Vec<Value> = sent.iter().map(|r| r.body_json().expect("json")).collect();
+        assert_eq!(bodies.iter().map(|b| &b["model"]).collect::<Vec<_>>(), ["small", "qwen", "qwen"]);
+        let last = bodies[2].to_string();
+        assert!(last.contains("What is it?") && last.contains("shot.png") && !last.contains("image_url"), "{last}");
+        assert!(!gateway.sees_pictures("small").sent() && !gateway.sees_pictures("qwen").sent(), "both are known now");
     }
 
     #[test]

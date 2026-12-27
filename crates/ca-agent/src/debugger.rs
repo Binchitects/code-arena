@@ -235,7 +235,7 @@ impl Tool for DebugTest {
         let o =
             task.run(json!({"description": format!("debug {}", cut(&ask.command, 60)), "prompt": prompt}), ctx).await;
         drop(ending);
-        Output { text: cut(&o.text, REPORT), is_error: o.is_error, wrote: vec![], whole: None }
+        Output { is_error: o.is_error, ..Output::ok(cut(&o.text, REPORT)) }
     }
 }
 

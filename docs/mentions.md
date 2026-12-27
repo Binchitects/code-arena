@@ -35,10 +35,78 @@ drop or a paste in the window, `/image` in the terminal, or a mention anywhere. 
 - `/image PATH` adds a picture to your next message, `/image` says what waits, `/image clear` lets it go.
 - A picture may hold 5 MB. A message carries ten pictures at most, of 20 MB together. A larger one is refused with its
   size; it is not made smaller for you. You are told which pictures of a message were too many.
-- When the provider's list says that the model does not see pictures, you are told, and the model is given the name only.
-  When it says nothing, the picture is sent. If the provider then refuses it, you are told, and the message is sent
-  again once without it.
+- A model is sent pictures whatever its provider's list, or Arena's, says of it: the list may be wrong, or know nothing
+  of a model. When the list says that the model does not see, you are told so once, and the pictures are sent to find out.
+- When the server says that the model takes no pictures, the question is asked again at once without them, and you are
+  told. From then on that model gets the names of your pictures only; the conversation keeps them, and shows them to a
+  model that sees when you choose one. Code Arena finds out anew when it is started again, when the model list changes,
+  when you choose the model again (the model menu, or `/model NAME` in the terminal), and when you ask for the list anew
+  (`/model` in the terminal).
+- One picture that is refused for itself (too large, or broken) changes nothing for the next one: you are told, and the
+  message is sent again once without the pictures the server has not taken before. Those it took before stay, unless it
+  refuses again.
 - A picture counts as about a thousand tokens in the context's estimate. When older messages are summarized, their
   pictures go; the summary keeps their names.
 - "Answer again" sends the question with the pictures it had. A question sent again in new words after a restart names
   the attached ones and does not show them: attach them again.
+
+## Pictures that tools make
+
+The model is shown the pictures its tools make, with Arena and without, unless its server refused pictures:
+
+| Tool | What is shown |
+|---|---|
+| `read_file` | a PNG, JPEG, GIF or WebP, known by its first bytes. A command's or a program's picture is shown this way: the model reads the file they made |
+| `screenshot` | your screen, or one window: [below](#a-picture-of-your-screen) |
+| `browser_screenshot` | the page, or the part of it asked for |
+| `vm_screenshot`, `vm_test` | the virtual machine's screen |
+| an MCP server's tool | the pictures in what it returns |
+
+The result names each picture, with its width, height and size, and says whether it is shown. The files stay where they
+were saved.
+
+- One step (the calls of one answer) shows ten pictures at most, of 20 MB together. The result of one past that says so.
+- A picture over 5 MB, or over 8,000 pixels on a side, is made smaller for the model. Its file is left as it is. A GIF is
+  not made smaller: one that large is refused, and the model is told to make a smaller copy.
+- Past 16 pictures of tools in a conversation, or 10 MB of them, the oldest are no longer sent, down to half of that.
+  They go earlier where the model's window needs the room. Each is named as no longer shown, and its file can be read
+  again. Those you attached stay.
+- Some servers take your pictures and none from a tool: a chat template that wants the roles to alternate (Mistral's,
+  Gemma's) refuses the message that carries them. That costs one request. You are told once, the tools' pictures are
+  named from then on, and yours go on being sent. Attach a picture, or type `/screenshot`, to show such a model one.
+- A model whose server refused pictures is told in the result that it is not shown them. When you change to such a model,
+  it is given the pictures' names, and they are shown again to one that sees.
+- The session keeps the pictures with the results they came with.
+
+## A picture of your screen
+
+Say "take a screenshot and tell me what you see", and the model takes one with its tool `screenshot`. You are asked each
+time ([trust.md](trust.md#a-picture-of-your-screen)). To give it one yourself, type `/screenshot`:
+
+| Typed | What it does |
+|---|---|
+| `/screenshot` | a picture of the whole screen, for your next message |
+| `/screenshot window` | one window: the one you pick where your desktop lets you, else the active one |
+| `/screenshot 5` | after 5 seconds (10 at most), to open a menu or bring up another window |
+| `/screenshot full` | in its full size, for small text |
+| `/screenshot clear` | lets go of what waits |
+
+It works in the terminal, the window, the page and the VS Code extension. The words can be put together:
+`/screenshot window 5 full`. A command or a skill of your own named `screenshot` goes before it.
+
+- **Size.** A picture is brought down to 1,568 pixels on its longer side, which models read well. `full` keeps its size;
+  the limits above hold for it.
+- **Where it is kept.** In `.code-arena/media` of the project, for you alone to read, and out of git's sight.
+- **Linux.** Your desktop is asked over its own portal (GNOME and KDE, Wayland too). It may ask you itself, and may keep a
+  file of its own in your Pictures folder: that one stays, and you are told where it is. A desktop with no portal for it
+  is served by the first of these programs that is installed: `grim` (Wayland), `spectacle`, `gnome-screenshot`, and
+  under X11 `maim`, `scrot` or ImageMagick's `import`.
+- **macOS.** `screencapture` takes the main screen. macOS shows a program only the desktop's background until you allow
+  it: System Settings, Privacy & Security, Screen & System Audio Recording, there your terminal or Code Arena, which you
+  then start again.
+- **Windows.** PowerShell takes every screen in one picture, or the active window.
+- **Where there is none.** Over SSH, in WSL, on a server or in a container, in a window that works on another computer, in
+  a session opened from a phone, and while the folder is open in Code Studio too (`ide --connect`), the screen would not
+  be the one in front of you: the model is not offered the tool, and `/screenshot` says why.
+
+For a web page it opened itself the model uses `browser_screenshot`.

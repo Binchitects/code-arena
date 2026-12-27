@@ -3,7 +3,8 @@
 //! drag from the Explorer stays a path in the box. Each file is sent to Arena as soon as it is added; over the box's
 //! text it is a chip: a picture as itself, another file by its name with "Uploading N%" and a bar while it goes, then
 //! its size (", cut to fit" when Arena kept only part of its text), or what went wrong ("Larger than 20 MB."). Its X
-//! takes it away. "MODEL cannot see images: it gets their names only." when the model chosen does not see pictures. The
+//! takes it away. While pictures wait there, a line says when the model chosen takes none ("MODEL cannot see
+//! images: it gets their names only.") or when its list says so and they are sent to find out. The
 //! message waits for every upload; files alone are sent as "Look at these files.". At most ten go with one message, and
 //! without Arena there is "Attach Pictures…" in its place, which the session keeps itself (`state.attach.pictures`).
 //!
@@ -369,22 +370,19 @@ fn chips(ui: Ui) -> impl IntoView {
         move |u| chip(ui, u),
     )
     .style(|s| s.flex_row().flex_wrap(FlexWrap::Wrap).gap(8.0));
-    let blind = create_memo(move |_| {
+    let sight = create_memo(move |_| {
         let model = ui.model.get();
         let pictures = me.uploads.with(|u| u.iter().any(|u| u.image && u.error.is_none()));
-        (pictures && !super::pickers::sees(ui, &model, me.only_pictures.get())).then_some(model)
+        if pictures { super::pickers::sight(ui, &model) } else { None }
     });
-    let blind_line = h_stack((
-        icon("eye-closed", 14.0),
-        label(move || format!("{} cannot see images: it gets their names only.", blind.get().unwrap_or_default())),
-    ))
-    .style(move |s| {
-        s.gap(6.0)
-            .items_center()
-            .font_size(11.0)
-            .color(t.get().desc)
-            .apply_if(blind.with(Option::is_none), |s| s.hide())
-    });
+    let sight_line =
+        h_stack((icon("eye-closed", 14.0), label(move || sight.get().unwrap_or_default()))).style(move |s| {
+            s.gap(6.0)
+                .items_center()
+                .font_size(11.0)
+                .color(t.get().desc)
+                .apply_if(sight.with(Option::is_none), |s| s.hide())
+        });
     let note = label(move || me.note.get()).style(move |s| {
         s.font_size(12.0)
             .line_height(1.4)
@@ -394,7 +392,7 @@ fn chips(ui: Ui) -> impl IntoView {
             .apply_if(me.note.with(String::is_empty), |s| s.hide())
     });
     let empty_all = create_memo(move |_| me.uploads.with(Vec::is_empty) && me.note.with(String::is_empty));
-    v_stack((list, blind_line, note))
+    v_stack((list, sight_line, note))
         .style(move |s| s.gap(6.0).margin_bottom(6.0).width_full().apply_if(empty_all.get(), |s| s.hide()))
 }
 
@@ -640,11 +638,18 @@ mod tests {
         let send: Send = Rc::new(|_| {});
         take(ui, &json!({"type": "state", "attach": {"arena": false, "most_bytes": 9, "pictures": true}}), &send);
         assert_eq!(crate::widgets::popup::said(&menu_rows(ui, &send)), ["Attach Pictures…"]);
-        // Nothing said of a model is no reason to hold its pictures back; its list's word is.
-        let sees = |id: &str| super::super::pickers::sees(ui, id, true);
-        let info = json!([{"id": "new", "vision": false, "vision_unsaid": true}, {"id": "blind", "vision": false}]);
+        // Something is said only of a model that takes none, or whose list says that it does not see.
+        let line = |id: &str| super::super::pickers::sight(ui, id);
+        let info = json!([{"id": "new", "vision": false, "vision_unsaid": true}, {"id": "blind", "vision": false},
+            {"id": "listed", "vision": false, "vision_unsaid": true, "vision_listed": false},
+            {"id": "sees", "vision": true}]);
         super::super::pickers::take(ui, &json!({"type": "state", "model_info": info}), &send);
-        assert_eq!(["new", "blind", "undescribed"].map(sees), [true, false, true]);
+        assert_eq!(["new", "sees", "undescribed"].map(line), [None, None, None]);
+        assert_eq!(line("blind").as_deref(), Some("blind cannot see images: it gets their names only."));
+        assert_eq!(
+            line("listed").as_deref(),
+            Some("listed's list says it does not see images. They are sent to find out.")
+        );
         // An older session, which says nothing of pictures.
         take(ui, &json!({"type": "state", "attach": {"arena": false, "most_bytes": 9}}), &send);
         assert_eq!(crate::widgets::popup::said(&menu_rows(ui, &send)), ["Attach Files… (needs Arena) (dimmed)"]);

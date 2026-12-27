@@ -7,7 +7,6 @@
 //! about (the one of its `page` number, else the current one), whichever is current by then, and is refused once
 //! that page is closed or at another address. A file is opened or read only inside the workspace's folders.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +15,7 @@ use ca_llm::ToolDef;
 use serde_json::{Value, json};
 
 use super::{Browsers, Live, Page, is_local, on_the_web, origin, snapshot, subject_url, trace};
+use crate::media::{media_file, shown_path};
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
 /// The most characters a call gives back.
@@ -157,7 +157,7 @@ impl Tool for BrowserTool {
             ),
             Which::Screenshot => (
                 "browser_screenshot",
-                "Saves a picture of the current page (what the viewport shows, the whole page, or one element) in .code-arena/media, where the person sees it, and says where.",
+                "Shows you a picture of the current page (what the viewport shows, the whole page, or one element), saves it in .code-arena/media, where the person sees it, and says where.",
                 schema(
                     json!({"full_page": {"type": "boolean", "description": "The whole page, not only what is in view."},
                            "uid": {"type": "string", "description": "Only this element (a uid from browser_snapshot)."}}),
@@ -521,29 +521,6 @@ fn file_inside(url: &str, ctx: &Context) -> Result<(), String> {
 /// named: what a browser's pages loaded is looked at once by each set of folders that reads it.
 fn folders(ctx: &Context) -> String {
     format!("{:?}", ctx.workspace.allowed())
-}
-
-/// Where the tools keep what they make: `.code-arena/media`, where the IDE shows it.
-fn media_dir(ctx: &Context) -> PathBuf {
-    let ws = &ctx.workspace;
-    let base = if ws.in_repository() { ws.root() } else { ws.cwd() };
-    base.join(".code-arena").join("media")
-}
-
-fn shown_path(path: &std::path::Path, ctx: &Context) -> String {
-    let ws = &ctx.workspace;
-    let base = if ws.in_repository() { ws.root() } else { ws.cwd() };
-    path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/")
-}
-
-/// A file name of its own in the media folder.
-fn media_file(ctx: &Context, stem: &str, ext: &str) -> Result<PathBuf, String> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let dir = media_dir(ctx);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Ok(dir.join(format!("{stem}-{ms}-{n}.{ext}")))
 }
 
 /// The newest local address the commands printed (a dev server's), newest command first.
@@ -1742,7 +1719,7 @@ async fn trace_call(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Re
             };
             let handle = stream.ok_or("The browser did not give the trace.")?;
             // Written as it is read, never held whole; read again for its summary on a thread that may wait.
-            let file = media_file(ctx, "trace", "json")?;
+            let file = media_file(&ctx.workspace, "trace", "json")?;
             let written = write_trace(live, page, &handle, &file).await;
             let _ = live.cdp.call(Some(&page.session), "IO.close", json!({"handle": handle}), super::LIMIT).await;
             let (size, cut) = written?;
@@ -1760,7 +1737,7 @@ async fn trace_call(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Re
             };
             let own = format!(
                 "The trace is in {} ({}; DevTools' Performance panel opens it).{cut}",
-                shown_path(&file, ctx),
+                shown_path(&file, &ctx.workspace),
                 size_of(Some(size)),
             );
             let mut o = Output::ok(Words::page(summary).led(&own).text());
@@ -1872,15 +1849,16 @@ async fn screenshot(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Re
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(r["data"].as_str().unwrap_or(""))
         .map_err(|e| format!("The browser's picture could not be read: {e}"))?;
-    let file = media_file(ctx, "browser", "png")?;
+    let file = media_file(&ctx.workspace, "browser", "png")?;
     std::fs::write(&file, &bytes).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
     let size = png_size(&bytes).map(|(w, h)| format!(", {w}×{h}")).unwrap_or_default();
     let mut o = Output::ok(format!(
         "A picture of {what} at {} is in {}{size}.",
         shown_url(&page.url()),
-        shown_path(&file, ctx)
+        shown_path(&file, &ctx.workspace)
     ));
-    o.wrote.push(file);
+    o.wrote.push(file.clone());
+    o.pictures.push(file);
     Ok(o)
 }
 
@@ -2313,7 +2291,9 @@ mod tests {
         fake.answer("Page.getFrameTree", framed("about:blank"));
         assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
         let media = dir.path().join(".code-arena/media");
-        let kept = || std::fs::read_dir(&media).map(|d| d.count()).unwrap_or(0);
+        let pictures =
+            |d: std::fs::ReadDir| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "png")).count();
+        let kept = || std::fs::read_dir(&media).map(pictures).unwrap_or(0);
         assert!(!call(&b, &ctx, "browser_screenshot", json!({})).await.is_error);
         assert_eq!(kept(), 1);
         // A frame a script puts in while the picture is taken, and takes out again: the picture is not kept.
@@ -2985,6 +2965,7 @@ mod tests {
         assert_eq!(o.wrote.len(), 1);
         assert!(o.wrote[0].parent().is_some_and(|d| d.ends_with(".code-arena/media")));
         assert_eq!(std::fs::read(&o.wrote[0]).expect("png"), crate::browser::fake::PNG);
+        assert_eq!(o.pictures, o.wrote, "and the model is shown it");
         drop(dir);
     }
 

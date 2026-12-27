@@ -128,6 +128,10 @@ pub fn with(all: &Value, name: &str, choice: &Choice) -> Value {
 /// Why the person may not let `stop_command` run unasked.
 pub const ALWAYS_ASKS: &str = "It asks every time: it stops what the person let run.";
 
+/// Why the person may not let `screenshot` run unasked here.
+pub const SCREEN_ASKS: &str =
+    "It asks every time: a screen can show anything. A rule of yours, screenshot under permissions.allow, lets it run.";
+
 /// Why the person may not let one of Arena's tools that asks first run unasked.
 pub const ARENA_ASKS: &str = "Arena's admins set it to ask before each call.";
 

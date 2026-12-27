@@ -231,8 +231,8 @@ impl Agent {
                 None => events.notice(&format!("@{url} was sent as typed: the window has no room for the page.")),
             }
         }
-        let sees = self.gateway.sees_pictures(&self.model);
-        if !found.pictures.is_empty() && sees == Some(false) {
+        let sees = self.sees();
+        if !found.pictures.is_empty() && !sees.sent() {
             let names: Vec<&str> = found.pictures.iter().map(|p| p.name.as_str()).collect();
             events.notice(&blind(&self.model, &names.join(", ")));
         }
@@ -330,9 +330,9 @@ fn fitted(url: &str, page: &str, hooks: &str, most: usize) -> Option<String> {
     Some(format!("{mark}{page}{hooks}"))
 }
 
-/// What the person is told when the model's list says it does not see the pictures of their message.
+/// What the person is told when the model's server takes no pictures and their message has some.
 pub fn blind(model: &str, names: &str) -> String {
-    format!("{model} does not see pictures, as its list says: it is given the name only ({names}).")
+    format!("{model} cannot see images: it gets their names only ({names}).")
 }
 
 #[cfg(test)]

@@ -173,8 +173,9 @@ What a review or a helper reads is cut to the window of the model that reads it.
 model's window is not compacted for it: the session's model plans on, and a notice says so. A helper's task that would
 take more than half of what its model's window has free is done by the session's model.
 
-A model that does not see pictures is not asked about a conversation that has some, by a `turn`, `followup`, `wrapup` or
-`plan` route: the session's model is, where it sees, and the pictures stay in the conversation.
+A model whose list says that it does not see pictures, or whose server refused them, is not asked about a conversation
+that has some, by a `turn`, `followup`, `wrapup` or `plan` route: the session's model is, unless its server refused them
+too, and the pictures stay in the conversation.
 
 Before 2.5 a kind the program does not know made it refuse the whole setting and use no routes at all. So if the same
 `settings.json` is also read by an older Code Arena, naming one of the three new kinds turns every route off there.
