@@ -14,10 +14,10 @@ is replaced, not followed), and permissions and owner are kept. A file that you 
 
 Some files cannot be replaced and are written in place: one with a second name (a hard link), a read-only one that you
 are still allowed to write, one whose folder takes no new file, one whose owner or group a new file would not have, and
-on Windows a hidden or system file.
-There a full disk still leaves the old content (on file systems that write over a file's own blocks), but a power cut
-in the middle of the write can leave a mix of old and new. Extended attributes and access lists are not carried over to
-the new file. On Windows a second name of a file is not seen: after a write it keeps the old content. A kill can leave a `.NAME.*.code-arena-tmp` file beside the target; it can be deleted.
+on Windows a hidden or system file. There a full disk still leaves the old content (on file systems that write over a
+file's own blocks), but a power cut in the middle of the write can leave a mix of old and new. Extended attributes and
+access lists are not carried over to the new file. On Windows a second name of a file is not seen: after a write it
+keeps the old content. A kill can leave a `.NAME.*.code-arena-tmp` file beside the target; it can be deleted.
 
 Files written by shell commands, formatters run by your own tools, and `git` are theirs to keep safe.
 
@@ -39,9 +39,9 @@ cannot be read is named when the window opens, and left where it is.
 A change made through Code Arena replaces the settings file whole. A file that does not parse, or cannot be read, is
 never written over. A copy of the last content of your own file that read well is kept beside it as `settings.json.bak`
 (also when you edited it by hand, the next time Code Arena starts in a terminal or for the IDE); a project's files get
-no copy. When your file is broken, the copy is used instead, deny rules and hooks included, and you are told. With no copy, nothing the broken
-file set is in force, and you are told that too. An empty file beside a copy counts as broken: to start over, delete
-the `.bak` as well, or write `{}`.
+no copy. When your file is broken, the copy is used instead, deny rules and hooks included, and you are told. With no
+copy, nothing the broken file set is in force, and you are told that too. An empty file beside a copy counts as broken:
+to start over, delete the `.bak` as well, or write `{}`.
 
 ## A message that cannot be saved
 
@@ -76,8 +76,8 @@ fills them in, which can bring back sessions deleted since. The damaged files (w
 
 `code-arena backup [FILE]` writes a zip of the settings folder and of your part of the data folder: a consistent copy of
 the session store, stored results, undo copies, memory, history, unsaved editor text, trust decisions and plugins. Logs,
-caches, downloads and browser profiles are not in it, nor are the records of `--keep-going` runs, notices that wait
-to be sent, and lock or half-written files. The notes of unsent chat messages and of the servers that answered are in it.
+caches, downloads and browser profiles are not in it, nor are the records of `--keep-going` runs, notices that wait to
+be sent, and lock or half-written files. The notes of unsent chat messages and of the servers that answered are in it.
 
 Without `--with-secrets`, `credentials.json` is left out, and keys and tokens written in the settings folder's JSON
 files and their `.bak` and `.bad` copies (`env`, `headers`, the push address, values named token, key, secret or
@@ -100,23 +100,23 @@ backup. The zip is copied to its place under a name that ends in `.part`, read a
 
 `code-arena backup --to FOLDER [--every DAYS]` makes one every 7 days, or every 1 to 90 (`backup.folder` and
 `backup.everyDays` in your own settings; a project cannot set them). The folder must be there; the best place is another
-drive. The first is made at once. `code-arena backup --status` says when the last was made, when the next is due and what
-went wrong; `code-arena doctor` says it too; `code-arena backup --off` ends it.
+drive. The first is made at once. `code-arena backup --status` says when the last was made, when the next is due and
+what went wrong; `code-arena doctor` says it too; `code-arena backup --off` ends it.
 
 - **Your conversations are in these backups and may hold secrets.** Keys and tokens are left out, always. Choose no
   folder that others can read.
-- It is looked at when a terminal chat or an IDE (the window, the web page, the VS Code view) starts and every hour while
-  it is open, and by the system's timer (`code-arena schedule install`). With none of these nothing is made, and `-p`
-  runs and editors over ACP make none. One process at a time makes it.
-- A file `.code-arena-backups` marks the folder. Where the file is not there, the drive is taken as not connected: nothing
-  is written, no folder is made, and the next look tries again. The timer says so at the first look that finds it so,
-  not at each one after; `code-arena backup --status` and `doctor` say it as long as it lasts.
+- It is looked at when a terminal chat or an IDE (the window, the web page, the VS Code view) starts and every hour
+  while it is open, and by the system's timer (`code-arena schedule install`). With none of these nothing is made, and
+  `-p` runs and editors over ACP make none. One process at a time makes it.
+- A file `.code-arena-backups` marks the folder. Where the file is not there, the drive is taken as not connected:
+  nothing is written, no folder is made, and the next look tries again. The timer says so at the first look that finds
+  it so, not at each one after; `code-arena backup --status` and `doctor` say it as long as it lasts.
 - The newest five of this computer are kept, told by their names (`code-arena-auto-COMPUTER-DATE-TIME.zip`). No other
   file is removed. Two computers of the same name that share a folder share the five.
-- A copy that fails (a full drive) leaves the older ones and no half file. It is tried again at the next look, then once an
-  hour. Closing the program or a power cut in the middle of a copy can leave a `.part` file and, in the data folder,
-  `backup-work/`: the next one clears both away and makes the backup. The timer waits ten minutes for a copy at
-  most: one that takes longer is made only while a chat or a window stays open.
+- A copy that fails (a full drive) leaves the older ones and no half file. It is tried again at the next look, then once
+  an hour. Closing the program or a power cut in the middle of a copy can leave a `.part` file and, in the data folder,
+  `backup-work/`: the next one clears both away and makes the backup. The timer waits ten minutes for a copy at most:
+  one that takes longer is made only while a chat or a window stays open.
 - When two were missed it is said once in the next chat or IDE, and by `doctor` until one is made.
 
 ## What is kept when Code Arena ends
@@ -131,11 +131,11 @@ kept as waiting. When the session is opened again, you are told what was left.
 The window, the web page and the VS Code view show it in the thread; the terminal chat shows it at the start.
 
 - Messages that waited for a turn, those of the queue among them: they are the session's queue again, held, in their
-  order. The list over the box has **Continue** and **Clear all**; typed, `/queued` shows them, `/queued send` goes on with
-  them and `/queued discard` drops them ([more](chat-commands.md#queued-while-the-agent-works)). One whose turn had begun
-  is marked so, as it may have done a part of its work. The words, the quote and the lines of files are kept; pictures and
-  other attached files are not, and the message says so. The queue does not run such a message by itself: it is held
-  before it, until you run that one now (it goes without its files) or remove it and send it again with them.
+  order. The list over the box has **Continue** and **Clear all**; typed, `/queued` shows them, `/queued send` goes on
+  with them and `/queued discard` drops them ([more](chat-commands.md#queued-while-the-agent-works)). One whose turn had
+  begun is marked so, as it may have done a part of its work. The words, the quote and the lines of files are kept;
+  pictures and other attached files are not, and the message says so. The queue does not run such a message by itself:
+  it is held before it, until you run that one now (it goes without its files) or remove it and send it again with them.
 - Loops: `/loop again` starts them, `/loop forget` drops them.
 - A pull request watch: `/pr watch N` watches again, `/pr stop` drops it. A watch that ended by itself is not offered.
 - Commands run in the background or with no time limit: you and the model are told which processes of before may run
@@ -215,9 +215,9 @@ notices set, and at `schedule due`, marked "(sent late)". After a day it is drop
 
 ### Remote window (SSH)
 
-When the connection of a window to its host drops, the session goes on there: its turn, the commands it runs, its
-background commands, a question that waits for you, and the terminals with their shells. The window connects again and
-takes it up where it is. Nothing is run a second time.
+How to work on a host at all is in [ssh.md](ssh.md). When the connection of a window to its host drops, the session goes
+on there: its turn, the commands it runs, its background commands, a question that waits for you, and the terminals with
+their shells. The window connects again and takes it up where it is. Nothing is run a second time.
 
 - **How long.** `remote.keepAfterDrop` on the host, in minutes (60; at most 1440). After that the session ends as when
   its window closes, and offers Continue. 0 ends it with its connection, as before 2.11. A session with
@@ -226,15 +226,19 @@ takes it up where it is. Nothing is run a second time.
 - **A question** counts as a running turn and is shown again. Nothing is approved by itself. The two kinds that end
   after 5 minutes without an answer (a command you had allowed before text from outside came, and a host a command wants
   to reach) end so here too: the call is shown as not run.
-- **It costs meanwhile.** The model goes on working, and using tokens, with nobody at the window, for up to that time.
-- **The window** says that the task goes on there and for how long at most. Stop, pressed while the connection is down,
+- **The model waits where your computer asks it for the host**, which is how it comes
+  ([ssh.md](ssh.md#who-asks-the-model)): there is no way to it while the line is down. Commands that run go on, and what
+  the turn asks of the model waits, for `agent.outageWait` at most, and is asked once the window is back.
+- **Where the host asks it itself**, with a sign-in of its own or a key you lent it, the turn works on, **and it costs
+  meanwhile**: the model uses tokens with nobody at the window, for up to that time.
+- **The window** says what goes on there and for how long at most. Stop, pressed while the connection is down,
   is sent once it is back, and ends the turn it was pressed in, never a later one. Closing the window then asks whether
   the task is let go on or stopped. The Stop is brought to the host as soon as it answers, by a process that works on
   after the window has gone, or at the next start of Code Arena here.
-- **After the window is gone** (it crashed, or was closed with the task let go on), a window opened on the same host says
-  that the task may still run, with Open, which takes it up. For that the key to it is kept on this computer, in a file
-  of `remote-kept/` in the data folder that only you can read, until the session ends with its window or its time is
-  past.
+- **After the window is gone** (it crashed, or was closed with the task let go on), a window opened on the same host
+  says that the task may still run, with Open, which takes it up. For that the key to it is kept on this computer, in a
+  file of `remote-kept/` in the data folder that only you can read, until the session ends with its window or its time
+  is past.
 - **Messages** the host had not read go back into the box. Those it had read are not sent again. Where the session's
   process was killed meanwhile, nobody knows which were read: they go back with the words that it may have read them,
   and the thread shows whether it did.
@@ -249,23 +253,28 @@ takes it up where it is. Nothing is run a second time.
 What it does not do:
 
 - Only the computer it was started from takes the session up as it is. Opened from another computer, picked in the
-  session list of another window, or gone on with by `--continue`, it is taken over: its turn stops and can be continued.
+  session list of another window, or gone on with by `--continue`, it is taken over: its turn stops and can be
+  continued.
 - Where the host's login service ends what a login started (`KillUserProcesses=yes` of systemd-logind, or a container
   that ends with its connection), the session ends with the connection, as before.
 - A host that restarts, or a Code Arena on it that is killed, ends the turn: Continue is offered.
-- A Windows host ends the session with its connection, as before, and so does the editor extension's. The window may be on
-  any system.
+- A Windows host ends the session with its connection, as before, and so does the editor extension's. The window may be
+  on any system.
 - An Arena key the window lent the host (`remote.sendKey`) stays in the memory of the host's process that much longer.
   Each new connection brings the key to use from the next turn on, or takes it back.
 - While the host thinks a silent connection open, no [notice](notices.md) is sent for a question
   that waits.
-- With the sandbox off, a program the agent runs on the host as you is not kept from reading that process's memory, and so
-  the key that takes the session up.
+- With the sandbox off, a program the agent runs on the host as you is not kept from reading that process's memory, and
+  so the key that takes the session up.
+- A session taken up again has the variables it began with: what you changed in `~/.bashrc` since is there once the
+  window is closed and the folder opened again.
 
 `scripts/quality/ssh_drop.sh` checks this with a real ssh and sshd on one Linux machine: a connection cut during a
-command, one that is silent for 90 seconds, sshd's own process ended, and a window that closes. No connection between two
-computers was tried, and no login service that ends a login's processes. On a macOS host nothing of it was tried: the
-tests of a session that goes on run on Linux alone, and only small parts of it are tested on macOS.
+command, one that is silent for 90 seconds, sshd's own process ended, and a window that closes; and that the agent, a
+task and a language server there find what the login shell's files add, also after the session was taken up again. The
+host has a key of its own in these checks: a model that waits for the window was not a part of them. No connection
+between two computers was tried, and no login service that ends a login's processes. On a macOS host nothing of it was
+tried: the tests of a session that goes on run on Linux alone, and only small parts of it are tested on macOS.
 
 ## Not covered
 

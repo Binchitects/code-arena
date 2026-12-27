@@ -120,6 +120,18 @@ code-arena import --from code --take settings,theme,keybindings   # copy those (
 From another program: `-p` with [`--output stream-json`](docs/stream-json.md) writes what the run does line by line,
 and [sdk/](sdk/README.md) has two small clients to copy, for TypeScript and Python.
 
+### On another computer, over SSH
+
+The window can work on a computer you reach with `ssh`: the folder, the terminal and all the agent runs are there, the
+window is here. **File › Connect to SSH Host...**, or from a terminal:
+
+```bash
+code-arena ide --ssh sara@devbox
+```
+
+The host needs nothing but its SSH server: no Code Arena, no internet, no sign-in to Arena. What you are asked, what goes
+over the line and what never does, and what to do when something stops: [docs/ssh.md](docs/ssh.md).
+
 ### On a phone
 
 An Android app (Android 11 or later) shows what runs and what waits on your computer, answers its questions with your
