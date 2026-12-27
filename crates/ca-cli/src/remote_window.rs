@@ -64,8 +64,8 @@
 //! The host is not trusted with this computer's files: a file is read for `attach{from}` only when this process's
 //! own dialog gave its path (once) or the window says it was dropped or pasted there (`dropped`), never larger
 //! than the attach limit (the host's word for it, and this computer's ceiling); and a line of the host's that only
-//! this process says (`remote_*`, `attach_picked`, `media_open`, `diagram_open`, `update_*`) is passed over: the
-//! host is updated from this computer, so what it says of updates is not this window's.
+//! this process says is passed over (`from_host` has which, and why every other kind may pass): the host is updated
+//! from this computer, say, so what it says of updates is not this window's.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -82,6 +82,7 @@ use crate::remote::{Failed, Ssh, Target, Why};
 use crate::remote_face::{PROTOCOL, begins_as, check, hello, is_hello};
 
 mod connect;
+mod from_host;
 mod here;
 mod left;
 #[cfg(all(test, target_os = "linux"))]
@@ -89,6 +90,7 @@ mod rig;
 mod stops;
 
 use connect::{Step, hosts, reach};
+use from_host::window_s_own;
 use here::here;
 
 /// A message to or from the window: its face's number and the message.
@@ -869,31 +871,6 @@ impl Down {
             Why::Other => Down::Ended(f.text),
             _ => Down::Retry(f.text),
         }
-    }
-}
-
-/// Whether a line of the host's is one the window must not take from it: a kind only this computer's process says,
-/// or a line whose kind cannot be told (its `type` said twice, or no message at all). Its kind is read as the
-/// window reads it, from the whole line: a host may put `type` anywhere in it, spaced or escaped.
-fn window_s_own(line: &str) -> bool {
-    const OWN: [&str; 7] = [
-        "attach_picked",
-        "media_open",
-        "diagram_open",
-        "update_done",
-        "update_checked",
-        "update_progress",
-        "remote_refused",
-    ];
-    #[derive(serde::Deserialize)]
-    struct Head {
-        #[serde(rename = "type")]
-        kind: Option<String>,
-    }
-    match serde_json::from_str::<Head>(line) {
-        Ok(Head { kind: Some(k) }) => OWN.contains(&k.as_str()) || k.starts_with("remote_"),
-        Ok(Head { kind: None }) => false,
-        Err(_) => true,
     }
 }
 

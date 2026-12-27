@@ -259,7 +259,7 @@ fn open_in_browser(html: String) {
         let dir = std::env::temp_dir().join("code-arena-notebook-outputs");
         let file = dir.join(page_name(&html));
         if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&file, page_of(&html)).is_ok() {
-            crate::citations::browse(&file.to_string_lossy());
+            crate::citations::show_page(&file);
         }
     });
 }

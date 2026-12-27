@@ -203,13 +203,35 @@ pub fn save(path: &str, text: &str) {
     }
 }
 
-/// An address given to the system to open (off the window's thread: the program it starts is waited for there).
+/// Whether an address is one for the browser or the mail program. The system would open anything else too: a file of
+/// this computer by its path, a program by its scheme.
+fn on_the_web(address: &str) -> bool {
+    let lower = address.trim_start().to_ascii_lowercase();
+    ["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s))
+}
+
+/// An address given to the system to open, when it is one of the web's: many come from the session, which may be on
+/// another computer.
 pub fn browse(address: &str) {
+    if !on_the_web(address) {
+        return;
+    }
     // In a window on an SSH host, the host's own localhost is reached through a forward (`remote.rs`).
     if cfg!(test) || crate::remote::forwarded(address) {
         return;
     }
-    let address = address.to_string();
+    given_to_the_system(address.to_string());
+}
+
+/// A page this window wrote on this computer, opened in the browser.
+pub fn show_page(file: &std::path::Path) {
+    if !cfg!(test) {
+        given_to_the_system(file.to_string_lossy().into_owned());
+    }
+}
+
+/// (Off the window's thread: the program it starts is waited for there.)
+fn given_to_the_system(address: String) {
     std::thread::spawn(move || {
         let mut command = if cfg!(target_os = "windows") {
             let mut c = std::process::Command::new("explorer");
@@ -251,6 +273,17 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_address_of_the_web_is_opened() {
+        for a in ["https://x.dev/a", "HTTP://x.dev", "mailto:a@b.c"] {
+            assert!(on_the_web(a), "{a}");
+        }
+        // What a session on another computer might name to have a file or a program of this one opened.
+        for a in ["/usr/bin/xterm", "file:///etc/passwd", r"\\host\share\a.exe", "vscode://x/y", "javascript:1", ""] {
+            assert!(!on_the_web(a), "{a}");
+        }
+    }
 
     fn files() -> HashSet<String> {
         ["src/app.ts", "Program.cs", "README.md", "docs/a b.md"].map(String::from).into()
