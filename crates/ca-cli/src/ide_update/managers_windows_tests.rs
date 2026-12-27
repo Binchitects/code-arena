@@ -99,8 +99,18 @@ impl Place {
         std::fs::write(self.at("phone.instance"), text.to_string()).expect("written");
     }
 
+    /// The program in `current`, which is the one Scoop starts.
+    fn current(&self) -> PathBuf {
+        self.at(r"scoop\apps\code-arena\current\code-arena.cmd")
+    }
+
     fn started(&self, wait: u32) -> Child {
-        let (exe, said, lock) = (self.exe(), self.at("said.txt"), format!(r"Local\{}", self.name));
+        self.started_by(&self.exe(), wait)
+    }
+
+    /// The script of a Code Arena that was started as `exe`.
+    fn started_by(&self, exe: &Path, wait: u32) -> Child {
+        let (exe, said, lock) = (exe.to_path_buf(), self.at("said.txt"), format!(r"Local\{}", self.name));
         let run = at_end(Manager::Scoop, &exe).expect("Scoop's");
         let after = After { exe: &exe, data: self.dir.path(), said: &said, names: &self.name, lock: &lock, wait };
         hidden(&script(Manager::Scoop, &run, &after), self.dir.path()).spawn().expect("PowerShell starts")
@@ -156,6 +166,38 @@ fn with_no_new_program_there_the_one_before_brings_it_back() {
     p.phones();
     std::fs::remove_dir_all(p.at(r"scoop\apps\code-arena\current")).expect("removed");
     assert_eq!(p.after(60), [WHOLE[0], WHOLE[1], WHOLE[2], "old phone come-back"]);
+}
+
+/// Scoop starts the program in `current`: an update that took that folder away and put none in its place leaves the
+/// versions' own folders to look through.
+#[test]
+fn with_current_gone_after_the_manager_a_versions_own_program_brings_it_back() {
+    let mut p = Place::new(0, 1);
+    p.phones();
+    let (log, current) = (p.at("log.txt"), p.at(r"scoop\apps\code-arena\current"));
+    let scoop = format!(
+        "@echo off\r\necho scoop %*>>\"{}\"\r\nrmdir /s /q \"{}\"\r\nexit /b 1\r\n",
+        log.display(),
+        current.display()
+    );
+    std::fs::write(p.at(r"scoop\shims\scoop.cmd"), scoop).expect("written");
+    ends(&mut p.started_by(&p.current(), 60));
+    assert_eq!(p.log(), ["new phone make-room", WHOLE[1], WHOLE[2], "old phone come-back"]);
+}
+
+/// A program that is there and does not bring phones back (a file half written, say) is followed by the next.
+#[test]
+fn a_new_program_that_does_not_bring_it_back_is_followed_by_the_one_before() {
+    let mut p = Place::new(0, 0);
+    p.phones();
+    let broken = format!("@echo off\r\necho broken %1 %2>>\"{}\"\r\nexit /b 1\r\n", p.at("log.txt").display());
+    std::fs::write(p.current(), broken).expect("written");
+    let log = p.after(60);
+    assert_eq!(log[..4], [WHOLE[0], WHOLE[1], WHOLE[2], "broken phone come-back"], "{log:?}");
+    // It may be found twice, by two spellings of its path; the one that did it is asked once, and nothing after it.
+    assert!(log[4..log.len() - 1].iter().all(|l| l == "broken phone come-back"), "{log:?}");
+    assert_eq!(log[4..].iter().filter(|l| *l == "old phone come-back").count(), 1, "{log:?}");
+    assert_eq!(log.last().map(String::as_str), Some("old phone come-back"), "{log:?}");
 }
 
 #[test]

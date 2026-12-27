@@ -149,8 +149,9 @@ pub const LOCK: &str = r"Local\CodeArenaUpdate";
 /// nothing else is left it is asked to make room, by the program itself (`phone make-room`, which finds out whether the
 /// number in `phone.instance` is that process' still). If it is at work it stays, and nothing is updated now. Else it is
 /// waited for, and whatever comes of the update the program that is there then is told that phones are to be answered
-/// again (`phone come-back`: not when they were switched off meanwhile). No answer is not taken for a no: it may be going
-/// all the same, and a word to come back does nothing to one that is there.
+/// again (`phone come-back`: not when they were switched off meanwhile); one that does not do it, a file half written
+/// among them, is followed by the next of [`programs`]. No answer is not taken for a no: it may be going all the same, and
+/// a word to come back does nothing to one that is there.
 pub fn script(manager: Manager, run: &Run, after: &After) -> String {
     let q = ca_core::desktop::powershell;
     let path = |p: &Path| q(&p.to_string_lossy());
@@ -179,8 +180,9 @@ pub fn script(manager: Manager, run: &Run, after: &After) -> String {
         ),
         format!(
             "try {{ if (-not (every)) {{ $said = (& {} {} 2>&1 | Out-String); [IO.File]::WriteAllText({}, $said) }} }} \
-             finally {{ if ($asked) {{ {} | Where-Object {{ Test-Path -LiteralPath $_ }} | Select-Object -First 1 | \
-             ForEach-Object {{ & $_ phone come-back *> $null }} }} }}",
+             finally {{ if ($asked) {{ $back = $false; foreach ($p in ({} | Select-Object -Unique)) {{ \
+             if (-not $back -and (Test-Path -LiteralPath $p)) {{ $global:LASTEXITCODE = 1; \
+             try {{ & $p phone come-back *> $null }} catch {{ }}; $back = ($LASTEXITCODE -eq 0) }} }} }} }}",
             path(&run.program),
             words.join(" "),
             path(after.said),
@@ -192,31 +194,40 @@ pub fn script(manager: Manager, run: &Run, after: &After) -> String {
 
 /// Where the program may be once the manager is through with it, the likeliest first, as PowerShell's list: Scoop has a
 /// folder for each version, and `current` leads to the one in use; winget's has the version in a folder's name inside the
-/// package's own.
+/// package's own. This program's own path is the last: with Scoop it is mostly the one in `current` itself, which is not
+/// there when an update failed halfway, or was never there (Scoop's `no_junction`), so the versions' own folders are
+/// looked through too.
 fn programs(manager: Manager, exe: &Path) -> String {
     let q = ca_core::desktop::powershell;
     let text = exe.to_string_lossy();
     let lower = text.to_ascii_lowercase();
     let name = text.rsplit(['\\', '/']).next().unwrap_or_default();
     let own = q(&text);
+    // The programs of that name in a folder, the newest first.
+    let inside = |folder: &str, depth: &str| {
+        format!(
+            "@(Get-ChildItem -LiteralPath {} -Filter {} -Recurse{depth} -ErrorAction SilentlyContinue | \
+             Sort-Object LastWriteTime -Descending | ForEach-Object {{ $_.FullName }})",
+            q(folder),
+            q(name),
+        )
+    };
     match manager {
         Manager::Scoop => match scoops(&lower) {
-            Some(at) => format!(r"@({}, {own})", q(&format!(r"{}\scoop\apps\code-arena\current\{name}", &text[..at]))),
+            Some(at) => {
+                let app = format!(r"{}\scoop\apps\code-arena", &text[..at]);
+                format!("(@({}) + {} + @({own}))", q(&format!(r"{app}\current\{name}")), inside(&app, " -Depth 1"))
+            }
             None => format!("@({own})"),
         },
         Manager::Winget => {
-            let inside = r"\microsoft\winget\packages\";
-            let package = lower.find(inside).and_then(|at| {
-                let from = at + inside.len();
+            let packages = r"\microsoft\winget\packages\";
+            let package = lower.find(packages).and_then(|at| {
+                let from = at + packages.len();
                 Some(&text[..from + text[from..].find('\\')?])
             });
             match package {
-                Some(folder) => format!(
-                    "(@(Get-ChildItem -LiteralPath {} -Filter {} -Recurse -ErrorAction SilentlyContinue | \
-                     Sort-Object LastWriteTime -Descending | ForEach-Object {{ $_.FullName }}) + @({own}))",
-                    q(folder),
-                    q(name),
-                ),
+                Some(folder) => format!("({} + @({own}))", inside(folder, "")),
                 None => format!("@({own})"),
             }
         }
@@ -386,19 +397,63 @@ mod tests {
                 "try { if (-not (every))",
                 r"& 'C:\Users\a\scoop\shims\scoop.cmd' 'update' 'code-arena'",
                 "finally { if ($asked)",
-                r"@('C:\Users\a\scoop\apps\code-arena\current\code-arena.exe', 'C:\Users\a\scoop\apps\code-arena\2.13.0\",
-                "phone come-back",
+                r"@('C:\Users\a\scoop\apps\code-arena\current\code-arena.exe')",
+                r"@('C:\Users\a\scoop\apps\code-arena\2.13.0\code-arena.exe')",
+                "& $p phone come-back",
+                "$back = ($LASTEXITCODE -eq 0)",
             ],
         );
+        // One that is there and does not do it is not the last that is asked.
+        assert!(s.contains("if (-not $back -and (Test-Path -LiteralPath $p))") && !s.contains("-First 1"), "{s}");
         // Whose number it is, is read from its file, and none is ended by it.
         assert!(s.contains("phone.instance") && s.contains("$_.Id -ne $it") && !s.contains("Stop-Process"), "{s}");
     }
 
     #[test]
-    fn the_new_program_of_scoops_is_in_current_wherever_scoop_is() {
-        let exe = r"D:\scoop\mine\scoop\apps\code-arena\2.13.0\code-arena.exe";
-        let current = r"D:\scoop\mine\scoop\apps\code-arena\current\code-arena.exe";
-        assert_eq!(programs(Manager::Scoop, Path::new(exe)), format!("@('{current}', '{exe}')"));
+    fn the_new_program_of_scoops_is_in_current_wherever_scoop_is_and_else_in_a_versions_folder() {
+        let apps = r"D:\scoop\mine\scoop\apps\code-arena";
+        let newest = format!(
+            "@(Get-ChildItem -LiteralPath '{apps}' -Filter 'code-arena.exe' -Recurse -Depth 1 -ErrorAction \
+             SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {{ $_.FullName }})"
+        );
+        // Scoop starts the one in `current`: with that gone after an update that failed, it is not the only one asked.
+        for version in ["2.13.0", "current"] {
+            let exe = format!(r"{apps}\{version}\code-arena.exe");
+            let all = format!(r"(@('{apps}\current\code-arena.exe') + {newest} + @('{exe}'))");
+            assert_eq!(programs(Manager::Scoop, Path::new(&exe)), all);
+        }
+    }
+
+    #[test]
+    fn folders_named_with_spaces_quotes_and_other_alphabets_end_no_string_of_the_script() {
+        let home = "C:\\Users\\J\u{fc}rgen O'Neil \u{2019}\u{67e}\u{631}\u{648}\u{698}\u{647} \u{6f1}\u{2018}";
+        let exe = format!(r"{home}\scoop\apps\code-arena\current\code-arena.exe");
+        let (data, said) = (format!(r"{home}\AppData\Local\code arena"), format!(r"{home}\said it.txt"));
+        let run = at_end(Manager::Scoop, Path::new(&exe)).expect("scoop");
+        let s = script(Manager::Scoop, &run, &after(Path::new(&exe), Path::new(&data), Path::new(&said)));
+        // Every path is one string: each quote of the name, PowerShell's typographic ones too, is there twice.
+        let doubled =
+            home.replace('\'', "''").replace('\u{2019}', "\u{2019}\u{2019}").replace('\u{2018}', "\u{2018}\u{2018}");
+        assert_eq!(s.matches(home).count(), 0, "{s}");
+        for inside in [
+            format!(r"& '{doubled}\scoop\apps\code-arena\current\code-arena.exe' phone make-room $it"),
+            format!(r"& '{doubled}\scoop\shims\scoop.cmd' 'update' 'code-arena'"),
+            format!(r"Get-Content -Raw -LiteralPath '{doubled}\AppData\Local\code arena"),
+            format!(r"WriteAllText('{doubled}\said it.txt', $said)"),
+            format!(r"-LiteralPath '{doubled}\scoop\apps\code-arena' -Filter 'code-arena.exe'"),
+        ] {
+            assert!(s.contains(&inside), "{inside} is not in {s}");
+        }
+        assert_eq!(s.matches('\'').count() % 2, 0, "{s}");
+        assert!(!s.contains('"') && !s.contains('\n'), "{s}");
+        let packages = format!(r"{home}\AppData\Local\Microsoft\WinGet\Packages\Binchitects.CodeArena_x");
+        let list = programs(Manager::Winget, Path::new(&format!(r"{packages}\v\code-arena.exe")));
+        assert!(
+            list.contains(&format!(
+                r"-LiteralPath '{doubled}\AppData\Local\Microsoft\WinGet\Packages\Binchitects.CodeArena_x' -Filter"
+            )),
+            "{list}"
+        );
     }
 
     #[test]
