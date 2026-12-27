@@ -95,6 +95,8 @@ export function ModelMenu() {
     const first = top().findIndex((r) => r.kind === "model" && r.checked);
     setAt(first < 0 ? (stops()[0] ?? 0) : first);
     setOpen(true);
+    // They are looked at: their server may say something else of them by now.
+    send({ type: "models" });
     queueMicrotask(() => (list?.querySelector<HTMLInputElement>("input") ?? list)?.focus());
   };
 

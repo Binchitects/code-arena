@@ -3,6 +3,7 @@ import { For, type JSX, Show, createEffect, createMemo, createSignal, on, onClea
 import { Codicon } from "../../icon";
 import { type Row as Waiting, moveOf, rowsOf } from "../../queue";
 import { send, session } from "../../stream";
+import { modelLine } from "../../window";
 import { tooLong } from "../box";
 import { app, boxFor, goTo, keepDrafts, open, openRow, queue, sendTo, setQueue, stop, stopping, turn, write } from "../phone";
 import { boxOf, pcName, saidToo } from "../may";
@@ -88,7 +89,7 @@ export function BoxView() {
               <Show when={arena()} fallback={
                 <span class="ph-told">
                   <Show when={mode()}><span><Codicon name="shield" /> {mode()}</span></Show>
-                  <Show when={session.model}><span class="ph-cut">{session.model}</span></Show>
+                  <Show when={session.model}><span class="ph-cut">{modelLine(session.context, session.model, session.running)}</span></Show>
                 </span>
               }>
                 <span class="ph-told">
