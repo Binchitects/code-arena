@@ -17,6 +17,18 @@ pub fn keep_stdio() {
     imp::keep_stdio();
 }
 
+/// The connection `s` is this process' alone: no program started from here gets it. On Windows one that was accepted, or
+/// made by the asynchronous runtime, is handed on otherwise, and it does not end for the other side before the last
+/// program that has it ends.
+#[cfg(windows)]
+pub fn keep_socket(s: &impl std::os::windows::io::AsRawSocket) {
+    imp::keep_socket(s.as_raw_socket());
+}
+
+/// The connection `s` is this process' alone: it is so by itself here.
+#[cfg(not(windows))]
+pub fn keep_socket<S>(_: &S) {}
+
 /// Where the process's standard output and standard error point once the protocol has taken the output `out`: the
 /// output goes to the error (`err`) and the error stays, or both go to `null` when there is no error or it is the
 /// very handle of the protocol (a launcher that merges them): anything written to either would be in the protocol.
@@ -67,6 +79,16 @@ mod windows_tests {
 
     fn same(a: HANDLE, b: HANDLE) -> bool {
         std::ptr::eq(a, b)
+    }
+
+    #[test]
+    fn a_connection_that_is_kept_is_inherited_by_no_program() {
+        use std::os::windows::io::AsRawSocket;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let _to = std::net::TcpStream::connect(listener.local_addr().expect("its address")).expect("connects");
+        let (from, _) = listener.accept().expect("accepted");
+        super::keep_socket(&from);
+        assert!(!inheritable(from.as_raw_socket() as HANDLE));
     }
 
     #[test]
@@ -141,6 +163,10 @@ mod imp {
             // One that cannot be marked is inherited as before: the program is started all the same.
             let _ = not_inherited(h);
         }
+    }
+
+    pub fn keep_socket(s: std::os::windows::io::RawSocket) {
+        let _ = not_inherited(s as HANDLE);
     }
 
     fn set_std(which: u32, h: HANDLE) -> std::io::Result<()> {

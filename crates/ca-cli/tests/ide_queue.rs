@@ -65,7 +65,7 @@ fn model() -> (String, Receiver<Asked>) {
     let url = format!("http://{}", listener.local_addr().expect("its address"));
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        for stream in listener.incoming().map_while(Result::ok) {
+        for stream in listener.incoming().flatten() {
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let mut r = BufReader::new(stream);

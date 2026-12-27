@@ -150,7 +150,7 @@ fn model() -> (String, Receiver<Asked>) {
     let url = format!("http://{}", listener.local_addr().expect("its address"));
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        for stream in listener.incoming().map_while(Result::ok) {
+        for stream in listener.incoming().flatten() {
             let tx = tx.clone();
             std::thread::spawn(move || answered(stream, &tx));
         }
@@ -524,7 +524,7 @@ impl Way {
         let way = Way { port: listener.local_addr().expect("address").port(), seen: Arc::default() };
         let all = way.seen.clone();
         std::thread::spawn(move || {
-            for phone in listener.incoming().map_while(Result::ok) {
+            for phone in listener.incoming().flatten() {
                 let mut seen = held(&all);
                 if seen.shut {
                     continue;

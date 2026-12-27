@@ -272,6 +272,7 @@ impl One {
         let (expected, heard) = (Arc::new(key.clone()), Arc::new(heard));
         std::thread::Builder::new().name(self.thread.into()).spawn(move || {
             for s in listener.incoming().flatten() {
+                ca_pty::keep_socket(&s);
                 let (expected, heard) = (expected.clone(), heard.clone());
                 // One that says nothing holds up no other.
                 std::thread::spawn(move || {

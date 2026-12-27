@@ -70,7 +70,7 @@ fn model() -> (String, Receiver<Asked>) {
     let url = format!("http://{}", listener.local_addr().expect("its address"));
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        for stream in listener.incoming().map_while(Result::ok) {
+        for stream in listener.incoming().flatten() {
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let mut r = BufReader::new(stream);
@@ -1028,7 +1028,7 @@ impl Desk {
         std::fs::write(data.join("phone.instance"), file.to_string()).expect("written");
         let (tx, lines) = channel();
         std::thread::spawn(move || {
-            for s in listener.incoming().map_while(Result::ok) {
+            for s in listener.incoming().flatten() {
                 let tx = tx.clone();
                 std::thread::spawn(move || {
                     // One byte at a time: what comes after the line is its line's.

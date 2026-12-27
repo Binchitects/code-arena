@@ -72,15 +72,22 @@ impl Starts {
         )
     }
 
-    /// macOS' agent for `program`.
+    /// macOS' agent for `program`. What it starts in its place (a newer one) stays when it ends, and it finds the tools a
+    /// terminal finds: what is started at login has the system's own folders alone.
     pub fn agent(&self, program: &Path) -> String {
+        let home = dirs::home_dir().unwrap_or_default();
+        let path = desktop::xml_escape(&format!(
+            "/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin:{0}/.cargo/bin:{0}/.local/bin",
+            home.display()
+        ));
         let args: String = self.args.iter().map(|a| format!("\t\t<string>{a}</string>\n")).collect();
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
              \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<!-- {MADE_BY} -->\n<plist version=\"1.0\">\n<dict>\n\
              \t<key>Label</key>\n\t<string>{}</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\
              \t\t<string>{}</string>\n{args}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\
-             \t<false/>\n\t<key>LimitLoadToSessionType</key>\n\t<string>Aqua</string>\n\t<key>ProcessType</key>\n\
+             \t<false/>\n\t<key>AbandonProcessGroup</key>\n\t<true/>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\
+             \t\t<key>PATH</key>\n\t\t<string>{path}</string>\n\t</dict>\n\t<key>LimitLoadToSessionType</key>\n\t<string>Aqua</string>\n\t<key>ProcessType</key>\n\
              \t<string>{}</string>\n</dict>\n</plist>\n",
             self.label,
             desktop::xml_escape(&program.to_string_lossy()),
@@ -267,6 +274,9 @@ mod tests {
         let text = PET.agent(Path::new("/Users/a & b/code-arena"));
         assert!(text.contains("<string>/Users/a &amp; b/code-arena</string>\n\t\t<string>pet</string>"), "{text}");
         assert!(text.contains("<key>KeepAlive</key>\n\t<false/>") && text.contains("Aqua"));
+        // The one it makes room for lives on, and what it runs finds the tools of a terminal.
+        assert!(text.contains("<key>AbandonProcessGroup</key>\n\t<true/>"), "{text}");
+        assert!(text.contains("<string>/usr/local/bin:/opt/homebrew/bin:") && text.contains("/.cargo/bin:"), "{text}");
         let add = PET.reg_add(Path::new(r"C:\Program Files\ca\code-arena-ide.exe"));
         assert_eq!(add[7], r#""C:\Program Files\ca\code-arena-ide.exe" --pet"#);
         assert_eq!(PET.reg("delete"), ["delete", RUN, "/v", "CodeArenaPet", "/f"]);

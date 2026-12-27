@@ -371,6 +371,7 @@ impl Doors {
                     std::io::ErrorKind::AddrInUse => {
                         format!("Port {} of {ip} is taken by another program.", house.port())
                     }
+                    kind if not_free(kind) => format!("Windows keeps port {} of {ip} for itself.", house.port()),
                     std::io::ErrorKind::AddrNotAvailable => format!("{ip} is not this computer's now."),
                     _ => format!("{ip}: {e}."),
                 }),
@@ -405,9 +406,9 @@ async fn bind(house: &House, at: &[IpAddr]) -> Vec<(IpAddr, std::io::Result<TcpL
         let port = if kept == 0 { chosen_port() } else { kept };
         let mut all = Vec::new();
         for ip in at {
-            all.push((*ip, TcpListener::bind(SocketAddr::new(*ip, port)).await));
+            all.push((*ip, TcpListener::bind(SocketAddr::new(*ip, port)).await.inspect(ca_pty::keep_socket)));
         }
-        let taken = all.iter().any(|(_, b)| matches!(b, Err(e) if e.kind() == std::io::ErrorKind::AddrInUse));
+        let taken = all.iter().any(|(_, b)| b.as_ref().is_err_and(|e| not_free(e.kind())));
         if kept == 0 && (!taken || tries == 0) && all.iter().any(|(_, b)| b.is_ok()) {
             house.set_port(port);
         }
@@ -415,6 +416,12 @@ async fn bind(house: &House, at: &[IpAddr]) -> Vec<(IpAddr, std::io::Result<TcpL
             return all;
         }
     }
+}
+
+/// Whether another port may do where this kept one from being bound. Windows refuses a port of a range it reserved (for
+/// Hyper-V, for containers) as something forbidden.
+fn not_free(kind: std::io::ErrorKind) -> bool {
+    kind == std::io::ErrorKind::AddrInUse || (cfg!(windows) && kind == std::io::ErrorKind::PermissionDenied)
 }
 
 fn chosen_port() -> u16 {
@@ -426,6 +433,7 @@ async fn listens(house: Arc<House>, listener: TcpListener, unknown: Arc<Unknown>
     loop {
         match listener.accept().await {
             Ok((tcp, from)) => {
+                ca_pty::keep_socket(&tcp);
                 // One too many is closed here, before any work is done for it.
                 if let Some(seat) = unknown.seat(from.ip()) {
                     tokio::spawn(connection(house.clone(), tcp, from.ip(), seat));

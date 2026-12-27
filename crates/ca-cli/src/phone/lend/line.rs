@@ -240,6 +240,8 @@ impl Lender {
             return Err(std::io::Error::other("the process phones are answered by is not there"));
         };
         let s = in_time(HELLO, TcpStream::connect(("127.0.0.1", port))).await?;
+        // Its end is how the process hears that this program is gone, whatever this one started goes on.
+        ca_pty::keep_socket(&s);
         s.set_nodelay(true)?;
         let (from, to) = s.into_split();
         let mut lines = Lines { from: BufReader::new(from), line: Vec::new() };

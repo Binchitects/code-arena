@@ -252,7 +252,7 @@ impl Way {
         let way = Way { port: listener.local_addr().expect("address").port(), seen: Arc::default() };
         let seen = way.seen.clone();
         std::thread::spawn(move || {
-            for phone in listener.incoming().map_while(Result::ok) {
+            for phone in listener.incoming().flatten() {
                 held(&seen).came += 1;
                 let Ok(computer) = TcpStream::connect(("127.0.0.1", port)) else { continue };
                 let ends = [phone.try_clone().expect("clone"), computer.try_clone().expect("clone")];
