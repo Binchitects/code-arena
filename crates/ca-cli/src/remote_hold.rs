@@ -24,8 +24,8 @@
 //!   taken, or there is nothing left to stop (false); null: the driver did not answer, and is to be asked again.
 //!
 //! Between the relay and the held driver, on its socket (`drivers/PID.sock` of the data folder, its owner's alone), one
-//! line each: `hold_hello{protocol, version, session, key, arena?, ca?, way?, door?, project?, stop?, only?, end?}` or, from `code-arena sessions
-//! --stop`, `hold_stop{session}`; answered by `hold_welcome{took, keeps_min}` and then the session's own lines, by
+//! line each: `hold_hello{protocol, version, session, key, arena?, ca?, way?, door?, project?, stop?, only?, end?}` or,
+//! from `code-arena sessions --stop`, `hold_stop{session}`; answered by `hold_welcome{took, keeps_min}` and then the session's own lines, by
 //! `hold_done`, or by `hold_refused{why}`: `key` (`other`: not the key either, and the session's own window is linked),
 //! `version`, `session`, `ending`, `linked` (to `hold_stop`: its window is there to stop it).
 
@@ -121,9 +121,11 @@ impl Area for Here {
 
 /// The `send`s a session has that wait behind its running turn, by the number they were queued under: read by the
 /// session, and lost with it if it ends before their turn comes.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Default)]
 pub struct Queued(std::collections::HashMap<u64, String>);
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl Queued {
     /// A line of the session's to its faces, seen. The `send` it says is not taken after all (`refused`), if any.
     pub fn see(&mut self, line: &str) -> Option<String> {

@@ -78,6 +78,8 @@ struct State {
     /// The last number given here, and the last the other end gave.
     mine: u64,
     theirs: u64,
+    /// The line that is next, where it was asked whether there is one.
+    made: Option<String>,
     /// The words to go before any data.
     words: VecDeque<String>,
     /// The channels whose reader has taken what the other end was not told yet.
@@ -219,6 +221,18 @@ impl Channels {
 
     pub fn up(&self) -> bool {
         self.lock().up
+    }
+
+    /// Until there is a link.
+    pub async fn until_up(&self) {
+        loop {
+            let mut more = std::pin::pin!(self.more.notified());
+            more.as_mut().enable();
+            if self.up() {
+                return;
+            }
+            more.await;
+        }
     }
 
     /// The number of the present link, or of the last.
@@ -394,11 +408,17 @@ impl Channels {
         Ok(Heard::Nothing)
     }
 
-    /// Whether a line is to be written now.
+    /// Whether a line is to be written now: made, if there is one, so that a writer told of it does not wait for it with
+    /// what it wrote before not sent yet.
     fn waits(&self, link: u64) -> bool {
-        let s = self.lock();
-        let words = !s.words.is_empty() || !s.takers.is_empty() || s.arrived > 0;
-        s.up && s.link == link && (words || (!s.turns.is_empty() && s.pace.room()))
+        let mut s = self.lock();
+        if !s.up || s.link != link {
+            return false;
+        }
+        if s.made.is_none() {
+            s.made = s.line();
+        }
+        s.made.is_some()
     }
 }
 
@@ -486,7 +506,7 @@ impl Pieces {
             more.as_mut().enable();
             if let Some(l) = {
                 let mut s = self.all.lock();
-                if s.up && s.link == self.link { s.line() } else { None }
+                if s.up && s.link == self.link { s.made.take().or_else(|| s.line()) } else { None }
             } {
                 return l;
             }
@@ -829,6 +849,33 @@ pub(crate) mod tests {
             }
         });
         (at_window, at_host)
+    }
+
+    /// A writer sends what it wrote once no line stands ready: one that is said to and never comes holds it back.
+    #[tokio::test]
+    async fn what_is_said_to_be_ready_is_there() {
+        let w = Channels::new(End::Window);
+        let mut p = w.begin();
+        let a = w.open(&json!({"file": "a"})).expect("open");
+        assert!(p.ready());
+        p.next().await;
+        assert!(!p.ready());
+        for l in [json!({"ch": 1, "data": STANDARD.encode([7; 600])}), json!({"ch": 1, "end": true})] {
+            w.heard(1, &l.to_string()).expect("in order");
+        }
+        let Channel { tx, mut rx } = a;
+        assert_eq!(rx.next().await, Got::Data(vec![7; 600].into()));
+        assert_eq!(rx.next().await, Got::End);
+        tx.end();
+        // Whatever is left of it: each line said to be ready comes at once, and there is an end of them.
+        let mut n = 0;
+        while p.ready() {
+            let next = p.next();
+            tokio::time::timeout(Duration::from_secs(5), next).await.expect("it is there");
+            n += 1;
+        }
+        assert!(n >= 2, "{n}");
+        assert!(tokio::time::timeout(Duration::from_millis(50), p.next()).await.is_err(), "and none that was not said");
     }
 
     async fn opened(from: &mut mpsc::UnboundedReceiver<Heard>) -> (Value, Channel) {

@@ -805,6 +805,11 @@ pub fn lines_to(
     let mut out = std::io::BufWriter::with_capacity(64 * 1024, out);
     let mut pieces = pieces.and_then(|p| Some((p, crate::remote_way::there::current()?.runtime().clone())));
     loop {
+        // What is written goes before anything is waited for, whatever the line last looked at was (another face's).
+        let waits = from_driver.is_empty() && !pieces.as_ref().is_some_and(|(p, _)| p.ready());
+        if waits && !out.buffer().is_empty() && out.flush().is_err() {
+            return Wrote::Failed;
+        }
         let said = match &mut pieces {
             None => from_driver.blocking_recv(),
             Some((pieces, rt)) => {
@@ -821,9 +826,7 @@ pub fn lines_to(
                         if !present() {
                             return Wrote::Left;
                         }
-                        let on = from_driver.is_empty() && !pieces.ready();
-                        let wrote = write_line(&mut out, &piece).and_then(|()| if on { out.flush() } else { Ok(()) });
-                        if wrote.is_err() {
+                        if write_line(&mut out, &piece).is_err() {
                             return Wrote::Failed;
                         }
                         continue;
@@ -841,9 +844,7 @@ pub fn lines_to(
             return Wrote::Left;
         }
         let after = seen(&text);
-        let wrote = write_line(&mut out, &text)
-            .and_then(|()| after.map_or(Ok(()), |a| write_line(&mut out, &a)))
-            .and_then(|()| if from_driver.is_empty() { out.flush() } else { Ok(()) });
+        let wrote = write_line(&mut out, &text).and_then(|()| after.map_or(Ok(()), |a| write_line(&mut out, &a)));
         if wrote.is_err() {
             return Wrote::Failed;
         }

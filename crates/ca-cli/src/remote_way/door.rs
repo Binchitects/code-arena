@@ -1,7 +1,7 @@
 //! The driver's door to its window's computer: a small HTTP server for this process alone, on a socket only its owner
 //! opens (a port at 127.0.0.1 where there is none), whose requests each become a channel ([`super::channels`]). It
 //! looks at the run's key and at which service is meant; what may be asked is the other end's to say
-//! ([`super::exit`]). While there is no line it answers 503, which the models' client waits through.
+//! ([`super::exit`]). While there is no line a model's request waits for the next one; any other is answered 503.
 
 use std::convert::Infallible;
 use std::path::Path;
@@ -28,8 +28,11 @@ const AT: &str = "http://window.code-arena";
 /// The service that has no models, for a window's computer with providers and no Arena.
 pub const NOBODY: &str = "nobody";
 
-/// Said while there is no line. A model's request waits then and goes on by itself.
+/// Said while there is no line.
 const NO_LINE: &str = "waiting for your window: the link to its computer is down";
+/// How long a model's request waits for a line, so that a turn goes on with it as soon as the next is there. Past it the
+/// models' client tries again by its own rules, which take less than this for a model that is stuck.
+const HELD: Duration = Duration::from_secs(10 * 60);
 const FULL: &str = "too much is asked through your window's computer at once";
 
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -168,7 +171,12 @@ impl Served {
             "headers": passed(r.headers()),
             "length": r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()),
         }});
-        let Channel { mut tx, mut rx } = match self.channels.open(&ask) {
+        let mut opened = self.channels.open(&ask);
+        if matches!(opened, Err(Shut::NoLine)) && matches!(to, To::Gateway | To::Provider(_)) {
+            let _ = tokio::time::timeout(HELD, self.channels.until_up()).await;
+            opened = self.channels.open(&ask);
+        }
+        let Channel { mut tx, mut rx } = match opened {
             Ok(ch) => ch,
             Err(Shut::NoLine) => return no(StatusCode::SERVICE_UNAVAILABLE, "no-line", NO_LINE),
             Err(Shut::Full) => return no(StatusCode::SERVICE_UNAVAILABLE, "full", FULL),
@@ -278,18 +286,23 @@ mod tests {
 
     /// A door, and at the other end of its line the exit to `at` (its gateway is there too).
     fn played(data: &Path, at: &str) -> (Door, Arc<Channels>) {
+        let h = Channels::new(End::Host);
+        line(data, at, &h);
+        (Door::open(h.clone(), data).expect("a door"), h)
+    }
+
+    /// A line from `h` to the exit.
+    fn line(data: &Path, at: &str, h: &Arc<Channels>) {
         let own = Own { arena: Some((at.into(), KEY.into(), Some(at.into()))), ..Own::default() };
         let exit = Arc::new(Exit::new(own, "dev@box".into(), data.join("here")));
         exit.lets(May::Tools);
-        let (w, h) = (Channels::new(End::Window), Channels::new(End::Host));
-        let (mut at_window, _) = joined(w, h.clone());
+        let (mut at_window, _) = joined(Channels::new(End::Window), h.clone());
         tokio::spawn(async move {
             while let Some(Heard::Opened(what, ch)) = at_window.recv().await {
                 let e = exit.clone();
                 tokio::spawn(async move { e.serve(&what["arena"], ch).await });
             }
         });
-        (Door::open(h.clone(), data).expect("a door"), h)
     }
 
     #[test]
@@ -429,6 +442,21 @@ mod tests {
             assert_eq!(r.status(), 503);
             assert!(r.text().await.expect("words").contains("waiting for your window"));
         }
+        // A model's request waits for the next line, whole, and is asked once.
+        Mock::given(path("/v1/messages"))
+            .and(body_string("the question"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&arena)
+            .await;
+        let g = door.to("gateway");
+        let ask = g.client.post(format!("{}/v1/messages", g.url)).bearer_auth(g.key.expose()).body("the question");
+        let mut waits = tokio::spawn(ask.send());
+        assert!(tokio::time::timeout(Duration::from_millis(300), &mut waits).await.is_err(), "it is not refused");
+        line(data.path(), &arena.uri(), &host);
+        let r = tokio::time::timeout(Duration::from_secs(20), waits).await.expect("in time").expect("task");
+        assert_eq!(r.expect("answered").status(), 200);
+        let all = arena.received_requests().await.expect("kept");
+        assert_eq!(all.iter().filter(|r| r.url.path() == "/v1/messages").count(), 1);
     }
 
     #[cfg(unix)]
