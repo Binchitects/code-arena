@@ -23,7 +23,8 @@ use crate::own::Exactly;
 #[derive(Debug, Clone, Default)]
 pub struct Way {
     pub system: System,
-    /// One CA more, as PEM: many Arenas have a CA of their own.
+    /// One CA more, as PEM: many Arenas have a CA of their own. A certificate in it that is not marked as a CA, or
+    /// whose time is over or has not come, vouches for nothing.
     pub ca: Option<Vec<u8>>,
     /// A server's own certificate (DER) that counts as exactly that one: see [`crate::own`]. It vouches for no other.
     pub own: Option<Vec<u8>>,
@@ -120,8 +121,8 @@ fn build(way: &Way, cookies: bool) -> Result<reqwest::Client, NetError> {
             }
         }
         if let Some(pem) = &way.ca {
-            for c in crate::certs_of(pem).map_err(NetError::Other)? {
-                b = b.add_root_certificate(c);
+            for c in vouching(pem)? {
+                b = b.add_root_certificate(reqwest::Certificate::from_der(&c).map_err(other)?);
             }
         }
     }
@@ -136,6 +137,22 @@ fn other(e: impl std::fmt::Display) -> NetError {
     NetError::Other(e.to_string())
 }
 
+/// Of the certificates given as a CA, those that vouch for others now: marked as a CA, and within their two dates. The
+/// usual check asks a root for neither. So a server's own certificate, given where a CA belongs, would vouch for
+/// whatever its key signs, and a CA would do so long after its time. One that is left out here makes no root: what it
+/// made is refused like that of a CA nobody knows.
+fn vouching(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, NetError> {
+    let given: Vec<_> = CertificateDer::pem_slice_iter(pem).collect::<Result<_, _>>().map_err(other)?;
+    if given.is_empty() {
+        return Err(NetError::Other("it holds no certificate".into()));
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = i64::try_from(now).unwrap_or(i64::MAX);
+    let vouches =
+        |c: &CertificateDer<'_>| crate::own::read(c).is_some_and(|r| r.ca && (r.from..=r.until).contains(&now));
+    Ok(given.into_iter().filter(vouches).collect())
+}
+
 /// Whom a client made for `way` trusts, as TLS alone: for a handshake that is only tried out, and for a client that
 /// knows a server's own certificate.
 pub fn tls(way: &Way) -> Result<rustls::ClientConfig, NetError> {
@@ -145,11 +162,7 @@ pub fn tls(way: &Way) -> Result<rustls::ClientConfig, NetError> {
         System::Own => drop(roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs)),
     }
     if let Some(pem) = &way.ca {
-        let given: Vec<_> = CertificateDer::pem_slice_iter(pem).collect::<Result<_, _>>().map_err(other)?;
-        if given.is_empty() {
-            return Err(NetError::Other("it holds no certificate".into()));
-        }
-        for c in given {
+        for c in vouching(pem)? {
             roots.add(c).map_err(other)?;
         }
     }

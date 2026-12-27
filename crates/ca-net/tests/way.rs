@@ -70,6 +70,50 @@ async fn a_ca_nobody_trusts_is_refused_before_a_byte_of_the_request() {
     assert!(c.get(format!("https://arena.invalid:{}/", s.at.port())).send().await.is_ok());
 }
 
+/// Arena's own certificate given where a CA belongs: what its key made is not taken, as it is marked as no CA. Else
+/// whoever took that key off the server would make certificates for it for ever, with names and dates of their choice.
+#[tokio::test]
+async fn a_certificate_that_is_no_ca_vouches_for_nothing() {
+    for tls12 in [false, true] {
+        let s = tls::serve_as("by-arena", "by-arena", tls12, OK).await;
+        let err = client_for(&way(Some("arena.pem")))
+            .unwrap()
+            .get(format!("https://arena.invalid:{}/", s.at.port()))
+            .send()
+            .await
+            .expect_err("a certificate made by one that is no CA was taken");
+        assert!(matches!(ca_net::explain(&err), NetError::Certificate { .. }), "{err:?}");
+        assert_eq!(s.heard.load(Ordering::SeqCst), 0);
+    }
+    // The handshake that is only tried out says the same.
+    assert!(shakes(&way(Some("arena.pem")), "by-arena").await.is_err());
+    assert!(shakes(&way(Some("ca.pem")), "arena").await.is_ok());
+}
+
+/// A CA whose time is over vouches for nothing any more, though what it made is good by its own dates.
+#[tokio::test]
+async fn a_ca_whose_time_is_over_vouches_for_nothing() {
+    let s = serve("old-ca-arena", OK).await;
+    let err = client_for(&way(Some("old-ca.pem")))
+        .unwrap()
+        .get(format!("https://arena.invalid:{}/", s.at.port()))
+        .send()
+        .await
+        .expect_err("a certificate of a CA whose time is over was taken");
+    assert!(matches!(ca_net::explain(&err), NetError::Certificate { .. }), "{err:?}");
+    assert_eq!(s.heard.load(Ordering::SeqCst), 0);
+    assert!(shakes(&way(Some("old-ca.pem")), "old-ca-arena").await.is_err());
+}
+
+/// One handshake with a server that shows `cert`, made as `ca_net::way::tls` trusts.
+async fn shakes(way: &Way, cert: &str) -> std::io::Result<()> {
+    let s = serve(cert, OK).await;
+    let config = ca_net::way::tls(way).unwrap();
+    let name = rustls::pki_types::ServerName::try_from("arena.invalid").unwrap();
+    let sock = tokio::net::TcpStream::connect(s.at).await?;
+    tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, sock).await.map(drop)
+}
+
 /// The way there with a server's own certificate given for it, and no CA.
 fn way_own(own: &str) -> Way {
     Way { own: Some(CertificateDer::from_pem_slice(&pem(own)).unwrap().to_vec()), ..way(None) }
