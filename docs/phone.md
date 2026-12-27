@@ -196,7 +196,8 @@ and in the app's settings, where it can be changed while you are signed in.
 - **IP address**: of the computer Arena runs on, such as `192.168.1.20`. Both names are then looked for there. The
   certificate is still checked for the names, so another machine at that address is refused.
 - **Certificate**: from a file, or its text pasted: that of the CA (certificate authority) that made Arena's, or the
-  server's own when it is self-signed. PEM or DER, a chain too, 64 KB at most. The app shows whom it is for, who made it,
+  server's own when it is self-signed. PEM or DER, 64 KB at most. Of a whole chain the CA on
+  top is taken; a file with several that do not belong together is refused. The app shows whom it is for, who made it,
   until when it is good and its SHA-256, and it counts only once you have pressed **Use it**. It counts for this Arena
   alone. One that is expired is refused. So is a file with a private key in it, and nothing of it is kept: that key belongs on
   the server and nowhere else.
