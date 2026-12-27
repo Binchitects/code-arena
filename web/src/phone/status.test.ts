@@ -28,7 +28,7 @@ test("the search says what it looks through", () => {
   const ARENA = { known: true, away: false };
   assert.equal(searchWords(app(PC, ARENA)), "Search SHOP-PC");
   assert.equal(searchWords(app({ ...PC, away: true }, ARENA)), "Search what is kept here");
-  assert.equal(searchWords(app({}, ARENA)), "Search Arena");
+  assert.equal(searchWords(app({}, ARENA)), "Search what is kept here");
   assert.equal(searchWords(app({}, { known: true, away: true })), "Search what is kept here");
   assert.deepEqual([insteadArena(app({ ...PC, away: true }, ARENA)), insteadArena(app(PC, ARENA)), insteadArena(app({}, ARENA))], [true, false, false]);
 });

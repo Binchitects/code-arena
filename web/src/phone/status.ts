@@ -19,8 +19,6 @@ export function countsOf(app: Pick<App, "computer">, list: Pick<List, "there" | 
   return { running: of("working"), waits: of("waiting") };
 }
 
-/** What the search looks through, as its field says it. */
-export function searchWords(app: Pick<App, "computer" | "arena">): string {
-  if (app.computer.known && !app.computer.away) return `Search ${pcName(app)}`;
-  return app.computer.known || !arenaAnswers(app) ? "Search what is kept here" : "Search Arena";
-}
+/** What the search looks through, as its field says it. Arena itself is not asked: of its chats the phone looks through
+ * their names and what it keeps of them. */
+export const searchWords = (app: Pick<App, "computer">): string => (app.computer.known && !app.computer.away ? `Search ${pcName(app)}` : "Search what is kept here");
