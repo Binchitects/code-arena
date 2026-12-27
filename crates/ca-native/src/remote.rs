@@ -741,7 +741,7 @@ impl Models {
 /// The five ways a host's models are asked: the word the window's process takes, and what the person reads.
 const CHOICES: [(&str, &str, &str); 5] = [
     ("here", "Through this computer: models", "The default. Your key stays here."),
-    ("here_tools", "Through this computer: models and Arena's tools", "Web search, your memory and old chats too."),
+    ("here_tools", "Through this computer: models and Arena's tools", "Web search, memory, old chats."),
     ("lend", "Lend this computer's key to HOST", "HOST works on while this computer sleeps."),
     ("own", "HOST's own login", "HOST asks Arena with the key it signed in with."),
     ("none", "None", "The editor, the terminal and git, with no agent."),
