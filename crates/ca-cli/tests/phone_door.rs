@@ -1285,7 +1285,6 @@ fn a_newer_program_in_its_place_takes_over_and_the_phones_dial_again() {
     home.program = program.clone();
     home.says(&["on"]);
     let phone = home.paired("Pixel 8", &ALL);
-    let (mut line, _) = phone.comes(home.port());
     let (port, pid) = (home.port(), home.instance().expect("there")["pid"].clone());
     // Put in place as an update does: beside it, then over it. On Windows the one that runs is moved out of the way.
     let newer = home.dir.path().join("newer");
@@ -1294,11 +1293,15 @@ fn a_newer_program_in_its_place_takes_over_and_the_phones_dial_again() {
     let file = std::fs::File::options().read(true).append(cfg!(windows)).open(&newer).expect("opened");
     file.set_modified(SystemTime::now() + Duration::from_secs(3600)).expect("another time");
     drop(file);
+    // Only now: a phone that says nothing for fifteen seconds is let go, and a slow machine copies for longer than that.
+    let (mut line, _) = phone.comes(port);
     if cfg!(windows) {
         std::fs::rename(&program, home.dir.path().join("old.exe")).expect("moved away");
     }
     std::fs::rename(&newer, &program).expect("in its place");
-    // It looks when it is spoken to, else once a minute.
+    // It looks when it is spoken to, else once a minute. By the program that has run already: a system may look at a new
+    // one for a while before its first start.
+    home.program = PathBuf::from(built);
     let _ = home.phone(&["status"]);
     assert_eq!(line.next("phone_bye")["why"], "newer");
     assert_eq!(line.read(), None);
