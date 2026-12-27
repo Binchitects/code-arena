@@ -412,6 +412,17 @@ fn a_link_to_a_port_of_the_host_s_is_rewritten_to_the_port_here() {
     assert_eq!(forwarded_url(url, 40_001), "http://127.0.0.1:40001/app?x=1#top");
 }
 
+/// What is opened here for a link of the host's is a page of this computer's own port, whatever the link was written as.
+#[test]
+fn a_link_that_is_no_page_is_never_opened_as_what_it_says() {
+    assert_eq!(forwarded_url("https://localhost:8443/", 40_001), "https://127.0.0.1:40001/");
+    assert_eq!(forwarded_url("localhost:3000/x", 40_001), "http://127.0.0.1:40001/x");
+    for odd in ["file://localhost:3000/etc/passwd", "ms-msdt://localhost:3000/x", "HTTP://localhost:3000/"] {
+        let at = forwarded_url(odd, 40_001);
+        assert!(at.starts_with("http://127.0.0.1:40001/"), "{odd} became {at}");
+    }
+}
+
 #[test]
 fn cargo_s_own_build_is_offered_only_when_it_is_this_version() {
     let dir = tempfile::tempdir().expect("dir");

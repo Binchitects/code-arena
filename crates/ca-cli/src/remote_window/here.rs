@@ -193,7 +193,12 @@ const MOST_COPY: u64 = 512 * 1024 * 1024;
 /// The host's port the link names (or `port`) open here: this computer's port, the same for one that is open already.
 fn forward(link: &Link, url: &str, port: Option<u16>) -> Result<u16, String> {
     let named = || crate::remote::local_port(url).ok_or_else(|| format!("{url} is not an address of the host's own."));
-    let port = port.map_or_else(named, Ok)?;
+    // A link is looked at whether or not a port is said with it: it is opened here.
+    let port = match port {
+        Some(p) if url.is_empty() => p,
+        Some(p) => named().map(|_| p)?,
+        None => named()?,
+    };
     if !link.way.carries() {
         return Err(format!("The link to {} is down: do it again once it is up.", link.target.label()));
     }
@@ -354,6 +359,13 @@ mod tests {
         assert!(
             forward(&link, "https://example.com/", None).is_err_and(|e| e.contains("not an address of the host's"))
         );
+        // A link that is no page of the host's is not opened, whatever port is said with it.
+        for odd in ["file://localhost/etc/passwd", "https://example.com/", "ms-msdt://localhost/x"] {
+            assert!(
+                forward(&link, odd, Some(port)).is_err_and(|e| e.contains("not an address of the host's")),
+                "{odd}"
+            );
+        }
         let (a, b) = (forward(&link, &url, None).expect("first"), forward(&link, "", Some(port)).expect("second"));
         assert_eq!(a, b, "the second takes the first's");
         assert!(!h.runs().contains(" -L "), "no ssh of its own: {}", h.runs());

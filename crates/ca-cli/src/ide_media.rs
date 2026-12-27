@@ -199,22 +199,27 @@ fn media(side: &Side, path: &str, with_data: bool) -> Value {
 
 /// The system's own program for a file started on it, as the page's "open with the system" is.
 pub(crate) fn system_open(real: &Path) -> Result<(), String> {
-    let (program, mut args): (&str, Vec<std::ffi::OsString>) = if cfg!(target_os = "macos") {
-        ("open", vec![])
-    } else if cfg!(windows) {
-        ("cmd", vec!["/C".into(), "start".into(), "".into()])
-    } else {
-        ("xdg-open", vec![])
-    };
-    args.push(real.as_os_str().to_owned());
+    let (program, before) = opens_with(std::env::consts::OS);
     std::process::Command::new(program)
-        .args(&args)
+        .args(before)
+        .arg(real)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("{program} could not be started: {e}"))
+}
+
+/// The program of a system (`std::env::consts::OS`) that opens a file or an address, and what it is given before it.
+/// Never a shell: what is opened may be a file of a host's or a link in its terminal, and `cmd /C start` would run what
+/// stands after an `&` in its name.
+fn opens_with(system: &str) -> (&'static str, &'static [&'static str]) {
+    match system {
+        "macos" => ("open", &[]),
+        "windows" => ("explorer", &[]),
+        _ => ("xdg-open", &[]),
+    }
 }
 
 /// The longest diagram source drawn.
@@ -1050,5 +1055,16 @@ cp '{}' out.svg"#,
         assert_eq!(in_script("é</sCrIpt><!--x"), r"é<\/sCrIpt><\x21--x");
         let html = asked("a").page_html(&Mermaid::At("m.js"), false);
         assert_eq!((html.matches("</script>").count(), html.contains("Content-Security-Policy")), (2, false), "{html}");
+    }
+
+    /// What is opened may be named by a host (a file of its own, a link in its terminal): on no system is the name
+    /// read by a shell, where an `&` in it would start a program here.
+    #[test]
+    fn what_the_system_opens_is_never_read_by_a_shell() {
+        for system in ["linux", "macos", "windows", "freebsd"] {
+            let (program, before) = opens_with(system);
+            assert!(!["cmd", "cmd.exe", "sh", "powershell"].contains(&program), "{system}: {program}");
+            assert!(before.is_empty(), "{system}: {before:?}");
+        }
     }
 }

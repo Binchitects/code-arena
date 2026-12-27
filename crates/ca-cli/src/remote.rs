@@ -616,9 +616,11 @@ pub fn sha256_of(path: &Path) -> std::io::Result<String> {
 use build::package_folder;
 pub use ca_core::net::local_port;
 
-/// `url` with its host and port made `127.0.0.1:local`.
+/// `url` with its host and port made `127.0.0.1:local`: a page (`http`, or `https` where it said so), whatever else
+/// the link was written as. It is opened on this computer.
 pub fn forwarded_url(url: &str, local: u16) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("http", url));
+    let scheme = if scheme.eq_ignore_ascii_case("https") { "https" } else { "http" };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     format!("{scheme}://127.0.0.1:{local}{}", &rest[end..])
 }
