@@ -106,7 +106,12 @@ impl Bus {
             // It says nothing after this line before it hears from us, so nothing is lost by reading byte by byte.
             let mut one = [0];
             soon(&socket, until)?;
-            if line.len() > 512 || socket.read(&mut one)? == 0 {
+            let read = match socket.read(&mut one) {
+                // A signal to this process, as when a child of it ends: nothing was read.
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                read => read?,
+            };
+            if line.len() > 512 || read == 0 {
                 return Err(Error::new(ErrorKind::InvalidData, "what answers there is no session bus"));
             }
             line.push(one[0]);
@@ -241,7 +246,9 @@ mod tests {
         let path = d.path().join("other");
         let other = std::os::unix::net::UnixListener::bind(&path).expect("bind");
         let closes = std::thread::spawn(move || drop(other.accept()));
-        assert!(matches!(at(&path), ErrorKind::InvalidData | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe));
+        let why = Bus::open(&format!("unix:path={}", path.display())).expect_err("no bus");
+        let closed = [ErrorKind::InvalidData, ErrorKind::ConnectionReset, ErrorKind::BrokenPipe];
+        assert!(closed.contains(&why.kind()), "{why:?}");
         closes.join().expect("closed");
     }
 }
