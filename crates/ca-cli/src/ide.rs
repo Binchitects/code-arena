@@ -886,7 +886,14 @@ impl Events for PageEvents {
         );
     }
     fn step_window(&mut self, used: u64, size: u64, compact_at: Option<u64>) {
-        self.window = Some(json!({"used": used, "size": size, "compact_at": compact_at}));
+        let mut w = json!({"used": used, "size": size, "compact_at": compact_at});
+        // Whose window it is: the model that answers, whichever is chosen meanwhile.
+        if let Some(sh) = &self.tasks {
+            for k in ["model", "from"] {
+                w[k] = sh.was.context[k].clone();
+            }
+        }
+        self.window = Some(w);
     }
     fn steps_compacted(&mut self, summary: &str, steps: usize) {
         send(&self.out, json!({"type": "steps_compacted", "summary": summary, "steps": steps}));
@@ -1258,8 +1265,7 @@ pub fn thinking_name(t: &ca_llm::Thinking) -> String {
 
 /// How full the window is: the ring in the status line.
 fn context(p: &Prepared) -> Value {
-    let w = &p.agent.window;
-    json!({"used": p.agent.context_used(), "size": w.size, "compact_at": w.compact_at})
+    crate::ide_chat::context::window(p)
 }
 
 /// What fills the next request, by kind and its biggest messages: the Context panel.
@@ -1406,7 +1412,7 @@ fn mode_set_meanwhile(m: &Value, sh: &Shared) -> Result<Option<ca_agent::Mode>, 
 /// The mode chosen while a turn runs: in force from the turn's next call, in the crew and the sub-agents at work too (a
 /// question that waits is decided again), for this session only. Every face is told by a `status` as the turn's
 /// own: the model and the thinking as last chosen (one chosen meanwhile waits in `later` for the turn's end), the rest
-/// as the turn began, and the window is left out (each step says it).
+/// as the turn began, and the window is left out (each step says it, and whose it is).
 fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode, later: &ide_ext::Later) {
     if let Some(why) = sh.mode.as_ref().and_then(|l| l.locked()) {
         send(out, json!({"type": "setting_refused", "key": ca_settings::schema::MODE.key, "error": why}));
@@ -1703,19 +1709,16 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
     match ide_ext::kind(m) {
         "model" => {
             if let Some(name) = m["model"].as_str().filter(|n| !n.is_empty()) {
-                p.agent.model = name.to_string();
+                session::change_model(app, p, name);
                 // Chosen by the person, again or anew: what its server did with pictures is found out with the next.
                 p.agent.gateway.ask_pictures_anew(name);
-                p.defaulted = false;
-                let _ = p.store.lock().map(|s| s.set_model(&p.session, name, p.agent.policy.mode().name()));
-                if let Some(s) = &p.sync {
-                    s.set_model(name);
-                }
-                // A level the new model does not offer: the nearest lower one it does.
-                session::fit_thinking(p);
                 send(out, status(p, sh));
                 // The menu no longer says what is not known any more.
                 crate::ide_chat::pickers::tell_sight(sh);
+                // One the list does not name: it may be there since.
+                if !p.listed.iter().any(|m| m.id == name) {
+                    sh.post(json!({"type": "_models"}));
+                }
             }
         }
         "thinking" => {
@@ -2178,15 +2181,27 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                         // Another model or thinking for this answer only: what was in force comes back after it.
                         let was = (p.agent.model.clone(), p.agent.thinking.clone());
                         let (model, thinking) = crate::ide_chat::rewind::for_once(&sent.msg);
-                        if let Some(m) = model {
-                            p.agent.model = m;
+                        if let Some(m) = model.filter(|m| *m != was.0) {
+                            session::work_with(app, &mut p, &m);
                         }
                         if let Some(t) = thinking {
                             p.agent.thinking = t;
+                            session::fit_unreached(&mut p);
+                        }
+                        // While it is written the faces show whose answer it is, in that one's window.
+                        let once = (&p.agent.model, &p.agent.thinking) != (&was.0, &was.1);
+                        if once {
+                            sh = Shared::of(&p, app, &drv, &side);
+                            send(&drv.out, status(&p, &sh));
                         }
                         turn(&mut w, &mut p, app, &mut drv, &mut side, &mut sh, sent, How::Typed).await;
-                        if (&p.agent.model, &p.agent.thinking) != (&was.0, &was.1) {
-                            (p.agent.model, p.agent.thinking) = was;
+                        if once {
+                            if p.agent.model != was.0 {
+                                session::work_with(app, &mut p, &was.0);
+                            }
+                            // As it was, and not as it would be fitted.
+                            p.agent.thinking = was.1;
+                            session::refresh_crew(&mut p, ui);
                             sh = Shared::of(&p, app, &drv, &side);
                             send(&drv.out, status(&p, &sh));
                         }

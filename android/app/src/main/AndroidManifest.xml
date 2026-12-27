@@ -24,7 +24,7 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/kept_here"
         android:enableOnBackInvokedCallback="true"
-        android:icon="@mipmap/icon"
+        android:icon="@mipmap/launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Page"

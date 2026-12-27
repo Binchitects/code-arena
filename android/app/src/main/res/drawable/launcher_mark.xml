@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The mark alone, over launcher_ground: the launcher and the start screen cut the tile to a shape of their own. 72 of
+  the 108 are seen of a layer: they are as wide as the tile in scripts/make-icons.py. Android 13 takes this layer's
+  shape in one colour where the person chose that.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1344"
+    android:viewportHeight="1344">
+    <group
+        android:translateX="160"
+        android:translateY="160">
+        <path
+            android:pathData="M372,330 L212,512 L372,694 M652,330 L812,512 L652,694"
+            android:strokeColor="#FF4C94EC"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="84" />
+        <path
+            android:fillColor="#FFBEDCFF"
+            android:pathData="M512,312 L546,478 L640,512 L546,546 L512,712 L478,546 L384,512 L478,478 Z" />
+    </group>
+</vector>

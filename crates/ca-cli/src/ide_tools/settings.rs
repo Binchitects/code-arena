@@ -191,6 +191,22 @@ pub fn apply(sh: &Shared, p: &mut Prepared) {
     crate::session::refresh_crew(p, p.ui);
 }
 
+/// A tool that comes into the session later, listed as its settings say.
+pub fn add(p: &mut Prepared, paths: &ca_core::Paths, root: &Path, t: Arc<dyn Tool>) {
+    let name = t.def().name;
+    let locked = lock(&name, &t.group(), t.kind(), &[]).is_some();
+    let c = Places::of(paths, root).levels().effective(&name, locked);
+    if c.enabled == Some(false) {
+        p.disabled.push(t);
+        p.tools_off.push(name);
+        return;
+    }
+    if let Some(a) = c.approval {
+        p.agent.policy.approvals.insert(name, a);
+    }
+    p.agent.deferred.push(ts::configure(&t, &c));
+}
+
 /// Settles a session's tools as it starts, before any face asks: the terminal's too.
 pub fn first(p: &mut Prepared, paths: &ca_core::Paths, root: &Path) {
     let levels = Places::of(paths, root).levels();

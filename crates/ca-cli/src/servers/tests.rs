@@ -606,10 +606,31 @@ done
     assert_eq!(written.lines().collect::<Vec<_>>(), vec!["hang", "echo"]);
 }
 
+/// What a small window leaves a server's note, and what a larger one takes of tools whole.
+fn small_room(chars: usize, whole: usize) -> Room {
+    Room { chars, keep: Arc::new(|_| Some("r7".to_string())), small: Arc::default(), whole }
+}
+
+/// In a small window every server's tools are listed; those a larger one would be sent whole are noted, so that a
+/// session that gets a model with one sends them (`session::fit_tool_set`), and a server too long for any stays listed.
+#[tokio::test]
+async fn the_tools_a_small_window_alone_lists_are_known() {
+    for (whole, noted) in [(100_000, 3), (10, 0)] {
+        let (server, _seen) = slow(Duration::ZERO, docs_tools).await;
+        let dir = tempfile::tempdir().expect("dir");
+        let (room, wait) = (small_room(10_000, whole), Duration::from_secs(20));
+        let small = room.small.clone();
+        let servers = Arc::new(vec![http("docs", &server.uri())]);
+        let (first, _later) = start(servers, vec![], wait, 1, dir.path().join("media"), Some(room)).await;
+        assert_eq!((first[0].tools.len(), first[0].deferred.len()), (0, 3));
+        assert_eq!(small.lock().expect("names").len(), noted, "{whole}");
+    }
+}
+
 /// A note shortened where there is no room even for one name still reads as sentences, and cuts on characters.
 #[test]
 fn a_short_note_with_no_room_for_a_name_counts_the_tools() {
-    let room = Room { chars: 0, keep: Arc::new(|_| Some("r7".to_string())) };
+    let room = small_room(0, 0);
     let listed: Vec<Arc<dyn Tool>> = ca_tools::builtin();
     let n = listed.len();
     let said = "é".repeat(4_000);
@@ -624,7 +645,7 @@ fn a_short_note_keeps_to_its_room() {
     let listed: Vec<Arc<dyn Tool>> = ca_tools::builtin();
     let said = "Ask the warehouse first. ".repeat(400);
     for chars in 300..1_500 {
-        let room = Room { chars, keep: Arc::new(|_| Some("r7".to_string())) };
+        let room = small_room(chars, 0);
         let note = within(said.clone(), Some(&room), "(Code Arena: stock joined.", Some(&said), &listed);
         assert!(note.chars().count() <= chars, "{chars}: {} characters: {note}", note.chars().count());
     }

@@ -457,6 +457,8 @@ pub struct Was {
     pub team: bool,
     /// The window: `{used, size, compact_at}`.
     pub context: Value,
+    /// Where that window compacts, and what it keeps free ([`crate::ide_chat::context::point`]).
+    pub compact: Value,
     /// The hooks that run: (event, command, where it was declared).
     pub hooks: Vec<(String, String, String)>,
     /// The permission rules as written: (allowed, refused).
@@ -473,7 +475,6 @@ impl Shared {
 
     /// The session's handles and copies, as it stands now.
     pub fn of(p: &Prepared, app: &App, drv: &Driver, side: &Arc<Side>) -> Shared {
-        let w = &p.agent.window;
         Shared {
             out: drv.out.clone(),
             post: drv.post.clone(),
@@ -516,7 +517,8 @@ impl Shared {
                 mode: p.agent.policy.mode().name().to_string(),
                 thinking: crate::ide::thinking_name(&p.agent.thinking),
                 team: p.team.is_some(),
-                context: json!({"used": p.agent.context_used(), "size": w.size, "compact_at": w.compact_at}),
+                context: crate::ide_chat::context::window(p),
+                compact: crate::ide_chat::context::point(p),
                 hooks: p
                     .agent
                     .hooks

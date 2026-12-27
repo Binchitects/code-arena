@@ -1,7 +1,9 @@
 #!/bin/sh
 # The app used as a person uses it, on an Android that is started and answers adb (the emulator of the workflow
 # "Android"; never your own phone: it sets a screen lock and takes it off again): installed, paired by the pasted code
-# with a real `code-arena phone serve` of this computer, its list, the phone turned, Back, killed and opened again.
+# with a real `code-arena phone serve` of this computer, its list, the phone turned, Back, killed and opened again; then
+# a tour of every other screen for its picture, dark and some by day. A screen the tour does not reach is named and ends
+# nothing; a fault of the app on the way does. The tour answers questions with no, and signs in nowhere.
 #
 #   scripts/android-emulator.sh APK PROGRAM
 #   scripts/android-emulator.sh --test PROGRAM BRIDGE    the computer's half and the reading of a screen, without Android

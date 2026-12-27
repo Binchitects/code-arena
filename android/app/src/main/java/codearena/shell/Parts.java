@@ -384,7 +384,7 @@ abstract class Parts {
     /** The app's own mark. */
     final void mark(LinearLayout in, int size) {
         ImageView view = new ImageView(screen);
-        view.setImageResource(R.mipmap.icon);
+        view.setImageResource(R.drawable.mark);
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(dp(size), dp(size));
         at.gravity = Gravity.CENTER_HORIZONTAL;

@@ -129,6 +129,8 @@ Known limit: a host that runs Windows is recognised and cannot be used yet.
   and then runs as a turn of its own.
 - **Code Arena keeps itself up to date**, by itself where that is safe, or through the package manager that installed it.
 - **The VS Code extension brings Code Arena with it.** There is nothing to install beside it.
+- **Another model is another model at once.** Its context size, pictures, tools and thinking levels follow the choice
+  everywhere, in what is shown and in what is sent.
 
 Phones are off until you switch them on, and while they are off nothing on your computer listens for one.
 
@@ -211,14 +213,46 @@ Core Intel
   certificate for that name, and an address you set yourself is used as you wrote it. `code-arena doctor` and `/mcp` say when
   this way is taken.
 
+The pages inside
+
+- **On the phone**, the app's icon, its start screen and its notices carry Code Arena's mark, the bars around the app take its
+  colours by day and by night, and a chat's About tab shows how full its context is.
+
+- **In the browser**, Settings, Skills, Memory, Hooks, Plugins, Providers and Accounts, MCP Servers and Permissions look like the
+  window's Settings: the sections in a list at the left, the page beside it, and the window's own fields, lists and buttons. In a
+  narrow page the sections are a row at the top. The views for the account, tasks, goal, loops, sessions, context, metrics,
+  schedules, backlog and trust have the window's look too, dark and light.
+- In the browser and in VS Code a setting is titled in words, as in the window ("Agent: Max Steps"); its key stands below it. The
+  first group of settings is open when the page opens.
+
 Other
 
+- The settings for context, compaction, model and thinking say what they come to now for the chat's model.
+- The Tools and MCP views say how many tools the model is told by name only, and when it calls none.
 - For programs that speak the editor protocol: `when` says at each message whether it goes into the run or the queue, and
   `queue` tells what waits (docs/editor-protocol.md). Without it a message goes as before.
 - The descriptions of settings with a switch are shown whole, on more than one line where they need it.
 
 ### :bug: Bugs fixed
 
+- Choosing another model changes everything that depends on it, at once and everywhere: how large its context is and how full,
+  where the chat compacts, how much is kept free for the answer, which tools it is sent, whether it sees pictures, and its levels
+  of thinking. Before, a chat moved from a model with 1M tokens to one with 256K went on showing, and filling, 1M until it was
+  opened again. This holds in the window, the browser, VS Code, the terminal and on a phone.
+- When a model's server says something else of it (another context size, pictures, tools), or you change a provider's or your own
+  context setting, open chats take it without a restart.
+- While an answer runs and you choose another model, the numbers shown stay those of the model that answers, and the next one is
+  named beside it.
+- A long chat given to a model with a smaller context is summarized within that model's context. Before, the whole chat was sent
+  to it to be summarized, longer than it can read.
+- Pictures shown earlier in a chat are no longer sent to a model that cannot see them, and are shown again when you go back to
+  one that can. Before, a server's refusal could take them out of the chat for good.
+- Tools held back for a model with a small context are sent again when you choose one with a large context.
+- The ring and the Context view show where a chat really compacts: a very large context is let grow to 200,000 tokens, not to
+  80% of a million. A share you set is said as you set it (80%, not 79%).
+- In the browser and in VS Code, buttons beside a field are as wide as their words, and the account page no longer says "Signed in
+  as" with no name after it.
+- The tray icon on Linux could be missing when a signal came while Code Arena reached the desktop's session bus.
 - With a model that takes only some thinking levels, and not the one Arena asks for when you chose none, no question was
   answered. Code Arena now sends the nearest level the model takes, and says which.
 - A search in the settings said how many it had found, and could show others in their place.

@@ -34,6 +34,8 @@ use editor::{Action, Editor};
 use history::InputHistory;
 
 const PROMPT: &str = "› ";
+/// How long `/model NAME` waits for the list, of a name it does not have.
+const ASK_MODELS: Duration = Duration::from_secs(8);
 
 /// Raw mode while the chat runs, given back however it ends.
 struct RawMode;
@@ -963,6 +965,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let auto_commit = app.settings.bool(&ca_settings::schema::AUTO_COMMIT);
         let dirty_before = if auto_commit { crate::commit::dirty(&p).await } else { vec![] };
         p.memory.end_capture();
+        // The models as their server lists them now: asked beside this turn, and taken after it.
+        session::look_again(app, &mut p);
         crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
         watch.desk.before(&mut p, &message).await;
         conflicts.before(&mut p, &line).await;
@@ -1115,6 +1119,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             }
         }
         session::keep_window(app, &p);
+        if let Some(said) = session::take_look(app, &mut p) {
+            ui.say(&ui.dim(&said));
+        }
         let fixed = match &outcome {
             Some(o) => crate::pr_watch::Ended::of(o),
             None if error.is_empty() => crate::pr_watch::Ended::Stopped,
@@ -1776,24 +1783,31 @@ pub(crate) async fn command(
         "/help" => ui.say(&crate::edition::help(app.edition(), help())),
         "/model" if rest.is_empty() => match p.agent.gateway.models().await {
             Ok(ms) => {
-                for m in ms {
+                for m in &ms {
                     let mark = if m.id == p.agent.model { "●" } else { " " };
-                    ui.say(&format!("{mark} {}", m.id));
+                    let window = m.context.map(|c| ui.dim(&format!("  {}", ui::short(c)))).unwrap_or_default();
+                    ui.say(&format!("{mark} {}{window}", m.id));
+                }
+                // The session has them as they are listed now, its own model's window with them.
+                if let Some(said) = session::take_models(app, p, ms) {
+                    ui.say(&ui.dim(&said));
                 }
             }
             Err(e) => ui.say(&ui.red(&e.to_string())),
         },
         "/model" => {
-            p.agent.model = rest.to_string();
+            // One the list does not name may be there since.
+            if !p.listed.iter().any(|m| m.id == rest)
+                && let Ok(Ok(ms)) = tokio::time::timeout(ASK_MODELS, p.agent.gateway.models()).await
+            {
+                session::take_models(app, p, ms);
+            }
+            let was = p.agent.thinking.clone();
+            session::change_model(app, p, rest);
             // Chosen by the person, again or anew: what its server did with pictures is found out with the next.
             p.agent.gateway.ask_pictures_anew(rest);
-            let _ = p.store.lock().map(|s| s.set_model(&p.session, rest, p.agent.policy.mode().name()));
-            if let Some(s) = &p.sync {
-                s.set_model(rest);
-            }
             ui.say(&format!("The model is {rest}."));
-            let was = p.agent.thinking.clone();
-            session::fit_thinking(p);
+            ui.say(&ui.dim(&session::window_line(p)));
             if p.agent.thinking != was {
                 ui.say(&format!("Thinking: {} (the nearest it offers).", crate::ide::thinking_name(&p.agent.thinking)));
             }
@@ -2205,7 +2219,7 @@ pub(crate) async fn command(
             ui.say(&crate::catalogue::command::slash(here, rest.to_string()).await)
         }
         "/projects" | "/project" => ui.say(&crate::projects::command(name, rest, p).await),
-        "/assistant" => ui.say(&crate::projects::assistant(rest, p).await),
+        "/assistant" => ui.say(&crate::projects::assistant(rest, app, p).await),
         "/arena-agents" => ui.say(&crate::automation::agents_command(app, rest, &p.notices).await),
         "/arena-tasks" => ui.say(&crate::automation::tasks_command(app, rest).await),
         "/memory" | "/remember" => ui.say(&session::memory_command(p, name, rest, ui).await),

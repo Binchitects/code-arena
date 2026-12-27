@@ -89,7 +89,7 @@ export function AccountPanel() {
         <div class="view-block">
           <h3>Arena</h3>
           <p>
-            Signed in as <strong>{account().name || account().user}</strong> on <strong>{account().host}</strong>
+            Signed in<Show when={account().name || account().user}>{(who) => <> as <strong>{who()}</strong></>}</Show> on <strong>{account().host}</strong>
             {account().admin ? " (can manage people)" : ""}.
           </p>
           <Show when={account().problem}>

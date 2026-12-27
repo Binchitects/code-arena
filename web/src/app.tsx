@@ -7,6 +7,7 @@ import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./ans
 import { type Change, asks, choices, mark, more, moreLines, riskLine, said, shownArguments, waits } from "./ask";
 import { percentShown, planShown } from "./shown";
 import { openAsks, showsRow } from "./thread";
+import { compactsAt, percent, ringTip, windowLine } from "./window";
 import { editorStatus } from "./editor-status";
 import { EmptyChat, FirstCards, FreeRoom } from "./empty-view";
 import { Glyph } from "./glyph";
@@ -675,17 +676,14 @@ function User(props: { item: Extract<Item, { kind: "user" }> }) {
 
 /** How full the window is, as a ring; the share at which it compacts marked. */
 function Ring() {
-  const share = () => {
-    const c = session.context;
-    return c && c.size ? Math.min(1, c.used / c.size) : 0;
-  };
-  const high = () => share() * 100 >= (session.context?.compact_at ?? 90);
+  const share = () => percent(session.context) / 100;
+  const high = () => share() * 100 >= (compactsAt(session.context, session.compact) ?? 90);
   const r = 7;
   const around = 2 * Math.PI * r;
   return (
     <button
       class="ring"
-      title={session.context ? `Context: ${Math.round(share() * 100)}%, ${short(session.context.used)} of ${short(session.context.size)} tokens${session.context.compact_at ? `, compacts at ${session.context.compact_at}%` : ""}` : "Context"}
+      title={ringTip(session.context, session.compact)}
       aria-label={session.context ? `Context, ${Math.round(share() * 100)}% used` : "Context"}
       aria-expanded={detail.open}
       onClick={() => {
@@ -720,11 +718,10 @@ function ContextPanel() {
     <section class="context-panel" aria-label="Context">
       <header>
         <strong>Context</strong>
-        <Show when={detail.data}>
-          {(d) => (
+        <Show when={session.context}>
+          {(c) => (
             <span class="muted">
-              {short(d().context.used)} of {short(d().context.size)} tokens
-              {d().context.compact_at ? ` · compacts at ${d().context.compact_at}%` : ""}
+              {c().model ? `${c().model}: ` : ""}{windowLine(c(), session.compact)}
             </span>
           )}
         </Show>

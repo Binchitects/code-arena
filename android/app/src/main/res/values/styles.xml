@@ -1,14 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- What the app does not draw itself takes its colours from here: the caret's handles, the choice of a text. -->
-    <style name="Page" parent="@android:style/Theme.DeviceDefault.DayNight">
+    <style name="Ground" parent="@android:style/Theme.DeviceDefault.DayNight">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
-        <item name="android:windowBackground">@color/chrome</item>
+        <!-- Until the first screen is drawn: its colour, under the system's bars too (then Main.bars). -->
+        <item name="android:windowBackground">@color/editor</item>
+        <item name="android:statusBarColor">@color/editor</item>
+        <item name="android:navigationBarColor">@color/editor</item>
+        <item name="android:windowLightStatusBar">@bool/day</item>
+        <item name="android:windowLightNavigationBar">@bool/day</item>
+        <!-- Android lays a veil of its own over neither: the colours under the bars are ours, and seen as they are. -->
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:textColorPrimary">@color/text</item>
         <item name="android:textColorHighlight">@color/button2_pressed</item>
     </style>
+
+    <!-- From Android 12 on it has more to say (values-v31). -->
+    <style name="Page" parent="Ground" />
 
     <!-- A question over a screen (Main.asks): its box is drawn by us, and Android darkens what is behind it. -->
     <style name="Over" parent="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">

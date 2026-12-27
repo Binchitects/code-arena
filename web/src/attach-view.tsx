@@ -25,7 +25,9 @@ import {
   withPictures,
 } from "./attach";
 import { Glyph } from "./glyph";
+import { joins } from "./queue-view";
 import { listen, send, session, vscode } from "./stream";
+import { readerOf } from "./window.ts";
 
 const [limits, setLimits] = createSignal(NO_LIMITS);
 const [uploads, setUploads] = createSignal<Upload[]>([]);
@@ -185,8 +187,11 @@ export function picturesInto(form: () => HTMLFormElement) {
   return over;
 }
 
-/** What there is to say of the model chosen while pictures wait for it. */
-const sight = () => sightOf(session.modelInfo.find((m) => m.id === session.model));
+/** What there is to say of the model that will read the pictures: the one that answers now, when the message joins its turn. */
+const sight = () => {
+  const reader = readerOf(session.context, session.model, session.running, joins());
+  return sightOf(session.modelInfo.find((m) => m.id === reader));
+};
 
 /** The chips over the box's words, and what there is to say of them. */
 export function PictureChips() {

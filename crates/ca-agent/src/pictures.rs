@@ -309,4 +309,21 @@ mod tests {
         let outside = out.path().join("b.png");
         assert!(at(&outside.to_string_lossy(), &ws, &policy).expect_err("outside").contains("outside the folders"));
     }
+
+    #[test]
+    fn a_model_that_takes_no_pictures_reads_of_each_where_it_stood_and_once() {
+        let mut m = ca_llm::Message::user(format!("look{}", attached(&[picture("a.png")], Sight::Unsaid, &[]).section));
+        m.images = vec!["data:image/png;base64,AA".into()];
+        let mut bare = ca_llm::Message::user("older");
+        bare.images = vec!["data:image/png;base64,BB".into()];
+        let mut sent = vec![bare, m, ca_llm::Message::user("words")];
+        unseen(&mut sent);
+        assert!(sent.iter().all(|m| m.images.is_empty()));
+        assert!(sent[0].content.contains(UNSEEN) && sent[1].content.contains(UNSEEN));
+        assert!(!sent[1].content.contains(SHOWN));
+        assert_eq!(sent[2].content, "words");
+        let once = sent.clone();
+        unseen(&mut sent);
+        assert!(sent.iter().zip(&once).all(|(a, b)| a.content == b.content), "said once");
+    }
 }

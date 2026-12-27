@@ -292,7 +292,17 @@ const THREAD: &[Field] = &[
     note(may("arena", Text(ID)), "Arena's id of it"),
 ];
 const PAGE_OF_THREAD: Kind = List(&Object(THREAD), 5000);
-const CONTEXT: Kind = Object(&[must("used", Number), must("size", Number), may("compact_at", Number)]);
+const CONTEXT: Kind = Object(&[
+    must("used", Number),
+    must("size", Number),
+    may("compact_at", Number),
+    note(may("model", Text(LINE)), "whose window it is: the model that answers, whichever is chosen meanwhile"),
+]);
+/// Where the chat compacts.
+const COMPACT: Kind = Object(&[
+    note(must("at", Number), "a share of the window, 0: only when a request would not fit"),
+    note(may("tokens", Number), "that in tokens: a large window is let grow to so many only"),
+]);
 /// One message of a session's queue.
 const QUEUED: &[Field] = &[
     must("id", Number),
@@ -802,6 +812,7 @@ pub const COMPUTER_TO_PHONE: &[Message] = &[
             note(may("turn_started_at", Number), "the running turn's `turn_start.at`"),
             may("now", Number),
             may("context", CONTEXT),
+            may("compact", COMPACT),
             must("messages", PAGE_OF_THREAD),
             may("earlier", Number),
             may("first_turn", Number),
@@ -820,6 +831,7 @@ pub const COMPUTER_TO_PHONE: &[Message] = &[
             may("branch", Text(LINE)),
             may("running", Yes),
             may("context", CONTEXT),
+            may("compact", COMPACT),
             may("while_working", Word(&["steer", "queue"])),
         ],
     ),

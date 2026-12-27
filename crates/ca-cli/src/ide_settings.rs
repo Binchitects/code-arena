@@ -412,8 +412,9 @@ struct Live(Mutex<Seen>);
 struct Seen {
     /// Counted up each time the watching begins again (another session, another folder): the one before ends.
     run: u64,
-    /// The three settings files and `keybindings.json`, as they were at the last look.
-    stamps: [Option<(u64, u64)>; 4],
+    /// The three settings files, `keybindings.json` and the person's providers' file, as they were at the last look
+    /// (never what is in the last: its keys are read where they are used).
+    stamps: [Option<(u64, u64)>; 5],
     /// The settings read since the session last stood still (none: the session's own are the newest).
     now: Option<Arc<Settings>>,
 }
@@ -432,8 +433,8 @@ fn watched(sh: &Shared) -> (Files, PathBuf) {
     (Files::of(&sh.paths, sh.workspace.root()), sh.paths.config.join("keybindings.json"))
 }
 
-fn stamps(files: &Files, keys: &Path) -> [Option<(u64, u64)>; 4] {
-    [stamp(&files.user), stamp(&files.project), stamp(&files.workspace), stamp(keys)]
+fn stamps(files: &Files, keys: &Path, providers: &Path) -> [Option<(u64, u64)>; 5] {
+    [stamp(&files.user), stamp(&files.project), stamp(&files.workspace), stamp(keys), stamp(providers)]
 }
 
 /// The settings as they are now: read again since the session last stood still when a file changed meanwhile
@@ -449,7 +450,7 @@ pub fn kept(sh: &Shared, settings: &Settings) {
     {
         let live = sh.kept.of::<Live>();
         let mut seen = live.seen();
-        let now = stamps(&files, &keys);
+        let now = stamps(&files, &keys, &sh.paths.credentials_file());
         // The keys' file, if it changed in the same moment, is still the next look's to say.
         seen.stamps[..3].copy_from_slice(&now[..3]);
         seen.now = Some(Arc::new(settings.clone()));
@@ -470,7 +471,7 @@ fn look(sh: &Shared, run: Option<u64>) {
     if run.is_some_and(|r| r != seen.run) {
         return;
     }
-    let now = stamps(&files, &keys);
+    let now = stamps(&files, &keys, &sh.paths.credentials_file());
     let was = std::mem::replace(&mut seen.stamps, now);
     if was[..3] != now[..3] {
         let before = seen.now.clone().unwrap_or_else(|| sh.settings.clone());
@@ -487,6 +488,9 @@ fn look(sh: &Shared, run: Option<u64>) {
         sh.post(json!({"type": "_settings_read"}));
     }
     drop(seen);
+    if was[4] != now[4] {
+        sh.post(json!({"type": "_models", "providers": true}));
+    }
     if was[..3] != now[..3] {
         crate::ide_look::changed(sh);
     }
@@ -521,7 +525,7 @@ impl Area for Here {
         let run = {
             let mut seen = live.seen();
             seen.run += 1;
-            seen.stamps = stamps(&files, &keys);
+            seen.stamps = stamps(&files, &keys, &sh.paths.credentials_file());
             seen.now = None;
             seen.run
         };
@@ -535,7 +539,7 @@ impl Area for Here {
                 }
                 // Four files' stamps: quick. Only a change is read, and that on a thread of its own.
                 let (files, keys) = watched(&sh);
-                if live.seen().stamps != stamps(&files, &keys) {
+                if live.seen().stamps != stamps(&files, &keys, &sh.paths.credentials_file()) {
                     let sh = sh.clone();
                     let _ = tokio::task::spawn_blocking(move || look(&sh, Some(run))).await;
                 }

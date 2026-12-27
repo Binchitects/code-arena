@@ -26,6 +26,7 @@ import {
   shown,
   skillNameProblem,
   sourceWords,
+  titleOf,
   waitingLines,
 } from "./model.ts";
 
@@ -71,6 +72,13 @@ test("the settings are searched by every word and grouped by section", () => {
   assert.deepEqual(groupSettings(list, "FONT size").flatMap((g) => g.entries.map((e) => e.key)), ["editor.fontSize"]);
   assert.deepEqual(groupSettings(list, "editor nothing"), []);
   assert.deepEqual(groupSettings(list, "agent")[0]!.entries.map((e) => e.key), ["agent.mode"]);
+});
+
+test("a setting is titled as the window titles it", () => {
+  assert.deepEqual(titleOf("workbench.editor.enablePreview"), ["Workbench › Editor", "Enable Preview"]);
+  assert.deepEqual(titleOf("codeArena.pet"), ["Code Arena", "Pet"]);
+  assert.deepEqual(titleOf("hooks"), ["", "Hooks"]);
+  assert.deepEqual(titleOf("editor.unicodeHighlight.ambiguousCharacters2D"), ["Editor › Unicode Highlight", "Ambiguous Characters2 D"]);
 });
 
 test("a locked setting and an object cannot be changed in the form; a project cannot hold a setting that is yours alone", () => {

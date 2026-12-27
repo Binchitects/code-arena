@@ -48,6 +48,12 @@ pub struct Window {
     pub account: Option<i64>,
     /// As the model counted it (a step of a turn); else Code Arena's estimate.
     pub counted: bool,
+    /// Where it compacts, in tokens: that share of the window, or what a large window is let grow to (0: not said).
+    pub limit: u64,
+    /// The model whose window it is (empty: the session did not say).
+    pub model: String,
+    /// Who says how large it is: `gateway`, `settings`, `engine`, `unsaid`.
+    pub from: String,
 }
 
 impl Window {
@@ -61,6 +67,12 @@ impl Window {
             w.size = size;
             w.at = c["compact_at"].as_u64().unwrap_or(0);
             w.counted = m["type"] == "step_end";
+            if let Some(model) = c["model"].as_str() {
+                w.model = model.to_string();
+            }
+            if let Some(from) = c["from"].as_str() {
+                w.from = from.to_string();
+            }
         }
         // A threshold changed from the window says it at its top.
         let k = if m["type"] == "compact_set" { m } else { &m["compact"] };
@@ -70,6 +82,7 @@ impl Window {
             w.reserve = k["reserve"].as_u64().unwrap_or(w.reserve);
             w.source = k["source"].as_str().unwrap_or(&w.source).to_string();
             w.account = k["account"].as_i64();
+            w.limit = k["tokens"].as_u64().unwrap_or(0);
         }
         if let Some(r) = m["reserve"].as_u64() {
             w.reserve = r;
@@ -82,9 +95,19 @@ impl Window {
         (self.used * 100).checked_div(self.size).map_or(0, |p| p.min(100))
     }
 
-    /// The share where the ring turns red: the threshold, or 90% when it compacts only when needed.
+    /// The share where the ring turns red: where it compacts, or 90% when it does only when needed.
     pub fn warn_at(&self) -> u64 {
-        if self.at > 0 { self.at } else { 90 }
+        if self.at > 0 { self.compacts_at() } else { 90 }
+    }
+
+    /// The share of the window it compacts at: the one set, or a smaller one where a large window is let grow to so
+    /// many tokens only (0: only when needed).
+    pub fn compacts_at(&self) -> u64 {
+        // To the nearest: 80% of 32,768 is 26,214 tokens, which is 80% and not 79.
+        match (self.limit * 100 + self.size / 2).checked_div(self.size) {
+            Some(share) if self.limit > 0 => self.at.min(share.max(1)),
+            _ => self.at,
+        }
     }
 
     /// What it holds with the room for the answer is more than the window: the next message compacts first.
@@ -236,11 +259,41 @@ pub fn who(source: &str) -> &'static str {
 
 /// When it compacts, in words: "Compacts at 80% (the default), and always before a message would not fit."
 pub fn compacts(w: &Window) -> String {
-    if w.at > 0 {
+    if w.at > 0 && w.compacts_at() + 1 < w.at {
+        // A large window: the share set is more than a chat is let grow to.
+        format!(
+            "Compacts at {} tokens, {}% of this window: the {}% set ({}) would be more than a chat is let grow to. Always before a message would not fit.",
+            short(w.limit),
+            w.compacts_at(),
+            w.at,
+            who(&w.source)
+        )
+    } else if w.at > 0 {
         format!("Compacts at {}% ({}), and always before a message would not fit.", w.at, who(&w.source))
     } else {
         format!("Compacts only when a message would not fit ({}).", who(&w.source))
     }
+}
+
+/// Whose window it is and who says how large: "big has a window of 1M tokens, as its server says." None while the
+/// session did not say whose.
+pub fn whose(w: &Window) -> Option<String> {
+    (!w.model.is_empty() && w.size > 0).then(|| {
+        let from = match w.from.as_str() {
+            "gateway" => ", as its server says",
+            "settings" => ", set in settings.json (agent.context)",
+            "engine" => ", as its program says",
+            "unsaid" => ", taken as nobody says how much it holds (agent.context sets it)",
+            _ => "",
+        };
+        format!("{} has a window of {} tokens{from}.", w.model, short(w.size))
+    })
+}
+
+/// What is said while another model is chosen than the one whose window this is (a turn runs on).
+pub fn next_model(w: &Window, chosen: &str) -> Option<String> {
+    (!w.model.is_empty() && !chosen.is_empty() && w.model != chosen)
+        .then(|| format!("These numbers are {}'s. {chosen} takes over when the answer ends.", w.model))
 }
 
 /// A biggest message's name, by its role.
@@ -320,8 +373,14 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     match kind {
         "state" | "status" | "step_end" | "compact_set" | "context_detail" => {
             let w = st.window.with_untracked(|w| w.with(m));
+            // Another model, or the same with another window: what fills it is another list too, asked again where it
+            // is seen.
+            let other = st.window.with_untracked(|was| was.size > 0 && (was.size != w.size || was.model != w.model));
             if st.window.with_untracked(|was| *was != w) {
                 st.window.set(w);
+            }
+            if other && kind != "context_detail" && (st.open.get_untracked() || st.views.get_untracked() > 0) {
+                ask(send);
             }
             if kind == "context_detail" {
                 let d = Some(Detail::of(m));
@@ -416,7 +475,8 @@ fn ring(ui: Ui) -> impl IntoView {
     st.ring.set(Some(me));
     let tip = move || {
         let w = st.window.get();
-        format!("Context: {}% full. Details and compact", w.percent())
+        let of = if w.model.is_empty() { String::new() } else { format!(" of {}'s {}", w.model, short(w.size)) };
+        format!("Context: {}% full{of}. Details and compact", w.percent())
     };
     let button = button.style(move |s| {
         let c = t.get();
@@ -443,6 +503,21 @@ fn note(t: Theme, text: String) -> impl IntoView {
     label(move || text.clone()).style(move |s| {
         s.font_size(12.0).line_height(1.4).color(t.get().desc).text_overflow(floem::style::TextOverflow::Wrap)
     })
+}
+
+/// The line that says whose these numbers are while another model is chosen; hidden otherwise.
+pub fn next_line(ui: Ui, w: &Window) -> AnyView {
+    let (t, w) = (ui.colors, w.clone());
+    let said = create_memo(move |_| next_model(&w, &super::pickers::shown(ui, crate::state::Picker::Model)));
+    label(move || said.get().unwrap_or_default())
+        .style(move |s| {
+            s.font_size(12.0)
+                .line_height(1.4)
+                .color(t.get().warning)
+                .text_overflow(floem::style::TextOverflow::Wrap)
+                .apply_if(said.with(Option::is_none), |s| s.hide())
+        })
+        .into_any()
 }
 
 /// A row of the list: its swatch, its name, its tokens and its share of the window.
@@ -482,7 +557,7 @@ pub fn bar(t: Theme, w: &Window, d: Option<&Detail>, width: f64) -> AnyView {
     let reserve = px(w.reserve);
     parts.push(empty().style(move |s| s.width(reserve).height_full().background(c.charts_lines)).into_any());
     let tick = (w.at > 0).then(|| {
-        let left = (width * w.at as f64 / 100.0 - 1.0).max(0.0);
+        let left = (width * w.compacts_at() as f64 / 100.0 - 1.0).max(0.0);
         empty()
             .style(move |s| {
                 s.absolute().inset_left(left).inset_top(0.0).width(2.0).height_full().background(c.charts_fg)
@@ -530,6 +605,10 @@ fn body(ui: Ui, send: Send, w: Window, d: Option<Detail>) -> AnyView {
         label(|| "Context").style(|s| s.font_size(13.0).font_weight(*crate::widgets::SEMIBOLD)).into_any(),
         note(t, use_line(&w)).into_any(),
     ];
+    if let Some(whose) = whose(&w) {
+        rows.push(note(t, whose).into_any());
+    }
+    rows.push(next_line(ui, &w));
     if let Some(over) = over_line(&w) {
         rows.push(label(move || over.clone()).style(move |s| s.font_size(12.0).color(t.get().warning)).into_any());
     }
@@ -769,6 +848,72 @@ mod tests {
         assert_eq!(window(80_000, 100_000, 0).level(), Level::Near);
         // What it holds and the answer's room are more than the window.
         assert_eq!(window(30_000, 32_768, 95).level(), Level::Full);
+    }
+
+    #[test]
+    fn a_large_window_warns_where_it_really_compacts() {
+        let m = json!({"type": "status", "context": {"used": 190_000, "size": 1_000_000, "compact_at": 80,
+            "model": "large", "from": "gateway"},
+            "compact": {"at": 80, "target": 25, "source": "default", "account": null, "reserve": 65_536, "tokens": 200_000}});
+        let w = Window::default().with(&m);
+        assert_eq!((w.compacts_at(), w.warn_at(), w.level()), (20, 20, Level::Near));
+        assert!(w.says_share());
+        assert!(compacts(&w).starts_with("Compacts at 200K tokens, 20% of this window"), "{}", compacts(&w));
+        assert_eq!(whose(&w).as_deref(), Some("large has a window of 1M tokens, as its server says."));
+        assert_eq!(next_model(&w, "large"), None);
+        assert_eq!(
+            next_model(&w, "small").as_deref(),
+            Some("These numbers are large's. small takes over when the answer ends.")
+        );
+        // The small one: its own size and threshold, nothing left of the large one's.
+        let w = w.with(&json!({"type": "status", "context": {"used": 190_000, "size": 256_000, "compact_at": 80,
+            "model": "small", "from": "settings"},
+            "compact": {"at": 80, "target": 25, "source": "default", "account": null, "reserve": 8_192, "tokens": 200_000}}));
+        assert_eq!((w.size, w.reserve, w.compacts_at(), w.level()), (256_000, 8_192, 78, Level::Near));
+        assert!(compacts(&w).starts_with("Compacts at 200K tokens, 78% of this window"), "{}", compacts(&w));
+        // A share that comes to a whole number of tokens a hair under it is said as it was set.
+        for (size, tokens) in [(32_768, 26_214), (131_072, 104_857)] {
+            let w = w.with(&json!({"type": "status", "context": {"used": 9_000, "size": size, "compact_at": 80},
+                "compact": {"at": 80, "target": 25, "source": "default", "reserve": 4_096, "tokens": tokens}}));
+            assert_eq!(w.compacts_at(), 80, "{size}");
+            assert_eq!(compacts(&w), "Compacts at 80% (the default), and always before a message would not fit.");
+        }
+        // An older session says no tokens: the share set.
+        let w = w.with(&json!({"compact": {"at": 80, "target": 25}}));
+        assert_eq!(w.compacts_at(), 80);
+        assert_eq!(compacts(&w), "Compacts at 80% (the default), and always before a message would not fit.");
+    }
+
+    #[test]
+    fn another_model_is_shown_at_once_and_what_fills_it_asked_again_where_it_is_seen() {
+        let ui = Ui::new();
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let send: Send = {
+            let sent = sent.clone();
+            std::rc::Rc::new(move |m| sent.borrow_mut().push(m))
+        };
+        let status = |model: &str, size: u64| {
+            json!({"type": "status", "model": model, "mode": "ask", "thinking": "default",
+                "context": {"used": 900, "size": size, "compact_at": 80, "model": model, "from": "gateway"}})
+        };
+        let asked = |sent: &std::cell::RefCell<Vec<Value>>| {
+            let n = sent.borrow().iter().filter(|m| m["type"] == "context").count();
+            sent.borrow_mut().clear();
+            n
+        };
+        let st = ui.state::<Context>();
+        ui.take(&status("large", 1_000_000), &send);
+        assert_eq!(asked(&sent), 0, "nothing is open");
+        st.views.set(1);
+        ui.take(&status("large", 1_000_000), &send);
+        assert_eq!(asked(&sent), 0, "the same model and window");
+        ui.take(&status("small", 256_000), &send);
+        assert_eq!(st.window.with_untracked(|w| (w.size, w.model.clone())), (256_000, "small".to_string()));
+        assert_eq!(asked(&sent), 1);
+        ui.take(&status("small", 131_072), &send);
+        assert_eq!((st.window.with_untracked(|w| w.size), asked(&sent)), (131_072, 1), "served with another window");
+        ui.take(&status("large", 1_000_000), &send);
+        assert_eq!(st.window.with_untracked(|w| w.size), 1_000_000, "and back");
     }
 
     #[test]

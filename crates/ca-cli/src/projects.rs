@@ -18,6 +18,7 @@ use ca_sync::ChatSync;
 use ca_tools::{Context, Kind, Output, Tool};
 use serde_json::{Value, json};
 
+use crate::app::App;
 use crate::session::Prepared;
 
 /// Said while a session on Arena's models has no Farzan project.
@@ -104,7 +105,7 @@ pub fn remember(data: &Path, session: &str, folder: &str, chosen: Option<&Chosen
 
 /// Whether a session here on Arena's models needs a Farzan project: signed in to Farzan, on an Arena not known to
 /// lack projects (or to keep them from the person).
-pub fn needed(app: &crate::app::App) -> bool {
+pub fn needed(app: &App) -> bool {
     if app.edition() != ca_settings::Edition::Managed {
         return false;
     }
@@ -120,7 +121,7 @@ pub fn needed(app: &crate::app::App) -> bool {
 
 /// At a session's start: its project (its own, else its folder's last, else `arena.project`), or, when it needs one
 /// and has none, Arena's models and its chat held until one is picked.
-pub fn start(p: &mut Prepared, app: &crate::app::App) {
+pub fn start(p: &mut Prepared, app: &App) {
     let needed = needed(app);
     p.project = Choice {
         needed,
@@ -159,7 +160,7 @@ pub fn start(p: &mut Prepared, app: &crate::app::App) {
 
 /// The project a session of this folder is to be in: its own, else the folder's last, else `arena.project` (by its id),
 /// else on a host that of the window's computer.
-pub fn kept_or_set(app: &crate::app::App, session: &str, folder: &str) -> Option<Chosen> {
+pub fn kept_or_set(app: &App, session: &str, folder: &str) -> Option<Chosen> {
     remembered(&app.paths.data, session, folder).or_else(|| {
         let set = app.settings.string(&ca_settings::schema::ARENA_PROJECT).map(|id| id.trim().to_string());
         let id = set.filter(|id| !id.is_empty()).or_else(crate::remote_face::given_project)?;
@@ -215,7 +216,7 @@ pub async fn settled(p: &Prepared) {
 /// The same for work that is no session (a review of a pull request): Arena's models held on `gateway` unless the
 /// folder has a project, or needs none. Arena is waited for [`CHECK_WAIT`] at most, and one that does not answer
 /// leaves it as it is known here.
-pub async fn hold_alone(app: &crate::app::App, gateway: &ca_llm::Gateway, folder: &str) {
+pub async fn hold_alone(app: &App, gateway: &ca_llm::Gateway, folder: &str) {
     if !needed(app) {
         return;
     }
@@ -606,7 +607,7 @@ fn set_aside(p: &mut Prepared, groups: &[String]) {
 
 /// `/assistant`: the person's assistants; `/assistant N|NAME` works as one (its instructions, model, thinking and
 /// skills) from the next message; `/assistant off` as Code Arena's own again.
-pub async fn assistant(rest: &str, p: &mut Prepared) -> String {
+pub async fn assistant(rest: &str, app: &App, p: &mut Prepared) -> String {
     let Some(sync) = p.sync.clone() else { return "Assistants are Arena's: sign in to it first.".into() };
     let list = match sync.arena().assistants().await {
         Ok(l) => l,
@@ -641,7 +642,7 @@ pub async fn assistant(rest: &str, p: &mut Prepared) -> String {
             None => return format!("No assistant {rest}: /assistant lists them."),
         },
     };
-    work_as(p, &sync, &chosen)
+    work_as(app, p, &chosen)
 }
 
 /// Code Arena's own again, with all of Arena's tools an assistant set aside: what is said of it.
@@ -657,7 +658,7 @@ pub fn own_again(p: &mut Prepared) -> String {
 
 /// The session works as this assistant from the next message (its instructions, tools, model, thinking and
 /// skills): what is said of it.
-pub fn work_as(p: &mut Prepared, sync: &ca_sync::ChatSync, chosen: &ca_arena::projects::Assistant) -> String {
+pub fn work_as(app: &App, p: &mut Prepared, chosen: &ca_arena::projects::Assistant) -> String {
     let mut said = vec![format!("Working as {}.", chosen.name)];
     if let Some(groups) = &chosen.tools {
         tool_groups(p, Some(groups));
@@ -670,9 +671,7 @@ pub fn work_as(p: &mut Prepared, sync: &ca_sync::ChatSync, chosen: &ca_arena::pr
         tool_groups(p, None);
     }
     if let Some(m) = chosen.model.clone().filter(|m| !m.is_empty()) {
-        p.agent.model = m.clone();
-        p.defaulted = false;
-        sync.set_model(&m);
+        crate::session::change_model(app, p, &m);
         said.push(format!("The model is {m}."));
     }
     if let Some(t) = chosen.thinking.clone().filter(|t| !t.is_empty()) {

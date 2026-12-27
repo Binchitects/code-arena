@@ -105,7 +105,7 @@ pub async fn crew(app: &mut App, o: &Opts, reviewed: impl Fn(&std::path::Path) -
     if let Some(why) = gateway.held_for(&model) {
         bail!("{why} {}", crate::projects::UNATTENDED);
     }
-    let (window, _) = window_for(app, &gateway, &model, &listed, kept.compact_at);
+    let (window, ..) = window_for(app, &gateway, &model, &listed, kept.compact_at);
     let thinking =
         Thinking::parse(&o.thinking.clone().or_else(|| app.settings.string(&schema::THINKING)).unwrap_or_default());
     let (shell, _) = ca_tools::shell_for(None);

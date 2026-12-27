@@ -174,6 +174,12 @@ pub fn budget(window: u64) -> Option<usize> {
     (window < WIDE_WINDOW).then_some((window as f64 * WINDOW_SHARE * CHARS_PER_TOKEN) as usize)
 }
 
+/// The files, read whole, as they are read in a window of `window` tokens.
+pub fn fitted(mut files: Vec<Instruction>, window: u64) -> Vec<Instruction> {
+    fit(&mut files, window);
+    files
+}
+
 /// The files cut to fit `window`.
 fn fit(files: &mut [Instruction], window: u64) {
     if let Some(most) = budget(window) {

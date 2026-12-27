@@ -152,6 +152,54 @@ async fn a_review_shows_its_findings_and_the_model_reads_them_with_the_next_mess
     chat.pty.stop();
 }
 
+/// A model of the list: its window, and whether it calls tools.
+fn listed(id: &str, context: u64, tools: bool) -> Value {
+    json!({"id": id, "model_name": id, "model_info": {"max_input_tokens": context, "supports_function_calling": tools}})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_model_is_worked_with_in_its_own_window_from_the_next_message_and_so_is_a_list_that_changed() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let list = Arc::new(Mutex::new(vec![listed("qwen", 1_000_000, true), listed("small", 256_000, false)]));
+    let gateway = MockServer::start().await;
+    let answers = Model { seen: seen.clone(), slow: Duration::ZERO };
+    Mock::given(path("/v1/chat/completions")).respond_with(answers).mount(&gateway).await;
+    for of in ["/v1/models", "/v1/model/info"] {
+        let says = list.clone();
+        Mock::given(path(of))
+            .respond_with(move |_: &Request| {
+                ResponseTemplate::new(200).set_body_json(json!({"data": *says.lock().expect("list")}))
+            })
+            .mount(&gateway)
+            .await;
+    }
+    let (home, folder) = (tempfile::tempdir().expect("home"), repository());
+    let mut chat = Chat::start(home.path(), folder.path(), &gateway, "hello");
+    chat.until("the answer", |s| s.contains("Noted-by-the-model.") && s.contains("compacts"));
+    chat.press(b"/model small\r");
+    chat.until("its window", |s| s.contains("The model is small.") && s.contains("small has a window of 256"));
+    chat.shown.clear();
+    chat.press(b"once more\r");
+    chat.until("the answer", |s| s.contains("Noted-by-the-model.") && s.contains("compacts"));
+    {
+        let seen = seen.lock().expect("seen");
+        let (first, last) = (&seen[0], seen.last().expect("asked"));
+        assert_eq!((&first["model"], &last["model"]), (&json!("qwen"), &json!("small")));
+        assert!(first["tools"].is_array(), "{first}");
+    }
+    // Served with another window meanwhile, and one more model there: the list shown is the session's too.
+    *list.lock().expect("list") = vec![listed("small", 131_072, false), listed("new", 65_536, true)];
+    chat.shown.clear();
+    chat.press(b"/model\r");
+    chat.until("the list", |s| s.contains("new") && s.contains("131") && s.contains("small has a window of 131"));
+    // A name the session did not have: its window is asked for, not guessed.
+    list.lock().expect("list").push(listed("newest", 512_000, true));
+    chat.shown.clear();
+    chat.press(b"/model newest\r");
+    chat.until("its window", |s| s.contains("newest has a window of 512"));
+    chat.pty.stop();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_review_for_security_asks_for_those_faults_alone_and_says_it_is_no_scan() {
     let (gateway, seen) = model(Duration::ZERO).await;

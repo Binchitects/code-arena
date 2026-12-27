@@ -23,14 +23,24 @@
 //!   models other than those the faces have, `settings_changed{models, model_info}` is said; then `status` (the
 //!   model, the window, and `no_model`/`signed_out` as `state` has them). A provider added or removed is taken the
 //!   same way ([`answered`]). A message sent while the models are still being asked is told so.
+//! - `models` [L]: a face looks at the models (its menu opened): they are asked again as above, unless they were a
+//!   moment ago. They are also asked again after a turn and every few minutes, and when the person's providers change
+//!   in their file (`_models`), so that a model served with another window is that for the open session too.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use ca_arena::broadcasts::{Broadcast, Level};
 use serde_json::{Value, json};
 
 use crate::ide_ext::{Area, Ctx, Rule, Sent, Shared, kind, send};
+
+/// How often the models are asked again by themselves: in a window left open, after a turn, and when a face looks at
+/// them (the model's menu opened).
+const EVERY: Duration = Duration::from_secs(300);
+const AFTER_TURN: Duration = Duration::from_secs(60);
+const LOOKED: Duration = Duration::from_secs(3);
 
 /// This area in the driver.
 pub struct Here;
@@ -45,10 +55,14 @@ struct Kept {
     /// word on the providers as soon as it is said, then the whole.
     asking: Mutex<Option<tokio::task::JoinHandle<()>>>,
     account: Mutex<Option<crate::session::Told>>,
+    /// When it was asked last.
+    asked: Mutex<Option<Instant>>,
     /// The models are not listed yet (the compaction point may still be asked after them).
     listing: AtomicBool,
     /// They were asked for and nobody said them (no connection, a key refused): which are there is not known.
     silent: AtomicBool,
+    /// They are being asked again ([`ask_again`]), which no message waits for.
+    again: AtomicBool,
     /// The messages that wait for the models, or for Arena's word on the person's providers, each with the session
     /// it was sent in. The faces show them as `queued`.
     held: Mutex<Vec<(String, Value)>>,
@@ -65,6 +79,11 @@ pub fn offered(p: &crate::session::Prepared) -> Vec<String> {
 /// The account asked again in the background: the gateway's models, and in the Managed edition Arena's word on the
 /// person's providers and on when to compact. Taken between turns (`_account`); one asked before is let go.
 pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
+    ask(app, drv, false);
+}
+
+/// [`ask_account`]; `again`: the session has what was said before, and works on with it meanwhile.
+fn ask(app: &crate::app::App, drv: &crate::ide_ext::Driver, again: bool) {
     // An earlier ask, and an answer it had already given, are an earlier account's (a key since changed keeps the
     // same Arena; one signed out of has none to ask).
     let kept = drv.kept.of::<Kept>();
@@ -77,7 +96,8 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
     let compact = !app.settings.given(&ca_settings::schema::COMPACT_AT);
     let theirs = gateway.providers().next().is_some();
     let (kept2, post) = (kept.clone(), drv.post.clone());
-    kept.listing.store(true, Ordering::Release);
+    if again { &kept.again } else { &kept.listing }.store(true, Ordering::Release);
+    *lock(&kept.asked) = Some(Instant::now());
     let asking = rt.spawn(async move {
         let put = |told: crate::session::Told| {
             let mut slot = lock(&kept2.account);
@@ -98,6 +118,7 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
             let told = crate::session::ask_account(of.clone(), arena, gateway, false, providers, false, allows).await;
             kept2.silent.store(told.listed.is_none(), Ordering::Release);
             kept2.listing.store(false, Ordering::Release);
+            kept2.again.store(false, Ordering::Release);
             put(told);
         };
         // Beside the models, which do not wait for it.
@@ -117,6 +138,17 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
         tokio::join!(listed, compacted, levels);
     });
     *lock(&kept.asking) = Some(asking);
+}
+
+/// The models asked again, when they were not in the last `least` and are not being asked: what their server says of
+/// them may be something else by now.
+fn ask_again(ctx: &Ctx<'_>, least: Duration) {
+    let kept = ctx.sh.kept.of::<Kept>();
+    let lately = lock(&kept.asked).is_some_and(|at| at.elapsed() < least);
+    let asking = kept.listing.load(Ordering::Acquire) || kept.again.load(Ordering::Acquire);
+    if !lately && !asking && !signed_out(ctx.sh) {
+        ask(ctx.app, ctx.drv, true);
+    }
 }
 
 /// An account answered outside the background ask (a provider added or removed): the one being asked is let go,
@@ -256,6 +288,7 @@ fn let_go(kept: &Kept) {
         was.abort();
     }
     kept.listing.store(false, Ordering::Release);
+    kept.again.store(false, Ordering::Release);
     lock(&kept.account).take();
 }
 
@@ -410,12 +443,23 @@ impl Area for Here {
         ("broadcast_dismiss", Rule::Turn),
         ("_arena_settings", Rule::Latest),
         ("_account", Rule::Latest),
+        ("models", Rule::Latest),
+        ("_models", Rule::Latest),
     ];
 
     fn start(sh: &Shared) {
         let kept = sh.kept.of::<Kept>();
         let mut work = lock(&kept.work);
         work.drain(..).for_each(|w| w.abort());
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let sh = sh.clone();
+            work.push(rt.spawn(async move {
+                loop {
+                    tokio::time::sleep(EVERY).await;
+                    sh.post(json!({"type": "_models"}));
+                }
+            }));
+        }
         let Some(arena) = sh.arena.clone().filter(|_| sh.edition == ca_settings::Edition::Managed) else { return };
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
         // The broadcasts: now, then once a minute, said when they are other than those said last.
@@ -493,8 +537,21 @@ impl Area for Here {
             }
             return true;
         }
-        if kind(m) != "_arena_settings" {
-            return false;
+        match kind(m) {
+            "models" => {
+                ask_again(ctx, LOOKED);
+                return true;
+            }
+            // The person's providers were written by hand, or by another Code Arena: read again first.
+            "_models" => {
+                if m["providers"] == true {
+                    crate::ide_account::providers::read_again(ctx);
+                }
+                ask_again(ctx, Duration::ZERO);
+                return true;
+            }
+            "_arena_settings" => {}
+            _ => return false,
         }
         // The models as Arena allows them now, asked of the gateway as the person is signed in now (not the one the
         // driver began with), told once they are listed.
@@ -544,6 +601,11 @@ impl Area for Here {
             crate::screen::back(ctx.sh, &sent.msg);
             (sent.done, sent.took) = (true, true);
         }
+    }
+
+    /// What a model's server says of it is looked at again now and then while the session works.
+    async fn after_turn(ctx: &mut Ctx<'_>, _end: &crate::ide_ext::TurnEnd) {
+        ask_again(ctx, AFTER_TURN);
     }
 
     fn state(sh: &Shared, p: Option<&crate::session::Prepared>, v: &mut Value) {

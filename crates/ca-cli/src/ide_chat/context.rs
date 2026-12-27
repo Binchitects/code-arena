@@ -87,19 +87,29 @@ fn source(sh: &Shared) -> &'static str {
     }
 }
 
-/// `compact`: where the session compacts (`at`: a share, 0: only when a request would not fit), what it keeps
-/// whole (`target`), who set it (`source`) and what the Arena account says (`account`, null when it did not).
+/// `context`: how full the window is, whose it is (`model`) and who says how large that is (`from`:
+/// [`crate::session::window_from`]).
+pub fn window(p: &Prepared) -> Value {
+    let w = &p.agent.window;
+    json!({"used": p.agent.context_used(), "size": w.size, "compact_at": w.compact_at, "model": p.agent.model,
+           "from": crate::session::window_from(p)})
+}
+
+/// `compact`: where the session compacts (`at`: a share, 0: only when a request would not fit; `tokens`: that in
+/// tokens, never above what a large window is let grow to), what it keeps whole (`target`), who set it (`source`) and
+/// what the Arena account says (`account`, null when it did not).
 pub fn compact(sh: &Shared, p: Option<&Prepared>, v: &mut Value) {
-    let (at, target) = match p {
-        Some(p) => (p.agent.window.compact_at.unwrap_or(0), p.agent.window.target),
-        None => {
-            (sh.was.context["compact_at"].as_u64().unwrap_or(0), sh.settings.integer(&COMPACT_TARGET).max(5) as u64)
-        }
-    };
-    v["compact"] = json!({"at": at, "target": target, "source": source(sh), "account": sh.kept.of::<Account>().get()});
-    if let Some(p) = p {
-        v["compact"]["reserve"] = json!(p.agent.window.reserve);
-    }
+    // While a turn runs, as its model has it: the one whose window is shown.
+    let mut c = p.map_or_else(|| sh.was.compact.clone(), point);
+    c["source"] = json!(source(sh));
+    c["account"] = json!(sh.kept.of::<Account>().get());
+    v["compact"] = c;
+}
+
+/// `compact`'s numbers for the model in force.
+pub fn point(p: &Prepared) -> Value {
+    let w = &p.agent.window;
+    json!({"at": w.compact_at.unwrap_or(0), "target": w.target, "reserve": w.reserve, "tokens": w.threshold()})
 }
 
 /// What the Arena account says, asked once in the background (a managed edition signed in, the setting not given).
@@ -141,7 +151,7 @@ pub fn checked(at: &Value, target: &Value, account: Option<i64>) -> Result<(u64,
 
 /// `compact_at{at, target}`: the threshold changed, in the live window and in the person's settings.json
 /// (`"account"`: the setting taken out, so the account's is read). Answered with `compact_set{at, target, source,
-/// context}`, or `compact_refused{at, target, error}`.
+/// tokens, context}`, or `compact_refused{at, target, error}`.
 pub fn set(ctx: &mut Ctx<'_>, m: &Value) {
     let account = ctx.sh.kept.of::<Account>().get();
     let refused =
@@ -165,10 +175,11 @@ pub fn set(ctx: &mut Ctx<'_>, m: &Value) {
     w.compact_at = (at > 0).then_some(at);
     w.target = target;
     let source = if m["at"] == "account" { "account" } else { "settings" };
-    let context = json!({"used": ctx.p.agent.context_used(), "size": ctx.p.agent.window.size, "compact_at": ctx.p.agent.window.compact_at});
+    let (context, tokens) = (window(ctx.p), ctx.p.agent.window.threshold());
     send(
         &ctx.drv.out,
-        json!({"type": "compact_set", "at": at, "target": target, "source": source, "account": account, "context": context}),
+        json!({"type": "compact_set", "at": at, "target": target, "source": source, "account": account,
+               "tokens": tokens, "context": context}),
     );
 }
 

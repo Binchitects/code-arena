@@ -9,7 +9,7 @@
 //! such a list is given those tools at once, so that no request waits for the server and the tools block stays as it
 //! was; a call waits until the server is connected, and what it lists then is taken as a change of its tools.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -1015,6 +1015,10 @@ pub struct Room {
     pub chars: usize,
     /// Where the whole note is kept.
     pub keep: KeepNote,
+    /// The names of the tools listed for the small window alone (their server's are under `whole` characters): a larger
+    /// one, once the session has a model with it, is sent them whole.
+    pub small: Arc<Mutex<BTreeSet<String>>>,
+    pub whole: usize,
 }
 
 /// `full` where there is room for it (or no limit); else it is kept whole aside and the model reads it short: `head`,
@@ -1107,6 +1111,7 @@ impl Joining {
             made.iter().map(|(_, t)| t.def().description.len() + t.def().parameters.to_string().len()).sum();
         let deferring = self.on_demand > 0 && chars > self.on_demand;
         let made: Vec<Arc<dyn Tool>> = made.into_iter().map(|(_, t)| t).collect();
+        self.for_the_window(chars, deferring, &made);
         let (sent, listed) = if deferring { (vec![], made) } else { (made, vec![]) };
         let note = (instructions.is_some() || !listed.is_empty()).then(|| {
             let full = deferred_note(s, &listed, instructions.as_deref());
@@ -1114,6 +1119,15 @@ impl Joining {
             within(full, self.room.as_ref(), &head, instructions.as_deref(), &listed)
         });
         (Joined { tools: sent, deferred: listed, note, changed: false }, deferring)
+    }
+
+    /// Notes the tools that only the small window lists: a server's of `chars` in all, within what a larger one takes.
+    fn for_the_window(&self, chars: usize, deferring: bool, made: &[Arc<dyn Tool>]) {
+        if let Some(r) = self.room.as_ref().filter(|r| deferring && chars <= r.whole)
+            && let Ok(mut small) = r.small.lock()
+        {
+            small.extend(made.iter().map(|t| t.def().name));
+        }
     }
 
     /// A connected server's tools, joined; its changes are watched from here on.
@@ -1140,6 +1154,11 @@ impl Joining {
         let added: Vec<ToolInfo> = now.iter().filter(|t| change.added.contains(&t.name)).cloned().collect();
         let made: Vec<Arc<dyn Tool>> =
             make_tools(s, added, &self.names, &self.media_dir).into_iter().map(|(_, t)| t).collect();
+        // Those of a server listed for the small window alone go the way of its others.
+        let small = |n: &String| self.room.as_ref().is_some_and(|r| r.small.lock().is_ok_and(|s| s.contains(n)));
+        if s.listed.lock().is_ok_and(|l| l.keys().any(|n| small(&called(s, n)) || small(n))) {
+            self.for_the_window(0, deferring, &made);
+        }
         let (tools, deferred) = if deferring { (vec![], made) } else { (made, vec![]) };
         let head = change_head(s, change, self.room.as_ref().map_or(0, |r| r.chars / 4));
         let note = within(change_note(s, change, now, &deferred), self.room.as_ref(), &head, None, &deferred);

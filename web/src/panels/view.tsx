@@ -95,6 +95,7 @@ function Body() {
 
 function View() {
   let root!: HTMLDivElement;
+  let nav!: HTMLDivElement;
   onMount(() => {
     const from = opener ?? (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
     opener = null;
@@ -117,6 +118,11 @@ function View() {
   createEffect(() => {
     if (session.connected) refresh();
   });
+  // In a narrow page the sections are a row that scrolls: the chosen one is in sight.
+  createEffect(() => {
+    void panel.section;
+    queueMicrotask(() => nav.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+  });
   const about = () => SECTIONS.find((s) => s.id === panel.section);
   return (
     <div class="pn-view" ref={root} tabindex="-1" role="dialog" aria-modal="true" aria-label="Code Arena settings" onKeyDown={(e) => {
@@ -125,11 +131,12 @@ function View() {
     }}>
       <header class="pn-head">
         <button class="pn-icon" title="Back to the chat" aria-label="Back to the chat" onClick={closePanel}><Icon name="back" /></button>
+        <Show when={import.meta.env.MODE !== "vscode"}><img class="pn-logo" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" /></Show>
         <h2>Code Arena</h2>
         <span class="pn-grow" />
         <button class="pn-icon" title="Ask again" aria-label="Refresh" onClick={() => refresh()}><Icon name="refresh" /></button>
       </header>
-      <div class="pn-nav" role="tablist" aria-label="Sections">
+      <div class="pn-nav" role="tablist" aria-label="Sections" ref={nav}>
         <For each={SECTIONS}>
           {(s) => (
             <button role="tab" aria-selected={panel.section === s.id} classList={{ on: panel.section === s.id }} onClick={() => chooseSection(s.id)}>

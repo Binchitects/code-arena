@@ -14,6 +14,7 @@ const past = { entries: [{ state: null as unknown, hash: "" }], at: 0, get state
 
 const p = await import("./phone.ts");
 const { items, session } = await import("../stream.ts");
+const { modelLine, windowLine } = await import("../window.ts");
 const nav = p.start(past, "");
 fire({ data: "port", ports: [port] });
 fire({ data: "port", ports: [{ postMessage: () => assert.fail("another channel is nobody's") }] });
@@ -345,4 +346,17 @@ test("a chat that has a session now keeps its screen, its address and its words"
   hear({ type: "phone_list", part: "change", rows: [row("s:9", { was: "c:1" })], gone: ["c:1"], at: 9 });
   assert.deepEqual([p.open()!.row, p.boxFor("c:1").text, p.boxFor("s:9").text], ["s:9", "Half a", "Half a"]);
   assert.equal(past.entries[past.at]!.hash, "#chat/s%3A9");
+});
+
+test("the model and its window are the session's as it says them, on a phone that follows a chat", () => {
+  const says = (model: string, size: number, tokens: number, used = 9000) => ({ context: { used, size, compact_at: 80, model, from: "gateway" }, compact: { at: 80, tokens } });
+  followed("s:1", { model: "large", ...says("large", 1_000_000, 200_000) });
+  const shown = () => [modelLine(session.context, session.model, session.running), windowLine(session.context!, session.compact)];
+  assert.deepEqual(shown(), ["large", "9K of 1M tokens · compacts at 20%"]);
+  // Changed on the computer, while an answer runs and after it.
+  hear({ type: "turn_start", row: "s:1", at: 1 }, { type: "status", row: "s:1", model: "small", mode: "ask", running: true, compact: { at: 80, tokens: 200_000 } });
+  hear({ type: "step_end", row: "s:1", context: { used: 12_000, size: 1_000_000, compact_at: 80, model: "large", from: "gateway" } });
+  assert.deepEqual(shown(), ["large, then small", "12K of 1M tokens · compacts at 20%"]);
+  hear({ type: "turn_end", row: "s:1", ok: true, ms: 5 }, { type: "status", row: "s:1", model: "small", mode: "ask", running: false, ...says("small", 256_000, 200_000) });
+  assert.deepEqual(shown(), ["small", "9K of 256K tokens · compacts at 78%"]);
 });
