@@ -602,11 +602,12 @@ fn a_replaced_program_takes_over_once_the_phones_turn_is_over() {
     app.shell.forget();
     asked.says("Made.");
     app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+    // Before the newer one is there: the app comes back to it by itself, and is told the state once.
+    app.shell.forget();
     wait("the newer one is there", || {
         let _ = p.command().args(["phone", "status"]).output();
         p.pid().filter(|pid| Some(*pid) != was)
     });
-    app.shell.forget();
     app.shell.front(&app.engine, true);
     app.told(|m| m["type"] == "state" && m["row"] == at);
     app.sends(&at, "and on", "k2", "now");
@@ -666,9 +667,9 @@ fn a_stop_and_then_another_program_is_an_update_and_the_newer_one_takes_over() {
     app.shell.forget();
     asked.says("Done.");
     app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
+    app.shell.forget();
     // Nobody starts it here: the old one does, as it goes.
     wait("the newer one is there", || p.pid().filter(|pid| Some(*pid) != was));
-    app.shell.forget();
     app.shell.front(&app.engine, true);
     app.told(|m| m["type"] == "state" && m["row"] == at);
 }

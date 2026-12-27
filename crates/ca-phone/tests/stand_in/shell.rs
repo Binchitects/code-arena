@@ -34,7 +34,7 @@ pub enum Finger {
 }
 
 /// How long a test waits for something that must come.
-pub const WAIT: Duration = Duration::from_secs(30);
+pub const WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Seen {

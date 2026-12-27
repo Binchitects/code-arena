@@ -528,10 +528,11 @@ fn a_computer_with_another_key_at_that_address_is_told_nothing() {
 
     // Paired, and then the computer makes itself a new key: every phone is taken away by it.
     let app = App::paired(&right, "Tablet", &LOOK);
+    // Before it goes: the app dials by itself, and says how it stands once.
+    app.shell.forget();
     right.kill();
     right.says(&["remove", "--all"]);
     right.says(&["on"]);
-    app.shell.forget();
     app.shell.front(&app.engine, true);
     let state = app.shell.page(|m| m["top"].as_str().is_some_and(|t| t.contains("another computer answers")));
     assert!(plain(&state["top"]).ends_with("Nothing was sent to it."), "{state}");
