@@ -118,6 +118,11 @@ fn model(id: &str, window: u64, most: u64, sees: bool, calls: bool, thinks: bool
         "supports_vision": sees, "supports_function_calling": calls, "supports_reasoning": thinks}})
 }
 
+/// Whether a request shows the model a picture.
+fn shown(r: &Value) -> bool {
+    r["messages"].to_string().contains("image_url")
+}
+
 impl Arena {
     fn new() -> Arena {
         Arena {
@@ -165,7 +170,13 @@ impl Arena {
             "/v1/model/info" => list(json!({"data": models})),
             _ => {
                 let body: Value = serde_json::from_slice(&r.body).expect("json");
+                let sees = |m: &Value| m["model_name"] != body["model"] || m["model_info"]["supports_vision"] == true;
+                let refused = shown(&body) && !models.iter().all(sees);
                 self.asked.lock().expect("lock").push(body);
+                if refused {
+                    let why = json!({"error": {"message": "image input is not supported"}});
+                    return wiremock::ResponseTemplate::new(400).set_body_json(why);
+                }
                 let open = self.gate.0.lock().expect("lock");
                 let held = self.gate.1.wait_timeout_while(open, Duration::from_secs(20), |open| !*open);
                 drop(held.expect("lock"));
@@ -437,16 +448,18 @@ async fn a_picture_shown_before_is_named_to_a_model_that_sees_none_and_shown_aga
     let (_child, mut page) = ide(home.path(), folder.path(), &server.uri()).await;
     let page = &mut page;
     listed(page).await;
-    for (name, words) in [("large", "See @shot.png"), ("small", "two"), ("large", "three")] {
+    for (name, words) in [("large", "See @shot.png"), ("small", "two"), ("small", "and"), ("large", "three")] {
         choose(page, name).await;
         say(page, json!({"type": "send", "text": words})).await;
         until(page, |v| v["type"] == "turn_end").await;
     }
     let asked = arena.requests();
-    let shown = |r: &Value| r["messages"].to_string().matches("image_url").count() > 0;
-    assert_eq!(asked.iter().map(shown).collect::<Vec<_>>(), [true, false, true]);
-    assert!(asked[1].to_string().contains(ca_agent::pictures::UNSEEN), "{}", asked[1]);
-    assert_eq!(asked[0]["messages"][1], asked[2]["messages"][1], "as it was first shown");
+    // The list's no is a hint: its server is asked once, and its own no holds until the model is chosen again.
+    assert_eq!(asked.iter().map(shown).collect::<Vec<_>>(), [true, true, false, true, false, true]);
+    for named in [&asked[2], &asked[4]] {
+        assert!(named.to_string().contains(ca_agent::pictures::UNSEEN), "{named}");
+    }
+    assert_eq!(asked[0]["messages"][1], asked[5]["messages"][1], "as it was first shown");
 }
 
 /// The person's providers written by hand while a chat is open: what they say of its model holds in it.
