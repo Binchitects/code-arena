@@ -52,6 +52,8 @@ pub struct Account {
 /// `arena.wrapped`.
 #[derive(Serialize, Deserialize)]
 struct Written {
+    /// 1: as 2.13.0 wrote it, with no number of the certificate: the file beside it is that sign-in's, whichever it is.
+    /// 2: a sign-in without a number has no certificate.
     v: u32,
     url: String,
     gateway: String,
@@ -467,7 +469,7 @@ async fn keep(
 pub(super) async fn write(core: &Arc<Core>, a: &Account) -> std::io::Result<()> {
     let pem = a.place.ca.clone().or_else(|| a.place.own.as_deref().map(pem_of));
     let written = Written {
-        v: 1,
+        v: 2,
         url: a.place.url.clone(),
         gateway: a.place.gateway.clone(),
         address: a.place.address,
@@ -510,12 +512,19 @@ pub(crate) async fn account(core: &Arc<Core>) -> Option<Arc<Account>> {
     let (key, ca) = (core.folder.arena(), core.folder.arena_ca());
     let read = tokio::task::spawn_blocking(move || {
         let w: Written = serde_json::from_slice(&std::fs::read(key).ok()?).ok()?;
-        let is_it = |pem: &Vec<u8>| w.cert.as_ref().is_none_or(|n| *n == hex(&sha2::Sha256::digest(pem)));
+        let is_it = |pem: &Vec<u8>| match &w.cert {
+            Some(number) => *number == hex(&sha2::Sha256::digest(pem)),
+            // Left there by a sign-in that was killed before its own file was written: it was given for that one.
+            None => w.v < 2,
+        };
         let pem = std::fs::read(ca).ok().filter(is_it);
         let lost = w.cert.is_some() && pem.is_none();
-        let (ca, own) = match pem {
-            Some(pem) if w.own => (None, super::cert::first(&pem).map(|c| c.der)),
-            pem => (pem, None),
+        let first = pem.as_deref().and_then(super::cert::first);
+        let (ca, own) = match (pem, first) {
+            // One that is no CA was the server's own all along, though 2.13.0 kept it as a CA.
+            (Some(_), Some(first)) if w.own || !first.is_marked_ca() => (None, Some(first.der)),
+            (Some(_), None) if w.own => (None, None),
+            (pem, _) => (pem, None),
         };
         let place = Place {
             // Written anew as the client reads them: a name before an `@` is not the host.

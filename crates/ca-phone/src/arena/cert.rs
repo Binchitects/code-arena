@@ -78,6 +78,11 @@ impl Cert {
         self
     }
 
+    /// It is marked as one that may vouch for others.
+    pub fn is_marked_ca(&self) -> bool {
+        self.read.ca
+    }
+
     /// Its number, as `openssl x509 -fingerprint -sha256` has it but for the colons.
     pub fn sha256(&self) -> String {
         super::signin::hex(&sha2::Sha256::digest(&self.der))
@@ -163,11 +168,6 @@ pub fn given(bytes: &[u8]) -> Result<Cert, NoCert> {
     the_one(certs)
 }
 
-/// With several, the CA or the self-signed one; with several of these, the one the others come from.
-fn the_one(mut certs: Vec<Cert>) -> Result<Cert, NoCert> {
-    if certs.len() > 1 {
-        let on_top: Vec<usize> = (0..certs.len()).filter(|i| certs[*i].read.is_by_itself()).collect();
-        let meant = match on_top.as_slice() {
 /// The one certificate that counts of what a paired computer calls the CA of its Arena, read as a person's file is: of
 /// a whole chain the one on top, and none of several that do not belong together, as only one is ever shown. One that
 /// is marked as a CA is one, whatever names it carries, as the computer uses it so. One that is not counts as the
@@ -186,6 +186,11 @@ pub fn brought(pem: &[u8]) -> Option<Cert> {
     Some(if one.read.ca { one.as_ca() } else { one })
 }
 
+/// With several, the CA or the self-signed one; with several of these, the one the others come from.
+fn the_one(mut certs: Vec<Cert>) -> Result<Cert, NoCert> {
+    if certs.len() > 1 {
+        let on_top: Vec<usize> = (0..certs.len()).filter(|i| certs[*i].read.is_by_itself()).collect();
+        let meant = match on_top.as_slice() {
             [top] => certs.iter().all(|c| comes_from(c, &certs[*top], &certs)).then_some(*top),
             [] => {
                 let mut cas = (0..certs.len()).filter(|i| certs[*i].read.ca);

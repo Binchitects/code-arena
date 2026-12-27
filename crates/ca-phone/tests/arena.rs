@@ -789,6 +789,62 @@ fn a_certificate_that_does_not_belong_to_the_sign_in_counts_for_nothing() {
     assert_eq!(p.ca()["sha256"], json!(own));
 }
 
+/// Killed between the two files of a sign-in that has a certificate, where one without was: the certificate that lies
+/// there was given for another sign-in, maybe for another Arena, and counts for nothing. A file as the version before
+/// wrote it, which had no number in it, still has its certificate.
+#[test]
+fn a_certificate_that_lies_beside_a_sign_in_without_one_counts_for_nothing() {
+    let (dir, certs, arena) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&arena, PASSWORD);
+    p.done();
+    assert_eq!(p.settings()["arena"].get("cert"), None);
+    assert!(!dir.path().join("arena-ca.pem").exists());
+    drop(p);
+    std::fs::write(dir.path().join("arena-ca.pem"), stand_in::pem("other-ca.pem")).unwrap();
+    let p = phone(dir.path(), &[certs.path()]);
+    assert_eq!(p.settings()["arena"].get("cert"), None, "a certificate nobody gave for this sign-in counts");
+    drop(p);
+
+    rewritten(dir.path(), |written| written["v"] = json!(1));
+    let p = phone(dir.path(), &[certs.path()]);
+    assert_eq!(p.settings()["arena"]["cert"]["sha256"], hex(&stand_in::ca_der("other-ca")));
+}
+
+/// The file of the sign-in, changed as another version or another program would have written it.
+fn rewritten(folder: &Path, change: impl FnOnce(&mut Value)) {
+    let file = folder.join("arena.wrapped");
+    let mut written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    change(&mut written);
+    std::fs::write(&file, written.to_string()).unwrap();
+}
+
+/// A sign-in as 2.13.0 kept it for an Arena that signed its certificate itself: that one lies where a CA belongs, and
+/// is none. It counts as the server's own from now on, so that the sign-in goes on and its key vouches for nothing.
+#[test]
+fn a_servers_own_certificate_that_was_kept_as_a_ca_counts_as_itself() {
+    let (dir, certs, good) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&good, PASSWORD);
+    p.done();
+    drop(p);
+    let arena = Arena::with("own", &[], 0);
+    std::fs::write(dir.path().join("arena-ca.pem"), stand_in::pem("own.pem")).unwrap();
+    let gateway = arena.url().replace("arena", "gateway.arena");
+    rewritten(dir.path(), |w| (w["v"], w["url"], w["gateway"]) = (json!(1), json!(arena.url()), json!(gateway)));
+    let p = phone(dir.path(), &[]);
+    let cert = p.settings()["arena"]["cert"].clone();
+    assert_eq!((&cert["kind"], &cert["sha256"]), (&json!("own"), &json!(hex(&stand_in::ca_der("own")))), "{cert}");
+    let right = ("ok".into(), words::answers_at(NAMES[0], Some(arena.at.ip())));
+    assert_eq!(p.connection(&json!({"address": arena.at.ip(), "cert": "keep"})), right);
+    drop(p);
+
+    // An address in the file that shows one name and asks another is nobody's sign-in.
+    rewritten(dir.path(), |w| w["url"] = json!(arena.url().replace("://", "://arena.invalid:x@elsewhere.")));
+    let p = phone(dir.path(), &[]);
+    assert!(p.settings()["arena"].is_null());
+}
+
 #[test]
 fn a_phone_whose_certificates_cannot_be_read_says_so() {
     let (empty, missing) = (tempfile::tempdir().unwrap(), Path::new("/there/is/no/such/folder"));
