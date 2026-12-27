@@ -235,6 +235,18 @@ async fn the_latest_version_is_read_from_where_releases_latest_sends() {
 }
 
 #[tokio::test]
+async fn a_file_s_size_is_known_without_fetching_it() {
+    let server = github(b"an archive", "").await;
+    let of = unsigned(&server.uri());
+    assert_eq!(of.size(V, &asset(V, RID)).await, Ok(Some(10)));
+    // An answer that says none.
+    assert_eq!(of.size(V, "SHA256SUMS").await, Ok(None));
+    assert_eq!(of.size(V, "another").await, Err("GitHub has no another.".into()));
+    let gone = unsigned("http://127.0.0.1:1");
+    assert!(gone.size(V, "another").await.is_err());
+}
+
+#[tokio::test]
 async fn the_latest_release_replaces_the_program_and_the_ide_together() {
     let scratch = tempfile::tempdir().expect("scratch");
     let archive = good_archive(scratch.path());

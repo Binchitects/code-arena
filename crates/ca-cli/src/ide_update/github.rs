@@ -375,6 +375,16 @@ impl Releases {
         Ok(version)
     }
 
+    /// How large a file of the release's is, no byte of it read (None: the answer does not say); or why it is not to be
+    /// had.
+    pub async fn size(&self, version: &str, name: &str) -> Result<Option<u64>, String> {
+        let client = self.client()?;
+        match self.get(&client, self.file(version, name)?).await? {
+            Some(res) => Ok(res.content_length().filter(|n| *n > 0)),
+            None => Err(format!("{} has no {name}.", self.subject())),
+        }
+    }
+
     /// A file of the release's, written to `to` as it comes: its length and SHA-256. `progress` is given the
     /// percent, when the answer says its length.
     pub async fn download(
@@ -959,6 +969,17 @@ pub async fn install(
 /// Release `version`'s archive for `rid` fetched into `into` and checked as an update checks it, to be put in place by a
 /// click: nothing in it is unpacked or run. One already there that matches is left; any other there is taken away.
 pub async fn fetch_ahead(releases: &Releases, version: &str, rid: &str, into: &Path) -> Result<(), String> {
+    fetch_saying(releases, version, rid, into, |_| {}).await
+}
+
+/// The same; `progress` is given the percent, when the answer says its length.
+pub async fn fetch_saying(
+    releases: &Releases,
+    version: &str,
+    rid: &str,
+    into: &Path,
+    progress: impl FnMut(u8),
+) -> Result<(), String> {
     let name = asset(version, rid);
     let (sums, _) = releases.sums(version).await?;
     let want = listed(&sums, &name)?;
@@ -970,7 +991,7 @@ pub async fn fetch_ahead(releases: &Releases, version: &str, rid: &str, into: &P
     let _ = std::fs::remove_dir_all(into);
     std::fs::create_dir_all(into).map_err(unwritten)?;
     let part = into.join("part");
-    let (_, sum) = releases.download(version, &name, &part, |_| {}).await?;
+    let (_, sum) = releases.download(version, &name, &part, progress).await?;
     if sum != want {
         let _ = std::fs::remove_file(&part);
         return Err(unlike(&name, &sum, &want));
