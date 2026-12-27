@@ -433,6 +433,24 @@ fn the_browsers_page_lends_its_session_to_the_phone() {
     app.told(|m| m["type"] == "turn_end" && m["ok"] == true);
 }
 
+/// The model of a chat changed at the computer is the phone's too, with the window it has.
+#[test]
+fn a_model_chosen_at_the_computer_is_the_phones_with_its_window() {
+    let p = Place::on();
+    let mut editor = p.editor();
+    let at = row(&editor.session);
+    let app = App::paired(&p, &ALL, None);
+    editor.say(&json!({"type": "send", "text": "go"}));
+    p.asked().says("Done.");
+    editor.until(|v| v["type"] == "turn_end");
+    let state = app.follows(&at);
+    assert_eq!(state["context"]["model"], state["model"], "{state}");
+    editor.say(&json!({"type": "model", "model": "another"}));
+    let now = app.told(|m| m["type"] == "status" && m["model"] == "another");
+    assert_eq!(now["context"]["model"], "another", "{now}");
+    assert!(now["context"]["size"].is_u64() && now["compact"]["tokens"].is_u64(), "{now}");
+}
+
 /// Started from the phone, it asks as it does with nobody at it: it waits with its question, which the phone allows by a
 /// signature or not, and then its call is made in the same session.
 #[test]
