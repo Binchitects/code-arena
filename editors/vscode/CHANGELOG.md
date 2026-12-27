@@ -8,6 +8,9 @@
   says so and removes it at a press of a button. Your sessions and settings stay.
 - Messages that wait: while the agent works, a message goes into the run or into a queue that you can change, order, hold
   and clear.
+- Choosing another model changes its context size, tools, pictures and thinking levels at once, in what is shown and in what is
+  sent.
+- A setting is titled in words, as in Code Arena's window, with its key below it.
 
 ## 2.12.1 (2026-12-26)
 
