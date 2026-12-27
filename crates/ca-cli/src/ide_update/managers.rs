@@ -84,19 +84,21 @@ pub fn for_everyone(manager: Manager, exe: &Path) -> bool {
     }
 }
 
+/// Where Scoop's own folder begins in the path of a program of its, in small letters.
+fn scoops(lower: &str) -> Option<usize> {
+    lower.find(r"\scoop\apps\").or_else(|| lower.find(r"\scoop\shims\"))
+}
+
 /// The manager's command for Code Arena alone, run once no Code Arena runs.
 pub fn at_end(manager: Manager, exe: &Path) -> Option<Run> {
     let text = exe.to_string_lossy();
     let lower = text.to_ascii_lowercase();
     match manager {
-        Manager::Scoop => {
-            let at = lower.find(r"\scoop\apps\").or_else(|| lower.find(r"\scoop\shims\"))?;
-            Some(Run {
-                program: PathBuf::from(format!(r"{}\scoop\shims\scoop.cmd", &text[..at])),
-                args: vec!["update".into(), "code-arena".into()],
-                env: Vec::new(),
-            })
-        }
+        Manager::Scoop => Some(Run {
+            program: PathBuf::from(format!(r"{}\scoop\shims\scoop.cmd", &text[..scoops(&lower)?])),
+            args: vec!["update".into(), "code-arena".into()],
+            env: Vec::new(),
+        }),
         Manager::Winget => {
             let at = lower.find(r"\microsoft\winget\")?;
             Some(Run {
@@ -198,7 +200,7 @@ fn programs(manager: Manager, exe: &Path) -> String {
     let name = text.rsplit(['\\', '/']).next().unwrap_or_default();
     let own = q(&text);
     match manager {
-        Manager::Scoop => match lower.find(r"\scoop\") {
+        Manager::Scoop => match scoops(&lower) {
             Some(at) => format!(r"@({}, {own})", q(&format!(r"{}\scoop\apps\code-arena\current\{name}", &text[..at]))),
             None => format!("@({own})"),
         },
@@ -390,6 +392,13 @@ mod tests {
         );
         // Whose number it is, is read from its file, and none is ended by it.
         assert!(s.contains("phone.instance") && s.contains("$_.Id -ne $it") && !s.contains("Stop-Process"), "{s}");
+    }
+
+    #[test]
+    fn the_new_program_of_scoops_is_in_current_wherever_scoop_is() {
+        let exe = r"D:\scoop\mine\scoop\apps\code-arena\2.13.0\code-arena.exe";
+        let current = r"D:\scoop\mine\scoop\apps\code-arena\current\code-arena.exe";
+        assert_eq!(programs(Manager::Scoop, Path::new(exe)), format!("@('{current}', '{exe}')"));
     }
 
     #[test]
