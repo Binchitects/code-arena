@@ -33,6 +33,11 @@ async fn ide(home: &Path, folder: &Path, gateway: &str) -> (Kill, Page) {
 
 /// The same, with this model.
 async fn ide_with(home: &Path, folder: &Path, gateway: &str, model: &str) -> (Kill, Page) {
+    ide_opened(home, folder, gateway, model, &[]).await
+}
+
+/// The same, opened with these words more (`--continue`).
+async fn ide_opened(home: &Path, folder: &Path, gateway: &str, model: &str, more: &[&str]) -> (Kill, Page) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
     c.env("CODE_ARENA_HOME", home).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
     for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE"] {
@@ -41,6 +46,7 @@ async fn ide_with(home: &Path, folder: &Path, gateway: &str, model: &str) -> (Ki
     let mut child = c
         .args(["ide", "--no-open", "-C"])
         .arg(folder)
+        .args(more)
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_PROJECT", "p-test")
@@ -513,4 +519,96 @@ async fn a_talk_too_long_for_the_model_chosen_is_shown_over_and_made_shorter_bef
     // The summary too is asked with what that window holds, at the most characters a token is taken for.
     let long: Vec<usize> = asked[was..].iter().map(|r| r.to_string().len()).filter(|n| *n >= 32_768 * 8).collect();
     assert!(long.is_empty(), "sent longer than the window: {long:?}");
+}
+
+/// A message that waits for the turn to end, and a model chosen meanwhile: the turn ends as the model it began with,
+/// and the message that waited is answered by the one chosen, in that one's window.
+#[tokio::test]
+async fn a_message_that_waited_for_the_turn_is_answered_by_the_model_chosen_meanwhile_in_its_window() {
+    let arena = Arena::new();
+    let server = arena.serve().await;
+    let (home, folder) = setup(json!({}));
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri()).await;
+    let page = &mut page;
+    listed(page).await;
+    arena.holds(true);
+    say(page, json!({"type": "send", "text": "one"})).await;
+    until(page, |v| v["type"] == "turn_start").await;
+    say(page, json!({"type": "send", "text": "two"})).await;
+    until(page, |v| v["type"] == "queued").await;
+    say(page, json!({"type": "model", "model": "small"})).await;
+    until(page, |v| v["type"] == "deferred" && v["of"] == "model").await;
+    arena.holds(false);
+    let mut seen = vec![];
+    for _ in 0..2 {
+        until_seen(page, &mut seen, |v| v["type"] == "turn_end").await;
+    }
+    let steps: Vec<Value> = seen.iter().filter(|v| v["type"] == "step_end").map(|v| v["context"].clone()).collect();
+    let whose: Vec<_> = steps.iter().map(|c| (c["model"].clone(), c["size"].clone())).collect();
+    assert_eq!(whose, [(json!("large"), json!(1_000_000)), (json!("small"), json!(256_000))], "{steps:?}");
+    let asked = arena.requests();
+    let models: Vec<&Value> = asked.iter().map(|r| &r["model"]).collect();
+    assert_eq!(models, ["large", "small"], "who was asked");
+    // Between the two the faces were told the window of the model that answers next.
+    let ended = seen.iter().position(|v| v["type"] == "turn_end").expect("the first ends");
+    let began = seen.iter().rposition(|v| v["type"] == "turn_start").expect("the second begins");
+    let told = seen[ended..began].iter().rfind(|v| v["type"] == "status" && v["model"] == "small");
+    let told = told.unwrap_or_else(|| panic!("no word of the new model before its answer: {:#?}", &seen[ended..began]));
+    assert_eq!(window(told), json!(["small", "small", 256_000, 8_000, 200_000]), "{told}");
+}
+
+/// What its server says of the model that answers, changed while it answers: the turn goes on as it began, and the
+/// session has it as soon as the turn has ended.
+#[tokio::test]
+async fn a_list_that_changes_while_an_answer_is_written_is_taken_when_the_answer_has_ended() {
+    let arena = Arena::new();
+    let server = arena.serve().await;
+    let (home, folder) = setup(json!({}));
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri()).await;
+    let page = &mut page;
+    listed(page).await;
+    // Past what a list just asked stands for.
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    arena.holds(true);
+    say(page, json!({"type": "send", "text": "one"})).await;
+    until(page, |v| v["type"] == "turn_start").await;
+    arena.models.lock().expect("lock")[0] = model("large", 131_072, 8_192, false, true, true);
+    say(page, json!({"type": "models"})).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    arena.holds(false);
+    let mut seen = vec![];
+    until_seen(page, &mut seen, |v| v["type"] == "turn_end").await;
+    let early: Vec<_> = seen.iter().filter(|v| v["context"]["size"] == 131_072).collect();
+    assert!(early.is_empty(), "taken in the middle of the answer: {early:?}");
+    let step = seen.iter().find(|v| v["type"] == "step_end").expect("a step");
+    assert_eq!(step["context"]["size"], 1_000_000, "{step}");
+    let now = until(page, |v| v["type"] == "status" && v["context"]["size"] == 131_072).await;
+    assert_eq!(window(&now), json!(["large", "large", 131_072, 8_192, 104_857]), "{now}");
+}
+
+/// A chat left with another model than it began with, and opened again: it is that model's, with that one's window.
+#[tokio::test]
+async fn a_chat_opened_again_is_the_model_it_was_left_with_and_in_that_ones_window() {
+    let arena = Arena::new();
+    let server = arena.serve().await;
+    let (home, folder) = setup(json!({}));
+    {
+        let (_child, mut page) = ide(home.path(), folder.path(), &server.uri()).await;
+        let page = &mut page;
+        listed(page).await;
+        say(page, json!({"type": "send", "text": "one"})).await;
+        until(page, |v| v["type"] == "turn_end").await;
+        choose(page, "small").await;
+    }
+    let (_child, mut page) = ide_opened(home.path(), folder.path(), &server.uri(), "large", &["--continue"]).await;
+    let page = &mut page;
+    let is = |v: &Value| matches!(v["type"].as_str(), Some("state" | "status")) && v["context"]["size"] == 256_000;
+    let now = until(page, is).await;
+    assert_eq!(window(&now), json!(["small", "small", 256_000, 8_000, 200_000]), "{now}");
+    say(page, json!({"type": "send", "text": "two"})).await;
+    let mut seen = vec![];
+    until_seen(page, &mut seen, |v| v["type"] == "turn_end").await;
+    let step = seen.iter().find(|v| v["type"] == "step_end").expect("a step");
+    assert_eq!((&step["context"]["size"], &step["context"]["model"]), (&json!(256_000), &json!("small")), "{step}");
+    assert_eq!(arena.requests().last().expect("asked")["model"], "small");
 }
