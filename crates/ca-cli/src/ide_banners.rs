@@ -317,8 +317,11 @@ fn on_host() -> Option<Host> {
     let host = crate::remote_face::serving() && !crate::remote_face::editor() && !crate::remote_face::quiet();
     (host && !crate::remote_face::phone()).then(|| match way_to(To::Gateway) {
         Way::Straight => Host::Itself,
-        Way::Door(_) => Host::Through,
-        Way::Shut => Host::Shut,
+        // (Shut to the gateway and not to all: providers of the person's own are asked, or the door did not open.)
+        Way::Shut if crate::remote_face::given_door().is_some_and(|d| d.as_object().is_none_or(|d| d.is_empty())) => {
+            Host::Shut
+        }
+        Way::Door(_) | Way::Shut => Host::Through,
     })
 }
 
@@ -370,7 +373,8 @@ fn say_of(sh: &Shared, model: &str, v: &mut Value) {
     let none = modelless(model, sh.edition);
     v["no_model"] = json!(none);
     v["no_model_text"] = json!(none.then(|| no_model_text(why_none(sh), on_host())));
-    v["signed_out"] = json!(signed_out(sh));
+    // (Where the person wants no models on a host, a sign-in is not what is missing.)
+    v["signed_out"] = json!(signed_out(sh) && on_host() != Some(Host::Shut));
 }
 
 /// The `broadcasts` message for this list (and the key of the request it answers).
