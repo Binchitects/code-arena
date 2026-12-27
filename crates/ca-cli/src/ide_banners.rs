@@ -585,7 +585,9 @@ impl Area for Here {
             // is over, asks no more.
             if why == NoModel::Silent && sent.msg["late"] != true {
                 ask_account(ctx.app, ctx.drv);
-                if must_wait(ctx) {
+                // Whether it was asked at all, not whether it is still being asked: an answer that is here already
+                // is taken after this message, and releases it then.
+                if lock(&ctx.sh.kept.of::<Kept>().asking).is_some() {
                     // Not in the queue: a message that leaves it is forgotten by the box it came from, and this one
                     // may have to go back there.
                     let mut kept = sent.msg.clone();

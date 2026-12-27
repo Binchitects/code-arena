@@ -139,13 +139,17 @@ async fn window(mut c: Command, project: &Path) -> (Kill, Page) {
 
 /// The next message that is the one waited for; the others are passed over.
 async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
+    // What did come is said when the one waited for does not: a wait that hangs on one machine alone is found by it.
+    let mut came = Vec::new();
     loop {
-        let m = tokio::time::timeout(Duration::from_secs(60), page.next()).await.expect("in time");
+        let m = tokio::time::timeout(Duration::from_secs(60), page.next()).await;
+        let m = m.unwrap_or_else(|_| panic!("not in time; before it came: {came:?}"));
         if let Message::Text(t) = m.expect("open").expect("ok") {
             let v: Value = serde_json::from_str(t.as_str()).expect("json");
             if is(&v) {
                 return v;
             }
+            came.push(format!("{} {}", v["type"], v["text"]));
         }
     }
 }

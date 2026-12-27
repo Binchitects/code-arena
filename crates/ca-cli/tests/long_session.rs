@@ -341,7 +341,8 @@ async fn check(window: u64, most: usize, most_passes: usize) {
 
 #[tokio::test]
 async fn a_long_session_at_16k() {
-    check(16_384, 15, 30).await;
+    // 15 is what is measured, with no room to spare: on Windows' runner, whose paths are longer, it is one more.
+    check(16_384, if cfg!(windows) { 16 } else { 15 }, 30).await;
 }
 
 #[tokio::test]
