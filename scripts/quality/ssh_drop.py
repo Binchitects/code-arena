@@ -18,6 +18,7 @@ import threading
 import time
 
 SSHD, PROGRAM = sys.argv[1:3]
+PROC = pathlib.Path("/proc")
 SILENCE = float(os.environ.get("SILENCE", "90"))
 # The most any one thing may take. Nothing is hurried: what is waited for is an event.
 MOST = 120
@@ -164,10 +165,19 @@ class Host:
         waited(answers, "sshd answers")
 
 
+def processes():
+    """Each process with its state and its command line, as `ps` says them: where there is no /proc."""
+    said = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,stat=,args="], capture_output=True, text=True).stdout
+    return {int(pid): (state[:1], args) for pid, state, args in
+            (l.split(None, 2) for l in said.splitlines() if len(l.split(None, 2)) == 3)}
+
+
 def stat_of(pid):
-    """A process's state and its parent."""
+    """A process's state and its parent (0 where there is no /proc)."""
+    if not PROC.is_dir():
+        return processes().get(pid, ("gone",))[0], 0
     try:
-        state, parent = pathlib.Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[:2]
+        state, parent = (PROC / f"{pid}/stat").read_text().rpartition(")")[2].split()[:2]
         return state, int(parent)
     except (OSError, ValueError):
         return "gone", 0
@@ -195,9 +205,12 @@ class Case:
 
     def drivers(self):
         """The processes of this case's Code Arena that run: they have its home in their environment."""
+        if not PROC.is_dir():
+            ours = f"{PROGRAM} ide --stdio -C {self.folder}"
+            return [p for p, (state, args) in processes().items() if state != "Z" and args.startswith(ours)]
         mark = f"CODE_ARENA_HOME={self.home}".encode()
         found = []
-        for p in pathlib.Path("/proc").glob("[0-9]*"):
+        for p in PROC.glob("[0-9]*"):
             try:
                 ours = mark in (p / "environ").read_bytes().split(b"\0")
                 if ours and (p / "exe").resolve() == pathlib.Path(PROGRAM).resolve():
@@ -505,7 +518,9 @@ def ports(c):
             check(free.getsockname()[1] not in items, "a program that is not the session's is said")
             if done(items.get(port)):
                 return
-    l.say({"type": "send", "text": f"run: setsid a-dev-server {port} >/dev/null 2>&1 & sleep 5", "key": "w-1"})
+    # On Linux it is found when it has left the command that started it; elsewhere only while that one runs.
+    leaves, lasts = ("setsid ", 5) if PROC.is_dir() else ("", 20)
+    l.say({"type": "send", "text": f"run: {leaves}a-dev-server {port} >/dev/null 2>&1 & sleep {lasts}", "key": "w-1"})
     about(lambda i: i and i["offer"], "offered")
     l.say({"type": "ports_never", "port": port})
     about(lambda i: i and not i["offer"], "refused")
