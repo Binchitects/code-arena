@@ -310,3 +310,21 @@ fn only_the_try_out_build_in_the_emulator_lets_a_secret_be_pictured() {
     // The camera's own picture is in none, whoever asks.
     assert!(files.iter().find(|(n, _)| n == "Scan.java").unwrap().1.contains("picture.setSecure(true);"));
 }
+
+/// The sign-in's form is kept as it stands while a certificate is looked at over it, with the password in it. What the
+/// computer says of its Arena meanwhile, which it may take a quarter of a minute to say, is in the form that is gone
+/// back to: no address is signed in to that the person does not see.
+#[test]
+fn the_form_under_a_certificate_is_drawn_anew_when_its_words_changed() {
+    let files = java();
+    let text = |name: &str| -> &str { &files.iter().find(|(n, _)| n == name).unwrap().1 };
+    let heard = method(text("App.java"), "private void signin(JSONObject m)");
+    let there = heard.find("if (shown.what() == Shown.What.ARENA) {").unwrap();
+    let under = heard.find("} else if (shown.isIn(Shown.What.ARENA)) {").unwrap();
+    let stales = heard.find("screen.stales()").unwrap();
+    assert!(there < under && under < stales && stales < heard.find("tell(").unwrap(), "{heard}");
+    let draw = method(text("Main.java"), "private void draw(boolean anew)");
+    assert!(draw.contains("what == keptOf && !stale"), "{draw}");
+    assert!(draw.contains("if (!locked && kept != null && what == keptOf) typed = kept;"), "{draw}");
+    assert!(method(text("Main.java"), "void stales(").contains("stale = true;"));
+}

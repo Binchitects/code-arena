@@ -303,6 +303,11 @@ public final class Main extends Activity {
         web.setVisibility(next == null ? View.VISIBLE : View.INVISIBLE);
     }
 
+    /** What the kept screen was drawn from is another now: gone back to, it is drawn anew, with what was typed. */
+    void stales() {
+        stale = true;
+    }
+
     boolean isLocked() {
         return locked;
     }

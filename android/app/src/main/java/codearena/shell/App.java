@@ -453,6 +453,10 @@ public final class App extends Application implements Engine.Calls {
             } else if (screen != null) {
                 screen.fill(signin);
             }
+        } else if (shown.isIn(Shown.What.ARENA)) {
+            // A certificate is looked at over the form, which is kept as it stands: it is drawn anew when it is gone
+            // back to, with the computer's words in it.
+            if (screen != null) screen.stales();
         } else if (state.equals("done") && text.isEmpty()) {
             tell(getString(R.string.arena_done));
         } else if (!state.equals("code")) {
