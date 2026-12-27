@@ -295,27 +295,34 @@ fn a_card_that_dies_is_started_once_more_and_then_it_is_said() {
     assert_eq!(home.cards().len(), 2);
 }
 
+/// The program copied by a process of its own: a file this one wrote may still be held open by a child another test is
+/// starting, and running it then fails with "Text file busy".
+fn copied(to: &Path) {
+    let built = env!("CARGO_BIN_EXE_code-arena");
+    if cfg!(windows) {
+        std::fs::copy(built, to).expect("copied");
+    } else {
+        assert!(Command::new("cp").arg(built).arg(to).status().expect("cp runs").success());
+    }
+}
+
 #[test]
 fn a_new_program_in_its_place_is_started_once_it_is_asked_for_anything_and_with_none_there_it_ends() {
     let home = Home::new(json!({}));
     let at = home.at("bin/code-arena");
     std::fs::create_dir_all(at.parent().expect("bin")).expect("bin");
-    let program = Path::new(env!("CARGO_BIN_EXE_code-arena"));
     // The name it has in PATH stays, another file is under it.
-    std::fs::copy(program, home.at("bin/one")).expect("copied");
+    copied(&home.at("bin/one"));
     std::fs::hard_link(home.at("bin/one"), &at).expect("linked");
     let mut c = home.program_at(&at);
     c.args(["pet", "stay"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = c.spawn().expect("starts");
     let first = wait("it answers", || home.status());
     let next = home.at("bin/next");
-    std::fs::copy(program, &next).expect("copied");
+    copied(&next);
     let old = std::fs::metadata(&at).expect("there").modified().expect("a time");
-    std::fs::File::options()
-        .write(true)
-        .open(&next)
-        .and_then(|f| f.set_modified(old + Duration::from_secs(5)))
-        .expect("a time of its own");
+    // Opened to be read alone, for the same reason: a time can be given all the same.
+    std::fs::File::open(&next).and_then(|f| f.set_modified(old + Duration::from_secs(5))).expect("a time of its own");
     std::fs::rename(&next, &at).expect("replaced");
     // The word that finds it out is answered by the first still.
     let other = wait("the next", || home.status().filter(|s| s["pid"] != first["pid"]));
@@ -337,7 +344,7 @@ fn the_one_that_stays_looks_for_a_newer_code_arena_once_a_day() {
     let home = Home::new(json!({}));
     let at = home.at("bin/code-arena");
     std::fs::create_dir_all(at.parent().expect("bin")).expect("bin");
-    std::fs::copy(Path::new(env!("CARGO_BIN_EXE_code-arena")), &at).expect("copied");
+    copied(&at);
     let mut c = home.program_at(&at);
     c.args(["pet", "stay"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = c.spawn().expect("starts");

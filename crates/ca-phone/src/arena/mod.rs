@@ -196,6 +196,11 @@ pub(crate) enum Stands {
     Refuses,
 }
 
+/// Whether it was looked who is signed in: before that nobody can say how Arena stands.
+pub(crate) fn is_read(core: &Core) -> bool {
+    !matches!(core.arena.state().account, Seen::NotYet)
+}
+
 /// How Arena stands, for the page's `app_state.arena` and for its line at the top.
 pub(crate) fn standing(core: &Core) -> (Value, Stands) {
     let state = core.arena.state();

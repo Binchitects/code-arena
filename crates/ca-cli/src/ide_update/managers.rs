@@ -143,7 +143,7 @@ pub const NAMES: &str = "code-arena,code-arena-ide";
 pub const LOCK: &str = r"Local\CodeArenaUpdate";
 
 /// What PowerShell does once the last Code Arena is about to end: waits a moment for it, goes away when another is
-/// there still, and else runs the manager, keeping what it said in `said`.
+/// there still some seconds later, and else runs the manager, keeping what it said in `said`.
 ///
 /// The process that answers phones runs for as long as phones are on, so it is no other Code Arena here. Only when
 /// nothing else is left it is asked to make room, by the program itself (`phone make-room`, which finds out whether the
@@ -168,8 +168,12 @@ pub fn script(manager: Manager, run: &Run, after: &After) -> String {
             path(&after.data.join(crate::resident::guard::PHONE.file)),
         ),
         "function others { $it = phones; every | Where-Object { $_.Id -ne $it } }".into(),
+        // Windows may name a program for a moment longer than it runs, and one asked for a word is gone in a moment.
+        "function away($those) { foreach ($n in 1..50) { if (-not (& $those)) { return $true }; \
+         Start-Sleep -Milliseconds 100 }; $false }"
+            .into(),
         format!("others | Wait-Process -Timeout {} {quiet}", after.wait),
-        "if (others) { exit }".into(),
+        "if (-not (away others)) { exit }".into(),
         "$it = phones".into(),
         "$asked = [bool](every)".into(),
         format!(
@@ -179,7 +183,7 @@ pub fn script(manager: Manager, run: &Run, after: &After) -> String {
             after.wait,
         ),
         format!(
-            "try {{ if (-not (every)) {{ $said = (& {} {} 2>&1 | Out-String); [IO.File]::WriteAllText({}, $said) }} }} \
+            "try {{ if (away every) {{ $said = (& {} {} 2>&1 | Out-String); [IO.File]::WriteAllText({}, $said) }} }} \
              finally {{ if ($asked) {{ $back = $false; foreach ($p in ({} | Select-Object -Unique)) {{ \
              if (-not $back -and (Test-Path -LiteralPath $p)) {{ $global:LASTEXITCODE = 1; \
              try {{ & $p phone come-back *> $null }} catch {{ }}; $back = ($LASTEXITCODE -eq 0) }} }} }} }}",
@@ -377,7 +381,7 @@ mod tests {
         let run = at_end(Manager::Scoop, exe).expect("scoop");
         let s = script(Manager::Scoop, &run, &after(exe, Path::new("d"), Path::new(r"C:\d\said.txt")));
         assert!(s.contains(r"& 'C:\Users\O''Neil\scoop\shims\scoop.cmd' 'update' 'code-arena' 2>&1"), "{s}");
-        in_order(&s, &["others | Wait-Process", "if (others) { exit }", "& 'C:"]);
+        in_order(&s, &["others | Wait-Process", "if (-not (away others)) { exit }", "& 'C:"]);
         assert!(!s.contains('"') && !s.contains('\n'), "it is one word of a command line: {s}");
     }
 
@@ -390,11 +394,11 @@ mod tests {
             &s,
             &[
                 "WaitOne(0)) { exit }",
-                "if (others) { exit }",
+                "if (-not (away others)) { exit }",
                 r"& 'C:\Users\a\scoop\apps\code-arena\2.13.0\code-arena.exe' phone make-room $it",
                 "if ($LASTEXITCODE -eq 3) { exit }",
                 "Wait-Process -Id $it",
-                "try { if (-not (every))",
+                "try { if (away every)",
                 r"& 'C:\Users\a\scoop\shims\scoop.cmd' 'update' 'code-arena'",
                 "finally { if ($asked)",
                 r"@('C:\Users\a\scoop\apps\code-arena\current\code-arena.exe')",

@@ -402,6 +402,10 @@ async fn the_cast_goes_on_in_place_of_one_not_drawn_after_a_failed_load_and_back
     // keeping the other site's last picture).
     let (_d, mut ctx) = crate::testing::context();
     ctx.browser = b.clone();
+    // A frame can come before the page was read to its end: its last words are waited for, here and once gone back.
+    let whole = json!({"text": "Two", "timeout_ms": 30_000});
+    let w = call(&b, &ctx, "browser_wait_for", whole.clone()).await;
+    assert!(w.text.contains("is on the page"), "{}", w.text);
     let snap = call(&b, &ctx, "browser_snapshot", json!({})).await.text;
     call(&b, &ctx, "browser_fill", json!({"uid": uid(&snap, "textbox \"Email\""), "value": "a@b.c"})).await;
     call(&b, &ctx, "browser_click", json!({"uid": uid(&snap, "button \"Sign up\"")})).await;
@@ -410,6 +414,8 @@ async fn the_cast_goes_on_in_place_of_one_not_drawn_after_a_failed_load_and_back
     // Gone back while the other site's last frame is still being drawn (as in a busy view).
     super::screen::person_go(&b, None, Some("back")).await.expect("back");
     cast.drawn(other.seq);
+    let w = call(&b, &ctx, "browser_wait_for", whole).await;
+    assert!(w.text.contains("is on the page"), "{}", w.text);
     // Whether it came from the cache is the browser's own choice: said, not asked of it.
     let restored = call(&b, &ctx, "browser_eval", json!({"function": "() => window.restored === true"})).await;
     eprintln!("back from the back-forward cache: {}", restored.text);

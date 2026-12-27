@@ -703,6 +703,19 @@ fn a_refused_key_is_said_and_not_tried_again_and_again() {
     assert_eq!((super::wrong(&p.core), &super::standing(&p.core).0["refused"]), (None, &Value::Null));
 }
 
+/// The line to the computer has something to say before the sign-in was read: no page hears that nobody is signed in.
+#[test]
+fn nothing_is_said_of_arena_before_the_sign_in_was_read() {
+    let (dir, arena, _) = begun();
+    let p = phone(dir.path(), &arena);
+    let from = p.now();
+    crate::page::state(&p.core);
+    p.wait_for(crate::page::known(&p.core));
+    crate::page::state(&p.core);
+    let first = p.page(from, |m| m["type"] == "app_state");
+    assert_eq!((&first["arena"]["known"], &first["arena"]["unheard"]), (&json!(true), &json!(true)), "{first}");
+}
+
 #[test]
 fn a_chat_that_was_deleted_keeps_the_words_here() {
     let (dir, arena, chat) = begun();

@@ -128,8 +128,13 @@ pub(crate) async fn known(core: &Arc<Core>) {
     arena::signin::account(core).await;
 }
 
-/// How things stand, told to the page when it is not what it was told last.
+/// How things stand, told to the page when it is not what it was told last. The line to the computer may have something to
+/// say before the sign-in was read: the page would hear that nobody is signed in. It is told once that is known
+/// ([`known`]), which everything that tells a page for the first time waits for.
 pub(crate) fn state(core: &Core) {
+    if !arena::is_read(core) {
+        return;
+    }
     // Arena's own lock is let go before the line's is taken.
     let (arena, stands) = arena::standing(core);
     // One look at all of it, held until it is told: of two who tell it at once none tells the older one last.

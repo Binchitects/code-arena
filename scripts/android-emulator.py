@@ -30,6 +30,8 @@ PIN = "1234"
 TITLE = "Count the shelves"
 # What a wait for something that must come gives up after: never what is measured.
 LONG = 60
+# So many signs are typed at once.
+PIECE = 64
 # How long Android's own movements take, by its settings.
 MOVES = ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
 # How long a screen is given to be drawn before its picture is taken.
@@ -391,6 +393,14 @@ class Android:
         self.shell("cmd", "uimode", "night", "no")
         self.shows(title)
 
+    def types(self, field: str, text: str, what: str) -> None:
+        """A long text, piece by piece: of several hundred signs typed at once the phone lost all after the first two
+        hundred. Each piece is there before the next one is typed."""
+        for end in range(PIECE, len(text) + PIECE, PIECE):
+            self.shell("input", "text", text[end - PIECE : end])
+            wait(f"{what} (to its sign {min(end, len(text))} of {len(text)})", lambda: self.find(
+                lambda part: part.id == field and part.text == text[:end]))
+
     def certificate(self) -> None:
         """A certificate pasted under Connection, looked at and said yes to; leaving the sign-in forgets it."""
         text = json.loads(CERT.read_text("utf-8").splitlines()[0])["m"]["der"]
@@ -398,9 +408,7 @@ class Android:
         wait("the field a certificate is pasted into", lambda: self.named("cert_text"))
         self.picture("certificate-paste")
         self.press("cert_text")
-        self.shell("input", "text", text)
-        wait("the certificate in its field", lambda: self.find(
-            lambda part: part.id == "cert_text" and text[-16:] in part.text), 2 * LONG)
+        self.types("cert_text", text, "the certificate in its field")
         self.keyboard_away()
         self.press("cert_read")
         wait("the certificate to look at", lambda: self.named("cert_yes"))
@@ -651,18 +659,34 @@ def read_right() -> None:
     assert said == [("shell", f"am start -W -n {SCREEN} --ez pictures true")], said
     text = json.loads(CERT.read_text("utf-8").splitlines()[0])["m"]
     assert text["state"] == "look" and re.fullmatch(r"[A-Za-z0-9+/=]{100,1000}", text["der"]), text
-    # The way through the certificate, on a screen that has every part of it at once: what is typed and pressed.
-    held = "".join(
-        f'<node text="{words}" resource-id="io.github.x.debug:id/{name}" enabled="true" bounds="[0,{at}][200,{at + 100}]"/>'
-        for at, (name, words) in enumerate([("cert_paste", ""), ("cert_text", text["der"]), ("cert_read", ""),
-                                            ("cert_yes", ""), ("arena_address", ""), ("", text["name"])]))
-    full = f'<?xml version="1.0"?><hierarchy><node text="" resource-id="" enabled="true" bounds="[0,0][1080,2400]">{held}</node></hierarchy>'
-    said = []
-    phone.adb = lambda *args, may_fail=False: full if args[0] == "exec-out" else said.append(args[1]) or "mInputShown=true"
-    phone.certificate()
-    assert said == ["input tap 100 50", "input tap 100 51", f"input text {text['der']}", "dumpsys input_method",
-                    "input keyevent KEYCODE_BACK", "input tap 100 52", "input tap 100 53"], said
+    # The way through the certificate, on a screen that has every part of it at once: what is typed and pressed. As the
+    # emulator does, it takes the first two hundred signs of what is typed at once and loses the others.
+    field, said = "", []
 
+    def drawn() -> str:
+        held = "".join(
+            f'<node text="{words}" resource-id="io.github.x.debug:id/{name}" enabled="true" bounds="[0,{at}][200,{at + 100}]"/>'
+            for at, (name, words) in enumerate([("cert_paste", ""), ("cert_text", field), ("cert_read", ""),
+                                                ("cert_yes", ""), ("arena_address", ""), ("", text["name"])]))
+        whole = f'<node text="" resource-id="" enabled="true" bounds="[0,0][1080,2400]">{held}</node>'
+        return f'<?xml version="1.0"?><hierarchy>{whole}</hierarchy>'
+
+    def adb(*args, may_fail=False) -> str:
+        nonlocal field
+        if args[0] == "exec-out":
+            return drawn()
+        said.append(args[1])
+        if args[1].startswith("input text "):
+            field += args[1].removeprefix("input text ")[:200]
+        return "mInputShown=true"
+
+    phone.adb = adb
+    phone.certificate()
+    typed = [line for line in said if line.startswith("input text ")]
+    assert field == text["der"] and all(len(line) <= len("input text ") + PIECE for line in typed), said
+    assert [line for line in said if line not in typed] == [
+        "input tap 100 50", "input tap 100 51", "dumpsys input_method", "input keyevent KEYCODE_BACK",
+        "input tap 100 52", "input tap 100 53"], said
 
 def main() -> int:
     test = sys.argv[1:2] == ["--test"]

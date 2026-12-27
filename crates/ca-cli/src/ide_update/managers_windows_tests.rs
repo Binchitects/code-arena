@@ -127,6 +127,15 @@ impl Place {
         text.lines().map(|l| l.trim().to_string()).collect()
     }
 
+    /// Waits until so many lines are written down.
+    fn has(&self, lines: usize) {
+        let end = Instant::now() + NEVER;
+        while self.log().len() < lines {
+            assert!(Instant::now() < end, "{:?}", self.log());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn said(&self) -> bool {
         std::fs::read_to_string(self.at("said.txt")).is_ok_and(|said| said.contains("words of the manager"))
     }
@@ -155,9 +164,30 @@ fn what_answers_phones_makes_room_for_the_manager_and_the_new_program_brings_it_
     for ends in [0, 1] {
         let mut p = Place::new(0, ends);
         p.phones();
-        assert_eq!(p.after(60), WHOLE);
+        let log = p.after(60);
+        assert_eq!(log, WHOLE, "the manager's words were kept: {}", p.said());
         assert!(p.said());
     }
+}
+
+/// Another one that is there when the process that answers phones has just gone, and goes itself a moment later, as one
+/// asked for a word does: the update is made all the same.
+#[test]
+fn one_that_is_there_for_a_moment_more_does_not_put_the_update_off() {
+    let mut p = Place::new(0, 0);
+    p.phones();
+    // It only writes down that it was asked: this test says when the process goes.
+    let asked = format!("@echo off\r\necho old %1 %2>>\"{}\"\r\nexit /b 0\r\n", p.at("log.txt").display());
+    std::fs::write(p.exe(), asked).expect("written");
+    let mut script = p.started(60);
+    p.has(1);
+    p.begins("another");
+    std::fs::remove_file(p.at("phones")).expect("goes");
+    p.has(2);
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::remove_file(p.at("another")).expect("goes");
+    ends(&mut script);
+    assert_eq!(p.log(), [WHOLE[0], WHOLE[1], WHOLE[1], WHOLE[2], WHOLE[3]]);
 }
 
 #[test]

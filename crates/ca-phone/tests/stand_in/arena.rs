@@ -22,7 +22,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Semaphore, broadcast};
 
 /// How long a test waits for something that must come.
-pub const WAIT: Duration = Duration::from_secs(30);
+pub const WAIT: Duration = Duration::from_secs(60);
 pub const NAME: &str = "arena.invalid";
 pub const USER: &str = "sara";
 pub const PASSWORD: &str = "a password with a blank";

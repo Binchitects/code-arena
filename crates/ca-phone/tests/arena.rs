@@ -164,7 +164,17 @@ fn names(arena: &Arena) -> Vec<(String, bool)> {
 
 fn files(folder: &Path) -> Vec<(String, Vec<u8>)> {
     let files = std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path());
-    files.map(|f| (f.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&f).unwrap())).collect()
+    files
+        .map(|f| {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            let bytes = match std::fs::read(&f) {
+                // The database's own numbers of pages, which hold no text: Windows lets nobody read them while it is open.
+                Err(e) if cfg!(windows) && e.raw_os_error() == Some(33) && name.ends_with("-shm") => Vec::new(),
+                read => read.unwrap_or_else(|e| panic!("{name}: {e}")),
+            };
+            (name, bytes)
+        })
+        .collect()
 }
 
 fn holds(bytes: &[u8], what: &str) -> bool {
