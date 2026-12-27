@@ -65,7 +65,7 @@ export function Work() {
         <div class="ph-links">
           <Show when={!app.computer.known}><LinkRow icon="add" onClick={() => openShell("pair")}>Connect a computer, to see its work here</LinkRow></Show>
           <Show when={serves(app, "flows") && !empty()}><LinkRow icon="calendar" onClick={() => goTo({ at: "schedules" })}>Schedules</LinkRow></Show>
-          <Show when={app.newer}>{(v) => <LinkRow icon="refresh" onClick={() => openShell("about")}>Version {v()} of this app is out</LinkRow>}</Show>
+          <Show when={app.newer}>{(v) => <LinkRow icon="arrow-circle-up" onClick={() => openShell("about")}>Version {v()} is out</LinkRow>}</Show>
         </div>
       </Scroll>
     </>
