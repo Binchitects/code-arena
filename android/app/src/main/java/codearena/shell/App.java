@@ -453,17 +453,19 @@ public final class App extends Application implements Engine.Calls {
             } else if (screen != null) {
                 screen.fill(signin);
             }
-        } else if (shown.isIn(Shown.What.ARENA)) {
+        } else {
             // A certificate is looked at over the form, which is kept as it stands: it is drawn anew when it is gone
             // back to, with the computer's words in it.
-            if (screen != null) screen.stales();
-        } else if (state.equals("done") && text.isEmpty()) {
-            tell(getString(R.string.arena_done));
-        } else if (!state.equals("code")) {
-            // Signed out, or a sign-in that ended after its screen was closed. A code nobody waits to type is not
-            // asked for: the screen opened again asks for it.
-            tell(text);
+            if (shown.isIn(Shown.What.ARENA) && screen != null) screen.stales();
+            if (state.equals("done") && text.isEmpty()) {
+                tell(getString(R.string.arena_done));
+            } else if (!state.equals("code")) {
+                // Signed out, or a sign-in that ended after its screen was closed. A code nobody waits to type is
+                // not asked for: the screen opened again asks for it.
+                tell(text);
+            }
         }
+    }
     }
 
     private void certificate(JSONObject m) {
