@@ -11,8 +11,11 @@
 //!
 //! Neither side says `way` yet. The window side is [`Here`] (this computer), the host's [`way_to`].
 
+use std::path::PathBuf;
+
 use ca_core::Secret;
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 
 use crate::remote::Target;
 
@@ -41,11 +44,17 @@ impl Own {
 pub struct Here {
     own: Own,
     host: Target,
+    /// Where what is remembered of the host is (`remote::known`). Not looked at yet.
+    #[allow(dead_code)]
+    data: PathBuf,
+    /// The window's face. Nothing is said to it yet.
+    #[allow(dead_code)]
+    to_ui: broadcast::Sender<String>,
 }
 
 impl Here {
-    pub fn new(own: Own, host: Target) -> Here {
-        Here { own, host }
+    pub fn new(own: Own, host: Target, data: PathBuf, to_ui: broadcast::Sender<String>) -> Here {
+        Here { own, host, data, to_ui }
     }
 
     /// What this window's hello says of all this, once the host's hello (`theirs`) is known to be of this version: the

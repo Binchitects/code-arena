@@ -560,7 +560,7 @@ pub fn remote(
         .filter(|_| !start.fork)
         .and_then(|s| left::Mine::take(&ctx.data, &target.label(), s))
         .map_or_else(Default::default, |(mine, key)| (mine, Some(key)));
-    let way = crate::remote_way::Here::new(ctx.own.clone(), target.clone());
+    let way = crate::remote_way::Here::new(ctx.own.clone(), target.clone(), ctx.data.clone(), to_ui.clone());
     let link = Arc::new(Link {
         target,
         program: Mutex::new(None),
@@ -2014,9 +2014,10 @@ mod tests {
         // A bare host's name is not this user's link to it.
         ctx.own.send_key = vec!["dev@box".into()];
         let ctx = Arc::new(ctx);
-        let to_another = crate::remote_way::Here::new(ctx.own.clone(), Target::parse("box").expect("t"));
-        assert!(ctx.our_hello(to_another.hello(&Value::Null), None, false).get("arena").is_none());
         let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let another = Target::parse("box").expect("t");
+        let to_another = crate::remote_way::Here::new(ctx.own.clone(), another, ctx.data.clone(), to_ui.clone());
+        assert!(ctx.our_hello(to_another.hello(&Value::Null), None, false).get("arena").is_none());
         let (send, _link, task) =
             remote(ctx, Target::parse("dev@box").expect("t"), None, None, Start::default(), to_ui, Guards::default());
         until(&mut rx, link_is("up")).await;
