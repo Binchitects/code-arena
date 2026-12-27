@@ -133,7 +133,8 @@ fn answered(stream: TcpStream, tx: &Sender<Asked>) -> Option<()> {
         while let Ok(piece) = said.recv() {
             s.write_all(piece.as_bytes()).ok()?;
         }
-        return Some(());
+        // Said, not only let go of: a program that a test began meanwhile may hold the line too, on Windows.
+        return s.shutdown(Shutdown::Write).ok();
     }
     let (code, text) = if line.contains("/v1/models") {
         (200, json!({"data": [{"id": "qwen"}]}).to_string())

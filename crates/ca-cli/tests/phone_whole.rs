@@ -423,6 +423,8 @@ fn the_browsers_page_lends_its_session_to_the_phone() {
     // Nothing was said in it yet, so no list has it; the page's own address would.
     let live = ca_session::live::folder(&p.home.path().join("data/sessions.db"));
     let at = wait("the page has a session", || Some(row(&ca_session::live::read(&live).first()?.session)));
+    // It joins the phones a moment after it has one.
+    wait("the page lends it", || (app.asks(json!({"type": "phone_follow", "row": at}))["write"] == true).then_some(()));
     app.follows(&at);
     app.sends(&at, "from afar", "k1", "now");
     let asked = p.asked();
