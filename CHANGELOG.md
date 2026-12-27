@@ -15,6 +15,60 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v2.14.0 (not released)
+
+### :rocket: Epics and highlights
+
+- **The model sees your screen, when you let it.** Say "take a screenshot and tell me what you see", or type
+  `/screenshot`.
+- **The model sees the pictures its tools make**: a file it reads, a page it opened, a virtual machine's screen, what an
+  MCP server returns.
+
+### :sparkles: New features & Enhancements
+
+A picture of your screen
+
+- Say "take a screenshot and tell me what you see": Code Arena can now take a picture of your screen, or of one window,
+  and show it to the model. You are asked each time, and told what will be taken.
+- `/screenshot` adds a picture of your screen to your next message, in the terminal, the window, the page and VS Code.
+  `/screenshot window` takes one window, `/screenshot 5` waits five seconds, `/screenshot full` keeps the full size,
+  `/screenshot clear` lets it go.
+- Only you can let pictures of your screen be taken without a question: with a rule in your own settings that names
+  `screenshot`, or in yolo mode. A project's settings cannot allow it, and a run with nobody there needs your rule.
+- Over SSH, in WSL, on a machine with no screen, in a session opened from a phone, or while the folder is open in Code
+  Studio, no picture of the screen is taken, and `/screenshot` says why.
+- With a paired phone, whether a picture of the computer's screen may be taken is answered at the computer alone. The
+  phone shows that the question waits there and can deny it. docs/phone.md says so.
+
+Pictures and the model
+
+- Pictures now reach your model even when Arena's or your provider's model list says it does not see images, or says
+  nothing. Code Arena sends them, tells you once if the list says no, and remembers what came of it. Before, a model on
+  Arena that sees well could be given only the names of your pictures.
+- The model now sees the pictures its tools make: a PNG, JPEG, GIF or WebP it reads with `read_file`, a screenshot of the
+  browser's page, a virtual machine's screen, and pictures an MCP server returns. Before, it was only told where the file
+  was.
+- When a model's server really takes no pictures, your question is asked again at once without them, and you are told.
+  From then on that model gets the names only, and no picture of your screen is taken for it. The conversation keeps the
+  pictures for a model that sees.
+- Code Arena asks a model's server about pictures anew when you choose the model again (the model menu, or `/model NAME`),
+  when the model list changes, when you ask for the list again, or when it is started again.
+- Some servers take your pictures and none from a tool (models whose chat template wants the roles to alternate, such as
+  Mistral's and Gemma's). That now costs one request: you are told once, the tools' pictures are named from then on, and
+  your own go on being sent. Attach a picture or type `/screenshot` to show such a model one.
+- Large pictures made by tools are made smaller for the model; your file is left as it is. In a long conversation the
+  oldest of these are no longer sent: each is named, and the model can read its file again. Pictures you attached stay.
+- The model menu shows "Sees images" or "Cannot see images" once Code Arena has found out.
+
+### :bug: Bugs fixed
+
+- One picture that is too large or broken no longer counts against the next one, and no longer takes the pictures the
+  model already had out of the conversation.
+- A picture given with a quick question to the PET no longer loses the question: if the quick model takes no pictures, the
+  session's own model looks at it, or the question is asked with the picture's name.
+- A server that refuses the thinking level is no longer taken for one that refuses pictures when its words speak of
+  images: the nearest level is sent, and the pictures stay in the question.
+
 ## v2.13.1 (2026-12-27)
 
 ### :rocket: Epics and highlights
