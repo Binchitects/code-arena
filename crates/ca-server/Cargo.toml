@@ -10,14 +10,14 @@ rust-version.workspace = true
 [dependencies]
 bytes = "1"
 futures-util.workspace = true
-getrandom = "0.3"
+getrandom = "0.4"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net"] }
 # With TLS, for the relay's own connection out to an Arena (the server itself listens on this machine only).
-tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 
 [lints]
 workspace = true
