@@ -21,7 +21,7 @@ const MOST_BYTES: u64 = 200_000;
 const WIDE_CHARS: usize = 36_000;
 
 /// The rules found, and what is wrong with any.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Found {
     /// Those every request holds.
     pub always: Vec<Instruction>,
@@ -147,17 +147,25 @@ pub fn load(root: &Path, config_dir: &Path, window: u64) -> Found {
             found.by_path.list.extend(rule);
         }
     }
-    // Together they keep to one share: those by path have at least a quarter of it.
-    let share = instructions::budget(window);
-    if let Some(all) = share {
-        let most = if found.by_path.list.is_empty() { all } else { all - all / 4 };
-        instructions::fit_in(&mut found.always, most);
+    found.fitted(window)
+}
+
+impl Found {
+    /// The rules, read whole, as they are read in a window of `window` tokens. Together they keep to one share: those
+    /// by path have at least a quarter of it.
+    pub fn fitted(&self, window: u64) -> Found {
+        let mut found = self.clone();
+        let share = instructions::budget(window);
+        if let Some(all) = share {
+            let most = if found.by_path.list.is_empty() { all } else { all - all / 4 };
+            instructions::fit_in(&mut found.always, most);
+        }
+        let taken: usize = found.always.iter().map(|i| i.text.chars().count()).sum();
+        found.by_path.most = share.map_or(WIDE_CHARS, |all| all.saturating_sub(taken));
+        found.by_path.always =
+            found.always.iter().map(|i| (i.path.display().to_string(), i.text.chars().count())).collect();
+        found
     }
-    let taken: usize = found.always.iter().map(|i| i.text.chars().count()).sum();
-    found.by_path.most = share.map_or(WIDE_CHARS, |all| all.saturating_sub(taken));
-    found.by_path.always =
-        found.always.iter().map(|i| (i.path.display().to_string(), i.text.chars().count())).collect();
-    found
 }
 
 /// The rules for `/context`: what every request holds, and those by path with their patterns and whether the

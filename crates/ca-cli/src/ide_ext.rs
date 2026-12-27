@@ -473,7 +473,6 @@ impl Shared {
 
     /// The session's handles and copies, as it stands now.
     pub fn of(p: &Prepared, app: &App, drv: &Driver, side: &Arc<Side>) -> Shared {
-        let w = &p.agent.window;
         Shared {
             out: drv.out.clone(),
             post: drv.post.clone(),
@@ -516,7 +515,7 @@ impl Shared {
                 mode: p.agent.policy.mode().name().to_string(),
                 thinking: crate::ide::thinking_name(&p.agent.thinking),
                 team: p.team.is_some(),
-                context: json!({"used": p.agent.context_used(), "size": w.size, "compact_at": w.compact_at}),
+                context: crate::ide_chat::context::window(p),
                 hooks: p
                     .agent
                     .hooks
