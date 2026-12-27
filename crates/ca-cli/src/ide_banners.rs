@@ -58,6 +58,8 @@ struct Kept {
     asked: Mutex<Option<Instant>>,
     /// The models are not listed yet (the compaction point may still be asked after them).
     listing: AtomicBool,
+    /// They are being asked again ([`ask_again`]), which no message waits for.
+    again: AtomicBool,
     /// The messages that wait for the models, or for Arena's word on the person's providers, each with the session
     /// it was sent in. The faces show them as `queued`.
     held: Mutex<Vec<(String, Value)>>,
@@ -74,6 +76,11 @@ pub fn offered(p: &crate::session::Prepared) -> Vec<String> {
 /// The account asked again in the background: the gateway's models, and in the Managed edition Arena's word on the
 /// person's providers and on when to compact. Taken between turns (`_account`); one asked before is let go.
 pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
+    ask(app, drv, false);
+}
+
+/// [`ask_account`]; `again`: the session has what was said before, and works on with it meanwhile.
+fn ask(app: &crate::app::App, drv: &crate::ide_ext::Driver, again: bool) {
     // An earlier ask, and an answer it had already given, are an earlier account's (a key since changed keeps the
     // same Arena; one signed out of has none to ask).
     let kept = drv.kept.of::<Kept>();
@@ -86,7 +93,7 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
     let compact = !app.settings.given(&ca_settings::schema::COMPACT_AT);
     let theirs = gateway.providers().next().is_some();
     let (kept2, post) = (kept.clone(), drv.post.clone());
-    kept.listing.store(true, Ordering::Release);
+    if again { &kept.again } else { &kept.listing }.store(true, Ordering::Release);
     *lock(&kept.asked) = Some(Instant::now());
     let asking = rt.spawn(async move {
         let put = |told: crate::session::Told| {
@@ -107,6 +114,7 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
         let listed = async {
             let told = crate::session::ask_account(of.clone(), arena, gateway, false, providers, false, allows).await;
             kept2.listing.store(false, Ordering::Release);
+            kept2.again.store(false, Ordering::Release);
             put(told);
         };
         // Beside the models, which do not wait for it.
@@ -133,8 +141,9 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
 fn ask_again(ctx: &Ctx<'_>, least: Duration) {
     let kept = ctx.sh.kept.of::<Kept>();
     let lately = lock(&kept.asked).is_some_and(|at| at.elapsed() < least);
-    if !lately && !kept.listing.load(Ordering::Acquire) && !signed_out(ctx.sh) {
-        ask_account(ctx.app, ctx.drv);
+    let asking = kept.listing.load(Ordering::Acquire) || kept.again.load(Ordering::Acquire);
+    if !lately && !asking && !signed_out(ctx.sh) {
+        ask(ctx.app, ctx.drv, true);
     }
 }
 
@@ -272,6 +281,7 @@ fn let_go(kept: &Kept) {
         was.abort();
     }
     kept.listing.store(false, Ordering::Release);
+    kept.again.store(false, Ordering::Release);
     lock(&kept.account).take();
 }
 

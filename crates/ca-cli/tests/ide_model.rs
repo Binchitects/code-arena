@@ -100,6 +100,8 @@ struct Arena {
     models: Arc<Mutex<Vec<Value>>>,
     asked: Arc<Mutex<Vec<Value>>>,
     gate: Arc<(Mutex<bool>, Condvar)>,
+    /// How the lists are answered: with this status, after so long.
+    lists: Arc<Mutex<(u16, Duration)>>,
 }
 
 fn model(id: &str, window: u64, most: u64, sees: bool, calls: bool, thinks: bool) -> Value {
@@ -117,6 +119,7 @@ impl Arena {
             ])),
             asked: Arc::default(),
             gate: Arc::new((Mutex::new(true), Condvar::new())),
+            lists: Arc::new(Mutex::new((200, Duration::ZERO))),
         }
     }
 
@@ -143,12 +146,14 @@ impl Arena {
 
     fn answer(&self, path: &str, r: &wiremock::Request) -> wiremock::ResponseTemplate {
         let models = self.models.lock().expect("lock").clone();
+        let (status, wait) = *self.lists.lock().expect("lock");
+        let list = |v: Value| wiremock::ResponseTemplate::new(status).set_delay(wait).set_body_json(v);
         match path {
             "/v1/models" => {
                 let ids: Vec<Value> = models.iter().map(|m| json!({"id": m["model_name"]})).collect();
-                wiremock::ResponseTemplate::new(200).set_body_json(json!({"data": ids}))
+                list(json!({"data": ids}))
             }
-            "/v1/model/info" => wiremock::ResponseTemplate::new(200).set_body_json(json!({"data": models})),
+            "/v1/model/info" => list(json!({"data": models})),
             _ => {
                 let body: Value = serde_json::from_slice(&r.body).expect("json");
                 self.asked.lock().expect("lock").push(body);
@@ -317,6 +322,8 @@ async fn while_a_turn_runs_the_model_chosen_is_shown_and_the_window_is_still_the
     let now = until(page, |v| v["type"] == "status").await;
     assert_eq!(now["model"], "small", "{now}");
     assert!(now.get("context").is_none(), "{now}");
+    // Where the chat compacts is the answering one's still, in tokens too.
+    assert_eq!((&now["compact"]["tokens"], &now["compact"]["reserve"]), (&json!(200_000), &json!(64_000)), "{now}");
     arena.holds(false);
     let mut seen = vec![];
     until_seen(page, &mut seen, |v| v["type"] == "turn_end").await;
@@ -385,6 +392,75 @@ async fn a_list_that_says_something_else_of_the_model_in_force_is_taken_without_
     until(page, |v| v["type"] == "turn_end").await;
     let asked = arena.requests();
     assert_eq!(start_of(&asked[0]), start_of(&asked[1]), "the same model: the request begins as it did");
+}
+
+#[tokio::test]
+async fn a_list_asked_again_holds_no_message_back_and_one_not_answered_changes_nothing() {
+    let arena = Arena::new();
+    let server = arena.serve().await;
+    let (home, folder) = setup(json!({}));
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri()).await;
+    let page = &mut page;
+    listed(page).await;
+    // Past what a list just asked stands for.
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    *arena.lists.lock().expect("lock") = (500, Duration::from_secs(3));
+    say(page, json!({"type": "models"})).await;
+    say(page, json!({"type": "send", "text": "one"})).await;
+    let mut seen = vec![];
+    let from = std::time::Instant::now();
+    until_seen(page, &mut seen, |v| v["type"] == "turn_end").await;
+    assert!(from.elapsed() < Duration::from_secs(3), "the message waited for the list");
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    say(page, json!({"type": "context"})).await;
+    let now = until_seen(page, &mut seen, |v| v["type"] == "context_detail").await;
+    assert_eq!((&now["context"]["model"], &now["context"]["size"]), (&json!("large"), &json!(1_000_000)), "{now}");
+    let told: Vec<_> = seen.iter().filter(|v| v["type"] == "notice" || v["type"] == "settings_changed").collect();
+    assert!(told.is_empty(), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_picture_shown_before_is_named_to_a_model_that_sees_none_and_shown_again_to_one_that_does() {
+    let arena = Arena::new();
+    let server = arena.serve().await;
+    let (home, folder) = setup(json!({}));
+    std::fs::write(folder.path().join("shot.png"), b"\x89PNG\r\n\x1a\nbytes").expect("write");
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri()).await;
+    let page = &mut page;
+    listed(page).await;
+    for (name, words) in [("large", "See @shot.png"), ("small", "two"), ("large", "three")] {
+        choose(page, name).await;
+        say(page, json!({"type": "send", "text": words})).await;
+        until(page, |v| v["type"] == "turn_end").await;
+    }
+    let asked = arena.requests();
+    let shown = |r: &Value| r["messages"].to_string().matches("image_url").count() > 0;
+    assert_eq!(asked.iter().map(shown).collect::<Vec<_>>(), [true, false, true]);
+    assert!(asked[1].to_string().contains(ca_agent::pictures::UNSEEN), "{}", asked[1]);
+    assert_eq!(asked[0]["messages"][1], asked[2]["messages"][1], "as it was first shown");
+}
+
+/// The person's providers written by hand while a chat is open: what they say of its model holds in it.
+#[tokio::test]
+async fn a_window_written_for_a_providers_model_is_the_open_chats_without_a_restart() {
+    let arena = Arena::new();
+    arena.models.lock().expect("lock").clear();
+    let server = arena.serve().await;
+    let (home, folder) = setup(json!({}));
+    let file = home.path().join("config/credentials.json");
+    let write = |context: u64| {
+        let gpu = json!({"url": server.uri(), "models": ["mine"], "context": context});
+        std::fs::write(&file, json!({"providers": {"gpu": gpu}}).to_string()).expect("providers");
+    };
+    write(65_536);
+    let (_child, mut page) = ide_with(home.path(), folder.path(), &server.uri(), "gpu:mine").await;
+    let page = &mut page;
+    let has =
+        |v: &Value, size: u64| matches!(v["type"].as_str(), Some("state" | "status")) && v["context"]["size"] == size;
+    until(page, |v| has(v, 65_536)).await;
+    write(131_072);
+    let now = until(page, |v| has(v, 131_072)).await;
+    assert_eq!(now["context"]["model"], "gpu:mine", "{now}");
 }
 
 #[tokio::test]

@@ -457,6 +457,8 @@ pub struct Was {
     pub team: bool,
     /// The window: `{used, size, compact_at}`.
     pub context: Value,
+    /// Where that window compacts, and what it keeps free ([`crate::ide_chat::context::point`]).
+    pub compact: Value,
     /// The hooks that run: (event, command, where it was declared).
     pub hooks: Vec<(String, String, String)>,
     /// The permission rules as written: (allowed, refused).
@@ -516,6 +518,7 @@ impl Shared {
                 thinking: crate::ide::thinking_name(&p.agent.thinking),
                 team: p.team.is_some(),
                 context: crate::ide_chat::context::window(p),
+                compact: crate::ide_chat::context::point(p),
                 hooks: p
                     .agent
                     .hooks

@@ -99,17 +99,17 @@ pub fn window(p: &Prepared) -> Value {
 /// tokens, never above what a large window is let grow to), what it keeps whole (`target`), who set it (`source`) and
 /// what the Arena account says (`account`, null when it did not).
 pub fn compact(sh: &Shared, p: Option<&Prepared>, v: &mut Value) {
-    let (at, target) = match p {
-        Some(p) => (p.agent.window.compact_at.unwrap_or(0), p.agent.window.target),
-        None => {
-            (sh.was.context["compact_at"].as_u64().unwrap_or(0), sh.settings.integer(&COMPACT_TARGET).max(5) as u64)
-        }
-    };
-    v["compact"] = json!({"at": at, "target": target, "source": source(sh), "account": sh.kept.of::<Account>().get()});
-    if let Some(p) = p {
-        v["compact"]["reserve"] = json!(p.agent.window.reserve);
-        v["compact"]["tokens"] = json!(p.agent.window.threshold());
-    }
+    // While a turn runs, as its model has it: the one whose window is shown.
+    let mut c = p.map_or_else(|| sh.was.compact.clone(), point);
+    c["source"] = json!(source(sh));
+    c["account"] = json!(sh.kept.of::<Account>().get());
+    v["compact"] = c;
+}
+
+/// `compact`'s numbers for the model in force.
+pub fn point(p: &Prepared) -> Value {
+    let w = &p.agent.window;
+    json!({"at": w.compact_at.unwrap_or(0), "target": w.target, "reserve": w.reserve, "tokens": w.threshold()})
 }
 
 /// What the Arena account says, asked once in the background (a managed edition signed in, the setting not given).
