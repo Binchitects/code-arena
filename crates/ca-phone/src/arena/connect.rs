@@ -354,7 +354,12 @@ async fn changed(core: &Arc<Core>, m: &Value, screen: u64) -> Result<Option<Stri
     let place = {
         let given = &core.arena.state().given;
         let computer = given.computer.as_ref().filter(|k| k.host() == account.place.host());
-        merged(&account.place, m, computer, Some(&account.place), given.chosen.as_ref())?
+        let mut place = merged(&account.place, m, computer, Some(&account.place), given.chosen.as_ref())?;
+        // As it is: what the computer says of it meanwhile is shown as an offer, and counts once the person takes it.
+        if matches!(m["cert"].as_str(), None | Some("keep")) {
+            place.takes_cert(&account.place);
+        }
+        place
     };
     let text = if m["anyway"] == true {
         words::KEPT_UNTRIED.to_string()
@@ -536,11 +541,6 @@ mod tests {
         let p = with(&json!({"address": "192.168.1.20"}), None, Some(&before), None);
         assert_eq!(p, before);
         // A yes to a certificate is the person's own.
-        let mut yes = typed();
-        yes.trusts(&cert("other-ca.pem"));
-        assert_eq!(with(&json!({}), Some(&computer()), Some(&yes), None).cert(), Some(cert("other-ca.pem")));
-        let wrong = json!({"cert": cert("own.pem").sha256()});
-        assert_eq!(merged(&typed(), &wrong, None, None, None), Err(words::ADD_IT_AGAIN.into()));
     /// What a computer says is its CA is held as a person's file is: of several the one on top, which is the one that is
     /// shown; and one that is no CA counts as the server's own.
     #[test]
@@ -573,6 +573,11 @@ mod tests {
         assert!(!named.mine_cert && !leaf.mine_cert);
     }
 
+        let mut yes = typed();
+        yes.trusts(&cert("other-ca.pem"));
+        assert_eq!(with(&json!({}), Some(&computer()), Some(&yes), None).cert(), Some(cert("other-ca.pem")));
+        let wrong = json!({"cert": cert("own.pem").sha256()});
+        assert_eq!(merged(&typed(), &wrong, None, None, None), Err(words::ADD_IT_AGAIN.into()));
         let wrong = json!({"address": "my computer"});
         assert_eq!(merged(&typed(), &wrong, None, None, None), Err(words::BAD_NETWORK_ADDRESS.into()));
     }
