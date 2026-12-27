@@ -84,19 +84,21 @@ pub fn for_everyone(manager: Manager, exe: &Path) -> bool {
     }
 }
 
+/// Where Scoop's own folder begins in the path of a program of its, in small letters.
+fn scoops(lower: &str) -> Option<usize> {
+    lower.find(r"\scoop\apps\").or_else(|| lower.find(r"\scoop\shims\"))
+}
+
 /// The manager's command for Code Arena alone, run once no Code Arena runs.
 pub fn at_end(manager: Manager, exe: &Path) -> Option<Run> {
     let text = exe.to_string_lossy();
     let lower = text.to_ascii_lowercase();
     match manager {
-        Manager::Scoop => {
-            let at = lower.find(r"\scoop\apps\").or_else(|| lower.find(r"\scoop\shims\"))?;
-            Some(Run {
-                program: PathBuf::from(format!(r"{}\scoop\shims\scoop.cmd", &text[..at])),
-                args: vec!["update".into(), "code-arena".into()],
-                env: Vec::new(),
-            })
-        }
+        Manager::Scoop => Some(Run {
+            program: PathBuf::from(format!(r"{}\scoop\shims\scoop.cmd", &text[..scoops(&lower)?])),
+            args: vec!["update".into(), "code-arena".into()],
+            env: Vec::new(),
+        }),
         Manager::Winget => {
             let at = lower.find(r"\microsoft\winget\")?;
             Some(Run {
@@ -120,23 +122,128 @@ pub fn powershell(root: Option<&Path>) -> PathBuf {
     own.filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("powershell.exe"))
 }
 
+/// What [`script`] looks at beside the manager's command; a test has names of its own, which no other program has.
+#[derive(Debug, Clone, Copy)]
+pub struct After<'a> {
+    /// This program, as it is before the update.
+    pub exe: &'a Path,
+    pub data: &'a Path,
+    /// Where the manager's words are kept.
+    pub said: &'a Path,
+    /// The names of Code Arena's processes, and of the lock that lets one script work at a time.
+    pub names: &'a str,
+    pub lock: &'a str,
+    /// How long, in seconds, those that are ending have for it.
+    pub wait: u32,
+}
+
+/// The names of Code Arena's processes on Windows, for PowerShell.
+pub const NAMES: &str = "code-arena,code-arena-ide";
+/// The lock of [`script`], for all of this person's programs.
+pub const LOCK: &str = r"Local\CodeArenaUpdate";
+
 /// What PowerShell does once the last Code Arena is about to end: waits a moment for it, goes away when another is
 /// there still, and else runs the manager, keeping what it said in `said`.
-pub fn script(run: &Run, said: &Path) -> String {
+///
+/// The process that answers phones runs for as long as phones are on, so it is no other Code Arena here. Only when
+/// nothing else is left it is asked to make room, by the program itself (`phone make-room`, which finds out whether the
+/// number in `phone.instance` is that process' still). If it is at work it stays, and nothing is updated now. Else it is
+/// waited for, and whatever comes of the update the program that is there then is told that phones are to be answered
+/// again (`phone come-back`: not when they were switched off meanwhile); one that does not do it, a file half written
+/// among them, is followed by the next of [`programs`]. No answer is not taken for a no: it may be going all the same, and
+/// a word to come back does nothing to one that is there.
+pub fn script(manager: Manager, run: &Run, after: &After) -> String {
     let q = ca_core::desktop::powershell;
+    let path = |p: &Path| q(&p.to_string_lossy());
     let words: Vec<String> = run.args.iter().map(|a| q(a)).collect();
-    let here = "Get-Process -Name code-arena,code-arena-ide -ErrorAction SilentlyContinue";
-    format!(
-        "$one = New-Object Threading.Mutex($false, 'Local\\CodeArenaUpdate'); \
-         if (-not $one.WaitOne(0)) {{ exit }}; \
-         {here} | Wait-Process -Timeout 60 -ErrorAction SilentlyContinue; \
-         if ({here}) {{ exit }}; \
-         $said = (& {} {} 2>&1 | Out-String); \
-         [IO.File]::WriteAllText({}, $said)",
-        q(&run.program.to_string_lossy()),
-        words.join(" "),
-        q(&said.to_string_lossy()),
-    )
+    let quiet = "-ErrorAction SilentlyContinue";
+    // Windows' own PowerShell is 5.1. No double quote is in it: it is one argument of a command line.
+    [
+        format!("$one = New-Object Threading.Mutex($false, {})", q(after.lock)),
+        "if (-not $one.WaitOne(0)) { exit }".into(),
+        format!("function every {{ Get-Process -Name {} {quiet} }}", after.names),
+        format!(
+            "function phones {{ try {{ (Get-Content -Raw -LiteralPath {} -ErrorAction Stop | ConvertFrom-Json).pid }} \
+             catch {{ }} }}",
+            path(&after.data.join(crate::resident::guard::PHONE.file)),
+        ),
+        "function others { $it = phones; every | Where-Object { $_.Id -ne $it } }".into(),
+        format!("others | Wait-Process -Timeout {} {quiet}", after.wait),
+        "if (others) { exit }".into(),
+        "$it = phones".into(),
+        "$asked = [bool](every)".into(),
+        format!(
+            "if ($asked) {{ & {} phone make-room $it *> $null; if ($LASTEXITCODE -eq 3) {{ exit }}; \
+             Wait-Process -Id $it -Timeout {} {quiet} }}",
+            path(after.exe),
+            after.wait,
+        ),
+        format!(
+            "try {{ if (-not (every)) {{ $said = (& {} {} 2>&1 | Out-String); [IO.File]::WriteAllText({}, $said) }} }} \
+             finally {{ if ($asked) {{ $back = $false; foreach ($p in ({} | Select-Object -Unique)) {{ \
+             if (-not $back -and (Test-Path -LiteralPath $p)) {{ $global:LASTEXITCODE = 1; \
+             try {{ & $p phone come-back *> $null }} catch {{ }}; $back = ($LASTEXITCODE -eq 0) }} }} }} }}",
+            path(&run.program),
+            words.join(" "),
+            path(after.said),
+            programs(manager, after.exe),
+        ),
+    ]
+    .join("; ")
+}
+
+/// Where the program may be once the manager is through with it, the likeliest first, as PowerShell's list: Scoop has a
+/// folder for each version, and `current` leads to the one in use; winget's has the version in a folder's name inside the
+/// package's own. This program's own path is the last: with Scoop it is mostly the one in `current` itself, which is not
+/// there when an update failed halfway, or was never there (Scoop's `no_junction`), so the versions' own folders are
+/// looked through too.
+fn programs(manager: Manager, exe: &Path) -> String {
+    let q = ca_core::desktop::powershell;
+    let text = exe.to_string_lossy();
+    let lower = text.to_ascii_lowercase();
+    let name = text.rsplit(['\\', '/']).next().unwrap_or_default();
+    let own = q(&text);
+    // The programs of that name in a folder, the newest first.
+    let inside = |folder: &str, depth: &str| {
+        format!(
+            "@(Get-ChildItem -LiteralPath {} -Filter {} -Recurse{depth} -ErrorAction SilentlyContinue | \
+             Sort-Object LastWriteTime -Descending | ForEach-Object {{ $_.FullName }})",
+            q(folder),
+            q(name),
+        )
+    };
+    match manager {
+        Manager::Scoop => match scoops(&lower) {
+            Some(at) => {
+                let app = format!(r"{}\scoop\apps\code-arena", &text[..at]);
+                format!("(@({}) + {} + @({own}))", q(&format!(r"{app}\current\{name}")), inside(&app, " -Depth 1"))
+            }
+            None => format!("@({own})"),
+        },
+        Manager::Winget => {
+            let packages = r"\microsoft\winget\packages\";
+            let package = lower.find(packages).and_then(|at| {
+                let from = at + packages.len();
+                Some(&text[..from + text[from..].find('\\')?])
+            });
+            match package {
+                Some(folder) => format!("({} + @({own}))", inside(folder, "")),
+                None => format!("@({own})"),
+            }
+        }
+        _ => format!("@({own})"),
+    }
+}
+
+/// Windows' own PowerShell with a script, in no window, on its own: it outlives this program.
+pub fn hidden(script: &str, data: &Path) -> Command {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let mut c = Command::new(powershell(root.as_deref()));
+    c.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script]);
+    // Not in the program's own folder, which Scoop moves.
+    c.current_dir(data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    crate::resident::stays(&mut c);
+    c
 }
 
 /// Runs it, its words kept in the file `into` meanwhile (a manager may leave a helper behind that keeps a pipe open),
@@ -252,13 +359,114 @@ mod tests {
         assert!(!for_everyone(Manager::Scoop, Path::new(scoop)));
     }
 
+    fn after<'a>(exe: &'a Path, data: &'a Path, said: &'a Path) -> After<'a> {
+        After { exe, data, said, names: NAMES, lock: LOCK, wait: 60 }
+    }
+
+    /// Where each of `parts` is in `s`: every one after the one before.
+    fn in_order(s: &str, parts: &[&str]) {
+        let mut at = 0;
+        for part in parts {
+            at += s[at..].find(part).unwrap_or_else(|| panic!("{part} is not there, or too early: {s}")) + part.len();
+        }
+    }
+
     #[test]
     fn the_script_waits_for_the_last_code_arena_and_a_name_ends_no_string() {
-        let run = Run { program: r"C:\Users\O'Neil\scoop.cmd".into(), args: vec!["update".into()], env: Vec::new() };
-        let s = script(&run, Path::new(r"C:\d\said.txt"));
-        assert!(s.contains(r"& 'C:\Users\O''Neil\scoop.cmd' 'update'"), "{s}");
-        let (wait, go) = (s.find("Wait-Process").expect("waits"), s.find("& 'C:").expect("runs"));
-        assert!(wait < go && s[wait..go].contains("exit"), "{s}");
+        let exe = Path::new(r"C:\Users\O'Neil\scoop\apps\code-arena\2.13.0\code-arena.exe");
+        let run = at_end(Manager::Scoop, exe).expect("scoop");
+        let s = script(Manager::Scoop, &run, &after(exe, Path::new("d"), Path::new(r"C:\d\said.txt")));
+        assert!(s.contains(r"& 'C:\Users\O''Neil\scoop\shims\scoop.cmd' 'update' 'code-arena' 2>&1"), "{s}");
+        in_order(&s, &["others | Wait-Process", "if (others) { exit }", "& 'C:"]);
+        assert!(!s.contains('"') && !s.contains('\n'), "it is one word of a command line: {s}");
+    }
+
+    #[test]
+    fn what_answers_phones_is_asked_when_nothing_else_is_left_and_is_answered_for_again_after_the_manager() {
+        let exe = Path::new(r"C:\Users\a\scoop\apps\code-arena\2.13.0\code-arena.exe");
+        let run = at_end(Manager::Scoop, exe).expect("scoop");
+        let s = script(Manager::Scoop, &run, &after(exe, Path::new("d"), Path::new("said")));
+        in_order(
+            &s,
+            &[
+                "WaitOne(0)) { exit }",
+                "if (others) { exit }",
+                r"& 'C:\Users\a\scoop\apps\code-arena\2.13.0\code-arena.exe' phone make-room $it",
+                "if ($LASTEXITCODE -eq 3) { exit }",
+                "Wait-Process -Id $it",
+                "try { if (-not (every))",
+                r"& 'C:\Users\a\scoop\shims\scoop.cmd' 'update' 'code-arena'",
+                "finally { if ($asked)",
+                r"@('C:\Users\a\scoop\apps\code-arena\current\code-arena.exe')",
+                r"@('C:\Users\a\scoop\apps\code-arena\2.13.0\code-arena.exe')",
+                "& $p phone come-back",
+                "$back = ($LASTEXITCODE -eq 0)",
+            ],
+        );
+        // One that is there and does not do it is not the last that is asked.
+        assert!(s.contains("if (-not $back -and (Test-Path -LiteralPath $p))") && !s.contains("-First 1"), "{s}");
+        // Whose number it is, is read from its file, and none is ended by it.
+        assert!(s.contains("phone.instance") && s.contains("$_.Id -ne $it") && !s.contains("Stop-Process"), "{s}");
+    }
+
+    #[test]
+    fn the_new_program_of_scoops_is_in_current_wherever_scoop_is_and_else_in_a_versions_folder() {
+        let apps = r"D:\scoop\mine\scoop\apps\code-arena";
+        let newest = format!(
+            "@(Get-ChildItem -LiteralPath '{apps}' -Filter 'code-arena.exe' -Recurse -Depth 1 -ErrorAction \
+             SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object {{ $_.FullName }})"
+        );
+        // Scoop starts the one in `current`: with that gone after an update that failed, it is not the only one asked.
+        for version in ["2.13.0", "current"] {
+            let exe = format!(r"{apps}\{version}\code-arena.exe");
+            let all = format!(r"(@('{apps}\current\code-arena.exe') + {newest} + @('{exe}'))");
+            assert_eq!(programs(Manager::Scoop, Path::new(&exe)), all);
+        }
+    }
+
+    #[test]
+    fn folders_named_with_spaces_quotes_and_other_alphabets_end_no_string_of_the_script() {
+        let home = "C:\\Users\\J\u{fc}rgen O'Neil \u{2019}\u{67e}\u{631}\u{648}\u{698}\u{647} \u{6f1}\u{2018}";
+        let exe = format!(r"{home}\scoop\apps\code-arena\current\code-arena.exe");
+        let (data, said) = (format!(r"{home}\AppData\Local\code arena"), format!(r"{home}\said it.txt"));
+        let run = at_end(Manager::Scoop, Path::new(&exe)).expect("scoop");
+        let s = script(Manager::Scoop, &run, &after(Path::new(&exe), Path::new(&data), Path::new(&said)));
+        // Every path is one string: each quote of the name, PowerShell's typographic ones too, is there twice.
+        let doubled =
+            home.replace('\'', "''").replace('\u{2019}', "\u{2019}\u{2019}").replace('\u{2018}', "\u{2018}\u{2018}");
+        assert_eq!(s.matches(home).count(), 0, "{s}");
+        for inside in [
+            format!(r"& '{doubled}\scoop\apps\code-arena\current\code-arena.exe' phone make-room $it"),
+            format!(r"& '{doubled}\scoop\shims\scoop.cmd' 'update' 'code-arena'"),
+            format!(r"Get-Content -Raw -LiteralPath '{doubled}\AppData\Local\code arena"),
+            format!(r"WriteAllText('{doubled}\said it.txt', $said)"),
+            format!(r"-LiteralPath '{doubled}\scoop\apps\code-arena' -Filter 'code-arena.exe'"),
+        ] {
+            assert!(s.contains(&inside), "{inside} is not in {s}");
+        }
+        assert_eq!(s.matches('\'').count() % 2, 0, "{s}");
+        assert!(!s.contains('"') && !s.contains('\n'), "{s}");
+        let packages = format!(r"{home}\AppData\Local\Microsoft\WinGet\Packages\Binchitects.CodeArena_x");
+        let list = programs(Manager::Winget, Path::new(&format!(r"{packages}\v\code-arena.exe")));
+        assert!(
+            list.contains(&format!(
+                r"-LiteralPath '{doubled}\AppData\Local\Microsoft\WinGet\Packages\Binchitects.CodeArena_x' -Filter"
+            )),
+            "{list}"
+        );
+    }
+
+    #[test]
+    fn the_new_program_of_wingets_is_the_newest_in_the_packages_own_folder() {
+        let folder = r"C:\Users\a\AppData\Local\Microsoft\WinGet\Packages\Binchitects.CodeArena_x";
+        let exe = format!(r"{folder}\code-arena-2.13.0-win-x64\code-arena.exe");
+        let s = programs(Manager::Winget, Path::new(&exe));
+        in_order(
+            &s,
+            &[&format!("-LiteralPath '{folder}' -Filter 'code-arena.exe'"), "Descending", &format!("'{exe}'")],
+        );
+        let link = r"C:\Users\a\AppData\Local\Microsoft\WinGet\Links\code-arena.exe";
+        assert_eq!(programs(Manager::Winget, Path::new(link)), format!("@('{link}')"), "the link stays");
     }
 
     #[test]
@@ -291,3 +499,7 @@ mod tests {
         assert!(run(&gone, &into, MOST).expect_err("gone").contains("brew was not started"));
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "managers_windows_tests.rs"]
+mod on_windows;

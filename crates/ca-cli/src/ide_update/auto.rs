@@ -11,7 +11,7 @@
 //!   ([`super::signed`]), or an Arena's build with the CA put beside the program; else it is fetched and checked, and
 //!   one click puts it in place. One that does not start is taken back and not tried again.
 //! - Homebrew's: its own command, for Code Arena alone. Scoop's and winget's: the same, once no Code Arena runs
-//!   ([`at_end`]), since they cannot replace a program that does.
+//!   ([`at_end`]), since they cannot replace a program that does. The process that answers phones is away meanwhile.
 //! - apt's and dnf's: the system's own automatic updates, or a click ([`super::system`]).
 //! - Any other's, and one that cannot be written: said once for a version, with what to do.
 //!
@@ -1069,9 +1069,10 @@ pub fn waiting(data: &Path) -> Option<String> {
 }
 
 /// The end of a Code Arena on Windows, whichever is the last: Scoop or winget is asked, by a hidden PowerShell that
-/// goes away when another Code Arena is still there. Nothing on another system, or when none waits. Only at the end of
-/// a face or of the day's run: a command that runs and ends (a schedule's every minute) starts no PowerShell each
-/// time, and no update under the next one.
+/// goes away when another Code Arena is still there. The process that answers phones is none: it makes room for the
+/// update, and comes back after it ([`managers::script`]). Nothing on another system, or when none waits. Only at the
+/// end of a face or of the day's run: a command that runs and ends (a schedule's every minute) starts no PowerShell
+/// each time, and no update under the next one.
 pub fn at_end(paths: &ca_core::Paths) {
     if !asks_at_end(FACE.load(std::sync::atomic::Ordering::Relaxed), || waiting(&paths.data).is_some()) {
         return;
@@ -1080,15 +1081,12 @@ pub fn at_end(paths: &ca_core::Paths) {
         return;
     }
     let Some(exe) = super::own_exe() else { return };
-    let Some(run) = crate::installed::of(&exe).manager().and_then(|m| managers::at_end(m, &exe)) else { return };
-    let script = managers::script(&run, &manager_said(&paths.data));
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
-    let mut c = Command::new(managers::powershell(root.as_deref()));
-    c.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script]);
-    // Not in the program's own folder, which Scoop moves.
-    c.current_dir(&paths.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    crate::resident::stays(&mut c);
-    if let Err(e) = c.spawn() {
+    let Some(manager) = crate::installed::of(&exe).manager() else { return };
+    let Some(run) = managers::at_end(manager, &exe) else { return };
+    let (data, said) = (paths.data.as_path(), manager_said(&paths.data));
+    let after =
+        managers::After { exe: &exe, data, said: &said, names: managers::NAMES, lock: managers::LOCK, wait: 60 };
+    if let Err(e) = managers::hidden(&managers::script(manager, &run, &after), data).spawn() {
         crate::log::line(&format!("the update after the end was not started: {e}"));
     }
 }

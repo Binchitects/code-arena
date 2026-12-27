@@ -1,8 +1,9 @@
 //! One process stays for a person: it holds the data folder's `pet.lock` for as long as it runs, and says in
 //! `pet.instance` (which only the person may read) where it listens on 127.0.0.1 and with which key it is spoken to.
 //!
-//! - One word a connection, a line of at most [`MOST`] bytes: `{"key", "verb": "pet" | "stop" | "ping" | "moved"}`,
-//!   answered `{"ok": true, "version", …}`. A key that is not its own is not answered.
+//! - One word a connection, a line of at most [`MOST`] bytes:
+//!   `{"key", "verb": "pet" | "stop" | "ping" | "moved" | "room"}`, answered `{"ok": true, "version", …}`. A key that is
+//!   not its own is not answered.
 //! - An IDE joins with `{"key", "verb": "join", "protocol", "version", "pid", "folder"}` and is answered `{"ok": true}`,
 //!   or `{"ok": false, "why": "version"}` by one of another version; lines go both ways after it (`ides.rs`).
 //!
@@ -68,6 +69,9 @@ pub enum Verb {
     Ping,
     /// The one who says it is on another desktop than the one this was started on.
     Moved,
+    /// It ends at once so that its program can be replaced, if nothing is at work in it; else it stays, and nothing is
+    /// kept of the question. Its answer says which (`room`). The one phones are answered by alone does this.
+    Room,
 }
 
 impl Verb {
@@ -77,11 +81,12 @@ impl Verb {
             Verb::Stop => "stop",
             Verb::Ping => "ping",
             Verb::Moved => "moved",
+            Verb::Room => "room",
         }
     }
 
     fn of(word: &str) -> Option<Verb> {
-        [Verb::Pet, Verb::Stop, Verb::Ping, Verb::Moved].into_iter().find(|v| v.word() == word)
+        [Verb::Pet, Verb::Stop, Verb::Ping, Verb::Moved, Verb::Room].into_iter().find(|v| v.word() == word)
     }
 }
 
@@ -112,6 +117,8 @@ pub struct Lock(#[allow(dead_code)] File);
 pub struct There {
     port: u16,
     key: String,
+    /// The process that wrote the file; another program may have its number by now, which has not its key.
+    pub pid: Option<u32>,
     pub version: String,
     /// The desktop it was started on.
     desk: Option<Vec<String>>,
@@ -250,6 +257,7 @@ impl One {
         Some(There {
             port: u16::try_from(v["port"].as_u64()?).ok()?,
             key: v["key"].as_str()?.to_string(),
+            pid: v["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()),
             version: v["version"].as_str().unwrap_or_default().to_string(),
             desk: serde_json::from_value::<Option<Vec<String>>>(v["desk"].clone()).ok().flatten(),
         })

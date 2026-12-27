@@ -6,7 +6,8 @@
 //! whether a settings file is another one than it was, so that phones switched off there are answered no more at once.
 //!
 //! What a phone has at work is not cut off for another program's sake: with phones still on, the word `stop` and a newer
-//! program wait for its end. With phones off nothing is waited for.
+//! program wait for its end. With phones off nothing is waited for. The word `room` waits for nothing: with work at hand
+//! it changes nothing, so that who wants to replace the program (Scoop or winget on Windows) comes again another day.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufReader, Write};
@@ -213,6 +214,15 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
                         break (End::Over, "off");
                     }
                     leaves = true;
+                }
+                Some((Verb::Room, line)) => {
+                    let on = crate::phone::on(&settings(&paths));
+                    // What a phone asked this moment may begin work: it is not taken for none.
+                    let room = !on || !(house.desk().works() || house.desk().asked());
+                    answer(&line, &json!({"ok": true, "version": ca_core::VERSION, "room": room}));
+                    if room {
+                        break (End::Over, if on { "newer" } else { "off" });
+                    }
                 }
                 // Asked how it stands, it looks first: whoever changed a setting says this word.
                 Some((Verb::Ping, line)) => (look, last) = (Instant::now(), Some(line)),

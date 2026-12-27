@@ -58,6 +58,14 @@ pub enum PhoneSub {
     /// The process phones are answered by (started by the IDE, or at login).
     #[command(hide = true)]
     Serve,
+    /// What an update on Windows asks of that process first, by its number: to end, if nothing is at work in it. 0: it
+    /// ends. 3: it works, and stays. 1: the process of that number is not the one phones are answered by.
+    #[command(hide = true)]
+    MakeRoom { pid: u32 },
+    /// What an update on Windows says afterwards, to the program that is there then: phones are answered again, if they
+    /// are on still. Every later version has this command: the one before calls it.
+    #[command(hide = true)]
+    ComeBack,
 }
 
 /// How long the process has to come, or to end.
@@ -80,6 +88,8 @@ pub fn run(sub: &PhoneSub) -> i32 {
         PhoneSub::List { json } => list(&paths, *json),
         PhoneSub::Remove { name, all } => remove(&paths, name.as_deref().filter(|_| !all)),
         PhoneSub::Status { json } => status(&paths, *json),
+        PhoneSub::MakeRoom { pid } => Ok(make_room(&paths.data, *pid)),
+        PhoneSub::ComeBack => as_set(&paths).map(|()| 0),
     };
     done.unwrap_or_else(|e| {
         eprintln!("{e}");
@@ -181,6 +191,18 @@ fn ends(data: &Path) -> Result<(), String> {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err("The process that answers phones does not end.".into()),
         Err(e) => Err(format!("{}: {e}", data.display())),
+    }
+}
+
+/// The process `pid` asked to end for an update, unless something is at work in it: the exit code of
+/// [`PhoneSub::MakeRoom`]. Whoever answers with the file's key wrote the file, and its number with it: a program that
+/// has the number of one that ended since is not taken for it, and nothing is said to it.
+fn make_room(data: &Path, pid: u32) -> i32 {
+    let there = PHONE.there(data).filter(|there| there.pid == Some(pid));
+    match there.and_then(|there| there.say(Verb::Room).ok()).and_then(|said| said["room"].as_bool()) {
+        Some(true) => 0,
+        Some(false) => 3,
+        None => 1,
     }
 }
 

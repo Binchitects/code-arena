@@ -180,6 +180,11 @@ pub trait Desk: Send + Sync + 'static {
     fn lends(&self, house: &House, hello: Value, line: BufReader<std::net::TcpStream>);
     /// Whether something runs here that must not be cut off by handing over to a newer program.
     fn works(&self) -> bool;
+    /// Whether what a phone asked is being looked at just now: work may come of it that [`Desk::works`] does not know
+    /// of yet.
+    fn asked(&self) -> bool {
+        false
+    }
 }
 
 /// Nobody behind the door, for the door's own tests: every message of a phone is answered so.

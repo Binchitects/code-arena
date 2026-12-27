@@ -104,8 +104,9 @@ On Windows:
 - `code-arena uninstall` ends the PET and takes its start at login away. When the next version's `code-arena install` runs
   (Scoop does both in an update), the start at login is put back.
 - With [phones](phone.md) on it does the same with the process that answers them: ended, not started at login
-  any more, and both put back by the next `code-arena install`. That process alone may keep the file in use too:
-  `code-arena uninstall` ends it, and so does `code-arena phone off`.
+  any more, and both put back by the next `code-arena install`. An update you start yourself finds the file in use by it:
+  `code-arena phone off` first, and `code-arena phone on` after it. An update Code Arena asks for by itself needs neither
+  ([below](#updates-by-themselves)).
 
 ## Not published yet
 
@@ -139,6 +140,11 @@ do that without an administrator:
 - **Scoop, winget:** Windows does not replace a program that runs, so they are asked once the last Code Arena of yours
   has ended, in a hidden window; the next Code Arena says how it went. The PET counts as one: its menu then offers to quit
   and update. A held app (`scoop hold`), and one installed for all users, are left alone.
+  [Phones](phone.md) may stay on: once nothing else of Code Arena runs, the process that answers them makes room, and is
+  started again when the manager is through, whether it updated anything or not. Your phone cannot reach the computer
+  meanwhile. Should the computer be shut down in the middle, they are answered again when you next open Code Arena;
+  where they start at login, mostly at your next login already. While work begun from a phone goes on, or a phone has
+  a chat open that no window has, nothing is updated: it is tried again when you next close Code Arena.
 - **pacman, Nix, Chocolatey, `cargo install`, and a system package of unknown origin:** only said, with the command.
 
 apt and dnf need an administrator, and Code Arena never asks for, sees or keeps that password. There are two ways:
