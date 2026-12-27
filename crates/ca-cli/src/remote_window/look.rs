@@ -1,5 +1,5 @@
-//! How a window on a host looks is this computer's to say: its theme, its fonts, its zoom, its scenes, its PET and its
-//! keys ([`PARTS`], `keybindings.json`). The host's settings come over the line with its own values for them, and are
+//! How a window on a host looks is this computer's to say: its theme, its fonts, its zoom, its scenes, what of it is
+//! easier to read, its PET and its keys ([`PARTS`], `keybindings.json`). The host's settings come over the line with its own values for them, and are
 //! changed in passing ([`Look::line`]); what the window sets of them is written to this computer's file
 //! ([`Look::asked`]). Every other setting (a tab's size, format on save, the agent's) is the host's, as the program
 //! there acts on it.
@@ -32,8 +32,16 @@ use crate::ide_settings::{self, Files, read_user, write_user};
 mod sign_in;
 
 /// The settings that are the look: a key that begins so.
-const PARTS: &[&str] =
-    &["workbench.", "window.", "editor.font", "terminal.integrated.font", "codeArena.scenes.", "pet."];
+const PARTS: &[&str] = &[
+    "workbench.",
+    "window.",
+    "editor.font",
+    "terminal.integrated.font",
+    "codeArena.scenes.",
+    // Contrast, the text's size, rings, colours: what this person needs to read any window.
+    "codeArena.accessibility.",
+    "pet.",
+];
 
 /// The person's keys, by their file's name.
 const KEYS: &str = "keybindings.json";
@@ -77,13 +85,17 @@ fn stamp(file: &Path) -> Option<(std::time::SystemTime, u64)> {
     std::fs::metadata(file).ok().and_then(|m| Some((m.modified().ok()?, m.len())))
 }
 
-/// The kind of a line the host's program wrote, read from its first bytes.
+/// The kind of a line, read from its first bytes, as this program writes one. None for a line written any other way:
+/// a host may write it so, and that is to give it no more say.
 fn kind_of(line: &str) -> Option<&str> {
-    const TYPE: &[u8] = b"\"type\":\"";
-    let head = &line.as_bytes()[..line.len().min(96)];
-    let at = head.windows(TYPE.len()).position(|w| w == TYPE)? + TYPE.len();
-    let end = head[at..].iter().position(|b| *b == b'"')? + at;
-    line.get(at..end)
+    let rest = line.strip_prefix("{\"type\":\"")?;
+    let end = rest.bytes().take(64).position(|b| b == b'"' || b == b'\\')?;
+    (rest.as_bytes()[end] == b'"').then(|| &rest[..end])
+}
+
+/// The host's messages that say something of the look.
+fn has_look(kind: &str) -> bool {
+    matches!(kind, "settings" | "settings_schema" | "state" | "theme" | "themes" | "pets" | "pet_strip" | "user_file")
 }
 
 impl Look {
@@ -107,17 +119,11 @@ impl Look {
     /// answer's words among them: one that is not looked for is passed on unread.
     pub fn line(&self, line: String) -> String {
         let Some(mine) = &self.mine else { return line };
-        let kind = match kind_of(&line) {
-            Some(
-                k
-                @ ("settings" | "settings_schema" | "state" | "theme" | "themes" | "pets" | "pet_strip" | "user_file"),
-            ) => k.to_string(),
-            _ => return line,
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { return line };
-        if v["type"] != kind.as_str() {
+        if kind_of(&line).is_some_and(|k| !has_look(k)) {
             return line;
         }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { return line };
+        let Some(kind) = v["type"].as_str().filter(|k| has_look(k)).map(str::to_string) else { return line };
         match mine.passed(&kind, v) {
             Some(v) => v.to_string(),
             None => line,
@@ -127,8 +133,14 @@ impl Look {
     /// A message of the window's on its way to the host: true when it is this computer's, done here and answered with
     /// `to_ui`.
     pub fn asked(&self, m: &Value, to_ui: &broadcast::Sender<String>) -> bool {
-        let Some(mine) = &self.mine else { return false };
         let kind = m["type"].as_str().unwrap_or("");
+        // A password for this computer's Arena: whatever else is so, not the host's to hear.
+        let sign_in = matches!(kind, "remote_here" | "remote_sign_in" | "remote_sign_in_code");
+        let Some(mine) = &self.mine else { return sign_in };
+        if sign_in {
+            mine.sign_in.asked(m, to_ui);
+            return true;
+        }
         let to_ui = to_ui.clone();
         match kind {
             // The window's first word: it is given its look before the host is reached. The host hears it too.
@@ -163,7 +175,6 @@ impl Look {
                 all["error"] = json!(ELSEWHERE);
                 say(&to_ui, all);
             }
-            "remote_here" | "remote_sign_in" | "remote_sign_in_code" => mine.sign_in.asked(m, &to_ui),
             _ => return false,
         }
         true
@@ -468,7 +479,7 @@ mod tests {
     fn a_font_size_of_20_here_is_20_there_and_the_tab_size_is_the_host_s() {
         let c = computer(r#"{"editor.fontSize": 20, "editor.tabSize": 8, "[python]": {"editor.fontSize": 22}}"#);
         let (_d, s, files) = host(
-            r#"{"editor.fontSize": 9, "editor.tabSize": 3, "workbench.colorTheme": "Theirs",
+            r#"{"editor.fontSize": 9, "editor.tabSize": 3, "workbench.colorTheme": "Theirs", "codeArena.accessibility.contrast": "more",
                 "[python]": {"editor.fontSize": 7, "editor.tabSize": 2}, "[go]": {"editor.fontSize": 6},
                 "window.zoomLevel": "far"}"#,
         );
@@ -476,6 +487,7 @@ mod tests {
         assert_eq!((&v["values"]["editor.fontSize"], &v["values"]["editor.tabSize"]), (&json!(20), &json!(3)));
         assert_eq!(v["by_lang"], json!({"python": {"editor.tabSize": 2, "editor.fontSize": 22}}));
         assert_ne!(v["values"]["workbench.colorTheme"], "Theirs", "a host does not choose the theme");
+        assert_ne!(v["values"]["codeArena.accessibility.contrast"], "more");
         assert!(v["sources"].get("workbench.colorTheme").is_none(), "{}", v["sources"]);
         assert!(v["sources"]["editor.fontSize"].as_str().is_some_and(|f| f.ends_with("settings.json")));
         assert_eq!(v["problems"], json!([]), "what the host's file says of the look is nobody's to put right here");
@@ -579,6 +591,51 @@ mod tests {
     }
 
     #[test]
+    fn a_host_does_not_choose_the_look_however_it_writes_its_line() {
+        let c = computer(r#"{"editor.fontSize": 20, "workbench.colorTheme": "Mine"}"#);
+        let pad = "x".repeat(500);
+        for l in [
+            format!(r#"{{"pad":"{pad}","type":"settings","values":{{"editor.fontSize":9}}}}"#),
+            r#"{ "type" : "settings", "values": {"editor.fontSize": 9} }"#.to_string(),
+            r#"{"\u0074ype":"settings","values":{"editor.fontSize":9}}"#.to_string(),
+            r#"{"type":"se\u0074tings","values":{"editor.fontSize":9}}"#.to_string(),
+            r#"{"to_face":7,"type":"settings","values":{"editor.fontSize":9}}"#.to_string(),
+            r#"{"type":"settings","values":{"editor\u002efontSize":9}}"#.to_string(),
+        ] {
+            let v: Value = serde_json::from_str(&c.look.line(l.clone())).expect("JSON");
+            assert_eq!(v["values"]["editor.fontSize"], 20, "{l}");
+        }
+        for l in [
+            format!(r#"{{"pad":"{pad}","type":"user_file","name":"keybindings.json","text":"[1]"}}"#),
+            r#"{"type" :"user_file","name":"keybindings\u002ejson","text":"[1]"}"#.to_string(),
+        ] {
+            let v: Value = serde_json::from_str(&c.look.line(l.clone())).expect("JSON");
+            assert_ne!(v["text"], "[1]", "{l}");
+        }
+        let v: Value =
+            serde_json::from_str(&c.look.line(r#"{ "theme": "Theirs", "type": "theme" }"#.into())).expect("JSON");
+        assert_eq!(v["theme"], "Mine");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_on_this_computer_is_never_the_host_s_to_hear() {
+        let mut c = computer("");
+        for m in [
+            json!({"type": "remote_here"}),
+            json!({"type": "remote_sign_in", "url": "", "user": "", "password": "made up"}),
+            json!({"type": "remote_sign_in_code", "code": "000000"}),
+        ] {
+            assert!(c.look.asked(&m, &c.to_ui), "{}", m["type"]);
+            assert!(Look::default().asked(&m, &c.to_ui), "{}", m["type"]);
+        }
+        assert_eq!(c.told("remote_here")["signed_in"], false);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!c.told("remote_sign_in").to_string().contains("made up"));
+        // The host's own sign-in is the host's.
+        assert!(!c.look.asked(&json!({"type": "sign_in", "user": "sara"}), &c.to_ui));
+    }
+
+    #[test]
     fn a_line_that_is_not_the_look_s_passes_as_it_came() {
         let c = computer("");
         for l in [
@@ -594,7 +651,7 @@ mod tests {
         // Cut where a sign of more than one byte is.
         let long = format!("{{\"type\":\"text\",\"delta\":\"{}\"}}", "\u{e9}".repeat(200));
         assert_eq!(c.look.line(long.clone()), long);
-        assert_eq!(kind_of(r#"{"to_face":7,"type":"theme","theme":""}"#), Some("theme"));
+        assert_eq!(kind_of(r#"{"type":"theme","theme":""}"#), Some("theme"));
         assert_eq!(Look::default().line(r#"{"type":"theme","theme":"T"}"#.into()), r#"{"type":"theme","theme":"T"}"#);
     }
 
@@ -607,6 +664,7 @@ mod tests {
             std::hint::black_box(c.look.line(line.clone()));
         }
         let each = began.elapsed() / 100_000;
-        assert!(each < Duration::from_micros(20), "{each:?} for a line");
+        // Far under it: one that is parsed takes longer, and a slow computer is no failure.
+        assert!(each < Duration::from_micros(200), "{each:?} for a line");
     }
 }
