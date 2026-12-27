@@ -117,6 +117,13 @@ Known limit: a host that runs Windows is recognised and cannot be used yet.
   them. When the gateway could not be asked before, it is asked once more first.
 - An address in a chat or a page is opened only when it is a web or mail address. Before, one that was a path could open a
   file or a program of this computer's.
+- On Windows, a link to a host's own port or a file of a host's opened with the system's program went through `cmd`,
+  which ran what stood after an `&` in its name. It is given to Explorer now, as other links are. A link opened through
+  a forwarded port is always a web page.
+- A host that sent one endless message could fill this computer's memory. A message of more than 256 MB ends the
+  connection, and the window says why.
+- The log's one line for a host that asks what it may not was used up by what every session asks as it begins. Each
+  different request refused is said once now, up to sixteen for a window.
 
 ## v2.13.0 (2026-12-27)
 
