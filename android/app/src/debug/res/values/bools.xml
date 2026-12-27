@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The try-out build, which is never given out: in Android's emulator, started with the word for it
+         (scripts/android-emulator.py), its screens of pairing and of signing in can be pictured. On a phone never. -->
+    <bool name="pictures">true</bool>
+</resources>

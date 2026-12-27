@@ -147,6 +147,14 @@ jobs:
           : >"$try/cert.pem"
           PATH="$try:$PATH" sh scripts/android-key.sh "$try/key.pem" "$try/cert.pem" >/dev/null
           sh scripts/android-gradle.sh :app:assembleRelease
+          # What lets a screen with a secret be pictured is the try-out build's alone (res/values/bools.xml).
+          said=$("$ANDROID_HOME/build-tools/37.0.0/aapt2" dump resources \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk | grep -A 2 'bool/pictures' || true)
+          case $said in
+            *true*) echo "::error::The release's APK lets its screens with a secret be pictured."; exit 1 ;;
+            *false*) ;;
+            *) echo "::warning::What the release's APK says of pictures was not found in it: $said" ;;
+          esac
           version=$(sed -n "s/^ *versionName = '\(.*\)'/\1/p" android/app/build.gradle)
           CODE_ARENA_ANDROID_KEY=$(cat "$try/secret") sh scripts/android-sign.sh sign \
             android/app/build/outputs/apk/release/app-release-unsigned.apk "$version" "$try/app.apk" "$try/cert.pem"
@@ -242,6 +250,7 @@ jobs:
           exit 1
       # Its two words are the APK and the program. The phone is started and answers adb; adb is on the PATH, and what the
       # script leaves in the folder $OUT is kept with the run: also of one that passed, for its pictures of the screens.
+      # The try-out APK in the emulator, started with the word for it, lets pairing's and the sign-in's screens be in them.
       - name: The app, installed and used
         if: steps.script.outputs.there == 'true'
         timeout-minutes: 25

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Whether a screen that shows a secret may ever be pictured (Main.guard): no. The try-out build alone says yes
+         (src/debug), for the walk in Android's emulator, and no other build has a file that says so. -->
+    <bool name="pictures">false</bool>
+</resources>
