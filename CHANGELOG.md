@@ -15,69 +15,13 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## v2.13.1 (2026-12-27)
-
-### :rocket: Epics and highlights
-
-- **The Android app looks like Code Arena.** It has the window's colours, signs and buttons, in light and dark: a title bar
-  with the search, a bar for its places and a status bar that names the computer. A chat has tabs for itself, its changed
-  files and what else belongs to it. Pairing, signing in, questions, the settings and the lock look the same way.
-- **An Arena in your own network, on the phone.** Under **Connection** you give the app an IP address beside your Arena's
-  name, and the certificate it is known by.
-
-### :sparkles: New features & Enhancements
-
-The connection to Arena, in the Android app
-
-- **Connection** is at the sign-in, under Arena's address, and in the app's settings, where you can also change it while you
-  are signed in. There it is tried before it is kept, and nothing of yours is sent for that.
-- It shows the server's name and takes an IP address beside it. The certificate is still checked for the name.
-- Choose a certificate as a file or paste its text: that of the CA that made Arena's, or the server's own when it is
-  self-signed. The app shows whom it is for, who made it, until when it is good and its SHA-256, and it counts only after you
-  said yes, for this Arena alone. A file with a private key in it is refused.
-- What your paired computer knows of the same Arena is still filled in by itself. While you are signed in, another certificate
-  from the computer is only offered.
-- An answer that is under way when you change or take away the certificate ends with the one it began with. The next one
-  goes by the new one.
-- docs/phone.md says how to try all this at home.
-
-Known limit: an Arena that has an IP address and no name cannot be used on the phone. Give it a name, and the IP address under
-Connection.
-
-### :bug: Bugs fixed
-
-Certificates for an Arena, in the Android app
-
-- A certificate that is not marked as a CA does not vouch for others any more. It counts for the server it belongs to and
-  nothing else. A server's own certificate that the app has from 2.13.0 goes on as it is. **If your Arena's certificate was
-  made by one that is no CA, Arena does not answer there after the update until you trust it anew**: give the right one
-  under Connection in the app's settings, or sign in again.
-- A CA whose time is over does not count any more, and is not offered at the sign-in.
-- When your computer's CA file holds several certificates, the one the app shows is the one that counts. Of several that do
-  not belong together none is taken, and the app asks you at the sign-in instead.
-- When a sign-in was cut off halfway, the certificate it brought could count for the sign-in before it.
-
-The app
-
-- When the app locks over a password you typed at the sign-in, it still forgets it, and now says so.
-- Titles in a script that is read from the right could be cut at their beginning.
-
-Windows
-
-- Scoop's and winget's updates now come by themselves also while phones are on. Once every other Code Arena is closed, what
-  answers phones makes room for the update and comes back after it, also when the update fails. Nothing is updated while work
-  begun from a phone goes on, or a phone has a chat open that no window has.
-- **From 2.13.0 to this version you still switch phones off once**: `code-arena phone off`, close Code Arena, and
-  `code-arena phone on` after the update.
-- The PET that stays when the window closes still holds such an update back. Quit it from its menu.
-
 ## v2.13.0 (2026-12-27)
 
 ### :rocket: Epics and highlights
 
 - **Code Arena on your Android phone.** See what runs and what waits on your computer, read and go on with your chats,
   answer the agent's questions with your fingerprint, and start something new. With the computer off, your chats go on
-  through your Arena.
+  through your Arena. It has the window's colours, signs and buttons, in light and dark.
 - **Messages that wait.** While the agent works, a message goes into the run, as before, or waits until the work is over
   and then runs as a turn of its own.
 - **Code Arena keeps itself up to date**, by itself where that is safe, or through the package manager that installed it.
@@ -106,6 +50,13 @@ The Android app
   options and adds no words of its own.
 - Signed in to your Arena on the phone, you go on with the chats kept there while the computer is away. Such a chat has no
   files and no commands. The phone gets a key of its own from Arena with a monthly limit, and signing out takes it back.
+- **Connection**, at the sign-in under Arena's address and in the app's settings, is for an Arena in your own network. It takes
+  an IP address beside the server's name, and the certificate it is known by, as a file or as pasted text: that of the CA that
+  made Arena's, or the server's own when it is self-signed. The certificate is still checked for the name. The app shows whom
+  it is for, who made it, until when it is good and its SHA-256, and it counts only after you said yes, for this Arena alone.
+  A file with a private key in it is refused. A change is tried before it is kept, and nothing of yours is sent for that.
+- Known limit: an Arena that has an IP address and no name cannot be used on the phone. Give it a name, and the IP address
+  under Connection. docs/phone.md says how to try it at home.
 - The app locks itself after five minutes, keeps what you read last for when there is no network, and forgets it when you
   say so or when the phone is removed on the computer; a phone that was away then forgets it when it next reaches the
   computer.
@@ -113,8 +64,6 @@ The Android app
   more than it had.
 - When you switch phones off, or take a phone away, what it left waiting in a chat does not begin. What it had already sent
   into a running answer can still be read by it.
-- On Windows Scoop and winget cannot replace Code Arena while a part of it runs, and with phones on what answers them always
-  does. To update there, switch phones off with `code-arena phone off`, close Code Arena, and switch them on again after.
 - This is the app's first version. It is tested in an emulator and against real Code Arenas, and not yet on a real phone: the
   one try there was could not connect, for reasons on the computer that are mended here. Tell us what you meet.
 - With `notify.push` and phones on, a notice in the ntfy app leads to Code Arena on the phone. The app itself does not tell you
@@ -133,7 +82,9 @@ Messages that wait
 Updates by themselves
 
 - Code Arena looks once a day. Homebrew's is updated in the background, Scoop's and winget's once the last Code Arena is
-  closed. On Debian, Ubuntu and Fedora the system's own automatic updates take Code Arena along where they are switched on
+  closed; what answers phones makes room for it and comes back after it. Nothing is updated while work begun from a phone goes
+  on, or a phone has a chat open that no window has. The PET that stays when the window closes holds such an update back: quit
+  it from its menu. On Debian, Ubuntu and Fedora the system's own automatic updates take Code Arena along where they are switched on
   (the .deb brings `/etc/apt/apt.conf.d/51code-arena` for that, which names Code Arena's own repository alone);
   else Update Now asks for the administrator's password in the system's own dialog. For pacman, Nix, Chocolatey and
   `cargo install` the command is said.
