@@ -90,6 +90,7 @@ Another computer, over SSH
 - The agent, tasks and language servers on a host find the programs your terminal there finds: Code Arena takes over what
   `~/.bashrc`, `~/.zshrc` or `~/.profile` set. A login shell that takes longer than 5 seconds is left, and the window says so.
 - With no model on a host, the banner has the buttons to sign in on your computer or on the host.
+- With `arena.syncChats` off on your computer, a host asking with your sign-in keeps no chats in Arena either.
 - A key you lend to a host takes along the certificate your Arena is known by, and your Arena project is used for a host's
   folder that has none.
 - [docs/ssh.md](docs/ssh.md) is about all of this, for somebody who has never done it. It is in the Help menu.

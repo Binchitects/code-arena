@@ -199,6 +199,7 @@ fn given(theirs: &Value) -> Option<Value> {
         return None;
     }
     kept["project"] = theirs["project"].clone();
+    kept["chats"] = theirs["chats"].clone();
     Some(kept)
 }
 
@@ -220,6 +221,11 @@ pub fn given_door() -> Option<Value> {
 /// The person's project, for a folder of the host's that has none.
 pub fn given_project() -> Option<String> {
     forwarded().as_ref()?["project"].as_str().filter(|p| !p.is_empty()).map(str::to_string)
+}
+
+/// Whether the run asks Arena with the sign-in of a person who keeps no chats there: none is begun for them.
+pub fn given_no_chats() -> bool {
+    forwarded().as_ref().is_some_and(|g| g["chats"] == false)
 }
 
 /// Whether the run's Arena key is the one the window forwarded (a sign-out here forgets it, and does not revoke

@@ -48,6 +48,8 @@ pub struct Own {
     pub send_key: Vec<String>,
     /// The person's `arena.project`, for a host's folder that has none.
     project: Option<String>,
+    /// The person keeps no chats in Arena (`arena.syncChats` off): a host's are not sent there with their sign-in.
+    chats_off: bool,
     from: Option<Source>,
     /// The sign-in read last, and the file it was read from as it then was.
     read: Read,
@@ -78,6 +80,7 @@ impl Own {
             arena,
             send_key: app.settings.strings(&ca_settings::schema::REMOTE_SEND_KEY),
             project: project.filter(|p| !p.is_empty()),
+            chats_off: !app.settings.bool(&ca_settings::schema::SYNC_CHATS),
             from: Some(Source {
                 file: app.paths.credentials_file(),
                 env: app.settings.env().clone(),
@@ -467,8 +470,13 @@ impl Inner {
             Choice::None if s.way => say["door"] = json!({}),
             _ => {}
         }
-        if let Some(p) = self.own.project.as_ref().filter(|_| say.as_object().is_some_and(|o| !o.is_empty())) {
-            say["project"] = json!(p);
+        if say.as_object().is_some_and(|o| !o.is_empty()) {
+            if let Some(p) = &self.own.project {
+                say["project"] = json!(p);
+            }
+            if self.own.chats_off {
+                say["chats"] = json!(false);
+            }
         }
         s.uses = Some(uses);
         say

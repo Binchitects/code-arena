@@ -38,6 +38,8 @@ struct Line {
     asked: Vec<Asked>,
     /// The turn's answer begins, and its end waits for [`Line::rest`].
     halves: bool,
+    /// Arena keeps chats.
+    chats: bool,
     /// Every `way` line of the host's, as it was said.
     said: String,
 }
@@ -52,7 +54,7 @@ fn says(text: &str) -> String {
 
 impl Line {
     fn of(host: Host) -> Line {
-        Line { host, coming: HashMap::new(), asked: Vec::new(), halves: false, said: String::new() }
+        Line { host, coming: HashMap::new(), asked: Vec::new(), halves: false, chats: false, said: String::new() }
     }
 
     fn way(&mut self, more: Value) {
@@ -91,6 +93,8 @@ impl Line {
         {
             if a.is("gateway", "GET", "/v1/models") {
                 self.answer(ch, 200, "application/json", &json!({"data": [{"id": "qwen"}]}).to_string());
+            } else if self.chats && a.is("arena", "GET", "/api/code-arena/chats?") {
+                self.answer(ch, 200, "application/json", "[]");
             } else if a.turn() && self.halves {
                 self.way(
                     json!({"ch": ch, "head": {"status": 200, "headers": [["content-type", "text/event-stream"]]}}),
@@ -212,6 +216,33 @@ async fn a_host_with_no_login_asks_through_the_window_and_arena_s_own_address_he
     assert!(arena.received_requests().await.expect("kept").is_empty(), "nothing went there by itself");
     let kept = std::fs::read_to_string(home.path().join("config/credentials.json")).expect("read");
     assert_eq!(kept, "{}", "nothing is written down of it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_who_keeps_no_chats_in_arena_has_none_begun_by_a_host_that_would() {
+    let chat = |a: &Asked| a.is("arena", "POST", "/api/code-arena/chats");
+    for keeps in [true, false] {
+        let (home, folder) = home_and_folder();
+        // The host's own settings say nothing: chats are kept.
+        std::fs::write(home.path().join("config/settings.json"), "{}").expect("settings");
+        let arena = MockServer::start().await;
+        let mut more = json!({"door": door(&arena.uri()), "project": "p-test"});
+        if !keeps {
+            more["chats"] = json!(false);
+        }
+        let mut l = Line::of(start(home.path(), folder.path(), "", &[]));
+        l.chats = true;
+        l.host.next().expect("the host's hello");
+        l.host.say(hello_with(&more));
+        l.host.say(json!({"type": "hello"}));
+        l.until(|v| v["type"] == "state");
+        l.turn("hello there");
+        if keeps {
+            l.until_asked(chat);
+        }
+        l.quit();
+        assert_eq!((l.turns(), l.asked.iter().any(chat)), (1, keeps));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

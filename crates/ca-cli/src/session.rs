@@ -3149,7 +3149,8 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
         .collect()
 }
 
-/// The session kept in step with a chat in Arena, when it is signed in and `arena.syncChats` is on.
+/// The session kept in step with a chat in Arena, when it is signed in and `arena.syncChats` is on (on a host that asks
+/// with the sign-in of the window's computer, there too).
 fn start_sync(
     app: &App,
     store: &Arc<Mutex<Store>>,
@@ -3159,7 +3160,8 @@ fn start_sync(
     notices: &Notices,
     project: String,
 ) -> Option<Arc<ca_sync::ChatSync>> {
-    if !app.settings.bool(&schema::SYNC_CHATS) || !app.connection.signed_in() {
+    let on = app.settings.bool(&schema::SYNC_CHATS) && !crate::remote_face::given_no_chats();
+    if !on || !app.connection.signed_in() {
         return None;
     }
     let arena = app.arena().ok()?;

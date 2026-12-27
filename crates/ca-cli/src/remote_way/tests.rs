@@ -142,6 +142,22 @@ fn the_hello_names_what_may_be_asked_and_never_a_key_or_a_provider_s_address() {
 }
 
 #[test]
+fn a_person_who_keeps_no_chats_in_arena_has_none_of_a_host_s_there_either() {
+    let d = tempfile::tempdir().expect("temp");
+    let choose = |word: &str| known::change(d.path(), "dev@box", |k| k.model = Some(word.into())).expect("kept");
+    let own = Own { chats_off: true, ..signed_in(d.path(), true) };
+    for word in ["here", "here_tools", "lend"] {
+        choose(word);
+        assert_eq!(here(own.clone(), d.path()).0.hello(&theirs(true))["chats"], false, "{word}");
+    }
+    // The host's own login is the host's to say; and one who keeps them says nothing.
+    choose("own");
+    assert_eq!(here(own, d.path()).0.hello(&theirs(true)), json!({"way": true}));
+    choose("here");
+    assert!(here(signed_in(d.path(), true), d.path()).0.hello(&theirs(false))["chats"].is_null());
+}
+
+#[test]
 fn each_choice_says_its_own_and_what_is_not_there_is_not_said() {
     let d = tempfile::tempdir().expect("temp");
     let choose = |word: &str| known::change(d.path(), "dev@box", |k| k.model = Some(word.into())).expect("kept");

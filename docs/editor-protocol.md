@@ -82,7 +82,8 @@ these fields, and the driver never says them to it.
 - The driver's hello: `"way":true` (it takes `way` lines), `"own_login":BOOL` (it is signed in to Arena by itself).
 - The window's hello: `"way":true`; `"door":{...}` (what the driver may ask through the window's computer: Arena's address
   and those of its gateway and tools, and the person's own providers by name, never a key); `"project"` (the Arena project,
-  for a folder that has none); and beside a lent `arena`, `"ca"` (the certificate Arena is known by).
+  for a folder that has none); `"chats":false` (the person keeps no chats in Arena: none is begun with their sign-in); and
+  beside a lent `arena`, `"ca"` (the certificate Arena is known by).
 - `{"type":"way","ch":N,...}` with `open`, `head`, `data` (base64), `took`, `end` or `error`: a piece of channel N. The
   window's numbers are odd and the host's even. Channel 0 is the line's own: `took:N` (N bytes have arrived), `hello{...}`
   (the window's fields said anew after a new choice) and `login:BOOL` (the person signed in or out on the host). Such a line

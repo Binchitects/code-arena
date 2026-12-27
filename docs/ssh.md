@@ -172,7 +172,7 @@ number grows while you do nothing, close the window and ask yourself why.
 
 What is not there in a window on a host: the list of your old chats in Arena and the search in them, and changing what
 outlives the window (agents, schedules, projects, skills in Arena). Do these in a window on your own computer. Chats
-begun on the host are kept in Arena as always.
+begun on the host are kept in Arena as always, and are not where `arena.syncChats` is off on your computer or on the host.
 
 ## What goes over the line, and what never does
 
