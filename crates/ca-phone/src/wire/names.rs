@@ -1546,7 +1546,10 @@ pub const ENGINE_TO_SHELL: &[Message] = &[
             may("until", Number),
             may("kind", Word(&["ca", "own"])),
             may("der", Bytes(1, 64 * 1024)),
-            note(may("names", List(&Text(LINE), 2)), "which of Arena's two names it is for; none: no address yet"),
+            note(
+                may("names", List(&Text(LINE), 2)),
+                "which of Arena's two names it is for, and neither for a CA that looks like a server's own made without names; none: no address yet. With fewer than two, `text` warns",
+            ),
             may("text", Text(WORDS)),
         ],
     ),
