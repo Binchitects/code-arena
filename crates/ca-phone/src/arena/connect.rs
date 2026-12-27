@@ -53,11 +53,16 @@ impl Place {
 
     /// The person trusts this one for it.
     pub fn trusts(&mut self, cert: &Cert) {
+        self.holds(cert);
+        self.mine_cert = true;
+    }
+
+    /// This one counts for it, as what it is.
+    fn holds(&mut self, cert: &Cert) {
         (self.ca, self.own) = match cert.counts {
             Counts::Ca => (Some(cert.pem()), None),
             Counts::Own => (None, Some(cert.der.clone())),
         };
-        self.mine_cert = true;
     }
 
     fn takes_cert(&mut self, from: &Place) {
@@ -286,7 +291,7 @@ fn merged(
         }
         Some("none") => place.mine_cert = true,
         Some("theirs") => {
-            let computer = computer.filter(|k| k.ca.is_some());
+            let computer = computer.filter(|k| k.ca.is_some() || k.own.is_some());
             place.takes_cert(computer.ok_or_else(|| words::computer_silent(place.from.as_deref()))?);
         }
         Some(number) => {
@@ -332,7 +337,10 @@ pub async fn asked(core: &Arc<Core>) -> bool {
 pub(super) fn said_by_computer(m: &Value) -> Option<Place> {
     let mut place = Place::of(m["url"].as_str()?, m["gateway"].as_str()).ok()?;
     place.address = m["address"].as_str().and_then(|a| a.parse().ok());
-    place.ca = m["ca"].as_str().map(|pem| pem.as_bytes().to_vec());
+    // The one of it that is shown, and nothing beside it.
+    if let Some(cert) = m["ca"].as_str().and_then(|pem| cert::brought(pem.as_bytes())) {
+        place.holds(&cert);
+    }
     Some(place)
 }
 
@@ -533,6 +541,38 @@ mod tests {
         assert_eq!(with(&json!({}), Some(&computer()), Some(&yes), None).cert(), Some(cert("other-ca.pem")));
         let wrong = json!({"cert": cert("own.pem").sha256()});
         assert_eq!(merged(&typed(), &wrong, None, None, None), Err(words::ADD_IT_AGAIN.into()));
+    /// What a computer says is its CA is held as a person's file is: of several the one on top, which is the one that is
+    /// shown; and one that is no CA counts as the server's own.
+    #[test]
+    fn of_what_a_computer_calls_its_ca_the_one_that_is_shown_counts() {
+        let file = |name: &str| {
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ca-net/tests/certs").join(name);
+            std::fs::read_to_string(file).unwrap()
+        };
+        let said = |names: &[&str]| {
+            let ca: String = names.iter().map(|n| file(n)).collect();
+            said_by_computer(&json!({"type": "phone_arena", "url": "https://arena.invalid", "ca": ca})).unwrap()
+        };
+        let one = said(&["ca.pem"]);
+        assert_eq!((one.ca, one.own), (Some(cert("ca.pem").pem()), None));
+        // A whole chain: the one on top, in whichever order.
+        for chain in [["deep-middle.pem", "deep-ca.pem"], ["deep-ca.pem", "deep-middle.pem"]] {
+            let p = said(&chain);
+            assert_eq!((p.cert(), p.ca, p.own), (Some(cert("deep-ca.pem")), Some(cert("deep-ca.pem").pem()), None));
+        }
+        // Two that do not belong together: the second would count and never be shown.
+        let two = said(&["ca.pem", "other-ca.pem"]);
+        assert_eq!((two.cert(), two.ca, two.own), (None, None, None));
+        // Arena's own certificate, which may vouch for nothing.
+        let leaf = said(&["arena.pem"]);
+        assert_eq!(leaf.cert().map(|c| c.counts), Some(Counts::Own));
+        assert_eq!((&leaf.ca, leaf.own.as_ref()), (&None, Some(&cert("arena.pem").der)));
+        // A CA with a name of its own is a CA: the computer uses it as one.
+        let named = said(&["named-ca.pem"]);
+        assert_eq!((named.cert().map(|c| c.counts), named.own), (Some(Counts::Ca), None));
+        assert!(!named.mine_cert && !leaf.mine_cert);
+    }
+
         let wrong = json!({"address": "my computer"});
         assert_eq!(merged(&typed(), &wrong, None, None, None), Err(words::BAD_NETWORK_ADDRESS.into()));
     }

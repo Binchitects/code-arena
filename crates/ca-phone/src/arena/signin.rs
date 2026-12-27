@@ -799,7 +799,13 @@ mod tests {
         let place = connect::said_by_computer(whole).unwrap();
         assert_eq!((json!(place.url), json!(place.gateway)), (whole["url"].clone(), whole["gateway"].clone()));
         assert_eq!(json!(place.address.unwrap().to_string()), whole["address"]);
-        assert_eq!(place.ca.map(|ca| json!(String::from_utf8(ca).unwrap())), Some(whole["ca"].clone()));
+        // What stands there for a CA is none: nothing of it counts.
+        assert!(whole["ca"].is_string() && place.ca.is_none() && place.own.is_none());
+        let mut real = whole.clone();
+        let ca = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ca-net/tests/certs/ca.pem")).unwrap();
+        real["ca"] = json!(ca);
+        let place = connect::said_by_computer(&real).unwrap();
+        assert_eq!(place.ca.map(|ca| String::from_utf8(ca).unwrap().trim().to_string()), Some(ca.trim().to_string()));
         assert_eq!(connect::said_by_computer(&json!({"type": "phone_arena"})), None);
     }
 

@@ -348,7 +348,8 @@ pub struct Place {
     pub gateway: String,
     /// The IP address its two names are at; none: the phone looks the names up.
     pub address: Option<IpAddr>,
-    /// The one CA trusted beside the system's, in PEM: a computer's file may hold several.
+    /// The one CA trusted beside the system's, in PEM. A sign-in that 2.13.0 kept may hold the several of a computer's
+    /// file.
     pub ca: Option<Vec<u8>>,
     /// A server's own certificate (DER), which counts as exactly that one. Never beside `ca`.
     pub own: Option<Vec<u8>>,
@@ -386,7 +387,6 @@ fn host_of(url: &str) -> (&str, Option<u16>) {
     }
 }
 
-impl Place {
 /// An address written anew from what the client itself reads in it: its host, its port and its path, so that the name
 /// that is shown, looked up and held against the certificate is the one that is asked. None for one with a name and
 /// password before the host, or a question or a mark after it: in `https://arena.home:x@elsewhere.example` the part
@@ -402,6 +402,7 @@ fn plain(address: &str) -> Option<String> {
     Some(format!("{}://{host}{port}{}", url.scheme(), url.path().trim_end_matches('/')))
 }
 
+impl Place {
     /// The name a person knows it by.
     pub fn host(&self) -> &str {
         host_of(&self.url).0
@@ -416,8 +417,8 @@ fn plain(address: &str) -> Option<String> {
         if !url.starts_with("https://") || !gateway.starts_with("https://") {
             return Err(NoPlace::Plain);
         }
-        Ok(Place { url, gateway, ..Place::default() })
         let (url, gateway) = plain(&url).zip(plain(&gateway)).ok_or(NoPlace::NoAddress)?;
+        Ok(Place { url, gateway, ..Place::default() })
     }
 
     /// The way there: https alone, no redirect, no proxy, this phone's own certificates and the one that was given for
@@ -530,7 +531,6 @@ mod places {
         assert_eq!(Place::of("192.168.1.20", None), Err(NoPlace::NoName));
         assert_eq!(Place::of("https://", None), Err(NoPlace::NoAddress));
     }
-}
 
     /// What stands before an `@` is not the host, whatever it looks like: the client would ask the one after it, and
     /// the name before it would be shown and held against the certificate.
@@ -571,3 +571,4 @@ mod places {
         let p = Place::of("https://arena.home:8443/", Some("https://g.example/llm/v1")).unwrap();
         assert_eq!((p.url.as_str(), p.gateway.as_str()), ("https://arena.home:8443", "https://g.example/llm"));
     }
+}

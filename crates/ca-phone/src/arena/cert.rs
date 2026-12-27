@@ -168,6 +168,24 @@ fn the_one(mut certs: Vec<Cert>) -> Result<Cert, NoCert> {
     if certs.len() > 1 {
         let on_top: Vec<usize> = (0..certs.len()).filter(|i| certs[*i].read.is_by_itself()).collect();
         let meant = match on_top.as_slice() {
+/// The one certificate that counts of what a paired computer calls the CA of its Arena, read as a person's file is: of
+/// a whole chain the one on top, and none of several that do not belong together, as only one is ever shown. One that
+/// is marked as a CA is one, whatever names it carries, as the computer uses it so. One that is not counts as the
+/// server's own: it vouches for nothing.
+pub fn brought(pem: &[u8]) -> Option<Cert> {
+    if pem.len() > MOST {
+        return None;
+    }
+    let mut certs = Vec::new();
+    for cert in sections(pem).0.iter().filter_map(|der| Cert::of(der)) {
+        if !certs.contains(&cert) {
+            certs.push(cert);
+        }
+    }
+    let one = the_one(certs).ok()?;
+    Some(if one.read.ca { one.as_ca() } else { one })
+}
+
             [top] => certs.iter().all(|c| comes_from(c, &certs[*top], &certs)).then_some(*top),
             [] => {
                 let mut cas = (0..certs.len()).filter(|i| certs[*i].read.ca);
