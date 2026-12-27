@@ -1,6 +1,6 @@
 //! What this computer remembers of each host, in `remote-known.json` of the data folder (its owner's alone): the
-//! host's system, the folders opened there, where its models are asked and which chats are the host's. No secret is
-//! in it. `remote-hosts.json` goes on naming the hosts connected to, the latest first.
+//! host's system, the folders opened there, where its models are asked, which chats are the host's and why the last
+//! connect failed. No secret is in it. `remote-hosts.json` goes on naming the hosts connected to, the latest first.
 //!
 //! Every window writes to the one file: a change reads it, changes it and writes it whole under a lock, so that two
 //! windows lose nothing of each other's. A field this version does not know is kept as it was.
@@ -15,8 +15,9 @@ const FILE: &str = "remote-known.json";
 
 /// The most folders kept of a host, and the most chats.
 const MOST_FOLDERS: usize = 10;
-#[allow(dead_code)] // With `has_chat`.
 const MOST_CHATS: usize = 500;
+/// The most characters kept of why a connect failed.
+const MOST_WHY: usize = 300;
 
 /// One host, by its label (`Target::label`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -36,6 +37,9 @@ pub struct Known {
     /// The chats in Arena that a window on this host made or picked, by their ids, the latest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub chats: Vec<String>,
+    /// Why the last connect to it failed; none once it is connected to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
     /// What another version wrote.
     #[serde(flatten)]
     pub more: Map<String, Value>,
@@ -46,7 +50,11 @@ impl Known {
         first(&mut self.folders, folder, MOST_FOLDERS);
     }
 
-    #[allow(dead_code)] // No window tells the chats of a host yet.
+    /// The last connect failed with these words, some of which may be the host's own: a line of them is kept.
+    pub fn failed(&mut self, why: &str) {
+        self.failed = Some(why.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MOST_WHY).collect());
+    }
+
     pub fn has_chat(&mut self, id: &str) {
         first(&mut self.chats, id, MOST_CHATS);
     }
@@ -64,7 +72,12 @@ fn read(data: &Path) -> BTreeMap<String, Value> {
 
 /// What is remembered of `host`: nothing of one never connected to.
 pub fn of(data: &Path, host: &str) -> Known {
-    read(data).remove(host).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+    each(data).remove(host).unwrap_or_default()
+}
+
+/// Every host something is remembered of.
+pub fn each(data: &Path) -> BTreeMap<String, Known> {
+    read(data).into_iter().filter_map(|(h, v)| Some((h, serde_json::from_value(v).ok()?))).collect()
 }
 
 /// What is remembered of `host` changed by `change`, and written when it is another then. It waits for a window that

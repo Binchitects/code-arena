@@ -65,8 +65,8 @@
 //! - Its session's key is kept on this computer too (`left`), for a window that is no more: a window on the same host
 //!   is told of those that may go on still, `remote_left{host, items: [{folder, session}]}`, and one opened with such a
 //!   session (`--resume`) takes it up as it is.
-//! - `remote_forward{url}`: a link to the host's localhost opened here through `ssh -L` (`remote_forward{url,
-//!   local, error?}`).
+//! - `remote_forward{url}` or `{port}`: a port of the host's localhost opened here, over the line (`remote_way`): a link's
+//!   opens in the browser too (`remote_forward{url, port, local, error?}`).
 //! - What would act on the host's desktop, or read a path of this computer there, is done here: `attach{from}` is
 //!   sent with the file's bytes, `attach_pick` is this computer's dialog, `media_open` opens a copy fetched here
 //!   (a folder cannot be), `diagram_open` and the updates say why not, and so does `import` (a file of this
@@ -423,9 +423,6 @@ pub struct Link {
     wake: Notify,
     /// The terminals open on the host, to be said ended when the link drops.
     terminals: Mutex<HashSet<u64>>,
-    /// The forwards open, by the host's port: this computer's port, and the ssh that holds it; each made by one
-    /// request at a time (a second for the same port waits, and takes the first's).
-    forwards: Mutex<HashMap<u16, Forward>>,
     /// The folder of this computer where fetched copies are kept, made the first time (the person's alone), taken
     /// away when the window goes.
     copies: Mutex<Copies>,
@@ -448,9 +445,6 @@ struct Wire {
     /// The window's messages before the first link (its `hello` among them).
     waiting: Vec<String>,
 }
-
-/// A forward of a host's port: this computer's port, and the ssh that holds it.
-type Forward = Arc<tokio::sync::Mutex<Option<(u16, tokio::process::Child)>>>;
 
 /// The folder of fetched copies, once made; none is made once the window has gone.
 #[derive(Default)]
@@ -640,7 +634,6 @@ pub fn remote(
         noted: Mutex::default(),
         wake: Notify::new(),
         terminals: Mutex::default(),
-        forwards: Mutex::default(),
         copies: Mutex::default(),
         picked: Mutex::default(),
         most: std::sync::atomic::AtomicU64::new(0),
@@ -666,7 +659,7 @@ async fn pump(
         if ctx.asks.answered(&mut m) {
             continue;
         }
-        if hosts(&ctx, &to_ui, &m, Some(&link)) || here(&ctx, &link, &m, &again, &to_ui) || ctx.look.asked(&m, &to_ui) {
+        if hosts(&ctx, &to_ui, &m, Some(&link)) || here(&link, &m, &again, &to_ui) || ctx.look.asked(&m, &to_ui) {
             continue;
         }
         let kind = m["type"].as_str().unwrap_or("");
@@ -855,6 +848,9 @@ async fn keep_up(ctx: Arc<Ctx>, link: Arc<Link>, to_ui: broadcast::Sender<String
         if lock(&link.left).key.is_none() {
             terminals_ended(&link, &to_ui);
         }
+        if let Err(Down::Wait(f) | Down::Retry(f) | Down::Ended(f)) = &down {
+            connect::note_failed(&ctx, &link.target.label(), f);
+        }
         match down {
             Err(Down::Wait(f)) => {
                 // Nobody knows when the next one comes: the words go back now.
@@ -976,9 +972,8 @@ async fn up(
         // (It speaks to another window, which may take a while to answer.)
         if !tokio::task::spawn_blocking(move || of.guards.chosen(&key)).await.unwrap_or(true) {
             say(to_ui, json!({"type": "stop_asked"}));
-            return Err(Down::wait(format!(
-                "{folder} is open on {host} in another window: it was brought to the front."
-            )));
+            let text = format!("{folder} is open on {host} in another window: it was brought to the front.");
+            return Err(Down::Wait(Failed::new(Why::Elsewhere, text)));
         }
         *lock(&link.folder) = Some(folder);
         lock(&link.start).choose = false;
@@ -1108,6 +1103,7 @@ async fn up(
         return Ok(());
     }
     link.tell(to_ui, "up", json!({}));
+    connect::keep(&ctx.data, &host, |k| k.failed = None);
     if !first {
         // A new driver: the window takes it up as one it fell behind on (its state, its terminals and its language
         // servers asked for again), now that what it says reaches the new one.
@@ -2009,13 +2005,6 @@ async fn gone(link: &Arc<Link>, send: &mpsc::UnboundedSender<Msg>, task: tokio::
     }
     // A session left to go on is for another window to take up from now on.
     *lock(&link.kept) = left::Mine::default();
-    let forwards: Vec<Forward> = lock(&link.forwards).drain().map(|(_, f)| f).collect();
-    for f in forwards {
-        if let Some((_, mut child)) = f.lock().await.take() {
-            let _ = child.start_kill();
-            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-        }
-    }
     link.way.gone();
     link.copies_gone();
 }

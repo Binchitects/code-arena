@@ -100,11 +100,19 @@ pub(super) fn hosts(ctx: &Arc<Ctx>, to_ui: &broadcast::Sender<String>, m: &Value
         "remote_hosts" => {
             let hosts = ctx.home.as_deref().map(crate::remote::config_hosts).unwrap_or_default();
             let recent = recent(&ctx.data);
-            let mut folders = Vec::new();
-            for h in &recent {
-                folders.extend(known::of(&ctx.data, h).folders.iter().map(|f| json!({"host": h, "folder": f})));
-            }
-            say(to_ui, json!({"type": "remote_hosts", "hosts": hosts, "recent": recent, "folders": folders}));
+            let known = known::each(&ctx.data);
+            let of = |h: &String| known.get(h).map(|k| (h.clone(), k));
+            let folders: Vec<Value> = recent
+                .iter()
+                .filter_map(of)
+                .flat_map(|(h, k)| k.folders.iter().map(move |f| json!({"host": h, "folder": f})))
+                .collect();
+            let failed: Vec<Value> =
+                known.iter().filter_map(|(h, k)| Some(json!({"host": h, "error": k.failed.as_ref()?}))).collect();
+            say(
+                to_ui,
+                json!({"type": "remote_hosts", "hosts": hosts, "recent": recent, "folders": folders, "failed": failed}),
+            );
         }
         "remote_connect" | "remote_install" => {
             let install = kind == "remote_install";
@@ -159,9 +167,17 @@ pub(super) fn hosts(ctx: &Arc<Ctx>, to_ui: &broadcast::Sender<String>, m: &Value
             say(to_ui, opened(ctx, &typed, m));
         }
         "remote_log" => {
-            if let Some(log) = crate::log::path() {
-                tokio::task::spawn_blocking(move || crate::ide_media::system_open(&log));
-            }
+            let to_ui = to_ui.clone();
+            tokio::task::spawn_blocking(move || {
+                let opened = match crate::log::path().filter(|p| p.is_file()) {
+                    Some(log) => crate::ide_media::system_open(&log),
+                    None => Err("nothing was written to it yet".into()),
+                };
+                if let Err(e) = opened {
+                    let text = format!("The log could not be opened: {}.", e.trim_end_matches('.'));
+                    say(&to_ui, json!({"type": "notice", "text": text, "toast": true}));
+                }
+            });
         }
         // This window's own (`remote_reconnect`, `remote_forward`): a local window has no link.
         _ => return false,
@@ -243,6 +259,19 @@ fn status(to_ui: &broadcast::Sender<String>, host: &str, status: &str, more: Val
     say(to_ui, v);
 }
 
+/// Why a connect to a host the window's list names failed, kept for that list until it is connected to. One whose
+/// name was only typed is not kept: the list would show every slip of the keys.
+pub(super) fn note_failed(ctx: &Ctx, host: &str, f: &Failed) {
+    if matches!(f.why, Why::Cancelled | Why::Elsewhere) {
+        return;
+    }
+    let named = |all: Vec<String>| all.iter().any(|h| h == host);
+    if named(recent(&ctx.data)) || ctx.home.as_deref().is_some_and(|h| named(crate::remote::config_hosts(h))) {
+        let text = f.text.clone();
+        keep(&ctx.data, host, move |k| k.failed(&text));
+    }
+}
+
 /// Why a connect failed, said (`remote_connect{status: "error"}`).
 pub(super) fn say_failed(to_ui: &broadcast::Sender<String>, host: &str, f: &Failed) {
     status(to_ui, host, "error", Value::Object(f.said()));
@@ -266,6 +295,7 @@ pub(super) async fn elsewhere(ctx: Arc<Ctx>, to_ui: broadcast::Sender<String>, t
     if let Err(f) = done.await
         && f.why != Why::Cancelled
     {
+        note_failed(&ctx, &host, &f);
         say_failed(&to_ui, &host, &f);
     }
 }
@@ -347,7 +377,7 @@ pub(super) async fn ready(
             remember(&ctx.data, &host);
             let (os, arch) = (probe.os, probe.arch);
             keep(&ctx.data, &host, move |k| {
-                (k.os, k.arch) = (Some(os), Some(arch));
+                (k.os, k.arch, k.failed) = (Some(os), Some(arch), None);
                 if put {
                     k.more.insert(SENT.into(), json!(true));
                 }
@@ -686,6 +716,34 @@ esac; done; exit 0 ;; esac
         say(json!({"type": "remote_connect", "host": "dev@box"}));
         let all = all_until(&mut rx, |v| step("ready")(v) || step("error")(v)).await;
         assert!(step("ready")(all.last().expect("one")) && !all.iter().any(step("install")), "{all:?}");
+        say(json!({"type": "remote_cancel", "host": "dev@box"}));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_list_says_why_a_host_of_its_own_failed_until_it_is_connected_to() {
+        let h = host();
+        installed(&h, &says_version(ca_core::VERSION));
+        let data = h.dir.path().join("data");
+        let ctx = Arc::new(Ctx::for_test(&data, h.ssh.clone(), vec![]));
+        let (to_ui, mut rx) = broadcast::channel::<String>(64);
+        let say = |m: Value| assert!(hosts(&ctx, &to_ui, &m, None), "{m}");
+        remember(&data, "dev@box");
+        std::fs::write(h.dir.path().join("down"), "").expect("down");
+        // The second is only a name that was typed.
+        for name in ["dev@box", "dev@bxo"] {
+            say(json!({"type": "remote_connect", "host": name}));
+            until(&mut rx, step("error")).await;
+        }
+        waited_for(|| known::of(&data, "dev@box").failed.is_some(), "the reason is kept");
+        say(json!({"type": "remote_hosts"}));
+        let list = until(&mut rx, |v| v["type"] == "remote_hosts").await;
+        let failed = list["failed"].as_array().expect("a list");
+        assert_eq!((failed.len(), &failed[0]["host"]), (1, &json!("dev@box")), "{list}");
+        assert!(failed[0]["error"].as_str().is_some_and(|e| e.contains("could not be reached")), "{list}");
+        std::fs::remove_file(h.dir.path().join("down")).expect("up");
+        say(json!({"type": "remote_connect", "host": "dev@box"}));
+        until(&mut rx, step("ready")).await;
+        waited_for(|| known::of(&data, "dev@box").failed.is_none(), "it is let go of");
         say(json!({"type": "remote_cancel", "host": "dev@box"}));
     }
 
