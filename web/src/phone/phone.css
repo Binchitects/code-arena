@@ -851,6 +851,9 @@
   margin-inline-start: 4px;
   font-weight: 500;
   color: var(--muted);
+  /* A number, or words of its own ("2 chats so far"): not the head's capitals. */
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .ph .ph-kept {
