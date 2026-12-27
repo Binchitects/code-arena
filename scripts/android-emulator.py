@@ -661,6 +661,8 @@ class Android:
         """A new chat with these words."""
         self.touch("New", low=True)
         self.reads("Folder: shop")
+        # A step before that stopped half way may have left New on "Background task".
+        self.touch("Chat")
         self.touch("The first message")
         self.types(words)
         if name:

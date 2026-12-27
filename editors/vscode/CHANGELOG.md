@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.14.0 (2026-12-28)
+
+- No change of the extension itself. It works with Code Arena 2.14.0, which shows pictures to models that see them.
+
 ## 2.13.0 (2026-12-27)
 
 - Code Arena is inside the extension: there is nothing to install beside it. VS Code picks the one for your system and

@@ -80,7 +80,7 @@ nothing is published to a registry.
 
 ```
 export OVSX_PAT=...        # in your shell only
-for f in code-arena-vscode-2.13.0*.vsix; do npx ovsx publish --packagePath "$f" --skip-duplicate -p "$OVSX_PAT"; done
+for f in code-arena-vscode-2.14.0*.vsix; do npx ovsx publish --packagePath "$f" --skip-duplicate -p "$OVSX_PAT"; done
 ```
 
 ## Visual Studio Marketplace
@@ -95,10 +95,10 @@ for f in code-arena-vscode-2.13.0*.vsix; do npx ovsx publish --packagePath "$f" 
 
 ```
 export VSCE_PAT=...
-for f in code-arena-vscode-2.13.0*.vsix; do npx @vscode/vsce publish --packagePath "$f" --skip-duplicate; done
+for f in code-arena-vscode-2.14.0*.vsix; do npx @vscode/vsce publish --packagePath "$f" --skip-duplicate; done
 ```
 
-   In PowerShell: `Get-ChildItem code-arena-vscode-2.13.0*.vsix | ForEach-Object { npx @vscode/vsce publish --packagePath $_.FullName --skip-duplicate }`
+   In PowerShell: `Get-ChildItem code-arena-vscode-2.14.0*.vsix | ForEach-Object { npx @vscode/vsce publish --packagePath $_.FullName --skip-duplicate }`
 
    When one fails, the same command again goes on with those that are not there yet. Publish all nine of a version: a
    platform whose own package is missing gets the universal one, which has no program.

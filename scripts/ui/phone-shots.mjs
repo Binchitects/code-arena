@@ -50,7 +50,7 @@ const rows = [
 ];
 const APP = {
   type: "app_state", computer: { known: true, away: false, name: "SHOP-PC" }, arena: { known: true, away: false, name: "llm.example" },
-  computers: [{ id: "a", name: "SHOP-PC", shown: true }], can: ["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"], rights: ["look", "answer", "work"], while_working: "queue", version: "2.13.0",
+  computers: [{ id: "a", name: "SHOP-PC", shown: true }], can: ["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"], rights: ["look", "answer", "work"], while_working: "queue", version: "2.14.0",
 };
 const AWAY = { ...APP, top: "SHOP-PC is away since 14:02. Chats go through Arena.", computer: { known: true, away: true, since: today(14, 2), name: "SHOP-PC" }, can: [], rights: [] };
 const BOTH = { ...AWAY, top: "SHOP-PC is away since 14:02. Arena does not answer either.", arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } };
@@ -164,7 +164,7 @@ async function up(p, there) {
   await p.until(there);
 }
 export const SCREENS = {
-  first: { w: { app: { type: "app_state", computer: { known: false }, arena: { known: false }, can: [], rights: [], version: "2.13.0" }, rows: [] } },
+  first: { w: { app: { type: "app_state", computer: { known: false }, arena: { known: false }, can: [], rights: [], version: "2.14.0" }, rows: [] } },
   work: {},
   "work-down": { do: (p) => p.evaluate("document.querySelector('.ph-scroll').scrollTop = 9999") },
   "work-empty": { w: { rows: rows.slice(12) } },

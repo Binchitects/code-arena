@@ -14,8 +14,8 @@ android {
         applicationId = 'io.github.binchitects.codearena'
         minSdk = 30
         targetSdk = 36
-        versionCode = 2013000
-        versionName = '2.13.0'
+        versionCode = 2014000
+        versionName = '2.14.0'
     }
 
     buildTypes {

@@ -15,7 +15,7 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## v2.14.0 (not released)
+## v2.14.0 (2026-12-28)
 
 ### :rocket: Epics and highlights
 
@@ -117,9 +117,10 @@ Known limit: a host that runs Windows is recognised and cannot be used yet.
   them. When the gateway could not be asked before, it is asked once more first.
 - An address in a chat or a page is opened only when it is a web or mail address. Before, one that was a path could open a
   file or a program of this computer's.
-- On Windows, a link to a host's own port or a file of a host's opened with the system's program went through `cmd`,
-  which ran what stood after an `&` in its name. It is given to Explorer now, as other links are. A link opened through
-  a forwarded port is always a web page.
+- **Windows: a file whose name holds `&` could start a program when opened with the system's program.** It was opened
+  through `cmd`, which runs what stands after an `&`, so a folder from someone else could hold a name made for that.
+  Every earlier version on Windows that opens files so has this fault; update. Files and links are given to Explorer now,
+  and a link opened through a forwarded port is always a web page.
 - A host that sent one endless message could fill this computer's memory. A message of more than 256 MB ends the
   connection, and the window says why.
 - The log's one line for a host that asks what it may not was used up by what every session asks as it begins. Each
