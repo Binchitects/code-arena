@@ -114,6 +114,7 @@ mod tests {
              task_failed task_list task_needs task_pick task_started task_stop task_untrusted tests tests_done \
              tests_listing tests_result tests_running",
         ),
+        ("the ports that listen on the host: opened here on a click only", "ports"),
         ("a picture, drawn", "browser_error browser_frame browser_pages diagram media media_save"),
         (
             "the host's lists: extensions, tools, skills, memories, checks, rules",
@@ -142,9 +143,6 @@ mod tests {
              pet_stop pet_strip pet_taken pet_words pets place_keep",
         ),
     ];
-
-    /// Kinds that are placed already, and that the window does not know yet.
-    const COMING: &[(&str, &str)] = &[("the ports that listen on the host: opened here on a click only", "ports")];
 
     /// A source without its comments and its tests, each string but a word (`"a_word"`) and each character empty: what
     /// is left can be read by its brackets.
@@ -322,18 +320,15 @@ mod tests {
         {
             assert!(known.contains_key(k), "{k} is not found: is the window read as it is written?");
         }
-        let (safe, coming) = (words(SAFE), words(COMING));
-        let neither: Vec<_> = known
-            .iter()
-            .filter(|(k, _)| !refused(k) && !safe.contains(&k.as_str()) && !coming.contains(&k.as_str()))
-            .collect();
+        let safe = words(SAFE);
+        let neither: Vec<_> = known.iter().filter(|(k, _)| !refused(k) && !safe.contains(&k.as_str())).collect();
         assert!(
             neither.is_empty(),
             "a host may say these, and nobody looked at what they do on this computer: put each in OWN, or in SAFE with \
              why ({neither:?})"
         );
         let mut once = BTreeSet::new();
-        for k in safe.iter().chain(&coming) {
+        for k in &safe {
             assert!(!refused(k), "{k} is refused and marked safe");
             assert!(once.insert(*k), "{k} is marked twice");
         }

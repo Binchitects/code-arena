@@ -42,6 +42,6 @@ if [ -z "$tests" ]; then
     if "$p" --list --ignored 2>/dev/null | grep -q a_window_spoken_to; then tests=$p; break; fi
   done
 fi
-[ -x "$tests" ] || { echo "ssh_ask: no tests' program: cargo test -p ca-cli --bin code-arena --no-run" >&2; exit 2; }
+[ -x "$tests" ] || { echo "ssh_ask: no tests' program: cargo test -p ca-cli --bin code-arena --no-run, and cargo build -p ca-cli --bin code-arena for the program that asks" >&2; exit 2; }
 exec python3 -I "$here/ssh_ask.py" "$engine" "$HOST_IMAGE" "$(cd "$(dirname "$tests")" && pwd)/$(basename "$tests")" \
   "$here/ssh_ask_cases"

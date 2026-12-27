@@ -171,7 +171,7 @@ class Here(Host):
 class Window:
     """A window on `host`, played: `messages` has all that was said to it."""
 
-    def __init__(self, host, **first):
+    def __init__(self, host, /, **first):
         dir = host.dir
         ssh = dir / "ssh"
         # (A command of several lines in one, its own backslashes left as they are.)
@@ -249,6 +249,8 @@ def tried(f, dir):
         return e
     except Failed as e:
         return str(e)
+    except Exception as e:  # A mistake in one case is that case's.
+        return f"{type(e).__name__}: {e}"
     finally:
         if window and window.process.poll() is None:
             window.process.kill()
