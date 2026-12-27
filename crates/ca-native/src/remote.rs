@@ -744,9 +744,9 @@ const CHOICES: [(&str, &str, &str); 5] = [
     (
         "here_tools",
         "Through this computer: models and Arena's tools",
-        "Web search, Core Intel, your memory and old chats too. Your key stays here.",
+        "Web search, your memory and old chats too.",
     ),
-    ("lend", "Lend this computer's key to HOST", "HOST asks Arena itself, and works on while this computer sleeps."),
+    ("lend", "Lend this computer's key to HOST", "HOST works on while this computer sleeps."),
     ("own", "HOST's own login", "HOST asks Arena with the key it signed in with."),
     ("none", "None", "The editor, the terminal and git, with no agent."),
 ];

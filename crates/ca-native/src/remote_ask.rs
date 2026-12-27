@@ -458,8 +458,15 @@ fn body(ui: Ui, send: Send, a: Ask, hint: bool, window: f64) -> impl IntoView {
             .apply_if(!theirs, |s| s.hide())
     });
     let under = a.detail();
-    let detail = label(move || under.clone())
-        .style(move |s| s.margin_top(look::GAP).line_height(1.5).color(t.get().desc).text_overflow(TextOverflow::Wrap));
+    // Smaller about a key: its print is compared sign by sign, so it is to stand on one line.
+    let print = a.kind == Kind::Key;
+    let detail = label(move || under.clone()).style(move |s| {
+        s.margin_top(look::GAP)
+            .line_height(1.5)
+            .color(t.get().desc)
+            .text_overflow(TextOverflow::Wrap)
+            .apply_if(print, |s| s.font_size(look::TEXT_SM))
+    });
     let again = a.again;
     let refused = label(|| "It was not accepted. Try again.")
         .style(move |s| s.margin_top(look::GAP).line_height(1.5).color(t.get().error).apply_if(!again, |s| s.hide()));

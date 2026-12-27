@@ -220,6 +220,8 @@ impl Shown {
                 "" => format!("{host} is not reached."),
                 e => e.to_string(),
             };
+            let ended = why.ends_with(['.', '!', '?', '\u{2026}']);
+            let why = if ended || t.retry_in.is_none() || self.working { why } else { format!("{why}.") };
             return Some(match t.retry_in {
                 _ if self.working => why,
                 Some(0) => format!("{why} Trying again."),
@@ -662,6 +664,8 @@ mod tests {
         assert_eq!(s.words("sara@devbox").as_deref(), Some("On devbox: no space left. Trying again in 2 s."));
         assert_eq!(s.buttons(), [Press::Reconnect, Press::Log]);
         assert_eq!(s.mark(Step::Connecting), Mark::Failed);
+        let open = after(&[link("lost", json!({"error": "mkdir: Permission denied", "retry_in": 4}))]);
+        assert_eq!(open.words("h").as_deref(), Some("mkdir: Permission denied. Trying again in 4 s."));
         s.taken(&link("connecting", json!({})));
         assert_eq!(
             s.words("sara@devbox").as_deref(),
