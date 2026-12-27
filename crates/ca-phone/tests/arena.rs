@@ -845,6 +845,34 @@ fn a_servers_own_certificate_that_was_kept_as_a_ca_counts_as_itself() {
     assert!(p.settings()["arena"].is_null());
 }
 
+/// A certificate that is taken away counts for nothing from then on: the next thing that is asked is asked with
+/// clients that do not know it, and Arena hears nothing.
+#[test]
+fn a_certificate_that_was_taken_away_lets_nothing_more_through() {
+    for given in ["ca", "own"] {
+        let dir = tempfile::tempdir().unwrap();
+        let arena = if given == "ca" { Arena::with("arena", &[], 0) } else { Arena::with("own", &[], 0) };
+        let p = phone(dir.path(), &[]);
+        let sha256 = p.trusts(&arena, given);
+        p.password_with(&arena, &sha256);
+        p.done();
+        p.engine.page(br#"{"type": "page_ready"}"#);
+        p.engine.page(br#"{"type": "arena_models", "n": 1}"#);
+        p.shell.page(|m| m["type"] == "arena_models" && m["n"] == 1 && m["error"].is_null());
+        assert_eq!(p.connection(&json!({"cert": "none", "anyway": true})).0, "ok");
+        let (asked, lines) = {
+            let w = arena.world();
+            (w.asked.len(), w.lines)
+        };
+        for n in 2..5 {
+            p.engine.page(json!({"type": "arena_models", "n": n}).to_string().as_bytes());
+            p.shell.page(move |m| ["arena_models", "app_note"].contains(&m["type"].as_str().unwrap()) && m["n"] == n);
+        }
+        let w = arena.world();
+        assert_eq!((w.asked.len(), w.lines), (asked, lines), "{given}: {:?}", w.asked.last().map(|a| &a.path));
+    }
+}
+
 /// Arena's own certificate, shown behind one that its key made: it is no CA, and is not offered as one.
 #[test]
 fn a_certificate_that_is_no_ca_is_not_offered_as_one() {

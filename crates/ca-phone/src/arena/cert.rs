@@ -393,6 +393,54 @@ mod tests {
         }
     }
 
+    /// A part of a certificate: its kind, its length, its bytes.
+    fn part(tag: u8, inside: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        match inside.len() {
+            n @ 0..=0x7f => out.push(n as u8),
+            n @ 0x80..=0xff => out.extend([0x81, n as u8]),
+            n => out.extend([0x82, (n >> 8) as u8, n as u8]),
+        }
+        out.extend(inside);
+        out
+    }
+
+    /// The smallest thing that is laid out as a certificate: number `subject`, made by number `issuer`.
+    fn tiny(subject: u16, issuer: u16) -> Vec<u8> {
+        let name = |n: u16| part(0x30, &part(2, &n.to_be_bytes()));
+        let time = part(0x17, b"260101000000Z");
+        let inner = [part(2, &[1]), part(0x30, &[]), name(issuer), part(0x30, &[time.clone(), time].concat())];
+        let inner = [inner.concat(), name(subject), part(0x30, &[])].concat();
+        part(0x30, &[part(0x30, &inner), part(0x30, &[]), part(3, &[])].concat())
+    }
+
+    /// As many certificates as 64 KB hold, each made by the one before it: the longest way there is from each to the
+    /// one on top. It is read in a moment, on the thread everything else waits for.
+    #[test]
+    fn a_file_full_of_certificates_is_read_in_a_moment() {
+        assert!(Cert::of(&tiny(1, 0)).is_some_and(|c| !c.read.is_by_itself()));
+        let mut file = Vec::new();
+        let mut so_many = 0u16;
+        loop {
+            let next = pem_of(&tiny(so_many, so_many.saturating_sub(1)));
+            if file.len() + next.len() > MOST {
+                break;
+            }
+            // The one on top last: whichever is looked at first is furthest from it.
+            file.splice(0..0, next);
+            so_many += 1;
+        }
+        assert!(so_many > 300, "{so_many}");
+        let began = std::time::Instant::now();
+        assert_eq!(given(&file).map(|c| c.der), Ok(tiny(0, 0)));
+        let took = began.elapsed();
+        assert!(took < std::time::Duration::from_secs(3), "{so_many} certificates took {took:?}");
+    }
+
+    fn pem_of(der: &[u8]) -> Vec<u8> {
+        crate::arena::signin::pem_of(der)
+    }
+
     #[test]
     fn a_self_signed_one_counts_as_itself_though_it_is_marked_as_a_ca() {
         for (name, counts) in [
