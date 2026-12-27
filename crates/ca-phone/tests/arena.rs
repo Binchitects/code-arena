@@ -873,6 +873,33 @@ fn a_certificate_that_was_taken_away_lets_nothing_more_through() {
     }
 }
 
+/// Two were looked at, and the yes names the first: it is no yes to the one that is looked at now, and none to the
+/// first, which is not looked at any more. Neither counts, and nothing is sent.
+#[test]
+fn a_yes_counts_for_the_certificate_that_is_looked_at_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("own", &[], 0);
+    let p = phone(dir.path(), &[]);
+    let number = |name: &str| {
+        let shown = p.gives(&arena, &stand_in::pem(&format!("{name}.pem")));
+        assert_eq!(shown["state"], "look", "{shown}");
+        shown["sha256"].as_str().unwrap().to_string()
+    };
+    let (first, second) = (number("own"), number("own-other"));
+    p.say(json!({"type": "shell_cert_use", "sha256": first, "use": "yes"}), None);
+    for cert in [&first, &second] {
+        p.password_with(&arena, cert);
+        p.says("failed", words::ADD_IT_AGAIN);
+    }
+    // A yes to the one that is looked at is none to the other, though that one is the server's.
+    p.say(json!({"type": "shell_cert_use", "sha256": second, "use": "yes"}), None);
+    p.password_with(&arena, &first);
+    p.says("failed", words::ADD_IT_AGAIN);
+    let w = arena.world();
+    assert_eq!((w.lines, w.bytes, w.asked.len()), (0, 0, 0));
+    assert!(!dir.path().join("arena-ca.pem").exists() && !dir.path().join("arena.wrapped").exists());
+}
+
 /// Arena's own certificate, shown behind one that its key made: it is no CA, and is not offered as one.
 #[test]
 fn a_certificate_that_is_no_ca_is_not_offered_as_one() {
