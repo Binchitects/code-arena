@@ -232,7 +232,12 @@ With an Arena on a computer beside you, say at `192.168.1.20`, that you call `ar
 2. Bring `arena.crt` to the phone, or its text. **Never `arena.key`.**
 3. In the app: **Sign in to Arena**, `arena.home` as its address, and under **Connection** the IP address `192.168.1.20` and the
    certificate.
-4. Compare the SHA-256 it shows with what the command above says of `arena.crt`, and press **Use it**.
+4. Compare the SHA-256 it shows with what this says of `arena.crt` on the computer, and press **Use it**:
+
+       openssl x509 -in arena.crt -noout -fingerprint -sha256
+
+The names after `subjectAltName` are what counts. A certificate made without that part, with the name after `CN` alone, is taken
+by no program as a server's own, and the app says so when it sees one.
 
 The phone has to be in the same network. No name has to be known to your router, and nothing is changed in Android's settings.
 

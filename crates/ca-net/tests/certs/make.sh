@@ -49,6 +49,15 @@ long="20260101000000Z 21250101000000Z"
   own own-expired CA:FALSE "$both" 20200101000000Z 20210101000000Z
   own own-early CA:FALSE "$both" 21200101000000Z 21250101000000Z
 }
+# As openssl makes one when nobody says anything: marked as a CA, and with no name of a server in it, so that no
+# program takes it as a server's own.
+if ! there own-bare; then
+  key own-bare.key
+  # shellcheck disable=SC2086
+  set -- $long
+  openssl req -x509 -new -key own-bare.key -sha256 -not_before "$1" -not_after "$2" -subj "/CN=arena.invalid" \
+    -out own-bare.pem
+fi
 # A CA under a CA, for the reading of a whole chain alone.
 if ! there deep-middle; then
   ca deep-ca "Code Arena tests: the CA on top"

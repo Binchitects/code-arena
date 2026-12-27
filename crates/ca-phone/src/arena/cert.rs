@@ -101,12 +101,17 @@ impl Cert {
         place.hosts().into_iter().filter(is_for).collect()
     }
 
-    /// Why a server's own certificate would be refused at that Arena; none for a CA, which has no names.
+    /// Why a server's own certificate would be refused at that Arena. None for a CA, which has no names: but for one
+    /// that looks like a server's own made without them.
     pub fn is_not_for(&self, place: &Place) -> Option<String> {
+        let all = place.hosts();
         if self.counts == Counts::Ca {
-            return None;
+            // Made by itself and called as Arena is: most likely meant as the server's own, which it cannot be.
+            let called = self.name().filter(|_| self.read.is_by_itself());
+            let as_arena = called.is_some_and(|n| all.iter().any(|host| host.eq_ignore_ascii_case(&n)));
+            return as_arena.then(|| words::names_no_server(all[0], all[1]));
         }
-        let (has, all) = (self.names(place), place.hosts());
+        let has = self.names(place);
         match has.as_slice() {
             [] => Some(words::for_neither(all[0], all[1])),
             [one] if all[0] != all[1] => {
@@ -393,5 +398,19 @@ mod tests {
         assert_eq!(cert("own-expired.pem").until(), 1_609_459_200_000);
         assert_eq!(cert("own.pem").name().as_deref(), Some("arena.invalid"));
         assert_eq!(first(&cert("own.pem").pem()), Some(cert("own.pem")));
+    }
+
+    /// As `openssl req -x509` makes one when it is told a name and nothing else: nobody can tell it from a CA, and no
+    /// program takes it as a server's own.
+    #[test]
+    fn one_called_as_arena_with_no_name_of_a_server_in_it_is_warned_of() {
+        let bare = given(&file("own-bare.pem")).unwrap();
+        assert_eq!((bare.counts, bare.names(&arena())), (Counts::Ca, vec![]));
+        let warned = words::names_no_server("arena.invalid", "gateway.arena.invalid");
+        assert_eq!(bare.is_not_for(&arena()), Some(warned));
+        // For an Arena of another name it may well be the CA that made its certificate.
+        assert_eq!(bare.is_not_for(&Place::of("llm.example", None).unwrap()), None);
+        // One under another CA is no server's own made by hand.
+        assert_eq!(given(&file("deep-middle.pem")).unwrap().is_not_for(&arena()), None);
     }
 }

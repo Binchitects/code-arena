@@ -652,10 +652,13 @@ impl ServerCertVerifier for OnlyLooks {
     }
 }
 
-/// The certificates that answer at `place` under its name, its own first. No request is made and nothing of the
+/// The certificates that answer at `url` under its name, its own first. No request is made and nothing of the
 /// person's is sent, not even a name.
-async fn shown_at(place: &Place) -> Option<(Vec<CertificateDer<'static>>, ServerName<'static>)> {
-    let (host, port) = super::host_of(&place.url);
+pub(super) async fn shown_at(
+    url: &str,
+    address: Option<std::net::IpAddr>,
+) -> Option<(Vec<CertificateDer<'static>>, ServerName<'static>)> {
+    let (host, port) = super::host_of(url);
     let port = port.unwrap_or(443);
     let name = ServerName::try_from(host.to_string()).ok()?;
     let looks = Arc::new(OnlyLooks { crypto: way::crypto(), seen: Default::default() });
@@ -666,7 +669,7 @@ async fn shown_at(place: &Place) -> Option<(Vec<CertificateDer<'static>>, Server
         .with_custom_certificate_verifier(looks.clone())
         .with_no_client_auth();
     let shake = async {
-        let sock = match place.address {
+        let sock = match address {
             Some(a) => tokio::net::TcpStream::connect((a, port)).await?,
             None => tokio::net::TcpStream::connect((host, port)).await?,
         };
@@ -686,7 +689,10 @@ fn ca_of<'a>(
 ) -> Result<&'a CertificateDer<'static>, &'static str> {
     let mut why = words::NO_CA_SHOWN;
     let own = &shown[0];
-    if ca_net::own::read(own).is_some_and(|r| r.is_by_itself()) {
+    if let Some(read) = ca_net::own::read(own).filter(|r| r.is_by_itself()) {
+        if !read.named {
+            return Err(words::NO_SERVER_NAME);
+        }
         // It signed itself, so nobody vouches for it: it can only count as the one it is.
         return match ca_net::own::holds(own, name, UnixTime::now()) {
             Ok(()) => Ok(own),
@@ -736,7 +742,7 @@ async fn looked_at(
         return Err(End::Text(why.unwrap_or_else(|| words::CERTIFICATE.into())));
     }
     // One was trusted for this name already and another one answers now: looked at anew.
-    let (shown, name) = shown_at(place).await.ok_or(End::from(words::AWAY))?;
+    let (shown, name) = shown_at(&place.url, place.address).await.ok_or(End::from(words::AWAY))?;
     let cert = Cert::of(ca_of(&shown, &name)?).ok_or(End::from(words::NO_CA_SHOWN))?;
     let sha256 = cert.sha256();
     let text = match cert.counts {

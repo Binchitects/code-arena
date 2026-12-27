@@ -55,6 +55,7 @@ pub const EXPIRED: &str = "The certificate that answers there is not valid at th
 pub const NO_CA_SHOWN: &str = "Nobody on this phone knows who made the certificate that answers there, and it does not say. Nothing was sent. Open Connection and add its certificate, or pair a computer that uses this Arena.";
 
 pub const UNKNOWN_OWN: &str = "This Arena made its certificate itself, and nobody on this phone knows it. Nothing was sent. Trust it only if this number is the same as the one on the computer where it was made.";
+pub const NO_SERVER_NAME: &str = "The certificate that answers there has no name of a server in it, so it cannot be checked. Nothing was sent. Make it anew for both of Arena's names: the guide says how, under \"Trying it in your own network\".";
 pub const HOLDS_A_KEY: &str = "There is a private key in that file. It was not read any further and nothing of it was kept. Choose the certificate alone, often a .crt or .pem file.";
 pub const NO_CERTIFICATE: &str = "There is no certificate in it. Choose a .crt, .pem, .cer or .der file.";
 pub const SEVERAL_CERTIFICATES: &str =
@@ -82,6 +83,14 @@ pub fn not_for_answers(gateway: &str) -> String {
 
 pub fn not_for_name(name: &str) -> String {
     format!("It is not for {name}, where this phone signs in.")
+}
+
+/// It is marked as a CA, has no name of a server in it, and calls itself as Arena does: made by hand, most likely.
+pub fn names_no_server(name: &str, gateway: &str) -> String {
+    format!(
+        "It has no name of a server in it. As Arena's own certificate it would be refused: make it anew for {}, as the guide says. As the CA that made Arena's it is right.",
+        both(name, gateway)
+    )
 }
 
 fn both(name: &str, gateway: &str) -> String {
@@ -427,6 +436,7 @@ mod tests {
             for_neither("a", "a"),
             not_for_answers("b"),
             not_for_name("a"),
+            names_no_server("a", "b"),
             computer_silent(None),
             answers_at("a", ip),
             answers_at("a", None),

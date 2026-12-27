@@ -581,6 +581,25 @@ fn an_arena_with_a_certificate_of_its_own_is_signed_in_to_by_name_and_number() {
     }
 }
 
+/// A certificate as openssl makes it when it is told a name alone: it is marked as a CA and has no name of a server in
+/// it. That is said where it is looked at, and when it answers: never that another one answers.
+#[test]
+fn a_certificate_with_no_name_of_a_server_in_it_is_said_to_be_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("own-bare", &[], 0);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    p.says("failed", words::NO_SERVER_NAME);
+    let shown = p.gives(&arena, &stand_in::pem("own-bare.pem"));
+    assert_eq!((&shown["state"], &shown["kind"], &shown["names"]), (&json!("look"), &json!("ca"), &json!([])));
+    assert_eq!(shown["text"], words::names_no_server(NAMES[0], NAMES[1]));
+    // Used all the same.
+    let sha256 = p.trusts(&arena, "own-bare");
+    p.password_with(&arena, &sha256);
+    p.says("failed", words::NO_SERVER_NAME);
+    assert_eq!(arena.world().bytes, 0);
+}
+
 /// Opened from the shell's own settings, the form begins with what is known, as it does when the page opens it.
 #[test]
 fn the_form_opened_from_the_settings_says_what_is_known() {

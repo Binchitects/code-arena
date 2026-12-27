@@ -175,8 +175,13 @@ fn cert_told(cert: &Cert, place: Option<&Place>, now: i64) -> Value {
     if let Some(place) = place {
         let [name, gateway] = place.hosts();
         let not = cert.is_not_for(place);
-        // A CA is for whatever it vouches for: both, as far as anybody can say now.
-        m["names"] = if cert.counts == Counts::Ca { json!([name, gateway]) } else { json!(cert.names(place)) };
+        // A CA is for whatever it vouches for: both, as far as anybody can say now. One there is a doubt about is for
+        // neither, so that it is shown as a warning.
+        m["names"] = match cert.counts {
+            Counts::Ca if not.is_none() => json!([name, gateway]),
+            Counts::Ca => json!([]),
+            Counts::Own => json!(cert.names(place)),
+        };
         m["text"] = json!(not.unwrap_or_else(|| words::counts_for(name, gateway)));
     }
     m
@@ -402,6 +407,9 @@ pub(super) async fn tried(core: &Arc<Core>, place: &Place) -> Result<(), String>
             Ok(Err(e)) => {
                 let why = e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>());
                 return Err(match why {
+                    Some(rustls::Error::InvalidCertificate(_)) if shows_the_ca(place, url).await => {
+                        words::NO_SERVER_NAME.into()
+                    }
                     Some(rustls::Error::InvalidCertificate(e)) => refused(e, host, place),
                     _ => words::no_https_at(host),
                 });
@@ -410,6 +418,14 @@ pub(super) async fn tried(core: &Arc<Core>, place: &Place) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+/// Whether what answers at `url` shows, as its own, the very certificate that was given as a CA: one made by hand
+/// without a server's name in it, which no check takes.
+async fn shows_the_ca(place: &Place, url: &str) -> bool {
+    let Some(given) = place.cert().filter(|c| c.counts == Counts::Ca) else { return false };
+    let shown = signin::shown_at(url, place.address).await;
+    shown.is_some_and(|(shown, _)| shown[0].as_ref() == given.der.as_slice())
 }
 
 fn refused(e: &CertificateError, host: &str, place: &Place) -> String {
@@ -553,6 +569,10 @@ mod tests {
         let m = cert_told(&own, None, now);
         assert_eq!((&m["names"], &m["text"]), (&Value::Null, &Value::Null));
         assert_eq!(cert_told(&cert("ca.pem"), Some(&place), now)["kind"], "ca");
+        // A CA that may be meant as the server's own: said as a warning, which the shell draws for fewer than two names.
+        let m = cert_told(&cert("own-bare.pem"), Some(&place), now);
+        assert_eq!((&m["kind"], &m["names"], &m["state"]), (&json!("ca"), &json!([]), &json!("look")));
+        assert_eq!(m["text"], words::names_no_server("arena.invalid", "gateway.arena.invalid"));
         let m = cert_told(&cert("own-expired.pem"), Some(&place), now);
         assert_eq!((&m["state"], &m["text"]), (&json!("not_valid"), &json!(words::NOT_VALID_TODAY)));
     }
