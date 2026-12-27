@@ -2,23 +2,34 @@
 //! whether the driver is in-process (a local window) or on an SSH host (`code-arena ide --ssh HOST`).
 //!
 //! In every window (`remote_*`, answered here, never by a driver):
-//! - `remote_hosts` → `remote_hosts{hosts: [name], recent: [label]}`: `~/.ssh/config`'s hosts and those connected
-//!   to before.
-//! - `remote_connect{host}` → `remote_connect{host, status}`: `probing`, then `ready{home}` (the host has this
-//!   version), `install{os, arch, size}` (it has not, and this computer has the build to upload: the window asks
-//!   the person) or `error{error}`. `remote_install{host}` uploads it (`uploading`, then `ready` or `error`).
+//! - `remote_hosts` → `remote_hosts{hosts: [name], recent: [label], folders: [{host, folder}]}`: `~/.ssh/config`'s
+//!   hosts, those connected to before, and the folders opened there.
+//! - `remote_open{host, folder?, session?}`: a new window on that folder of the host, with that session, or on none
+//!   yet, which it asks for itself (`remote_open{host, folder, error?}`).
+//! - `remote_answer{n, answer, keep}` or `{n, cancel}`: what the person said to ssh's question `n` (see below).
+//! - `remote_log`: this window's log is opened with this computer's program for it.
+//!
+//! A host is connected to by one ssh (`remote::line`), signed in once, over which all of it goes:
+//! - ssh's questions are the window's to ask: `remote_ask{host, n, kind, title, text, again, keep}`, gone with
+//!   `remote_ask_done{n}` (`remote::ask`: whose words they are, and whom an answer is given to).
+//! - `remote_connect{host, status}` says each step: `probing`, `signing_in`, then `install{os, arch, rid, size?, from}`
+//!   (the host has no Code Arena of this version, and a build of it can be sent: the window asks the person;
+//!   `from`: `here`, `github`, or the mirror's name), `downloading{done, size?}`, `uploading{done, size}`, and
+//!   `ready{home}`, or `error{error, why, …}`. `remote_install{host}` is the person's yes, `remote_cancel{host}` ends it.
 //! - `remote_folders{host, path, key}` → `remote_folders{host, …}` as `folders` answers: the host's folders, read by
-//!   a `code-arena ide --stdio --folders` there, kept while the picker is open.
-//! - `remote_open{host, folder, session?}`: a new window on that folder of the host, with that session
-//!   (`remote_open{host, folder, error?}`).
+//!   a `code-arena ide --stdio --folders` on that line, or by the session once one runs. `remote_folder_new{host, path,
+//!   key}` makes one and lists it.
+//! - A window opened with no folder waits for `remote_start{host, folder}`, and its session begins there, on the line
+//!   it has. Another window that has the folder already is brought to the front, and this one closes.
 //!
 //! In a window on a host, also:
-//! - `remote_link{host, state, folder?, error?, retry_in?}` is said to it: `connecting`, `up`, `lost` (it is
+//! - `remote_link{host, state, folder?, error?, why?, retry_in?}` is said to it: `connecting`, `up`, `lost` (it is
 //!   connected again by itself, `retry_in` seconds later: a host that cannot be reached, a link that dropped) or
-//!   `failed` (it waits for the person, `remote_reconnect`: a key or a host key refused, no Code Arena there, one of
-//!   another version, ssh missing here, or a program there that ended the same way three times; trying again by itself
-//!   would only sign in again). A Code Arena there of
-//!   this version that speaks another protocol (another build of it) is passed over by the next probe, which offers
+//!   `failed` (it waits for the person, `remote_reconnect`: a key or a host key refused, a question nobody was asked for,
+//!   no Code Arena there, one of another version, ssh missing here, or a program there that ended the same way three
+//!   times; trying again by itself would only sign in again). A link made by itself asks the person nothing: what they
+//!   let the window keep is given once, and any other question ends it (`why: "asks"`). A Code Arena there of
+//!   this version that speaks another protocol (another build of it) is passed over by the next look, which offers
 //!   this computer's build (`install`) to take its place, until another is put at its path (by hand: the probe's
 //!   mark of it, its `cksum`, is another), which is taken as it is. The link after one that dropped
 //!   resumes its session (`--resume`, the session the last `state` named, in the mode, model and thinking the window
@@ -78,6 +89,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, broadcast, mpsc};
 
+use crate::remote::ask::{Asker, Asks};
+use crate::remote::build::{self, Source};
 use crate::remote::{Failed, Ssh, Target, Why};
 use crate::remote_face::{PROTOCOL, begins_as, check, hello, is_hello};
 
@@ -90,7 +103,7 @@ mod look;
 mod rig;
 mod stops;
 
-use connect::{Step, hosts, reach};
+use connect::{Talk, Word, hosts};
 use from_host::window_s_own;
 use here::here;
 
@@ -109,8 +122,14 @@ pub struct Ctx {
     pub own: crate::remote_way::Own,
     /// This computer's look, for a window on a host.
     look: look::Look,
-    /// Where a host's build is looked for (`remote::build_dirs`).
+    /// Where a host's build is looked for (`build::build_dirs`).
     pub builds: Vec<PathBuf>,
+    /// Which releases one may be fetched from: made when it is looked for, as few windows ever need it.
+    source: Box<dyn Fn() -> Source + Send + Sync>,
+    /// ssh's questions that are open in this window.
+    asks: Arc<Asks>,
+    /// The connects under way, by host: what the person says to each.
+    talks: Mutex<HashMap<String, mpsc::UnboundedSender<Word>>>,
     /// A link whose host says nothing for this long is taken as dropped (its driver says it is there every
     /// [`crate::remote_face::ALIVE_EVERY`]).
     silent_most: Duration,
@@ -124,8 +143,6 @@ pub struct Ctx {
     stale: Mutex<HashMap<String, Stale>>,
     /// The hosts this window's process put its build on.
     uploaded: Mutex<HashSet<String>>,
-    /// The folder pickers open, by host.
-    pickers: Mutex<HashMap<String, mpsc::UnboundedSender<String>>>,
 }
 
 /// A host's Code Arena that says this version and speaks another protocol (a build of it made before or after this
@@ -143,6 +160,7 @@ impl Ctx {
     pub fn of(app: &crate::app::App) -> Arc<Ctx> {
         let exe = crate::own::path().unwrap_or_else(|| PathBuf::from("code-arena"));
         stops::bring_left(&exe, &app.paths.data);
+        let (of, program) = (app.clone(), exe.clone());
         Arc::new(Ctx {
             data: app.paths.data.clone(),
             // ssh reads the system's own home, whatever CODE_ARENA_HOME says.
@@ -151,14 +169,16 @@ impl Ctx {
             program: exe,
             own: crate::remote_way::Own::of(app),
             look: look::Look::of(app),
-            builds: crate::remote::build_dirs(&app.paths.data, app.settings.env()),
+            builds: build::build_dirs(&app.paths.data, app.settings.env()),
+            source: Box::new(move || Source::of(&of, &program)),
+            asks: Arc::default(),
+            talks: Mutex::default(),
             silent_most: SILENT_MOST,
             short_link: SHORT_LINK,
             ready: Mutex::default(),
             marks: Mutex::default(),
             stale: Mutex::default(),
             uploaded: Mutex::default(),
-            pickers: Mutex::default(),
         })
     }
 
@@ -172,6 +192,9 @@ impl Ctx {
             own: Default::default(),
             look: Default::default(),
             builds,
+            source: Box::new(Source::default),
+            asks: Arc::default(),
+            talks: Mutex::default(),
             // The test's hosts say nothing of their own: a test that wants one taken as dropped says when.
             silent_most: Duration::from_secs(600),
             short_link: SHORT_LINK,
@@ -179,7 +202,6 @@ impl Ctx {
             marks: Mutex::default(),
             stale: Mutex::default(),
             uploaded: Mutex::default(),
-            pickers: Mutex::default(),
         }
     }
 
@@ -247,8 +269,11 @@ pub fn local(
 ) -> mpsc::UnboundedSender<Msg> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
     tokio::spawn(async move {
-        while let Some((face, m)) = rx.recv().await {
-            if !hosts(&ctx, &to_ui, &m, None) && to_driver.send((face, m)).is_err() {
+        while let Some((face, mut m)) = rx.recv().await {
+            if ctx.asks.answered(&mut m) || hosts(&ctx, &to_ui, &m, None) {
+                continue;
+            }
+            if to_driver.send((face, m)).is_err() {
                 break;
             }
         }
@@ -292,6 +317,8 @@ pub struct Start {
     pub latest: bool,
     pub fork: bool,
     pub carry_plan: bool,
+    /// No folder was named: the person chooses one before the session is started.
+    pub choose: bool,
 }
 
 impl Start {
@@ -387,6 +414,10 @@ pub struct Link {
     data: PathBuf,
     /// This program, for a Stop brought to the host after the window has gone.
     exe: PathBuf,
+    /// The person said yes to this computer's build being put on the host, while no connect was there to hear it.
+    install: AtomicBool,
+    /// The folder last kept as one opened on the host (`remote::known`).
+    noted: Mutex<Option<String>>,
     /// Connect again now (the person asked, the host was installed, or the window quit). Said only to a link that
     /// waits: one asked meanwhile is not kept for the next wait.
     wake: Notify,
@@ -433,15 +464,36 @@ struct Copies {
 #[derive(Default)]
 pub struct Guards {
     /// The data folder whose `ide.instance` this window holds, and its guard.
-    main: Mutex<Option<(PathBuf, crate::instance::Guard)>>,
+    main: Mutex<Option<Box<(PathBuf, crate::instance::Guard)>>>,
     keys: Mutex<Option<crate::instance::Keys>>,
+    /// The window has no folder yet: the data folder and what a later launch says, for its guard once it has one.
+    later: Mutex<Option<Box<(PathBuf, crate::instance::Heard)>>>,
 }
 
 impl Guards {
+    /// The folder of a window that had none is chosen (`key`, with its host): false when another window answers for it,
+    /// which was brought to the front.
+    fn chosen(&self, key: &Path) -> bool {
+        use crate::instance::{KeyClaim, claim_key};
+        let Some(later) = lock(&self.later).take() else { return true };
+        let (data, heard) = *later;
+        match claim_key(&data, key, true, heard.clone()) {
+            KeyClaim::Shown => {
+                // (Asked again, should the person choose another.)
+                *lock(&self.later) = Some(Box::new((data, heard)));
+                return false;
+            }
+            KeyClaim::Held(k) => *lock(&self.keys) = Some(k),
+            KeyClaim::Elsewhere => {}
+        }
+        self.moved(&[key.to_path_buf()]);
+        true
+    }
+
     /// The host's folder is `keys[0]` now (and the others too, `~` while it is the host's home).
     fn moved(&self, keys: &[PathBuf]) {
         if let (Ok(m), Some(first)) = (self.main.lock(), keys.first())
-            && let Some((data, _)) = m.as_ref()
+            && let Some((data, _)) = m.as_deref()
         {
             crate::instance::moved(data, first);
         }
@@ -460,6 +512,7 @@ impl Guards {
         if let Ok(mut k) = self.keys.lock() {
             k.take();
         }
+        lock(&self.later).take();
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -583,6 +636,8 @@ pub fn remote(
         by_itself: AtomicBool::new(false),
         data: ctx.data.clone(),
         exe: ctx.program.clone(),
+        install: AtomicBool::new(false),
+        noted: Mutex::default(),
         wake: Notify::new(),
         terminals: Mutex::default(),
         forwards: Mutex::default(),
@@ -606,11 +661,19 @@ async fn pump(
     again: mpsc::UnboundedSender<Msg>,
     to_ui: broadcast::Sender<String>,
 ) {
-    while let Some((_, m)) = rx.recv().await {
+    while let Some((_, mut m)) = rx.recv().await {
+        // First of all: what was typed for ssh goes to no other place, whatever became of its question.
+        if ctx.asks.answered(&mut m) {
+            continue;
+        }
         if hosts(&ctx, &to_ui, &m, Some(&link)) || here(&ctx, &link, &m, &again, &to_ui) || ctx.look.asked(&m, &to_ui) {
             continue;
         }
         let kind = m["type"].as_str().unwrap_or("");
+        // What is between the window and this process is never the host's to hear.
+        if kind.starts_with("remote_") {
+            continue;
+        }
         if kind == "term_open"
             && let (Some(id), Ok(mut t)) = (m["id"].as_u64(), link.terminals.lock())
         {
@@ -625,6 +688,8 @@ async fn pump(
         if kind == "quit" {
             link.quitting.store(true, Ordering::SeqCst);
             link.wake.notify_waiters();
+            // One that has no session yet has nothing to end there.
+            ctx.tell(&link.target.label(), Word::Cancel);
         }
         // Hot exit's go to every link from `hot`, the last of each file.
         let hot = matches!(kind, "backup" | "backup_drop");
@@ -764,12 +829,14 @@ const GIT_READS: &[&str] = &["git_status", "git_log", "git_show", "git_branches"
 async fn keep_up(ctx: Arc<Ctx>, link: Arc<Link>, to_ui: broadcast::Sender<String>) {
     let mut delay = 1u64;
     let mut ends = Ends::default();
+    // One for all the links of the window: what the person let it keep is in it.
+    let asker = ctx.asker(&link.target, &to_ui);
     loop {
         if link.quitting.load(Ordering::SeqCst) {
             return;
         }
         link.tell(&to_ui, "connecting", json!({}));
-        let down = up(&ctx, &link, &to_ui).await;
+        let down = up(&ctx, &link, &asker, &to_ui).await;
         // A link that was up is made again at once, and the next that fails to come up waits from the start.
         if matches!(down, Ok(()) | Err(Down::Dropped(_))) {
             delay = 1;
@@ -789,16 +856,18 @@ async fn keep_up(ctx: Arc<Ctx>, link: Arc<Link>, to_ui: broadcast::Sender<String
             terminals_ended(&link, &to_ui);
         }
         match down {
-            Err(Down::Wait(e)) => {
+            Err(Down::Wait(f)) => {
                 // Nobody knows when the next one comes: the words go back now.
                 give_back(&link, &to_ui, &unknown(&link), |_| false);
-                link.tell(&to_ui, "failed", json!({"error": e}));
+                link.tell(&to_ui, "failed", Value::Object(f.said()));
                 woken.await;
                 delay = 1;
                 link.by_itself.store(false, Ordering::SeqCst);
             }
-            Err(Down::Retry(e) | Down::Ended(e)) => {
-                link.tell(&to_ui, "lost", json!({"error": e, "retry_in": delay}));
+            Err(Down::Retry(f) | Down::Ended(f)) => {
+                let mut said = f.said();
+                said.insert("retry_in".into(), json!(delay));
+                link.tell(&to_ui, "lost", Value::Object(said));
                 let asked = tokio::time::timeout(Duration::from_secs(delay), woken).await.is_ok();
                 link.by_itself.store(!asked, Ordering::SeqCst);
                 delay = (delay * 2).min(30);
@@ -829,13 +898,13 @@ impl Ends {
     /// for their numbers (a process's, a time). A host that cannot be reached in between changes nothing; a link that
     /// was up a while, or a wait for the person, begins the count anew.
     fn counted(&mut self, down: Result<(), Down>) -> Result<(), Down> {
-        let Err(Down::Ended(e)) = &down else {
+        let Err(Down::Ended(f)) = &down else {
             if !matches!(down, Err(Down::Retry(_))) {
                 *self = Ends::default();
             }
             return down;
         };
-        let how: String = e.chars().filter(|c| !c.is_ascii_digit()).collect();
+        let how: String = f.text.chars().filter(|c| !c.is_ascii_digit()).collect();
         if how != self.how {
             *self = Ends { how, times: 0 };
         }
@@ -843,93 +912,87 @@ impl Ends {
         if self.times < MOST_ENDS {
             return down;
         }
-        let text =
-            format!("{}. It ended so {MOST_ENDS} times: it is not started again by itself.", e.trim_end_matches('.'));
+        let e = f.text.trim_end_matches('.');
+        let text = format!("{e}. It ended so {MOST_ENDS} times: it is not started again by itself.");
         *self = Ends::default();
-        Err(Down::Wait(text))
+        Err(Down::Wait(Failed::new(f.why, text)))
     }
 }
 
 /// Why a link is not up: to be tried again by itself (after a wait, or at once for one that was up a while and
 /// dropped, for the reason said), or only when the person asks.
 enum Down {
-    Retry(String),
+    Retry(Failed),
     /// The host was reached and its program ended, or said what is no answer: tried again a few times ([`Ends`]).
-    Ended(String),
+    Ended(Failed),
     Dropped(String),
-    Wait(String),
+    Wait(Failed),
 }
 
 impl Down {
     /// As its kind says: what would only try the same sign-in again waits for the person.
     fn of(f: Failed) -> Down {
         match f.why {
-            _ if f.waits() => Down::Wait(f.text),
-            Why::Other => Down::Ended(f.text),
-            _ => Down::Retry(f.text),
+            _ if f.waits() => Down::Wait(f),
+            Why::Other | Why::NoShell | Why::Much => Down::Ended(f),
+            _ => Down::Retry(f),
         }
+    }
+
+    /// It waits for the person, for a reason that is the host's program's.
+    fn wait(text: impl Into<String>) -> Down {
+        Down::Wait(Failed::new(Why::NoProgram, text))
     }
 }
 
-/// One link: probed when the host's program is not known yet, started, the hellos said, then up until it drops.
-async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>) -> Result<(), Down> {
+/// One link: signed in, the host looked at when its program is not known yet, the folder chosen when none was named,
+/// the session started, the hellos said, then up until it drops. All on one ssh.
+async fn up(
+    ctx: &Arc<Ctx>,
+    link: &Arc<Link>,
+    asker: &Arc<Asker>,
+    to_ui: &broadcast::Sender<String>,
+) -> Result<(), Down> {
     let t = link.target.clone();
-    let known = link.program.lock().ok().and_then(|p| p.clone()).or_else(|| ctx.ready_of(&t.label()));
+    let host = t.label();
+    let mut talk = Talk::on(ctx, &host);
+    // One said before this connect could be told of it.
+    if link.quitting.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let person = !link.by_itself.load(Ordering::SeqCst);
+    let mut line = connect::signed_in(ctx, asker, &t, person, &mut talk).await.map_err(Down::of)?;
+    let choose = lock(&link.start).choose && lock(&link.folder).is_none();
+    // (One that has to choose a folder is told where the host's home is.)
+    let known = lock(&link.program).clone().or_else(|| ctx.ready_of(&host)).filter(|_| !choose);
     let program = match known {
         Some(p) => p,
-        None => match reach(ctx, to_ui, &t.label(), Step::Ask).await {
-            Ok(reply) if reply["status"] == "ready" => {
-                ctx.ready_of(&t.label()).ok_or_else(|| Down::Wait("not ready".into()))?
-            }
-            // The window asks the person whether to upload it (`remote_install`, which wakes the link).
-            Ok(reply) => {
-                say(to_ui, reply);
-                return Err(Down::Wait(format!("{} has no Code Arena {}.", t.label(), ca_core::VERSION)));
-            }
-            Err(f) => return Err(Down::of(f)),
-        },
+        None => connect::ready(ctx, to_ui, &t, &mut line, &mut talk, &link.install).await.map_err(Down::of)?,
     };
-    if let Ok(mut p) = link.program.lock() {
-        *p = Some(program.clone());
+    *lock(&link.program) = Some(program.clone());
+    if choose {
+        let folder = connect::choose(ctx, to_ui, &t, &program, &mut line, &mut talk).await.map_err(Down::of)?;
+        let (of, key) = (link.clone(), claim_key(&t, Some(&folder)));
+        // (It speaks to another window, which may take a while to answer.)
+        if !tokio::task::spawn_blocking(move || of.guards.chosen(&key)).await.unwrap_or(true) {
+            say(to_ui, json!({"type": "stop_asked"}));
+            return Err(Down::wait(format!(
+                "{folder} is open on {host} in another window: it was brought to the front."
+            )));
+        }
+        *lock(&link.folder) = Some(folder);
+        lock(&link.start).choose = false;
     }
-    let (folder, session) =
-        (link.folder.lock().ok().and_then(|f| f.clone()), link.session.lock().ok().and_then(|s| s.clone()));
-    let words = link.start.lock().map(|s| s.words(session.as_deref())).unwrap_or_default();
-    let mut child = ctx
-        .ssh
-        .session(&t, &program, folder.as_deref(), &words, false)
-        .spawn()
-        .map_err(|e| Down::of(ctx.ssh.not_started(&e)))?;
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err(Down::Retry("ssh gave no input or output".into()));
-    };
-    let stderr = child.stderr.take();
-    // What the host's driver says on its stderr goes to this computer's log, its last lines kept for a failure.
-    let last = Arc::new(Mutex::new(Vec::<String>::new()));
-    let mut heard = stderr.map(|e| {
-        let last = last.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(e).lines();
-            while let Ok(Some(l)) = lines.next_line().await {
-                crate::log::line(&format!("host: {l}"));
-                if let Ok(mut k) = last.lock() {
-                    k.push(l);
-                    let n = k.len();
-                    if n > 20 {
-                        k.drain(..n - 20);
-                    }
-                }
-            }
-        })
-    });
-    let said_by_ssh = |code: Option<i32>| {
-        let text = last.lock().map(|k| k.join("\n")).unwrap_or_default();
-        crate::remote::why_not(&t, code, &text)
-    };
+    let (folder, session) = (lock(&link.folder).clone(), lock(&link.session).clone());
+    let words = lock(&link.start).words(session.as_deref());
+    let started = line.session(&crate::remote::session_words(&program, folder.as_deref(), &words)).await;
+    let crate::remote::line::Session { mut child, to: mut stdin, from: stdout, words, mut heard } =
+        started.map_err(Down::of)?;
+    let said_by_ssh = |code: Option<i32>| crate::remote::why_ended(&t, code, &words.last());
     // The host's hello is heard first: ours (which may carry the Arena key) goes only to a host of this version.
     let said = Arc::new(Said::new());
     let mut lines = BufReader::new(Heard { inner: stdout, said: said.clone() }).lines();
-    let theirs = match their_hello(&mut lines).await {
+    let theirs = match talk.unless_cancelled(async { Ok(their_hello(&mut lines).await) }).await.map_err(Down::of)? {
         Ok(v) => v,
         Err(e) => {
             let code =
@@ -950,12 +1013,13 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
             return Err(Down::of(Failed::new(said.why, text)));
         }
     };
+    drop(talk);
     if let Err(e) = check(&theirs, PROTOCOL, ca_core::VERSION, "window", "host") {
         // The host's program is not this build after all: it is probed again next time.
         if let Ok(mut p) = link.program.lock() {
             *p = None;
         }
-        return Err(Down::Wait(ctx.refused(&t.label(), &program, &theirs, e)));
+        return Err(Down::wait(ctx.refused(&t.label(), &program, &theirs, e)));
     }
     if let (Some(h), Ok(mut k)) = (theirs["home"].as_str(), link.home.lock()) {
         *k = Some(h.to_string());
@@ -1006,7 +1070,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
                     d.works = false;
                 }
                 lock(&link.kept).done(&link.data);
-                return Err(Down::Wait(e));
+                return Err(Down::Wait(Failed::new(Why::Other, e)));
             }
             Err(Ended::Gone) => {
                 let code =
@@ -1096,6 +1160,12 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
                     break;
                 }
             }
+            // The session's own answer to the window's folder chooser.
+            Ok(Some(l)) if connect::is_answered_there(&l) => {
+                if let Some(v) = connect::answered_there(link, &l) {
+                    say(to_ui, v);
+                }
+            }
             Ok(Some(l)) if window_s_own(&l) => {
                 if !forged {
                     forged = true;
@@ -1156,16 +1226,16 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         }
     };
     if let Some(e) = refused {
-        return Err(Down::Wait(e));
+        return Err(Down::Wait(Failed::new(Why::Other, e)));
     }
     if let Some(e) = broken {
-        return Err(Down::Ended(e));
+        return Err(Down::Ended(Failed::new(Why::Other, e)));
     }
     let short = since.elapsed() < ctx.short_link;
     if silent {
         let e = format!("{} said nothing for {} s: the link to it is taken as dropped.", t.label(), quiet_s(gave));
         // A link that was up a while is made again at once, however many dropped so before it.
-        return Err(if short { Down::Retry(e) } else { Down::Dropped(e) });
+        return Err(if short { Down::Retry(Failed::new(Why::Unreachable, e)) } else { Down::Dropped(e) });
     }
     // A host whose session ends as soon as it begins (a folder that is not there, say) is not started again at
     // once: it waits as a host that cannot be reached does, and says why.
@@ -1270,14 +1340,30 @@ pub fn guard(data: &Path, key: &Path, new: bool, heard: crate::instance::Heard) 
     let h = heard.clone();
     let (main, pet) = match claim(data, key, new, move |v| h(v)) {
         Claim::Shown => return Guarded::Shown,
-        Claim::Held(g) => (Some((data.to_path_buf(), g)), true),
+        Claim::Held(g) => (Some(Box::new((data.to_path_buf(), g))), true),
         Claim::Elsewhere => (None, false),
     };
-    Guarded::Run { guards: Guards { main: Mutex::new(main), keys: Mutex::new(keys) }, pet }
+    Guarded::Run { guards: Guards { main: Mutex::new(main), keys: Mutex::new(keys), later: Mutex::default() }, pet }
 }
 
-/// `code-arena ide --ssh HOST`: the native window on a folder of the host's (`opts.cwd`, its home when none), kept
-/// linked to it until the window closes; the session as `resume` and `opts` say (see [`Start`]).
+/// The desktop's guards for a window on `t` that has no folder yet: `ide.instance` when no window holds it (its PET with
+/// it), under a name no launch asks for, so that two may choose at the same time; its own once the folder is chosen
+/// ([`Guards::chosen`]).
+#[cfg_attr(not(any(feature = "native", test)), allow(dead_code))]
+fn guard_later(data: &Path, t: &Target, heard: crate::instance::Heard) -> Guarded {
+    use crate::instance::{Claim, claim};
+    let none = PathBuf::from(format!("ssh://{}/?{}", t.label(), std::process::id()));
+    let h = heard.clone();
+    let (main, pet) = match claim(data, &none, false, move |v| h(v)) {
+        Claim::Held(g) => (Some(Box::new((data.to_path_buf(), g))), true),
+        Claim::Shown | Claim::Elsewhere => (None, false),
+    };
+    let later = Mutex::new(Some(Box::new((data.to_path_buf(), heard))));
+    Guarded::Run { guards: Guards { main: Mutex::new(main), keys: Mutex::default(), later }, pet }
+}
+
+/// `code-arena ide --ssh HOST`: the native window on a folder of the host's (`opts.cwd`; the person chooses one when
+/// none is named, unless a session of its own folder is taken up), kept linked to it until the window closes; the session as `resume` and `opts` say (see [`Start`]).
 #[cfg(feature = "native")]
 pub async fn window(
     app: &crate::app::App,
@@ -1327,7 +1413,11 @@ pub async fn window(
     });
     let key = claim_key(&t, folder.as_deref());
     let new = session.is_none() && !start.latest;
-    let (guards, pet) = match guard(&app.paths.data, &key, new, heard) {
+    // No folder named: the person chooses one of the host's.
+    start.choose = new && folder.is_none();
+    let guarded =
+        if start.choose { guard_later(&app.paths.data, &t, heard) } else { guard(&app.paths.data, &key, new, heard) };
+    let (guards, pet) = match guarded {
         Guarded::Shown => {
             eprintln!("Code Arena is open on {} already: it was brought to the front.", key.display());
             return Ok(0);
@@ -1413,6 +1503,11 @@ fn follow(link: &Link, line: &str) {
         }
         if let Some(f) = v["folder"].as_str() {
             kept_back(link, f);
+            // The first list offers it from now on.
+            if lock(&link.noted).replace(f.to_string()).as_deref() != Some(f) {
+                let f = f.to_string();
+                connect::keep(&link.data, &link.target.label(), move |k| k.opened(&f));
+            }
         }
         if let (Some(s), Ok(mut k)) = (v["session"].as_str().filter(|s| !s.is_empty()), link.session.lock()) {
             *k = Some(s.to_string());
@@ -2220,14 +2315,17 @@ mod tests {
     #[test]
     fn a_host_that_cannot_be_reached_is_tried_for_ever_and_starts_no_count_anew() {
         let mut ends = Ends::default();
-        let ended = |e: &str| Err(Down::Ended(e.into()));
+        let failed = |e: &str| Failed::new(Why::Other, e);
+        let ended = |e: &str| Err(Down::Ended(failed(e)));
         for _ in 0..50 {
-            assert!(matches!(ends.counted(Err(Down::Retry("refused".into()))), Err(Down::Retry(_))));
+            assert!(matches!(ends.counted(Err(Down::Retry(failed("refused")))), Err(Down::Retry(_))));
         }
         assert!(matches!(ends.counted(ended("killed 12")), Err(Down::Ended(_))));
         assert!(matches!(ends.counted(ended("killed 13")), Err(Down::Ended(_))));
-        assert!(matches!(ends.counted(Err(Down::Retry("refused".into()))), Err(Down::Retry(_))));
-        assert!(matches!(ends.counted(ended("killed 14")), Err(Down::Wait(e)) if e.starts_with("killed 14. It ended")));
+        assert!(matches!(ends.counted(Err(Down::Retry(failed("refused")))), Err(Down::Retry(_))));
+        assert!(
+            matches!(ends.counted(ended("killed 14")), Err(Down::Wait(f)) if f.text.starts_with("killed 14. It ended"))
+        );
         // A link that was up a while: what happened before it is over.
         assert!(matches!(ends.counted(ended("killed 1")), Err(Down::Ended(_))));
         assert!(matches!(ends.counted(ended("killed 2")), Err(Down::Ended(_))));
@@ -3065,6 +3163,31 @@ done
         guards.let_go();
         assert!(matches!(guard(data.path(), &claim_key(&t, Some("/srv/b")), true, none), Guarded::Run { .. }));
         drop(local);
+    }
+
+    #[test]
+    fn two_windows_may_choose_a_folder_at_once_and_the_second_on_the_same_one_raises_the_first() {
+        use crate::instance::{Heard, Verb};
+        let data = tempfile::tempdir().expect("data");
+        let t = Target::parse("dev@box").expect("t");
+        let (tx, shown) = std::sync::mpsc::channel();
+        let heard: Heard = Arc::new(move |v| tx.send(v).unwrap_or(()));
+        let none: Heard = Arc::new(|_| {});
+        let run = |heard: Heard| match guard_later(data.path(), &t, heard) {
+            Guarded::Run { guards, .. } => guards,
+            Guarded::Shown => panic!("one that has no folder yet is nobody's"),
+        };
+        let (first, second) = (run(heard), run(none));
+        assert!(first.keys_held().is_empty() && second.keys_held().is_empty());
+        let app = claim_key(&t, Some("/srv/app"));
+        assert!(first.chosen(&app));
+        assert_eq!(first.keys_held(), std::slice::from_ref(&app));
+        assert!(!second.chosen(&app), "the first has it");
+        assert_eq!(shown.recv_timeout(Duration::from_secs(2)), Ok(Verb::Show));
+        // The person chooses another then.
+        assert!(second.chosen(&claim_key(&t, Some("/srv/b"))));
+        assert_eq!(second.keys_held(), [claim_key(&t, Some("/srv/b"))]);
+        assert_eq!(first.keys_held(), [app]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

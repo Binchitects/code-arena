@@ -157,7 +157,7 @@ async fn once(ssh: &Ssh, k: &Kept) -> Result<bool, String> {
     let t = Target::parse(&k.host)?;
     let words = ["--resume".to_string(), k.session.clone()];
     let mut child = ssh
-        .session(&t, &k.program, k.folder.as_deref(), &words, false)
+        .session(&t, &k.program, k.folder.as_deref(), &words)
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| ssh.not_started(&e).text)?;

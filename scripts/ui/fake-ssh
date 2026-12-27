@@ -13,7 +13,20 @@
 #                   as `TRIES|ANSWER|QUESTION` (made-up answers; `\n` in a question is a line's end). Each is asked
 #                   through SSH_ASKPASS, as ssh does without a terminal, up to TRIES times until ANSWER comes, then
 #                   the host refuses. With BatchMode, or no such program, nothing is asked and ssh ends.
+#   FAKE_SSH_VERSION  what `-V` says (else a new OpenSSH's words)
+#
+# `-V` (its version) and `-G` (how it names a host) reach no host and are not in the log.
 set -u
+case ${1:-} in
+  -V) echo "${FAKE_SSH_VERSION:-OpenSSH_10.2p1 stand-in}" >&2; exit 0 ;;
+  -G)
+    # The host is the last word, `user@host` or its name alone.
+    for dest; do :; done
+    case $dest in *@*) user=${dest%@*} ;; *) user=me ;; esac
+    printf 'user %s\nhostname %s\n' "$user" "${dest##*@}"
+    exit 0
+    ;;
+esac
 [ -n "${FAKE_SSH_HOME:-}" ] || { echo "fake-ssh: FAKE_SSH_HOME is not set" >&2; exit 255; }
 [ -n "${FAKE_SSH_LOG:-}" ] && printf '%s\n' "$*" >>"$FAKE_SSH_LOG"
 nocmd=0 forward="" dest="" batch=0

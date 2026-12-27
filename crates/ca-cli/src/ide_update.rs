@@ -254,9 +254,13 @@ impl Policy {
 
     /// Why GitHub is not asked, in a sentence, or None when it may be.
     pub fn github_barred(&self) -> Option<String> {
-        if !self.check {
-            Some("GitHub is not asked either: update.check is off.".into())
-        } else if !self.github {
+        if !self.check { Some("GitHub is not asked either: update.check is off.".into()) } else { self.fetch_barred() }
+    }
+
+    /// The same for a file the person has just asked to be fetched from there: `update.check`, which is about looking by
+    /// itself, does not bar that.
+    pub fn fetch_barred(&self) -> Option<String> {
+        if !self.github {
             Some("GitHub is not asked: update.github is off.".into())
         } else if self.pinned {
             Some(format!(
@@ -1939,6 +1943,11 @@ mod tests {
     #[test]
     fn what_is_said_when_github_is_not_asked() {
         let why = Policy { github: false, ..on() }.github_barred().expect("barred");
+        // A file the person asks for is fetched though nothing is looked for by itself; where GitHub is barred, it is not.
+        let unasked = Policy { check: false, ..on() };
+        assert!(unasked.github_barred().is_some() && unasked.fetch_barred().is_none());
+        assert_eq!(Policy { github: false, check: false, ..on() }.fetch_barred().as_ref(), Some(&why));
+        assert!(Policy { pinned: true, ..on() }.fetch_barred().is_some());
         let s = barred_said(Some("https://a.example"), true, "1.5.0", &why);
         assert!(
             s.starts_with("This Arena (https://a.example) serves no Code Arena builds") && s.ends_with(&why),

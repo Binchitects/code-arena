@@ -15,6 +15,7 @@ const FILE: &str = "remote-known.json";
 
 /// The most folders kept of a host, and the most chats.
 const MOST_FOLDERS: usize = 10;
+#[allow(dead_code)] // With `has_chat`.
 const MOST_CHATS: usize = 500;
 
 /// One host, by its label (`Target::label`).
@@ -45,6 +46,7 @@ impl Known {
         first(&mut self.folders, folder, MOST_FOLDERS);
     }
 
+    #[allow(dead_code)] // No window tells the chats of a host yet.
     pub fn has_chat(&mut self, id: &str) {
         first(&mut self.chats, id, MOST_CHATS);
     }

@@ -99,7 +99,7 @@ pub fn waited_for(done: impl Fn() -> bool, what: &str) {
 }
 
 /// Not a test: a window's process without its window, for `scripts/quality/ssh_ask.sh`, which plays the window. The
-/// first line of its input says which host (`{host, folder?, session?, program?}`), each after it is a message of the
+/// first line of its input says which host (`{host, folder?, session?, program?, choose?}`), each after it is a message of the
 /// window's, and each message to the window is a line of its output. It goes as a window does when its input ends.
 /// Folders, settings and ssh are what the environment says (`CODE_ARENA_HOME`, `CODE_ARENA_SSH`), so it is run by hand
 /// only.
@@ -135,8 +135,8 @@ async fn a_window_spoken_to_over_its_input_and_output() {
             }
         }
     });
-    let (send, link, task) =
-        remote(Arc::new(ctx), t, word("folder"), word("session"), Start::default(), to_ui, Guards::default());
+    let start = Start { choose: first["choose"] == true, ..Start::default() };
+    let (send, link, task) = remote(Arc::new(ctx), t, word("folder"), word("session"), start, to_ui, Guards::default());
     let (tx, mut asked) = mpsc::unbounded_channel::<Value>();
     std::thread::spawn(move || std::iter::from_fn(next).try_for_each(|m| tx.send(m)));
     while let Some(m) = asked.recv().await {
