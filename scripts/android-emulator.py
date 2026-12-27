@@ -32,6 +32,8 @@ TITLE = "Count the shelves"
 LONG = 60
 # How long Android's own movements take, by its settings.
 MOVES = ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
+# How long a screen is given to be drawn before its picture is taken.
+DRAWN = 1
 # How long a phone's lock stays open before the phone counts as open.
 SETTLED = 10
 PAIR = re.compile(os.environ.get("PAIR_WORDS") or r"connect a computer|pair a computer|add a computer|^read the code$", re.IGNORECASE)
@@ -190,6 +192,8 @@ class Android:
         self.apk = apk
         self.reversed = 0
         self.locks = False
+        self.pictures = 0
+        self.night = ""
 
     def adb(self, *args: str, may_fail: bool = False) -> str:
         done = subprocess.run(["adb", *args], capture_output=True, text=True, errors="replace", timeout=3 * LONG)
@@ -233,6 +237,22 @@ class Android:
         wide, high = map(int, re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))[-1])
         return high, wide
 
+    def picture(self, name: str) -> None:
+        """What a person sees, kept in OUT. A screen that shows a secret is black in it, by the app's own doing: of
+        pairing, of signing in and of a certificate there is none, and no build of the app allows one."""
+        out = os.environ.get("OUT")
+        if not out:
+            return
+        # What was asked for is drawn a moment after its words are there.
+        time.sleep(DRAWN)
+        done = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=LONG)
+        if not done.stdout.startswith(b"\x89PNG"):
+            print(f"no picture of {name}: {done.stderr.decode(errors='replace').strip()[-200:]}", file=sys.stderr)
+            return
+        self.pictures += 1
+        Path(out).mkdir(parents=True, exist_ok=True)
+        Path(out, f"{self.pictures:02}-{name}.png").write_bytes(done.stdout)
+
     # ---- the walk's own words ----
 
     def begins(self, port: int) -> None:
@@ -243,6 +263,8 @@ class Android:
         self.shell("settings", "put", "global", "hide_error_dialogs", "1")
         for moves in MOVES:
             self.shell("settings", "put", "global", moves, "0")
+        self.night = self.shell("cmd", "uimode", "night", may_fail=True).rpartition(":")[2].strip()
+        self.shell("cmd", "uimode", "night", "no", may_fail=True)
         self.shell("locksettings", "set-pin", PIN)
         self.locks = True
         self.awake()
@@ -293,8 +315,10 @@ class Android:
         return any(APP in line for line in said.splitlines() if "topResumedActivity" in line)
 
     def gives_code(self, code: str) -> None:
-        self.tap(wait("the page's button that opens pairing", lambda: self.find(
-            lambda part: PAIR.search(part.text) or PAIR.search(part.says))))
+        opens = wait("the page's button that opens pairing", lambda: self.find(
+            lambda part: PAIR.search(part.text) or PAIR.search(part.says)))
+        self.picture("first-start")
+        self.tap(opens)
         self.press("pair_code")
         self.shell("input", "text", code)
         wait("the code in its field", lambda: self.find(lambda part: part.id == "pair_code" and code in part.text))
@@ -311,6 +335,37 @@ class Android:
 
     def shows(self, title: str) -> None:
         wait(f"“{title}” on the screen", lambda: self.word(title))
+
+    def own_screens(self, title: str) -> None:
+        """The app's own screens that are no secret, by day and at night."""
+        self.picture("list")
+        self.tap(wait("the page's button for the settings", lambda: self.find(
+            lambda part: "Settings" in (part.text, part.says))))
+        wait("the settings", lambda: self.named("bar_back") and self.named("connection"))
+        self.picture("settings")
+        # Signed out, it opens the sign-in with its fold open: two fields of it are there.
+        self.press("connection")
+        wait("the IP address under Connection", lambda: self.named("arena_address"))
+        self.press("bar_back")
+        self.press("open_about")
+        wait("About", lambda: self.named("open_licences"))
+        self.picture("about")
+        self.shell("cmd", "uimode", "night", "yes")
+        wait("About at night", lambda: self.named("open_licences"))
+        self.picture("about-at-night")
+        self.press("open_licences")
+        wait("the licences", lambda: self.named("bar_back") and not self.named("open_licences"))
+        self.picture("licences-at-night")
+        self.press("bar_back")
+        wait("About again", lambda: self.named("open_licences"))
+        self.press("bar_back")
+        wait("the settings again", lambda: self.named("connection"))
+        self.picture("settings-at-night")
+        self.press("bar_back")
+        self.shows(title)
+        self.picture("list-at-night")
+        self.shell("cmd", "uimode", "night", "no")
+        self.shows(title)
 
     def turned_and_back(self, title: str) -> None:
         before = self.pid()
@@ -344,6 +399,7 @@ class Android:
             return any("BiometricPrompt" in line for line in focus.splitlines() if "mCurrentFocus" in line)
 
         wait("the app asks for the screen lock", asks)
+        self.picture("locked")
         self.pin()
         self.shows(title)
 
@@ -354,17 +410,20 @@ class Android:
         return "\n".join(([said] if APP in said else []) + silent)
 
     def leaves(self, out: str | None) -> None:
-        """What stood there, said here too: a run is read by its log. No picture: pairing's screens are in none."""
+        """What stood there, said here too: a run is read by its log."""
         seen = [f"{part.id or '-'}\t{'(secret)' if part.secret else part.text or part.says}"
                 for part in self.screen() if part.text or part.says or part.id]
         print("on the screen:", *(seen or ["nothing that can be read"]), sep="\n  ", file=sys.stderr)
         if out:
             Path(out).mkdir(parents=True, exist_ok=True)
+            self.picture("where-it-stopped")
             Path(out, "screen.txt").write_text("\n".join(seen) + "\n", "utf-8")
             Path(out, "windows.txt").write_text(self.shell("dumpsys", "window", "windows", may_fail=True), "utf-8")
 
     def ends(self) -> None:
         self.adb("uninstall", APP, may_fail=True)
+        if self.night in ("yes", "no", "auto"):
+            self.shell("cmd", "uimode", "night", self.night, may_fail=True)
         for setting in ("hide_error_dialogs", *MOVES):
             self.shell("settings", "delete", "global", setting, may_fail=True)
         if self.reversed:
@@ -441,6 +500,7 @@ class Engine:
             for call, m in list(self.lines)))
 
     turned_and_back = None  # Nothing of the engine's turns with the phone.
+    own_screens = None  # Nor has it a screen.
 
     def killed_and_opened(self, title: str) -> None:
         self.runs.kill()
@@ -480,6 +540,11 @@ def walk(computer: Computer, phone: Android | Engine) -> None:
     phone.paired()
     phone.shows(TITLE)
     step("paired by the pasted code, and the computer's list is there")
+    if phone.own_screens:
+        phone.own_screens(TITLE)
+        step("the settings, Connection, About and the licences, by day and at night")
+    else:
+        print("not tried here: the app's own screens", flush=True)
     if phone.turned_and_back:
         phone.turned_and_back(TITLE)
         step("turned, turned back, put behind by Back and opened again")
@@ -530,6 +595,11 @@ def read_right() -> None:
     phone.adb = lambda *args, may_fail=False: said.append(args) or ""
     phone.shell("input", "text", "a b;c")
     assert said == [("shell", "input text 'a b;c'")], said
+    # What the walk presses by its name is there under that name.
+    names = (ROOT / "android/app/src/main/res/values/ids.xml").read_text("utf-8")
+    walks = Path(__file__).read_text("utf-8")
+    for name in re.findall(r'(?:press|named)\("(\w+)"\)', walks):
+        assert f'name="{name}"' in names or name == "aerr_wait", name
 
 
 def main() -> int:

@@ -241,7 +241,7 @@ jobs:
           echo "::error::The phone had not started after ten minutes."
           exit 1
       # Its two words are the APK and the program. The phone is started and answers adb; adb is on the PATH, and what the
-      # script leaves in the folder $OUT is kept with a run that failed.
+      # script leaves in the folder $OUT is kept with the run: also of one that passed, for its pictures of the screens.
       - name: The app, installed and used
         if: steps.script.outputs.there == 'true'
         timeout-minutes: 25
@@ -251,7 +251,7 @@ jobs:
       - name: What the phone said
         if: failure() && steps.script.outputs.there == 'true'
         run: timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d >"$OUT/logcat.txt" || true
-      - if: failure() && steps.script.outputs.there == 'true'
+      - if: "!cancelled() && steps.script.outputs.there == 'true'"
         uses: actions/upload-artifact@v7
         with:
           name: android-emulator
