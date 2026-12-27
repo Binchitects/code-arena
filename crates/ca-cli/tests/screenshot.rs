@@ -250,14 +250,19 @@ async fn it_is_offered_where_there_is_a_screen_and_listed_for_a_small_window() {
         p.requests()[at].clone()
     };
     let has = |body: &Value| tools(body).contains(&"screenshot".to_string());
+    // By its whole name among those listed for later: where a browser is installed, `browser_screenshot` is one.
+    let listed_in = |body: &Value| {
+        let all = body["tools"].to_string();
+        let names = all.split("Listed: ").nth(1).and_then(|l| l.split('.').next()).unwrap_or_default();
+        names.split(", ").any(|n| n == "screenshot")
+    };
     let with = first(&[]);
     let small = !tools(&with).contains(&"code_search".to_string());
     // A window nobody has said the size of is a small one or a large one by the model's list: either way it is found.
-    let listed = with["tools"].to_string().contains("Listed: ") && with["tools"].to_string().contains("screenshot");
-    assert!(if small { listed } else { has(&with) }, "{:?}", tools(&with));
+    assert!(if small { listed_in(&with) } else { has(&with) }, "{:?}", tools(&with));
     for elsewhere in [("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22"), ("WAYLAND_DISPLAY", "")] {
         let without = first(&[elsewhere]);
-        assert!(!has(&without) && !without["tools"].to_string().contains("screenshot,"), "{elsewhere:?}");
+        assert!(!has(&without) && !listed_in(&without), "{elsewhere:?}");
         let more = with["tools"].to_string().len() - without["tools"].to_string().len();
         println!("with a screen: {more} B more in the tools of every request");
         assert!(more <= 700, "{more} B");
