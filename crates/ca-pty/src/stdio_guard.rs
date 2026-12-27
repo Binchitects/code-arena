@@ -8,6 +8,15 @@
 #[cfg(windows)]
 pub use imp::take_stdio;
 
+/// What is started from here on gets no handle of this process' own standard input, output and error but those it is
+/// given. On Windows a program inherits them beside its own, whatever its own are: one that lives on would keep the
+/// caller's pipe open, and whoever reads this process' output to its end would wait for as long as that one lives.
+/// Elsewhere there is nothing to do: they are replaced by the program's own.
+pub fn keep_stdio() {
+    #[cfg(windows)]
+    imp::keep_stdio();
+}
+
 /// Where the process's standard output and standard error point once the protocol has taken the output `out`: the
 /// output goes to the error (`err`) and the error stays, or both go to `null` when there is no error or it is the
 /// very handle of the protocol (a launcher that merges them): anything written to either would be in the protocol.
@@ -125,6 +134,13 @@ mod imp {
         #[allow(unsafe_code)]
         let done = unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
         if done == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    pub fn keep_stdio() {
+        for h in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().filter_map(std_handle) {
+            // One that cannot be marked is inherited as before: the program is started all the same.
+            let _ = not_inherited(h);
+        }
     }
 
     fn set_std(which: u32, h: HANDLE) -> std::io::Result<()> {

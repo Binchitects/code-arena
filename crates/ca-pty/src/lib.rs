@@ -20,6 +20,7 @@ pub mod process;
 mod stdio_guard;
 pub mod tray;
 
+pub use stdio_guard::keep_stdio;
 #[cfg(windows)]
 pub use stdio_guard::take_stdio;
 

@@ -647,6 +647,9 @@ pub fn window(
 
 #[cfg(feature = "native")]
 mod dialog {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use ca_phone::wire::names::{Way, find};
     use tokio::sync::broadcast;
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -699,7 +702,7 @@ mod dialog {
 
     /// Says the dialog's words to the process, found or started at the first of them, for as long as the window lives.
     fn speaks(data: &Path, asked: &mpsc::Receiver<Value>, to_ui: &broadcast::Sender<String>) {
-        let mut line: Option<TcpStream> = None;
+        let mut line: Option<Line> = None;
         for m in asked {
             // On the line there is; where that broke since the last word, on a new one, once.
             let mut why = None;
@@ -713,7 +716,7 @@ mod dialog {
                         }
                     }
                 }
-                let said = line.as_ref().is_some_and(|out| says(out, &m).is_ok());
+                let said = line.as_ref().is_some_and(|line| line.says(&m).is_ok());
                 if said {
                     why = None;
                     break;
@@ -726,30 +729,45 @@ mod dialog {
             }
         }
         if let Some(line) = line {
-            let _ = line.shutdown(std::net::Shutdown::Both);
+            let _ = line.out.shutdown(std::net::Shutdown::Both);
         }
     }
 
-    fn says(mut out: &TcpStream, m: &Value) -> std::io::Result<()> {
-        out.write_all(format!("{m}\n").as_bytes())
+    /// The line to the process, and whether it was heard to end. That is not left to the socket: on macOS one that the
+    /// other side closed can take a word still, which nobody reads and nobody answers.
+    struct Line {
+        out: TcpStream,
+        ended: Arc<AtomicBool>,
     }
 
-    fn joined(data: &Path, to_ui: broadcast::Sender<String>) -> Result<TcpStream, String> {
+    impl Line {
+        fn says(&self, m: &Value) -> std::io::Result<()> {
+            if self.ended.load(Ordering::Acquire) {
+                return Err(std::io::ErrorKind::NotConnected.into());
+            }
+            (&self.out).write_all(format!("{m}\n").as_bytes())
+        }
+    }
+
+    fn joined(data: &Path, to_ui: broadcast::Sender<String>) -> Result<Line, String> {
         let gone = |e: std::io::Error| format!("The process that answers phones did not answer: {e}");
         let there = PHONE.there(data).ok_or("Nothing answers phones here.")?;
         let line = there.talk().map_err(gone)?;
         let out = line.get_ref().try_clone().map_err(gone)?;
+        let ended = Arc::new(AtomicBool::new(false));
+        let told_ended = ended.clone();
         std::thread::Builder::new()
             .name("phones-dialog-in".into())
             .spawn(move || {
                 let end = line.get_ref().try_clone();
                 reads(line, |m| to_ui.send(told(m).to_string()).is_ok());
-                // A word that is written after this finds its line closed.
+                // A word that is said after this goes on a new line; the process hears that this one is over.
+                told_ended.store(true, Ordering::Release);
                 let _ = end.map(|s| s.shutdown(std::net::Shutdown::Both));
                 not_done(&to_ui, &json!({"type": "phones"}), "Phones are answered no more.");
             })
             .map_err(gone)?;
-        Ok(out)
+        Ok(Line { out, ended })
     }
 
     /// A message of the process' for the window: a code with its squares.
@@ -774,6 +792,12 @@ mod dialog {
             paths
         }
 
+        /// What the window is told next; a fault where nothing comes, not a wait without end.
+        async fn heard(ui: &mut broadcast::Receiver<String>) -> Value {
+            let told = tokio::time::timeout(Duration::from_secs(60), ui.recv()).await;
+            serde_json::from_str(&told.expect("told in time").expect("told")).expect("json")
+        }
+
         #[tokio::test]
         async fn with_phones_off_the_dialog_is_told_so_and_nothing_begins() {
             let home = tempfile::tempdir().expect("home");
@@ -783,7 +807,7 @@ mod dialog {
             let window = between(paths.clone(), to_driver, to_ui);
             for word in ["phones", "phone_code", "phone_code_end", "phone_allow", "phone_rights", "phone_remove"] {
                 window.send((1, json!({"type": word, "n": 7}))).expect("sent");
-                let told: Value = serde_json::from_str(&ui.recv().await.expect("told")).expect("json");
+                let told = heard(&mut ui).await;
                 assert_eq!(told, json!({"type": "phone_error", "n": 7, "of": word, "text": OFF}));
             }
             // All else is the driver's, in its order and whole.
@@ -817,15 +841,15 @@ mod dialog {
             let (to_ui, mut ui) = broadcast::channel(16);
             let window = between(paths, to_driver, to_ui);
             window.send((1, json!({"type": "phone_code", "n": 4}))).expect("sent");
-            let told: Value = serde_json::from_str(&ui.recv().await.expect("told")).expect("json");
+            let told = heard(&mut ui).await;
             assert_eq!((&told["text"], &told["n"], &told["size"]), (&json!("abc"), &json!(4), &json!(21)));
             assert_eq!(told["dark"].as_str().map(str::len), Some(21 * 21));
             // It went: the dialog hears of it.
-            let told: Value = serde_json::from_str(&ui.recv().await.expect("told")).expect("json");
+            let told = heard(&mut ui).await;
             assert_eq!((&told["type"], &told["of"]), (&json!("phone_error"), &json!("phones")));
             // The next word finds its line broken: it is said on another one, and nobody has to press twice.
             window.send((1, json!({"type": "phone_code", "n": 5}))).expect("sent");
-            let told: Value = serde_json::from_str(&ui.recv().await.expect("told")).expect("json");
+            let told = heard(&mut ui).await;
             assert_eq!((&told["type"], &told["n"]), (&json!("phone_code"), &json!(5)), "{told}");
             drop(open);
         }

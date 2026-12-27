@@ -130,6 +130,13 @@ fn wait(child: &mut Child, grace: Duration) -> Option<i32> {
     }
 }
 
+/// For a program that lives on after this one: no console window of its own, and nothing of this one's input and output,
+/// which it would hold open on Windows for as long as it lives.
+pub fn stays(program: &mut Command) {
+    quiet(program);
+    ca_pty::keep_stdio();
+}
+
 /// No console window of its own on Windows.
 pub fn quiet(program: &mut Command) {
     #[cfg(windows)]

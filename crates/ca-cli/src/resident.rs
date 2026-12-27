@@ -32,7 +32,7 @@ mod page;
 #[cfg(feature = "native")]
 mod stay;
 
-pub use children::quiet;
+pub use children::{quiet, stays};
 #[cfg(feature = "native")]
 pub use desk::hints;
 #[cfg(feature = "native")]
@@ -70,7 +70,7 @@ pub fn start(program: &Path, login: bool) -> std::io::Result<()> {
     let mut c = Command::new(program);
     c.args(["pet", "stay"]).args(login.then_some("--login"));
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    children::quiet(&mut c);
+    children::stays(&mut c);
     let mut child = c.spawn()?;
     // Reaped when it ends before this process does.
     std::thread::spawn(move || child.wait());

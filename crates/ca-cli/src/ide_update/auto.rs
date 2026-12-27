@@ -305,7 +305,7 @@ pub fn begin(settings: &Settings, data: &Path) -> Option<Child> {
     let _ = std::fs::create_dir_all(data);
     let mut c = Command::new(crate::own::path()?);
     c.args(WORDS).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).current_dir(data);
-    crate::resident::quiet(&mut c);
+    crate::resident::stays(&mut c);
     match c.spawn() {
         Ok(child) => Some(child),
         Err(e) => {
@@ -1087,7 +1087,7 @@ pub fn at_end(paths: &ca_core::Paths) {
     c.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script]);
     // Not in the program's own folder, which Scoop moves.
     c.current_dir(&paths.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    crate::resident::quiet(&mut c);
+    crate::resident::stays(&mut c);
     if let Err(e) = c.spawn() {
         crate::log::line(&format!("the update after the end was not started: {e}"));
     }

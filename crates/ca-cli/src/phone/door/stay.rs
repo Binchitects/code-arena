@@ -139,7 +139,7 @@ pub fn start(program: &Path) -> std::io::Result<()> {
     }
     let mut c = Command::new(program);
     c.args(["phone", "serve"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    crate::resident::quiet(&mut c);
+    crate::resident::stays(&mut c);
     let mut child = c.spawn()?;
     // Reaped when it ends before this process does.
     std::thread::spawn(move || child.wait());

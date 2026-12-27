@@ -647,7 +647,7 @@ impl Stay {
             c.current_dir(home);
         }
         c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        children::quiet(&mut c);
+        children::stays(&mut c);
         match c.spawn() {
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(e) => crate::log::line(&format!("the IDE was not started: {e}")),

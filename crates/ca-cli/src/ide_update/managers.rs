@@ -185,6 +185,8 @@ pub fn last_words(said: &str) -> String {
 mod tests {
     use super::*;
 
+    // Homebrew's paths are those of macOS and Linux: it is on no other system.
+    #[cfg(unix)]
     #[test]
     fn homebrew_is_the_one_that_installed_it_and_is_given_one_formula() {
         let dir = tempfile::tempdir().expect("dir");
@@ -202,8 +204,9 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_version_the_person_chose_stays() {
+    fn a_version_the_person_chose_of_homebrews_stays() {
         let dir = tempfile::tempdir().expect("dir");
         let exe = dir.path().join("Cellar/code-arena/2.13.0/bin/code-arena");
         assert_eq!(chosen(Manager::Homebrew, &exe), None);
@@ -211,7 +214,11 @@ mod tests {
         assert!(chosen(Manager::Homebrew, &old).expect("chosen").contains("code-arena@2.4.1"));
         std::fs::create_dir_all(dir.path().join("var/homebrew/pinned/code-arena")).expect("pinned");
         assert!(chosen(Manager::Homebrew, &exe).expect("pinned").contains("brew pin"));
+    }
 
+    #[test]
+    fn a_version_the_person_chose_of_scoops_stays() {
+        let dir = tempfile::tempdir().expect("dir");
         let app = dir.path().join("current");
         std::fs::create_dir_all(&app).expect("app");
         let exe = app.join("code-arena.exe");

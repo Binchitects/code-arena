@@ -707,6 +707,9 @@ fn a_message_queued_in_an_editor_is_about_what_was_selected_as_it_was_sent() {
     next.says("Done.");
 }
 
+/// Where the person types. Without the space after it: Windows' console draws an empty end of a line as cleared.
+const PROMPT: &str = "›";
+
 /// The terminal's chat: what it showed since the last wait, and its keys.
 struct Chat {
     pty: ca_pty::Pty,
@@ -762,7 +765,7 @@ impl Chat {
 async fn in_the_terminal_ctrl_o_queues_and_what_ctrl_c_holds_is_there_after_a_restart_for_every_face() {
     let p = Place::new();
     let mut chat = Chat::start(&p, &[]);
-    chat.until("› ");
+    chat.until(PROMPT);
     chat.press(b"first\r");
     let first = p.asked();
     // Into the run, taken before what is typed after it.
@@ -802,7 +805,7 @@ async fn in_the_terminal_ctrl_o_queues_and_what_ctrl_c_holds_is_there_after_a_re
 async fn the_terminal_closed_while_a_queued_message_runs_does_not_offer_that_one_again() {
     let p = Place::new();
     let mut chat = Chat::start(&p, &[]);
-    chat.until("› ");
+    chat.until(PROMPT);
     chat.press(b"first\r");
     let first = p.asked();
     chat.press(b"shelf\x0f");
@@ -828,7 +831,7 @@ async fn the_terminal_closed_while_a_queued_message_runs_does_not_offer_that_one
 async fn in_the_terminal_one_asked_for_of_a_held_queue_does_not_begin_after_ctrl_c() {
     let p = Place::new();
     let mut chat = Chat::start(&p, &[]);
-    chat.until("› ");
+    chat.until(PROMPT);
     chat.press(b"first\r");
     let first = p.asked();
     // A command cannot go into the run: asked for now, it is the next to run. The queue is held by the person.
