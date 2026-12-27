@@ -1112,12 +1112,12 @@
   cursor: pointer;
 }
 
-:root[data-host="browser"] select option {
+:root[data-host="browser"] :is(.pn-view, .view-panel, .context-panel, .sched, .trust-dialog) select option {
   color: var(--c-menu-fg);
   background: var(--c-menu-bg);
 }
 
-:root[data-host="browser"] input[type="checkbox"] {
+:root[data-host="browser"] :is(.pn-view, .view-panel, .context-panel, .sched, .trust-dialog) input[type="checkbox"] {
   appearance: none;
   display: inline-grid;
   place-content: center;
@@ -1134,12 +1134,12 @@
   cursor: pointer;
 }
 
-:root[data-host="browser"] input[type="checkbox"]:checked::before {
+:root[data-host="browser"] :is(.pn-view, .view-panel, .context-panel, .sched, .trust-dialog) input[type="checkbox"]:checked::before {
   content: "\eab2";
   font: normal 14px/1 "arena-icons";
 }
 
-:root[data-host="browser"] input[type="checkbox"]:disabled {
+:root[data-host="browser"] :is(.pn-view, .view-panel, .context-panel, .sched, .trust-dialog) input[type="checkbox"]:disabled {
   opacity: 0.5;
   cursor: default;
 }
