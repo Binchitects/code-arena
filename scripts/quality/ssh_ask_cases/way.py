@@ -14,6 +14,8 @@ import time
 
 WORK = "/config/work"
 KEY = "sk-made-up-for-this-1"
+# What the window's one ssh runs on the host: a shell that is told the rest, the session among it, over the line.
+SHELL = "echo ca_sh"
 LARGE = 200
 
 
@@ -157,9 +159,8 @@ def a_host_with_no_network_answers_and_runs_tools_through_the_window(host):
     asked = turns(arena)
     check(len(asked) == 3 and all(a[1].get("authorization") == f"Bearer {KEY}" for a in asked), f"{len(asked)} turns")
     says_no_key(host, w)
-    # Every request came over the one ssh that carries the session.
-    long = [r for r in host.runs() if "--stdio" in r]
-    check(len(long) == 1 and not any(" -L " in r for r in host.runs()), f"{host.runs()}")
+    # Every request came over the one ssh there is, which carries the session too.
+    check(len(host.runs()) == 1 and SHELL in host.runs()[0] and " -L " not in host.runs()[0], f"{host.runs()}")
     w.close()
 
 
@@ -219,7 +220,7 @@ def ssh_of(w):
             words = (p / "cmdline").read_text().split("\0")
         except (OSError, ValueError):
             continue
-        if parent == w.process.pid and any("--stdio" in x for x in words):
+        if parent == w.process.pid and any(SHELL in x for x in words):
             return int(p.name)
     return None
 
