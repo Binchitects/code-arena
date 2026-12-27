@@ -475,3 +475,19 @@ async fn a_copy_is_never_larger_than_its_most_nor_waits_for_a_host_that_stopped_
     copy_most(&said[..1024], &to, 1024, Duration::from_secs(5)).await.expect("as much as the most");
     assert_eq!(std::fs::read(&to).expect("copy").len(), 1024);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_socket_s_place_is_in_a_folder_of_its_owner_s_alone_and_short_enough_for_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().expect("temp");
+    let open = d.path().join("ask");
+    std::fs::create_dir(&open).expect("dir");
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let (a, b) = (private_socket(d.path(), "ask").expect("a place"), private_socket(d.path(), "ask").expect("another"));
+    assert_ne!(a, b);
+    assert_eq!(std::fs::metadata(&open).expect("dir").permissions().mode() & 0o777, 0o700);
+    std::os::unix::net::UnixListener::bind(&a).expect("a socket there");
+    let far = d.path().join("x".repeat(MOST_SOCKET_PATH));
+    assert!(private_socket(&far, "ask").is_err());
+}

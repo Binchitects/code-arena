@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::app::App;
+use crate::remote_way::{Through, To, Way, way_to};
 
 /// Where a server's first connecting stands, for the calls that wait for it.
 #[derive(Debug, Clone)]
@@ -90,6 +91,9 @@ pub struct Server {
     on_arena: Option<ca_arena::ArenaClient>,
     /// Core Intel's, where its name may be one this computer does not know: reached at Arena's own address then.
     elsewhere: Option<crate::core_intel::Elsewhere>,
+    /// Arena's and Core Intel's in a session on a host, when they are asked through the window's computer: its spec
+    /// keeps the true address.
+    door: Option<Through>,
     /// Wakes its connecting to try again now (the IDE's Try again).
     pub wake: Arc<Notify>,
     /// Its tools that only read, whatever it says of them (a preset's own, by name): they never ask.
@@ -126,6 +130,16 @@ struct Opened {
 }
 
 impl Server {
+    /// The server asked that way: none when it is not to be asked from here.
+    fn asked(mut self, way: Way) -> Option<Server> {
+        match way {
+            Way::Straight => {}
+            Way::Door(d) => (self.door, self.elsewhere) = (Some(d), None),
+            Way::Shut => return None,
+        }
+        Some(self)
+    }
+
     fn new(name: &str, title: &str, spec: Spec, prefixed: bool, trusted: bool) -> Self {
         Server {
             name: name.into(),
@@ -138,6 +152,7 @@ impl Server {
             next_try: Arc::new(Mutex::new(None)),
             on_arena: None,
             elsewhere: None,
+            door: None,
             wake: Arc::new(Notify::new()),
             reads: &[],
             hint: None,
@@ -268,7 +283,9 @@ impl Server {
                     (None, None) => None,
                 };
                 let (headers, live) = (headers.clone(), live.clone());
-                if let Some(e) = &self.elsewhere {
+                if let Some(d) = &self.door {
+                    Client::http_by(d.client.clone(), &d.url, Some(d.key.clone()), headers, live)
+                } else if let Some(e) = &self.elsewhere {
                     Client::http_by(e.client(ca.as_deref())?, url, key, headers, live)
                 } else {
                     let sign_in = self.auth.clone().map(|a| Arc::new(a) as Arc<dyn ca_mcp::SignIn>);
@@ -700,7 +717,7 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
             false,
         );
         server.on_arena = on_arena;
-        out.push(server);
+        out.extend(server.asked(way_to(To::ArenaTools)));
     }
     let core = (c.signed_in() && app.settings.bool(&schema::CORE_INTEL_TOOLS)).then(|| crate::core_intel::address(app));
     if let Some(said) = core.as_ref().and_then(crate::core_intel::ignored) {
@@ -722,7 +739,7 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
             false,
         );
         server.elsewhere = elsewhere;
-        out.push(server);
+        out.extend(server.asked(way_to(To::CoreIntelTools)));
     }
     let mut own: Vec<(String, Value)> = app
         .settings

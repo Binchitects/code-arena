@@ -846,6 +846,7 @@ macro_rules! listed {
             ide_update,
             ide_vm,
             remote_hold,
+            remote_ports,
             $($probe,)?
         );
     };

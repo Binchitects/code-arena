@@ -23,6 +23,11 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
+pub mod ask;
+// Nothing is kept there yet.
+#[allow(dead_code)]
+pub mod known;
+
 /// A host as the person names it: a `~/.ssh/config` name or `[user@]host[:port]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Target {
@@ -813,6 +818,29 @@ pub fn private_folder(prefix: &str) -> std::io::Result<PathBuf> {
     std::fs::DirBuilder::new().create(&dir)?;
     Ok(dir)
 }
+
+/// A place for a socket of this run's alone, in the folder `what` of the data folder: a folder only its owner opens,
+/// and one the agent's sandboxed commands do not see (`App::private_paths` has the data folder whole). An error where
+/// its path is longer than a socket's may be (a data folder far down): a port at 127.0.0.1 has to do there, as on
+/// Windows.
+#[cfg(unix)]
+#[allow(dead_code)] // ssh's questions and the way to the window's computer are to have one each.
+pub fn private_socket(data: &Path, what: &str) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = data.join(what);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    let place = dir.join(ca_server::new_key()?.get(..12).unwrap_or("0"));
+    if place.as_os_str().len() > MOST_SOCKET_PATH {
+        return Err(std::io::Error::other("the data folder's path is too long for a socket"));
+    }
+    Ok(place)
+}
+
+/// macOS takes 104 bytes with the end's own, Linux 108.
+#[cfg(unix)]
+#[allow(dead_code)]
+const MOST_SOCKET_PATH: usize = 100;
 
 /// A file's SHA-256, in hex.
 pub fn sha256_of(path: &Path) -> std::io::Result<String> {

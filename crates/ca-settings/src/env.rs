@@ -53,6 +53,7 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
         "Context7's key, for mcp.context7 (optional: without one it answers at a lower rate); never printed",
     ),
     ("CODE_ARENA_SSH", "the ssh program SSH hosts are reached with, when it is not the system's ssh"),
+    (ASK, "set by code-arena for the ssh it starts: which window a question of ssh's is asked in"),
     ("CODE_ARENA_REMOTE_BUILDS", "a folder of static builds to upload to SSH hosts, looked in first"),
     (MEMDIAG, "1: the window prints a line of its memory counts to stderr each second (a diagnostic)"),
     (MEMDIAG_CMD, "the file the memory diagnostic reads its commands from (default /tmp/code-arena-memdiag.cmd)"),
@@ -65,6 +66,9 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     (HOLD_LIMIT, "for tests: milliseconds in place of remote.keepAfterDrop's minutes, where that is longer"),
     (HOLD_LOOK, "for tests: milliseconds between two looks at a session that goes on without its window"),
 ];
+
+/// The variable by which this program knows that ssh runs it to ask something (`SSH_ASKPASS`), and for which window.
+pub const ASK: &str = "CODE_ARENA_ASK";
 
 /// The variables that give a test a session on a host that ends sooner without its window.
 pub const HOLD_LIMIT: &str = "CODE_ARENA_HOLD_LIMIT_MS";

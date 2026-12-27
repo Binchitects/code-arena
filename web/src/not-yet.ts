@@ -238,6 +238,11 @@ export const MESSAGES_NOT_YET: (Later & { names: string[] })[] = [
     ],
   },
   {
+    why: "Ports of a window on an SSH host, which a page is not",
+    release: "never",
+    names: ["ports_never"],
+  },
+  {
     why: "The agent's browser drawn beside the chat",
     release: "after 2.13",
     names: [

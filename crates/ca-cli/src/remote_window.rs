@@ -85,6 +85,7 @@ mod connect;
 mod from_host;
 mod here;
 mod left;
+mod look;
 #[cfg(all(test, target_os = "linux"))]
 mod rig;
 mod stops;
@@ -104,9 +105,10 @@ pub struct Ctx {
     pub ssh: Ssh,
     /// The program a new window is started with (this one).
     pub program: PathBuf,
-    /// This computer's Arena, for the hosts the person lets it be sent to (`remote.sendKey`).
-    pub arena: Option<(String, String, Option<String>)>,
-    pub send_key: Vec<String>,
+    /// This computer's Arena, for the hosts.
+    pub own: crate::remote_way::Own,
+    /// This computer's look, for a window on a host.
+    look: look::Look,
     /// Where a host's build is looked for (`remote::build_dirs`).
     pub builds: Vec<PathBuf>,
     /// A link whose host says nothing for this long is taken as dropped (its driver says it is there every
@@ -141,18 +143,14 @@ impl Ctx {
     pub fn of(app: &crate::app::App) -> Arc<Ctx> {
         let exe = crate::own::path().unwrap_or_else(|| PathBuf::from("code-arena"));
         stops::bring_left(&exe, &app.paths.data);
-        let arena = match (&app.connection.url, &app.connection.api_key) {
-            (Some(u), Some(k)) => Some((u.clone(), k.expose().to_string(), app.connection.gateway.clone())),
-            _ => None,
-        };
         Arc::new(Ctx {
             data: app.paths.data.clone(),
             // ssh reads the system's own home, whatever CODE_ARENA_HOME says.
             home: dirs::home_dir(),
             ssh: Ssh::system(app.settings.env()),
             program: exe,
-            arena,
-            send_key: app.settings.strings(&ca_settings::schema::REMOTE_SEND_KEY),
+            own: crate::remote_way::Own::of(app),
+            look: look::Look::of(app),
             builds: crate::remote::build_dirs(&app.paths.data, app.settings.env()),
             silent_most: SILENT_MOST,
             short_link: SHORT_LINK,
@@ -171,8 +169,8 @@ impl Ctx {
             home: Some(data.to_path_buf()),
             ssh,
             program: PathBuf::from("/bin/true"),
-            arena: None,
-            send_key: Vec::new(),
+            own: Default::default(),
+            look: Default::default(),
             builds,
             // The test's hosts say nothing of their own: a test that wants one taken as dropped says when.
             silent_most: Duration::from_secs(600),
@@ -203,21 +201,16 @@ impl Ctx {
         if after_upload { e } else { format!("{e} Connect again to put this computer's build there.") }
     }
 
-    /// The hello this window says to `t`: the Arena key in it only when the person lets it go to that host. It can take
-    /// up a session that went on without it (`holds`, see `remote_hold`), and shows `attach` for the one it left.
-    /// `by_itself`: nobody asked for this link, so it is not to take the session from another window.
-    fn our_hello(&self, t: &Target, attach: Option<Value>, by_itself: bool) -> Value {
-        // As the person names the host, whole: `sara@box` is not `box`, which another user's link may name.
-        let allowed = self.send_key.iter().any(|h| Target::parse(h).is_ok_and(|h| h == *t));
-        let mut more = json!({"holds": true});
+    /// The hello this window says, `more` in it: what it says of this computer's Arena (`remote_way::Here::hello`). It
+    /// can take up a session that went on without it (`holds`, see `remote_hold`), and shows `attach` for the one it
+    /// left. `by_itself`: nobody asked for this link, so it is not to take the session from another window.
+    fn our_hello(&self, mut more: Value, attach: Option<Value>, by_itself: bool) -> Value {
+        more["holds"] = json!(true);
         if let Some(a) = attach {
             more["attach"] = a;
         }
         if by_itself {
             more["by_itself"] = json!(true);
-        }
-        if let (Some((url, key, gateway)), true) = (&self.arena, allowed) {
-            more["arena"] = json!({"url": url, "key": key, "gateway": gateway});
         }
         hello(PROTOCOL, ca_core::VERSION, more)
     }
@@ -411,6 +404,8 @@ pub struct Link {
     most: std::sync::atomic::AtomicU64,
     /// The desktop's guards this window holds, told when the host's folder changes.
     guards: Guards,
+    /// This computer's end of what the line carries beside the session.
+    pub way: crate::remote_way::Here,
 }
 
 /// What the window's messages go to: the link's writer while it is up; before the first link, a queue. Decided under
@@ -565,6 +560,7 @@ pub fn remote(
         .filter(|_| !start.fork)
         .and_then(|s| left::Mine::take(&ctx.data, &target.label(), s))
         .map_or_else(Default::default, |(mine, key)| (mine, Some(key)));
+    let way = crate::remote_way::Here::new(ctx.own.clone(), target.clone());
     let link = Arc::new(Link {
         target,
         program: Mutex::new(None),
@@ -594,6 +590,7 @@ pub fn remote(
         picked: Mutex::default(),
         most: std::sync::atomic::AtomicU64::new(0),
         guards,
+        way,
     });
     let (tx, rx) = mpsc::unbounded_channel::<Msg>();
     tokio::spawn(pump(ctx.clone(), link.clone(), rx, tx.clone(), to_ui.clone()));
@@ -610,7 +607,7 @@ async fn pump(
     to_ui: broadcast::Sender<String>,
 ) {
     while let Some((_, m)) = rx.recv().await {
-        if hosts(&ctx, &to_ui, &m, Some(&link)) || here(&ctx, &link, &m, &again, &to_ui) {
+        if hosts(&ctx, &to_ui, &m, Some(&link)) || here(&ctx, &link, &m, &again, &to_ui) || ctx.look.asked(&m, &to_ui) {
             continue;
         }
         let kind = m["type"].as_str().unwrap_or("");
@@ -970,17 +967,27 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         (left.key.as_ref().filter(|_| session.is_some()).map(|k| json!({"key": k, "stop": stop})), stop)
     };
     let by_itself = attach.is_some() && link.by_itself.load(Ordering::SeqCst);
-    let hello_line = format!("{}\n", ctx.our_hello(&t, attach, by_itself));
+    let hello_line = format!("{}\n", ctx.our_hello(link.way.hello(&theirs), attach, by_itself));
     if stdin.write_all(hello_line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
         let code = tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|s| s.ok()?.code());
         heard_all(&mut heard).await;
         return Err(Down::of(said_by_ssh(code)));
     }
-    // The window's messages from now on, written in order by one task.
+    // The window's messages from now on, written in order by one task; what goes beside the session only while none of
+    // them waits.
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let mut pieces = link.way.begin(&theirs);
     let writer = tokio::spawn(async move {
         let mut out = tokio::io::BufWriter::new(stdin);
-        while let Some(line) = rx.recv().await {
+        loop {
+            let line = tokio::select! {
+                biased;
+                line = rx.recv() => match line {
+                    Some(line) => line,
+                    None => break,
+                },
+                piece = pieces.next() => piece,
+            };
             if out.write_all(line.as_bytes()).await.is_err() || out.write_all(b"\n").await.is_err() {
                 break;
             }
@@ -1051,6 +1058,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         }
     }
     let mut refused = None;
+    let mut broken = None;
     let mut forged = false;
     let mut silent = false;
     let mut gave = ctx.silent_most;
@@ -1081,6 +1089,13 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
             Ok(Some(l)) if begins_as(&l, "remote_refused") => {
                 refused = serde_json::from_str::<Value>(&l).ok().and_then(|v| v["error"].as_str().map(str::to_string));
             }
+            Ok(Some(l)) if begins_as(&l, "way") => {
+                if let Err(e) = link.way.heard(&l) {
+                    broken = Some(format!("{}: {e}", t.label()));
+                    let _ = child.start_kill();
+                    break;
+                }
+            }
             Ok(Some(l)) if window_s_own(&l) => {
                 if !forged {
                     forged = true;
@@ -1095,7 +1110,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
                     say_left(link, to_ui);
                 }
                 let shown = begins_as(&l, "tasks");
-                if to_ui.send(l).is_err() {
+                if to_ui.send(ctx.look.line(l)).is_err() {
                     break;
                 }
                 if shown {
@@ -1107,6 +1122,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     }
     lock(&link.wire).writer = None;
     writer.abort();
+    link.way.ended();
     if silent {
         crate::log::line(&format!("{} said nothing for {} s: the link is taken as gone", t.label(), quiet_s(gave)));
         let _ = child.start_kill();
@@ -1141,6 +1157,9 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     };
     if let Some(e) = refused {
         return Err(Down::Wait(e));
+    }
+    if let Some(e) = broken {
+        return Err(Down::Ended(e));
     }
     let short = since.elapsed() < ctx.short_link;
     if silent {
@@ -1902,6 +1921,7 @@ async fn gone(link: &Arc<Link>, send: &mpsc::UnboundedSender<Msg>, task: tokio::
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
         }
     }
+    link.way.gone();
     link.copies_gone();
 }
 
@@ -1990,11 +2010,12 @@ mod tests {
         let h = host();
         installed(&h, &driver(ca_core::VERSION));
         let mut ctx = Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]);
-        ctx.arena = Some(("https://arena.example".into(), "sk-forward-test-only".into(), None));
+        ctx.own.arena = Some(("https://arena.example".into(), "sk-forward-test-only".into(), None));
         // A bare host's name is not this user's link to it.
-        ctx.send_key = vec!["dev@box".into()];
+        ctx.own.send_key = vec!["dev@box".into()];
         let ctx = Arc::new(ctx);
-        assert!(ctx.our_hello(&Target::parse("box").expect("t"), None, false).get("arena").is_none());
+        let to_another = crate::remote_way::Here::new(ctx.own.clone(), Target::parse("box").expect("t"));
+        assert!(ctx.our_hello(to_another.hello(&Value::Null), None, false).get("arena").is_none());
         let (to_ui, mut rx) = broadcast::channel::<String>(256);
         let (send, _link, task) =
             remote(ctx, Target::parse("dev@box").expect("t"), None, None, Start::default(), to_ui, Guards::default());

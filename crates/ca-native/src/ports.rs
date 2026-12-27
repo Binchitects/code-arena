@@ -9,7 +9,7 @@ use floem::reactive::SignalGet;
 use floem::style::TextOverflow;
 use floem::views::{Decorators, container, label};
 use floem::{AnyView, IntoView};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::state::{Send, Ui};
 
@@ -36,6 +36,12 @@ pub fn view(ui: Ui, _send: Send) -> AnyView {
     }))
     .style(|s| s.size_full().min_height(0.0).padding_horiz(20.0).padding_vert(10.0))
     .into_any()
+}
+
+/// "Never for this port": the host's driver offers it no more. Sent once ports are offered.
+#[allow(dead_code)]
+pub fn never(send: &Send, port: u16) {
+    send(json!({"type": "ports_never", "port": port}));
 }
 
 /// The actions in its title (none: there is nothing here to forward).

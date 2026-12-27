@@ -108,6 +108,8 @@ mod prose;
 mod providers;
 mod quick_modes;
 mod remote;
+mod remote_ask;
+mod remote_page;
 mod resolve_agent;
 mod review;
 mod root_password;

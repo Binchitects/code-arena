@@ -116,6 +116,7 @@ mod plan_file;
 mod instance;
 mod keep_going;
 mod log;
+mod login_env;
 mod loops;
 #[cfg(unix)]
 mod lost_output;
@@ -131,6 +132,8 @@ mod push;
 mod remote;
 mod remote_face;
 mod remote_hold;
+mod remote_ports;
+mod remote_way;
 // The window's side of a host is the native window's.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 mod remote_window;
@@ -656,6 +659,10 @@ enum Command {
 
 fn main() {
     own::remember();
+    // This program run by ssh to ask something: its question is the argument, whatever it is.
+    if let Some(code) = remote::ask::child() {
+        std::process::exit(code);
+    }
     // This program run again to draw one diagram (ide_media's own drawer): no command line, no runtime.
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == ide_media::native::CHILD) {
@@ -668,6 +675,10 @@ fn main() {
     // This program run again inside a command's sandbox, as its way to the hosts the person listed.
     if args.first().is_some_and(|a| a == ca_tools::hosts::RELAY) {
         std::process::exit(ca_tools::hosts::relay(&args[1..]));
+    }
+    // This program run by the person's login shell on a host, to say the variables it has there.
+    if let Some(code) = login_env::child(args.first().map(std::ffi::OsString::as_os_str)) {
+        std::process::exit(code);
     }
     // `--version` also says how this Code Arena was installed (a package manager, the script, cargo ...).
     if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
@@ -683,6 +694,10 @@ fn main() {
             ide_update::auto::at_end(&app::paths());
         }
         std::process::exit(code);
+    }
+    // A window's driver on a host: with the variables a terminal of the person's has there.
+    if let Some(Command::Ide { stdio: true, client: None, folders: false, .. }) = &cli.command {
+        login_env::before_the_driver(cli.resume.as_deref());
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(r) => r,

@@ -241,6 +241,8 @@ pub const MODULES: &[Module] = &[
     module!(status_items),
     // After `status_items`: its remote item ("Local") is taken the place of by this one's.
     module!(remote),
+    module!(remote_ask),
+    module!(remote_page),
     module!(tasks_panel),
     module!(tasks_run),
     module!(tests_view),
