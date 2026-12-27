@@ -52,6 +52,8 @@ pub const EARLIER_PART: &str = "(Code Arena: the earlier part of this conversati
 const STEPS_PART: &str = "(Code Arena: the earlier steps of this turn are summarized here";
 /// How the note of a change of the mode begins, its new mode's name next.
 const MODE_CHANGED: &str = "(Code Arena: the person changed the mode to ";
+/// How the beginning of a conversation is said to a model whose window does not hold all of it, for its summary.
+const TOO_LONG: &str = "(Code Arena: this conversation is longer than this model's window holds. Its beginning in short, then its end as it was.)";
 /// How the working plan begins when it goes with a summary.
 const PLAN_HEADING: &str = "\n\nYour working plan as it stands:\n";
 /// The characters of the person's message a long turn's kept summary carries (its images are not kept with it).
@@ -2052,7 +2054,7 @@ impl Agent {
         let mut request = self.request(self.defs(), Some("none"));
         request.what = Some("summary");
         request.messages.truncate(1);
-        request.messages.extend(self.as_shown(prefix).iter().cloned());
+        request.messages.extend(self.within_window(&self.as_shown(prefix), ask, allowed));
         request.messages.push(Message::user(ask));
         match self.gateway.router.resolve(&mut request) {
             Some(level) if level != Thinking::Off => request.thinking = level,
@@ -2063,6 +2065,39 @@ impl Agent {
         let free = self.window.size.saturating_sub(holds + self.window.size / 20);
         request.max_tokens = Some(SUMMARY_OUTPUT.min(free).max(allowed) as u32);
         request
+    }
+
+    /// What is to be summarized, as a request for its summary can hold it: whole where the window has room for it, as
+    /// it nearly always has. A conversation that grew in a larger window (the model was changed for one with a smaller
+    /// one) is longer than this one holds: its beginning is then said in short, and its end, from a message of the
+    /// person's, is read whole. Such a request is never sent longer than its model can read.
+    fn within_window(&self, older: &[Message], ask: &str, allowed: u64) -> Vec<Message> {
+        let w = &self.window;
+        let chars = |m: &[Message]| m.iter().map(context::message_chars).sum::<usize>();
+        let beside = self.prefix_tokens() + w.tokens(ask.len() + 12);
+        if beside + w.tokens(chars(older)) <= w.size {
+            return older.to_vec();
+        }
+        // A twentieth is left free, as the count is an estimate, and the answer's room.
+        let room = w.size.saturating_sub(beside + w.size / 20 + allowed);
+        let short = allowed.min(room / 2);
+        let whole = ((room - short) as f64 * w.chars_per_token) as usize;
+        let mut from = older.len();
+        let mut held = 0;
+        for (i, m) in older.iter().enumerate().rev() {
+            held += context::message_chars(m);
+            if held > whole {
+                break;
+            }
+            // A result is not parted from its call: only from a message of the person's, or a note.
+            if m.role == ca_llm::Role::User {
+                from = i;
+            }
+        }
+        let said = context::summary_within(in_short(&older[..from]), short, w.chars_per_token);
+        let mut fitted = vec![Message::user(format!("{TOO_LONG}\n\n{said}"))];
+        fitted.extend(older[from..].iter().cloned());
+        fitted
     }
 
     /// A summary asked for, once more and shorter when it was cut at its limit. `None` when what came back is no
@@ -4189,6 +4224,25 @@ fn fallback_summary(older: &[Message], notes: &[bool]) -> String {
     s
 }
 
+/// The beginning of a conversation in short, in its order: an earlier summary whole, what the person asked by its
+/// first line, and the calls made.
+fn in_short(older: &[Message]) -> String {
+    let mut s = earlier_summaries(older);
+    if !s.is_empty() {
+        s.push_str("\n\n");
+    }
+    for m in older {
+        if m.role == ca_llm::Role::User && !is_summary_text(&m.content) {
+            let line: String = m.content.lines().next().unwrap_or("").chars().take(200).collect();
+            s.push_str(&format!("- The person or a note: {line}\n"));
+        }
+        for c in &m.tool_calls {
+            s.push_str(&format!("- Call: {} {}\n", c.name, c.arguments.chars().take(120).collect::<String>()));
+        }
+    }
+    s
+}
+
 /// Whether a message is a summary of Code Arena's, by how it begins.
 fn is_summary_text(text: &str) -> bool {
     text.starts_with(EARLIER_PART) || text.starts_with(STEPS_PART)
@@ -5937,6 +5991,40 @@ pub(crate) mod tests {
             assert_eq!((now != bare, now.contains("have no network")), (told, told), "{now}");
         }
         assert!(a.defs().iter().filter(|t| t.description.contains("have no network")).count() == 1);
+    }
+
+    /// A conversation that grew in a large window, and a model chosen since whose window is a fraction of it: the
+    /// summary is asked for with what that window holds, not with all of it.
+    #[tokio::test]
+    async fn a_talk_longer_than_the_window_is_summarized_from_what_the_window_holds() {
+        let answers = vec![say("## State\nThey counted shelves.", "stop"), say("Fine.", "stop")];
+        let (_s, mut a, _d, seen) = agent(answers, Mode::Ask).await;
+        for n in 0..40 {
+            a.history.push(Message::user(format!("question {n}\n{}", "x".repeat(2_000))));
+            a.history.push(Message::assistant(format!("answer {n}")));
+        }
+        a.notes = vec![false; a.history.len()];
+        // The window of the model chosen since: the tools take two fifths of it, and the talk is some five of them.
+        let tools = context::request_chars(&a.system, &[], &a.defs());
+        a.window = Window::new(Some((tools as f64 / 3.5 * 2.5) as u64), Some(200), Some(80), 25);
+        let talk: usize = a.history.iter().map(context::message_chars).sum();
+        assert!(a.window.tokens(talk) > 3 * a.window.size, "the talk is far longer than the window");
+        let out = a.turn("and now?", &mut Quiet).await.expect("turn");
+        assert_eq!(out.answer, "Fine.");
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 2, "a summary, then the answer");
+        for (i, r) in seen.iter().enumerate() {
+            let said = r["messages"].as_array().expect("messages");
+            let chars: usize = said[1..].iter().map(|m| m["content"].as_str().map_or(0, str::len) + 12).sum();
+            let holds = a.window.tokens(tools + chars);
+            assert!(holds <= a.window.size, "request {i} holds {holds} tokens of {}", a.window.size);
+        }
+        let asked = seen[0]["messages"].to_string();
+        assert_eq!(seen[0]["tool_choice"], "none");
+        assert!(asked.contains(TOO_LONG), "the beginning is said in short");
+        assert!(asked.contains("- The person or a note: question 0\\n"), "{asked}");
+        assert!(!asked.contains(&format!("question 0\\n{}", "x".repeat(50))), "and not whole");
+        assert!(asked.contains(&format!("question 38\\n{}", "x".repeat(2_000))), "its end is read whole");
     }
 
     #[tokio::test]

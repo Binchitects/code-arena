@@ -510,4 +510,7 @@ async fn a_talk_too_long_for_the_model_chosen_is_shown_over_and_made_shorter_bef
     assert!(asked.len() > was + 1, "a summary was asked first");
     let last = asked.last().expect("asked").to_string().len();
     assert!(last < 32_768 * 8, "{last}");
+    // The summary too is asked with what that window holds, at the most characters a token is taken for.
+    let long: Vec<usize> = asked[was..].iter().map(|r| r.to_string().len()).filter(|n| *n >= 32_768 * 8).collect();
+    assert!(long.is_empty(), "sent longer than the window: {long:?}");
 }
