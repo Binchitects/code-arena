@@ -68,6 +68,11 @@ Pictures and the model
   session's own model looks at it, or the question is asked with the picture's name.
 - A server that refuses the thinking level is no longer taken for one that refuses pictures when its words speak of
   images: the nearest level is sent, and the pictures stay in the question.
+- A window on an SSH host says why it is not connected: an unknown host key, a password it cannot ask for, no build of Code
+  Arena there. Before, it showed the grey shape of a window and nothing else. The whole reason is shown, with
+  **Reconnect**, and the commands it names have the host's port.
+- When Code Arena on an SSH host ends the same way three times, the window waits for you. Before, it signed in to the host
+  again and again.
 
 ## v2.13.1 (2026-12-27)
 
