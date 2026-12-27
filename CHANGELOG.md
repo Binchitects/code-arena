@@ -49,8 +49,9 @@ Connection.
 Certificates for an Arena, in the Android app
 
 - A certificate that is not marked as a CA does not vouch for others any more. It counts for the server it belongs to and
-  nothing else. **If the app reached your Arena through such a certificate, Arena does not answer there after the update until
-  you trust it anew**: give the right one under Connection in the app's settings, or sign in again.
+  nothing else. A server's own certificate that the app has from 2.13.0 goes on as it is. **If your Arena's certificate was
+  made by one that is no CA, Arena does not answer there after the update until you trust it anew**: give the right one
+  under Connection in the app's settings, or sign in again.
 - A CA whose time is over does not count any more, and is not offered at the sign-in.
 - When your computer's CA file holds several certificates, the one the app shows is the one that counts. Of several that do
   not belong together none is taken, and the app asks you at the sign-in instead.
@@ -65,7 +66,7 @@ Windows
 
 - Scoop's and winget's updates now come by themselves also while phones are on. Once every other Code Arena is closed, what
   answers phones makes room for the update and comes back after it, also when the update fails. Nothing is updated while work
-  begun from a phone goes on.
+  begun from a phone goes on, or a phone has a chat open that no window has.
 - **From 2.13.0 to this version you still switch phones off once**: `code-arena phone off`, close Code Arena, and
   `code-arena phone on` after the update.
 - The PET that stays when the window closes still holds such an update back. Quit it from its menu.
