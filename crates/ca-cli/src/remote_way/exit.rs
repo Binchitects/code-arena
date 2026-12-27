@@ -67,11 +67,13 @@ struct Row {
     query: &'static [&'static str],
     /// Only with [`May::Tools`].
     tools: bool,
+    /// A session asks it by the clock, with nobody there: it is no request the person is told the number of.
+    by_the_clock: bool,
     then: Then,
 }
 
 const fn row(method: &'static str, path: &'static str) -> Row {
-    Row { method, path, query: &[], tools: false, then: Then::Nothing }
+    Row { method, path, query: &[], tools: false, by_the_clock: false, then: Then::Nothing }
 }
 
 impl Row {
@@ -80,6 +82,9 @@ impl Row {
     }
     const fn with_the_tools(self) -> Row {
         Row { tools: true, ..self }
+    }
+    const fn by_the_clock(self) -> Row {
+        Row { by_the_clock: true, ..self }
     }
     const fn then(self, then: Then) -> Row {
         Row { then, ..self }
@@ -90,15 +95,15 @@ const GATEWAY: &[Row] = &[
     row("POST", "/v1/chat/completions"),
     row("POST", "/v1/messages"),
     row("POST", "/v1/completions"),
-    row("GET", "/v1/models"),
-    row("GET", "/v1/model/info"),
+    row("GET", "/v1/models").by_the_clock(),
+    row("GET", "/v1/model/info").by_the_clock(),
 ];
 
 const PROVIDER: &[Row] = &[
     row("POST", "/v1/chat/completions"),
     row("POST", "/v1/messages"),
     row("POST", "/v1/completions"),
-    row("GET", "/v1/models"),
+    row("GET", "/v1/models").by_the_clock(),
 ];
 
 const ARENA: &[Row] = &[
@@ -109,11 +114,11 @@ const ARENA: &[Row] = &[
     row("GET", "/api/projects/{id}/report").query(&["from", "to"]),
     row("GET", "/api/projects/{id}/report/export").query(&["format", "from", "to"]),
     row("GET", "/api/code-arena/me"),
-    row("GET", "/api/code-arena/config"),
+    row("GET", "/api/code-arena/config").by_the_clock(),
     row("GET", "/api/code-arena/settings"),
-    row("GET", "/api/code-arena/preferences"),
+    row("GET", "/api/code-arena/preferences").by_the_clock(),
     row("GET", "/api/code-arena/capabilities").then(Then::Features),
-    row("GET", "/api/code-arena/broadcasts"),
+    row("GET", "/api/code-arena/broadcasts").by_the_clock(),
     row("GET", "/api/code-arena/assistants"),
     row("GET", "/api/code-arena/skills"),
     row("GET", "/api/code-arena/checklists"),
@@ -196,6 +201,7 @@ struct Call {
     /// After the service's own address.
     path: String,
     then: Then,
+    by_the_clock: bool,
     headers: Vec<(HeaderName, HeaderValue)>,
 }
 
@@ -252,13 +258,13 @@ fn verdict(
         return Err(No::not_from_a_host());
     }
     let tools = matches!(to, To::ArenaTools | To::CoreIntelTools);
-    let (path, then) = match to {
+    let (path, then, by_the_clock) = match to {
         _ if tools => {
             // One address, asked as the protocol of tools says.
             if may != May::Tools || !path.is_empty() || !["POST", "GET", "DELETE"].contains(&method) {
                 return Err(No::not_from_a_host());
             }
-            (String::new(), Then::Nothing)
+            (String::new(), Then::Nothing, false)
         }
         To::Gateway => listed(GATEWAY, method, path, may, its)?,
         To::Provider(_) => listed(PROVIDER, method, path, may, its)?,
@@ -278,10 +284,10 @@ fn verdict(
         .filter_map(|(n, v)| Some((n.parse().ok()?, v.parse().ok()?)))
         .collect();
     let method = method.parse().map_err(|_| No::not_from_a_host())?;
-    Ok(Call { method, path, then, headers })
+    Ok(Call { method, path, then, by_the_clock, headers })
 }
 
-fn listed(rows: &[Row], method: &str, path: &str, may: May, its: &Mutex<Its>) -> Result<(String, Then), No> {
+fn listed(rows: &[Row], method: &str, path: &str, may: May, its: &Mutex<Its>) -> Result<(String, Then, bool), No> {
     let no = No::not_from_a_host;
     let (parts, query) = spelled(path).ok_or_else(no)?;
     let fits = |r: &&Row| {
@@ -321,7 +327,7 @@ fn listed(rows: &[Row], method: &str, path: &str, may: May, its: &Mutex<Its>) ->
         out.push('?');
         out.push_str(&url::form_urlencoded::Serializer::new(String::new()).extend_pairs(&query).finish());
     }
-    Ok((out, row.then))
+    Ok((out, row.then, row.by_the_clock))
 }
 
 /// What in Arena is this host's.
@@ -389,7 +395,7 @@ impl Exit {
         *self.may.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How much the host asked since the window opened.
+    /// How much the host asked since the window opened, but for what a session asks by the clock.
     pub fn asked(&self) -> u64 {
         self.asked.load(Ordering::Relaxed)
     }
@@ -459,7 +465,9 @@ impl Exit {
         if length.is_some_and(|n| n > self.most) {
             return Err((too_large(), tx));
         }
-        self.asked.fetch_add(1, Ordering::Relaxed);
+        if !call.by_the_clock {
+            self.asked.fetch_add(1, Ordering::Relaxed);
+        }
         // The sign-in as it is now, looked at for each request.
         let own = self.own.clone();
         let made = tokio::task::spawn_blocking(move || {

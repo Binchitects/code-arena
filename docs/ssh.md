@@ -167,8 +167,9 @@ and no way to Arena, and your key never gets there.
 | **The host's own login** (as it comes where the host has one) | the host is yours, and has a way to Arena | It works on alone, with its own sign-in |
 | **None** | you want the editor alone | No agent there |
 
-The status bar's tip says which is used, and how many requests this host has made since the window opened. If that
-number grows while you do nothing, close the window and ask yourself why.
+The status bar's tip says which is used, and how many requests this host has made since the window opened. What an open
+window asks by itself every few minutes (the list of models, your settings in Arena, its announcements) is not counted.
+If the number grows while you do nothing and no task runs there, close the window and ask yourself why.
 
 What is not there in a window on a host: the list of your old chats in Arena and the search in them, and changing what
 outlives the window (agents, schedules, projects, skills in Arena). Do these in a window on your own computer. Chats

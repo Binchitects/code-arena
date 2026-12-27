@@ -341,6 +341,19 @@ async fn a_request_arrives_with_this_computer_s_key_and_only_the_headers_that_ar
     );
     assert_eq!(got[0].headers["authorization"], format!("Bearer {KEY}"));
     assert_eq!(p.exit.asked(), 1);
+    // What a window left open asks by itself does not make the number grow.
+    for (to, path) in [
+        ("gateway", "/v1/models"),
+        ("gateway", "/v1/model/info"),
+        ("arena", "/api/code-arena/config"),
+        ("arena", "/api/code-arena/preferences"),
+        ("arena", "/api/code-arena/broadcasts"),
+    ] {
+        assert_ne!(p.get(to, path).await.0, 403, "{path}");
+    }
+    assert_eq!(p.exit.asked(), 1);
+    p.get("arena", "/api/projects").await;
+    assert_eq!(p.exit.asked(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -441,13 +454,13 @@ async fn the_features_a_host_may_not_use_are_not_said_to_be_there() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sixteen_are_under_way_at_once_and_one_given_up_makes_room() {
     let arena = MockServer::start().await;
-    Mock::given(path("/gw/v1/models"))
+    Mock::given(path("/api/projects"))
         .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
         .mount(&arena)
         .await;
     Mock::given(path("/api/info")).respond_with(ResponseTemplate::new(200)).mount(&arena).await;
     let p = Played::to(&arena, May::Models);
-    let slow = json!({"arena": {"to": "gateway", "method": "GET", "path": "/v1/models", "headers": []}});
+    let slow = json!({"arena": {"to": "arena", "method": "GET", "path": "/api/projects", "headers": []}});
     let mut open: Vec<Channel> = (0..MOST_ASKED).map(|_| p.host.open(&slow).expect("open")).collect();
     let end = std::time::Instant::now() + Duration::from_secs(20);
     while p.exit.asked() < MOST_ASKED as u64 {
