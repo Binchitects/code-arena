@@ -518,8 +518,9 @@ pub(crate) async fn account(core: &Arc<Core>) -> Option<Arc<Account>> {
             pem => (pem, None),
         };
         let place = Place {
-            url: w.url,
-            gateway: w.gateway,
+            // Written anew as the client reads them: a name before an `@` is not the host.
+            url: super::plain(&w.url)?,
+            gateway: super::plain(&w.gateway)?,
             address: w.address,
             ca,
             own,

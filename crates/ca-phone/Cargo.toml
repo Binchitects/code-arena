@@ -30,6 +30,7 @@ sha2 = "0.10"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tokio-rustls.workspace = true
+url.workspace = true
 # A password, a pasted key and an opened one are overwritten once used.
 zeroize = "1"
 

@@ -373,17 +373,35 @@ pub enum NoPlace {
     NoName,
 }
 
-/// The host of `https://HOST:PORT/…`, and the port when one is said.
+/// The host of `https://HOST:PORT/…`, and the port when one is said. Of an address that [`plain`] made, which holds
+/// nothing else before its path.
 fn host_of(url: &str) -> (&str, Option<u16>) {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let rest = rest.split('/').next().unwrap_or("");
-    match rest.rsplit_once(':') {
-        Some((host, port)) => (host, port.parse().ok()),
+    // An IPv6 address stands in brackets, and has colons of its own.
+    let name = rest.find(']').map_or(0, |at| at + 1);
+    match rest[name..].rsplit_once(':') {
+        Some((host, port)) => (&rest[..name + host.len()], port.parse().ok()),
         None => (rest, None),
     }
 }
 
 impl Place {
+/// An address written anew from what the client itself reads in it: its host, its port and its path, so that the name
+/// that is shown, looked up and held against the certificate is the one that is asked. None for one with a name and
+/// password before the host, or a question or a mark after it: in `https://arena.home:x@elsewhere.example` the part
+/// before the `@` only looks like the host.
+fn plain(address: &str) -> Option<String> {
+    let url = url::Url::parse(address).ok()?;
+    let host = url.host_str().filter(|h| !h.is_empty())?;
+    let bare = url.username().is_empty() && url.password().is_none() && url.query().is_none();
+    if !bare || url.fragment().is_some() || address.contains(['\\', '?', '#']) {
+        return None;
+    }
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("{}://{host}{port}{}", url.scheme(), url.path().trim_end_matches('/')))
+}
+
     /// The name a person knows it by.
     pub fn host(&self) -> &str {
         host_of(&self.url).0
@@ -399,6 +417,7 @@ impl Place {
             return Err(NoPlace::Plain);
         }
         Ok(Place { url, gateway, ..Place::default() })
+        let (url, gateway) = plain(&url).zip(plain(&gateway)).ok_or(NoPlace::NoAddress)?;
     }
 
     /// The way there: https alone, no redirect, no proxy, this phone's own certificates and the one that was given for
@@ -512,3 +531,43 @@ mod places {
         assert_eq!(Place::of("https://", None), Err(NoPlace::NoAddress));
     }
 }
+
+    /// What stands before an `@` is not the host, whatever it looks like: the client would ask the one after it, and
+    /// the name before it would be shown and held against the certificate.
+    #[test]
+    fn an_address_that_names_one_host_and_asks_another_is_none() {
+        let honest = "https://gateway.arena.home";
+        for url in [
+            "https://arena.home:x@elsewhere.example",
+            "https://arena.home:443@elsewhere.example",
+            "https://arena.home@elsewhere.example",
+            "https://arena.home\\@elsewhere.example",
+            "https://arena.home?@elsewhere.example",
+            "https://arena.home#@elsewhere.example",
+        ] {
+            assert_eq!(Place::of(url, Some(honest)), Err(NoPlace::NoAddress), "{url}");
+            let gateway = url.replace("arena.home", "gateway.arena.home");
+            assert_eq!(Place::of("arena.home", Some(&gateway)), Err(NoPlace::NoAddress), "{gateway}");
+        }
+    }
+
+    /// The names that are shown and held against the certificate are the ones the client asks.
+    #[test]
+    fn the_names_of_an_arena_are_those_its_client_asks() {
+        for (url, gateway, hosts) in [
+            ("Arena.Home:8443/", None, ["arena.home", "gateway.arena.home"]),
+            ("https://arena.home/", Some("https://[fd00::5]/v1"), ["arena.home", "[fd00::5]"]),
+            ("https://arena.home", Some("https://[fd00::5]:8443"), ["arena.home", "[fd00::5]"]),
+            ("https://b\u{fc}cher.example", None, ["xn--bcher-kva.example", "gateway.xn--bcher-kva.example"]),
+        ] {
+            let p = Place::of(url, gateway).unwrap();
+            assert_eq!(p.hosts(), hosts, "{url}");
+            for (address, host) in [&p.url, &p.gateway].into_iter().zip(hosts) {
+                let asked = url::Url::parse(address).unwrap();
+                assert_eq!(asked.host_str(), Some(host), "{address}");
+                assert_eq!(asked.port(), host_of(address).1, "{address}");
+            }
+        }
+        let p = Place::of("https://arena.home:8443/", Some("https://g.example/llm/v1")).unwrap();
+        assert_eq!((p.url.as_str(), p.gateway.as_str()), ("https://arena.home:8443", "https://g.example/llm"));
+    }
