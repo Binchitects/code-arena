@@ -72,6 +72,12 @@ impl Cert {
         Some(Cert { der: der.to_vec(), counts, read })
     }
 
+    /// It is known to vouch for another: a CA, whatever names of its own it carries.
+    pub fn as_ca(mut self) -> Cert {
+        self.counts = Counts::Ca;
+        self
+    }
+
     /// Its number, as `openssl x509 -fingerprint -sha256` has it but for the colons.
     pub fn sha256(&self) -> String {
         super::signin::hex(&sha2::Sha256::digest(&self.der))

@@ -743,7 +743,10 @@ async fn looked_at(
     }
     // One was trusted for this name already and another one answers now: looked at anew.
     let (shown, name) = shown_at(&place.url, place.address).await.ok_or(End::from(words::AWAY))?;
-    let cert = Cert::of(ca_of(&shown, &name)?).ok_or(End::from(words::NO_CA_SHOWN))?;
+    let found = ca_of(&shown, &name)?;
+    let cert = Cert::of(found).ok_or(End::from(words::NO_CA_SHOWN))?;
+    // What makes the one that answers right is a CA, though it may carry a server's name of its own.
+    let cert = if found.as_ref() == shown[0].as_ref() { cert } else { cert.as_ca() };
     let sha256 = cert.sha256();
     let text = match cert.counts {
         Counts::Ca => words::UNKNOWN_CA,

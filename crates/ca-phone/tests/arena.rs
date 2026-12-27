@@ -581,6 +581,22 @@ fn an_arena_with_a_certificate_of_its_own_is_signed_in_to_by_name_and_number() {
     }
 }
 
+/// A CA that has a server's name in it too vouches for Arena's certificate as any other does: trusted once, the sign-in
+/// goes through, and it is not asked about for ever.
+#[test]
+fn an_unknown_ca_with_a_name_of_its_own_is_trusted_as_a_ca() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("named-ca-arena", &["named-ca"], 0);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    let shown = p.ca();
+    assert_eq!((&shown["text"], &shown["kind"]), (&json!(words::UNKNOWN_CA), &Value::Null));
+    assert_eq!(shown["sha256"], hex(&stand_in::ca_der("named-ca")));
+    p.trust(shown["sha256"].as_str().unwrap(), true);
+    p.done();
+    assert_eq!(p.settings()["arena"]["cert"]["kind"], "ca");
+}
+
 /// A certificate as openssl makes it when it is told a name alone: it is marked as a CA and has no name of a server in
 /// it. That is said where it is looked at, and when it answers: never that another one answers.
 #[test]

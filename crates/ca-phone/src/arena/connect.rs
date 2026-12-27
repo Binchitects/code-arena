@@ -46,7 +46,7 @@ impl Place {
     pub fn cert(&self) -> Option<Cert> {
         match (&self.own, &self.ca) {
             (Some(der), _) => Cert::of(der),
-            (None, Some(pem)) => cert::first(pem),
+            (None, Some(pem)) => cert::first(pem).map(Cert::as_ca),
             (None, None) => None,
         }
     }
