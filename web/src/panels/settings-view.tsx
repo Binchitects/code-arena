@@ -2,7 +2,7 @@
 // editor does. A change is kept on change or when the field is left, never per keystroke; the driver may refuse it
 // (a setting locked by the edition or by an organization, a value out of range), and its words are shown under it.
 import { For, Show, createMemo, createSignal } from "solid-js";
-import { type Entry, type Layer, decide, editable, groupSettings, inputText, layerAllowed, modified, say, setRequest, shown, sourceWords } from "./model";
+import { type Entry, type Layer, decide, editable, groupSettings, inputText, layerAllowed, modified, say, setRequest, shown, sourceWords, titleOf } from "./model";
 import { Glyph } from "../glyph";
 import { Icon } from "./icon";
 import { ask, data } from "./store";
@@ -102,8 +102,9 @@ function Setting(props: { e: Entry }) {
   const here = () => Object.prototype.hasOwnProperty.call(e().written, layer());
   return (
     <li class="pn-setting" classList={{ modified: modified(e()) }}>
-      <label class="pn-key" for={`pn-set-${e().key}`}>
-        {e().key}
+      <label class="pn-key" for={`pn-set-${e().key}`} title={e().key}>
+        <Show when={titleOf(e().key)[0]}>{(of) => <span class="pn-of">{of()}: </span>}</Show>
+        {titleOf(e().key)[1]}
         <Show when={modified(e())}>
           <span class="pn-dot" title={`Set in ${e().in.join(" and ")}`} aria-label="Changed from its default" />
         </Show>
@@ -121,7 +122,7 @@ function Setting(props: { e: Entry }) {
         <Field e={e()} />
       </Show>
       <p class="pn-muted">
-        In force: {say(e().value)} (from {sourceWords(e().source)}). Default: {say(e().default)}.
+        <code>{e().key}</code> · In force: {say(e().value)} (from {sourceWords(e().source)}). Default: {say(e().default)}.
         <Show when={e().env}> Variable: {e().env}.</Show>
       </p>
       <Show when={said()}>
@@ -177,8 +178,9 @@ export function SettingsSection() {
       <Show when={data.settings.known} fallback={<p class="pn-muted">Loading the settings…</p>}>
         <p class="pn-muted" role="status">{count()} setting{count() === 1 ? "" : "s"}{query() ? " match" : ""}.</p>
         <For each={groups()}>
-          {(g) => {
-            const open = () => !!query().trim() || !!opened()[g.section];
+          {(g, i) => {
+            // The first part is open: a page of closed ones shows no setting at all.
+            const open = () => !!query().trim() || (opened()[g.section] ?? i() === 0);
             return (
               <section class="pn-group">
                 <h3>

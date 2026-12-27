@@ -818,7 +818,7 @@ fn setting_row(ui: Ui, send: Send, key: String) -> AnyView {
     };
     let control = container(control).style(|s| s.margin_top(8.0).width_full().min_width(0.0));
     // What wins over it, and what in a file was not taken.
-    let k = key.clone();
+    let (k, forced) = (key.clone(), key.clone());
     let warning = label(move || {
         let mut said = Vec::new();
         shown.with(|sh| {
@@ -847,10 +847,21 @@ fn setting_row(ui: Ui, send: Send, key: String) -> AnyView {
         }) && no_problem(ui, &key);
         s.margin_top(6.0).color(t.get().warning).font_size(12.0).line_height(1.4).apply_if(quiet, |s| s.hide())
     });
+    // What it comes to for the model in force, where that is what counts; it follows the model.
+    let now = create_memo(move |_| crate::context_panel::in_force(ui, &forced));
+    let now = label(move || now.get().unwrap_or_default()).style(move |s| {
+        s.margin_top(6.0)
+            .color(t.get().desc)
+            .font_size(12.0)
+            .line_height(1.4)
+            .max_width_full()
+            .apply_if(now.with(Option::is_none), |s| s.hide())
+    });
     let bool_row = e.kind == "bool";
     let phones = crate::phones::settings_link(ui, &send, &e.key);
-    let body = v_stack((heading, desc.style(move |s| s.apply_if(bool_row, |s| s.hide())), control, phones, warning))
-        .style(|s| s.width_full().min_width(0.0));
+    let body =
+        v_stack((heading, desc.style(move |s| s.apply_if(bool_row, |s| s.hide())), control, now, phones, warning))
+            .style(|s| s.width_full().min_width(0.0));
     let menu_send = send.clone();
     let row = container(h_stack((bar, gear, body)).style(|s| s.width_full()));
     let row_id = row.id();

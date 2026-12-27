@@ -197,8 +197,8 @@ export function toolItem(vs: Api, m: ViewModel, n: ToolNode): VS.TreeItem {
     case "group": {
       const t = mk(vs, n.g.title, n.g.on ? "pass" : "circle-slash", n.g.functions.length > 0 ? col.Collapsed : col.None);
       t.id = `group:${n.g.id}`;
-      t.description = [n.g.on ? "on" : "off", n.g.loaded ? plural(n.g.functions.length, "tool", "tools") : "joins with the next message", n.g.askFirst ? "asks first" : ""].filter(Boolean).join(", ");
-      t.tooltip = n.g.description || n.g.title;
+      t.description = [n.g.on ? "on" : "off", n.g.loaded ? plural(n.g.functions.length, "tool", "tools") : "joins with the next message", n.g.on && n.g.listed > 0 ? `${n.g.listed} by name` : "", n.g.askFirst ? "asks first" : ""].filter(Boolean).join(", ");
+      t.tooltip = [n.g.description || n.g.title, n.g.on && n.g.listed > 0 ? `The model is told ${n.g.listed} of ${n.g.functions.length} by name only and loads them when it needs them.` : ""].filter(Boolean).join("\n");
       t.contextValue = n.g.locked ? "toolLocked" : n.g.on ? "toolOn" : "toolOff";
       return t;
     }

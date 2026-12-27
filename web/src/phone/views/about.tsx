@@ -2,6 +2,7 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { Codicon } from "../../icon";
 import { duration } from "../../answer";
+import { modelLine, windowLine } from "../../window";
 import { Prose } from "../../markdown-view";
 import { send, session, tasks } from "../../stream";
 import { type Agent, type Job, app, ask, beside, goTo, note, open, openQuestion, openRow, screen } from "../phone";
@@ -63,7 +64,10 @@ export function About() {
           <Fact icon="comment-discussion" name="Name">{title()}</Fact>
           <Fact icon="folder" name="Folder">{open()!.folder ?? r()?.folder ?? "None: a chat in Arena"}</Fact>
           <Show when={session.branch}><Fact icon="source-control" name="Branch">{session.branch}</Fact></Show>
-          <Show when={open()!.arena?.model ?? session.model}>{(m) => <Fact icon="sparkle" name="Model">{m()}</Fact>}</Show>
+          <Show when={open()!.arena?.model ?? modelLine(session.context, session.model, session.running)}>{(m) => <Fact icon="sparkle" name="Model">{m()}</Fact>}</Show>
+          <Show when={open()!.way !== "arena" && session.context?.size ? session.context : undefined}>
+            {(c) => <Fact icon="dashboard" name="Context">{windowLine(c(), session.compact)}</Fact>}
+          </Show>
           <Show when={MODES[session.mode ?? ""]}>{(m) => <Fact icon="shield" name="How it works">{m()}</Fact>}</Show>
           <Fact icon={WITH[way()]} name="Reached">{way() === "arena" ? "Through Arena" : way() === "kept" ? "Kept on this phone" : `On ${pcName(app)}`}</Fact>
         </section>

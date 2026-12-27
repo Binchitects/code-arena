@@ -104,6 +104,12 @@ pub struct Prepared {
     _hold: Hold,
     /// The window the gateway says, and where the one the engine holds is kept: the gateway and the model.
     pub window_said: (u64, String),
+    /// Who said that window (see [`window_from`]).
+    window_from: &'static str,
+    /// The system prompt as it is for each model the session has had.
+    prompts: Prompts,
+    /// The account being asked beside the session ([`look_again`]).
+    looking: Option<Looking>,
     /// Arena's compaction point, still to be taken into the window.
     pub late_compact: Option<LateCompact>,
     /// The models the session was prepared with: the gateway's, or as they were kept (`Opts::kept_account`).
@@ -117,6 +123,37 @@ pub struct Prepared {
     pub defaulted: bool,
     /// The session's Farzan project, and whether it needs one before Arena's models are asked (`projects::start`).
     pub project: crate::projects::Choice,
+}
+
+/// What the session's start is made of for a model in a window: the system prompt, with the instructions and the
+/// skills' note cut to that window and what a Qwen model is told, and the rules by path.
+#[derive(Clone)]
+struct Start {
+    system: String,
+    rules: Arc<ca_tools::rules::Rules>,
+    /// The instructions' files cut to fit the window, each with how much is left out.
+    cut: Vec<String>,
+}
+
+/// The start of a request for a model, in a window of so many tokens.
+type MakeStart = Box<dyn Fn(&str, u64) -> Start + Send + Sync>;
+
+/// The start for each model the session has had, as it was made when the model first came: one gone back to begins its
+/// requests as it did, to the byte, and what its provider kept of them is still of use.
+struct Prompts {
+    make: MakeStart,
+    made: Vec<(String, Start)>,
+}
+
+impl Prompts {
+    fn of(&mut self, model: &str, window: u64) -> Start {
+        if let Some((_, had)) = self.made.iter().find(|(m, _)| m == model) {
+            return had.clone();
+        }
+        let start = (self.make)(model, window);
+        self.made.push((model.to_string(), start.clone()));
+        start
+    }
 }
 
 /// An unanswered listing (no network, the gateway down) takes the list kept from the last answered one, with its
@@ -346,6 +383,10 @@ pub struct Held {
     /// How each model edits files, and the model it was last chosen for.
     pub edits: EditFormats,
     edits_for: Option<String>,
+    /// The model the start of the requests was made for.
+    started_for: Option<String>,
+    /// The servers' tools listed since they joined for the window's sake alone.
+    small: Arc<Mutex<BTreeSet<String>>>,
 }
 
 /// How edit_file is told where to change a file, as the settings say it (`tools.editFormat` and its by-model map).
@@ -445,9 +486,15 @@ pub(crate) fn fit_tool_set(agent: &mut Agent, held: &mut Held) {
         held.names.extend(hold.iter().map(name));
         hold.append(&mut agent.deferred);
         agent.deferred = hold;
-    } else if !held.names.is_empty() {
-        let (back, listed): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut agent.deferred).into_iter().partition(|t| held.names.contains(&name(t)));
+    } else {
+        let joined = held.small.lock().map(|s| s.clone()).unwrap_or_default();
+        let (back, listed): (Vec<_>, Vec<_>) = std::mem::take(&mut agent.deferred)
+            .into_iter()
+            .partition(|t| held.names.contains(&name(t)) || joined.contains(&name(t)));
+        if back.is_empty() && held.names.is_empty() {
+            agent.deferred = listed;
+            return;
+        }
         agent.deferred = listed;
         agent.tools.extend(back);
         agent.tools.sort_by_cached_key(|t| {
@@ -468,10 +515,16 @@ fn window_for(
     model: &str,
     listed: &[ca_llm::ModelInfo],
     account_compact: Option<i64>,
-) -> (ca_agent::Window, (u64, String)) {
+) -> (ca_agent::Window, (u64, String), &'static str) {
     let info = listed.iter().find(|m| m.id == model);
     let configured = app.settings.integer(&schema::CONTEXT).max(0) as u64;
-    let size = info.and_then(|m| m.context).or((configured > 0).then_some(configured));
+    let theirs = info.and_then(|m| m.context);
+    let size = theirs.or((configured > 0).then_some(configured));
+    let from = match (theirs, size) {
+        (Some(_), _) => "gateway",
+        (None, Some(_)) => "settings",
+        _ => "unsaid",
+    };
     let compact_at_setting = match account_compact {
         Some(a) if !app.settings.given(&schema::COMPACT_AT) && app.edition() == ca_settings::Edition::Managed => a,
         _ => app.settings.integer(&schema::COMPACT_AT),
@@ -488,7 +541,94 @@ fn window_for(
     if let Some(n) = engine_window(app, &window_said.1, window_said.0) {
         window.engine_holds(n);
     }
-    (window, window_said)
+    (window, window_said, from)
+}
+
+/// Who says how large the window in force is: `gateway` (its list of models), `settings` (`agent.context`, where the
+/// list does not say), `engine` (it refused a longer request, whatever was said) or `unsaid` (nothing did: it is taken
+/// as 32,768).
+pub fn window_from(p: &Prepared) -> &'static str {
+    if p.agent.window.size < p.window_said.0 { "engine" } else { p.window_from }
+}
+
+/// When the session's Arena account says it compacts, as it last said (none: it did not, or there is none).
+fn account_compact(app: &App) -> Option<i64> {
+    Account::kept(&app.paths.data, &Account::of(&app.connection)).compact_at
+}
+
+/// The model of the session changed for good, whoever asks for it: a face, the terminal, an assistant. It is kept with
+/// the session (and its chat in Arena), and all that hangs on a model is the new one's from here on ([`fit_model`]).
+/// Between turns only: a turn that runs ends with the model it began with.
+pub fn change_model(app: &App, p: &mut Prepared, model: &str) {
+    p.defaulted = false;
+    keep_model(p, model);
+    work_with(app, p, model);
+}
+
+/// The model kept with the session, and with its chat in Arena.
+fn keep_model(p: &Prepared, model: &str) {
+    if let Ok(s) = p.store.lock() {
+        let _ = s.set_model(&p.session, model, p.agent.policy.mode().name());
+    }
+    if let Some(s) = &p.sync {
+        s.set_model(model);
+    }
+}
+
+/// The session works with `model` from its next request, with all that hangs on it, and nothing is kept: for one answer
+/// asked of another model.
+pub fn work_with(app: &App, p: &mut Prepared, model: &str) {
+    p.agent.model = model.to_string();
+    // A level the new model does not offer: the nearest lower one it does.
+    fit_thinking(p);
+    let account = account_compact(app);
+    fit_model(app, p, account, true);
+}
+
+/// All of the session that hangs on its model, made to fit the model in force as the list and the settings describe it
+/// now: its window and the room for its answer, the start of its requests, how it edits files, which tools it is sent
+/// whole, what memory may take, and the same for its sub-agents. `keep`: when the session compacts stays as it is (it
+/// is the person's or their account's word, not the model's); else it is read again too.
+fn fit_model(app: &App, p: &mut Prepared, account_compact: Option<i64>, keep: bool) {
+    let (mut window, said, from) = window_for(app, &p.agent.gateway, &p.agent.model, &p.listed, account_compact);
+    let was = &p.agent.window;
+    window.chars_per_token = was.chars_per_token;
+    if keep {
+        (window.compact_at, window.target, window.clear_at) = (was.compact_at, was.target, was.clear_at);
+    }
+    p.agent.window = window;
+    p.held.unsaid = window_unsaid(app, &p.agent.model, &p.listed, &said);
+    (p.window_said, p.window_from) = (said, from);
+    crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
+    // The start is another model's: this one's. The same model's stays as it is, whatever is said of it since.
+    if p.held.started_for.as_deref() != Some(p.agent.model.as_str()) {
+        p.held.started_for = Some(p.agent.model.clone());
+        let start = p.prompts.of(&p.agent.model, p.agent.window.size);
+        p.agent.system = start.system;
+        p.agent.ctx.rules = start.rules;
+        tell_plan_kept(&mut p.agent);
+        tell_outside(p);
+    }
+    fit_debugger(app, p);
+    fit_tool_set(&mut p.agent, &mut p.held);
+    // The sub-agents (background tasks, loops) take the model, the gateway and the window at once, not at the next
+    // message.
+    refresh_crew(p, p.ui);
+}
+
+/// The debugger's tool is listed where the window has room for its helper: a session that began in a smaller one is
+/// offered it with a larger. One gone to a smaller window keeps it (a call says why it cannot help there), so that
+/// what is listed stays in its order.
+fn fit_debugger(app: &App, p: &mut Prepared) {
+    let name = ca_agent::debugger::NAME;
+    let is = |t: &Arc<dyn ca_tools::Tool>| t.def().name == name;
+    let offered = crate::agent_debugger::offered(app, &p.crew, told_window(&p.agent, p.held.unsaid));
+    let here = p.agent.tools.iter().chain(&p.agent.deferred).chain(&p.disabled).any(is);
+    // An assistant that takes tools away was not asked of this one.
+    if let Some(t) = offered.filter(|_| !here && p.assistant_off.is_empty()) {
+        let root = p.agent.ctx.workspace.root().to_path_buf();
+        crate::ide_tools::settings::add(p, &app.paths, &root, t);
+    }
 }
 
 /// The person's own providers on a gateway as Arena's admins allow them (`said`): taken off when they do not, given
@@ -538,28 +678,87 @@ pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
     let chosen = (p.agent.model.is_empty() || gone) && !account.listed.is_empty();
     if chosen {
         let model = account.listed[0].id.clone();
-        if let Ok(s) = p.store.lock() {
-            let _ = s.set_model(&p.session, &model, p.agent.policy.mode().name());
-        }
-        if let Some(s) = &p.sync {
-            s.set_model(&model);
-        }
+        keep_model(p, &model);
         p.agent.model = model;
     }
     p.listed = p.agent.gateway.with_levels(account.listed.clone());
     p.agent.apps.listed = p.listed.iter().map(|m| m.id.clone()).collect();
     fit_unreached(p);
-    let learned = p.agent.window.chars_per_token;
-    let (window, said) = window_for(app, &p.agent.gateway, &p.agent.model, &p.listed, account.compact_at);
-    p.agent.window = window;
-    p.agent.window.chars_per_token = learned;
-    p.held.unsaid = window_unsaid(app, &p.agent.model, &p.listed, &said);
-    p.window_said = said;
-    fit_tool_set(&mut p.agent, &mut p.held);
-    // The sub-agents (background tasks, loops) take the model, the gateway and the window at once, not at the next
-    // message.
-    refresh_crew(p, p.ui);
+    fit_model(app, p, account.compact_at, false);
     chosen
+}
+
+/// How long an answer about the account stands before it is asked again beside a session.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
+
+/// The account being asked beside a session, and when it was.
+pub struct Looking {
+    at: std::time::Instant,
+    told: Arc<Mutex<Option<Told>>>,
+}
+
+/// The models asked again in the background, for a session that has no window to ask them (the terminal, an editor of
+/// another's): at most once in [`LOOK_AGAIN`], and never waited for. Taken by [`take_look`].
+pub fn look_again(app: &App, p: &mut Prepared) {
+    let Some(looking) = &mut p.looking else {
+        // The session's start asked them.
+        p.looking = Some(Looking { at: std::time::Instant::now(), told: Arc::default() });
+        return;
+    };
+    if looking.at.elapsed() < LOOK_AGAIN {
+        return;
+    }
+    looking.at = std::time::Instant::now();
+    let told = looking.told.clone();
+    let gateway = p.agent.gateway.clone();
+    let of = Account::of(&app.connection);
+    tokio::spawn(async move {
+        if let Ok(listed) = gateway.models().await
+            && let Ok(mut t) = told.lock()
+        {
+            *t = Some(Told { of, listed: Some(listed), ..Default::default() });
+        }
+    });
+}
+
+/// What [`look_again`] was told taken into the session, between turns. What to say of it: that the model in force is
+/// served with another window.
+pub fn take_look(app: &App, p: &mut Prepared) -> Option<String> {
+    let told = p.looking.as_ref()?.told.lock().ok()?.take()?;
+    (told.of == Account::of(&app.connection)).then(|| take_listed(app, p, told))?
+}
+
+/// The models as the gateway lists them now, taken into the session between turns: what to say of it.
+pub fn take_models(app: &App, p: &mut Prepared, listed: Vec<ca_llm::ModelInfo>) -> Option<String> {
+    let of = Account::of(&app.connection);
+    take_listed(app, p, Told { of, listed: Some(listed), ..Default::default() })
+}
+
+/// The models as they are listed now taken into the session; what to say when the window changed with it.
+fn take_listed(app: &App, p: &mut Prepared, told: Told) -> Option<String> {
+    let was = (p.agent.model.clone(), p.agent.window.size);
+    let account = told.keep(&app.paths.data);
+    let own = p.agent.window.clone();
+    take_account(app, p, &account);
+    // When it compacts was not asked: as it was.
+    let w = &mut p.agent.window;
+    (w.compact_at, w.target, w.clear_at) = (own.compact_at, own.target, own.clear_at);
+    refresh_crew(p, p.ui);
+    (was != (p.agent.model.clone(), p.agent.window.size)).then(|| window_line(p))
+}
+
+/// The window of the model in force, in words.
+pub fn window_line(p: &Prepared) -> String {
+    let size = crate::ui::short(p.agent.window.size);
+    let model = &p.agent.model;
+    match window_from(p) {
+        "unsaid" => {
+            format!("Nothing says how large {model}'s window is: taken as {size} tokens (agent.context sets it).")
+        }
+        "settings" => format!("{model} has a window of {size} tokens (your agent.context: its server does not say)."),
+        "engine" => format!("{model} has a window of {size} tokens (its engine refused more)."),
+        _ => format!("{model} has a window of {size} tokens."),
+    }
 }
 
 /// The windows engines were found to hold, by gateway and model (`engine-windows.json` in the data folder): used again
@@ -772,6 +971,24 @@ pub fn settings_changed(
         let (prices, wrong) = crate::cost::prices(now);
         said.extend(wrong);
         p.agent.gateway.meter.set_prices(prices);
+    }
+    // The window the person says (it counts where the list says none), and when it compacts and clears: each only when
+    // it changed itself, as a point chosen for this session alone stays with every other change.
+    let mut window = p.agent.window.clone();
+    if changed(&schema::COMPACT_AT) {
+        let account = account_compact(app).filter(|_| app.edition() == ca_settings::Edition::Managed);
+        let own = (now.given(&schema::COMPACT_AT) || account.is_none()).then(|| now.integer(&schema::COMPACT_AT));
+        window.compact_at = percent(own.or(account).unwrap_or_default());
+    }
+    if changed(&schema::COMPACT_TARGET) {
+        window.target = (now.integer(&schema::COMPACT_TARGET).max(0) as u64).clamp(5, 85);
+    }
+    if changed(&schema::CLEAR_AT) {
+        window = window.clearing_at(now.integer(&schema::CLEAR_AT));
+    }
+    p.agent.window = window;
+    if changed(&schema::CONTEXT) {
+        fit_model(app, p, None, true);
     }
     p.agent.critic = critic(app, &p.crew);
     let browser =
@@ -2558,7 +2775,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         None => listed.first().map(|m| m.id.clone()).context("the gateway lists no model for your key")?,
     };
     // When it compacts: as the person set it here, else as their Arena account says (Your account → Chat).
-    let (window, window_said) = window_for(app, &gateway, &model, &listed, account.compact_at);
+    let (window, window_said, window_from) = window_for(app, &gateway, &model, &listed, account.compact_at);
     let session = if session.is_empty() { store.create(&folder, &model, mode.name())? } else { session };
     // A provider's prompt cache is keyed by the session (the sub-agents' requests, through its gateway, too).
     gateway.session = Some(session.clone());
@@ -2605,22 +2822,11 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let (shell, _) = ca_tools::shell_for(shell_setting.as_deref());
     let agents = app.agents();
     let person = instructions::person_candidates(&app.paths.config, app.home.as_deref(), &agents);
-    let mut read = instructions::read_all(&person, ws.root(), ws.cwd(), &agents, window.size);
-    let rules = ca_agent::rules::load(ws.root(), &app.paths.config, window.size);
+    // Read whole here, and cut to the window of each model the session has (`Prompts`).
+    let read = instructions::read_all(&person, ws.root(), ws.cwd(), &agents, u64::MAX);
+    let rules = ca_agent::rules::load(ws.root(), &app.paths.config, u64::MAX);
     for (path, what) in &rules.problems {
         ui.say(&ui.yellow(&format!("The rule {}: {what}.", path.display())));
-    }
-    read.extend(rules.always);
-    // What was cut to fit the window, said once at the start.
-    let cut: Vec<String> = read
-        .iter()
-        .filter(|i| i.more > 0)
-        .map(|i| format!("{} ({} more characters)", i.path.display(), i.more))
-        .collect();
-    if !cut.is_empty() {
-        ui.say(
-            &ui.dim(&format!("Instructions cut to fit the window, the model can read the rest: {}.", cut.join(", "))),
-        );
     }
     // The built-in skills, as this version has them; Arena's, as it last gave them (refreshed below).
     let _ = ca_agent::library::keep_builtin(
@@ -2630,21 +2836,11 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     );
     let sources = library_sources(app, ws.root());
     let library = ca_agent::library::load(&sources);
-    // The skills' note is a share of the window, so a small window keeps room for the work.
-    let skills_chars = ca_agent::library::list_chars(
-        app.settings.integer(&schema::SKILLS_LIST_CHARS),
-        window.size,
-        ca_agent::library::CHARS_PER_TOKEN,
-    );
     let skill_record = ca_agent::skill_record::SkillRecord::counting_in(&app.paths.data);
-    let remembered = {
-        for s in memory_said.into_inner().unwrap_or_default() {
-            ui.say(&ui.dim(&s));
-        }
-        let project_memory = app.settings.bool(&schema::PROJECT_MEMORY) && !crate::bench::on();
-        crate::ide_memory::apply(&memory, &app.settings, window.size);
-        if project_memory { format!("{block}{}", memory.project_prompt()) } else { block }
-    };
+    for s in memory_said.into_inner().unwrap_or_default() {
+        ui.say(&ui.dim(&s));
+    }
+    crate::ide_memory::apply(&memory, &app.settings, window.size);
     let env = Environment {
         os: std::env::consts::OS.into(),
         shell,
@@ -2653,8 +2849,50 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         date: chrono::Local::now().format("%Y-%m-%d").to_string(),
         mode: mode.name().into(),
         interactive: o.interactive,
-        model: model.clone(),
+        model: String::new(),
     };
+    let style_name = app.settings.string(&schema::OUTPUT_STYLE).unwrap_or_else(|| "default".into());
+    let style = ca_agent::output_style::find(&sources, &style_name);
+    if style.is_none() {
+        ui.say(&ui.yellow(&format!(
+            "There is no output style {style_name:?}: the default is used (/output-style lists them)."
+        )));
+    }
+    let mut prompts = Prompts {
+        make: {
+            let project_memory = app.settings.bool(&schema::PROJECT_MEMORY) && !crate::bench::on();
+            let (memory, listed_chars) = (memory.clone(), app.settings.integer(&schema::SKILLS_LIST_CHARS));
+            Box::new(move |model, window| {
+                let mut read = instructions::fitted(read.clone(), window);
+                let rules = rules.fitted(window);
+                read.extend(rules.always);
+                let cut = read.iter().filter(|i| i.more > 0);
+                let cut = cut.map(|i| format!("{} ({} more characters)", i.path.display(), i.more)).collect();
+                // The skills' note is a share of the window, so a small window keeps room for the work.
+                let per_token = ca_agent::library::CHARS_PER_TOKEN;
+                let skills = library.skills_note_within(ca_agent::library::list_chars(listed_chars, window, per_token));
+                let mut remembered = block.clone();
+                if project_memory {
+                    remembered.push_str(&memory.project_prompt());
+                }
+                let env = Environment { model: model.to_string(), ..env.clone() };
+                Start {
+                    system: instructions::system_prompt(&env, &read, style.as_ref(), skills.as_deref(), &remembered),
+                    rules: Arc::new(rules.by_path),
+                    cut,
+                }
+            })
+        },
+        made: vec![],
+    };
+    let start = prompts.of(&model, window.size);
+    // What was cut to fit the window, said once at the start.
+    if !start.cut.is_empty() {
+        ui.say(&ui.dim(&format!(
+            "Instructions cut to fit the window, the model can read the rest: {}.",
+            start.cut.join(", ")
+        )));
+    }
     let ws_root = ws.root().to_path_buf();
     let media_dir = if ws.in_repository() {
         ws_root.join(".code-arena").join("media")
@@ -2677,22 +2915,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         step_budget: None,
         goal_left: None,
         persist: Some(app.settings.bool(&schema::PERSISTENCE)),
-        system: {
-            let style_name = app.settings.string(&schema::OUTPUT_STYLE).unwrap_or_else(|| "default".into());
-            let style = ca_agent::output_style::find(&sources, &style_name);
-            if style.is_none() {
-                ui.say(&ui.yellow(&format!(
-                    "There is no output style {style_name:?}: the default is used (/output-style lists them)."
-                )));
-            }
-            instructions::system_prompt(
-                &env,
-                &read,
-                style.as_ref(),
-                library.skills_note_within(skills_chars).as_deref(),
-                &remembered,
-            )
-        },
+        system: start.system,
         history,
         call_ids,
         recorder: Some(Box::new(StoreRecorder {
@@ -2749,7 +2972,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         critic: None,
         apps: Default::default(),
     };
-    agent.ctx.rules = Arc::new(rules.by_path);
+    agent.ctx.rules = start.rules;
     agent.apps = apps_for(app, &account, store.lock().ok().as_deref(), &session);
     agent.apps.listed = listed.iter().map(|m| m.id.clone()).collect();
     // A session kept in step with Arena's chat could be driven from Arena's web, and the IDE before Arena has said
@@ -2936,12 +3159,16 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let notes_room = Some(told_window(&agent, unsaid))
         .filter(|w| *w < instructions::SMALL_WINDOW)
         .and_then(instructions::notes_budget);
+    let whole = on_demand;
     let on_demand = if notes_room.is_some() && !keep_all { 1 } else { on_demand };
+    let small = Arc::<Mutex<BTreeSet<String>>>::default();
     let room = notes_room.map(|all| {
         let (store, id) = (store.clone(), session.clone());
         crate::servers::Room {
             chars: all.saturating_sub(browser_chars) / servers.len().max(1),
             keep: Arc::new(move |text| store.lock().ok()?.keep_result(&id, text).ok()),
+            small: small.clone(),
+            whole,
         }
     });
     let (mut joined, mut later) = connecting.join(local, Duration::from_secs(wait), on_demand, media_dir, room).await;
@@ -3019,8 +3246,18 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         _hold: Hold::take(&store, &session),
         assistant_off: vec![],
         tools_off: vec![],
-        held: Held { keep_all, unsaid, edits: EditFormats::of(&app.settings), ..Held::default() },
+        held: Held {
+            keep_all,
+            unsaid,
+            edits: EditFormats::of(&app.settings),
+            started_for: Some(agent.model.clone()),
+            small,
+            ..Held::default()
+        },
         window_said,
+        window_from,
+        prompts,
+        looking: None,
         listed,
         team: app
             .settings
@@ -3346,6 +3583,15 @@ mod tests {
         fit_tool_set(&mut agent, &mut held);
         assert_eq!(names(&agent.tools), before);
         assert!(agent.deferred.is_empty());
+        // A server's tool that joined listed for the small window alone: sent whole now, held again in a small one.
+        let joined = agent.tools.pop().expect("a tool");
+        let its = joined.def().name;
+        agent.deferred.push(joined);
+        fit_tool_set(&mut agent, &mut held);
+        assert_eq!(names(&agent.deferred), std::slice::from_ref(&its), "listed for its own sake: it stays so");
+        held.small.lock().expect("names").insert(its.clone());
+        fit_tool_set(&mut agent, &mut held);
+        assert_eq!((names(&agent.tools), agent.deferred.len()), (before.clone(), 0));
         // Turned off while held, then back: held again, not taken for one the model loaded.
         agent.window = ca_agent::Window::new(Some(16_384), None, Some(80), 25);
         fit_tool_set(&mut agent, &mut held);
@@ -3428,13 +3674,13 @@ mod tests {
             max_output: table.max_output,
             ..Default::default()
         }];
-        let (window, said) = window_for(&app, &gateway, "dash:qwen3-max", &listed, None);
+        let (window, said, _) = window_for(&app, &gateway, "dash:qwen3-max", &listed, None);
         assert_eq!((window.size, said.0), (262_144, 262_144), "the table's window, as the list says it");
         // What the gate writes for a window of 16384: the window the list said, and what the engine holds.
         std::fs::create_dir_all(&app.paths.data).expect("data");
         std::fs::write(windows_file(&app), json!({said.1.clone(): {"said": 262_144, "holds": 16_384}}).to_string())
             .expect("record");
-        let (forced, _) = window_for(&app, &gateway, "dash:qwen3-max", &listed, None);
+        let (forced, ..) = window_for(&app, &gateway, "dash:qwen3-max", &listed, None);
         assert_eq!(forced.size, 16_384);
         // A record made for another window the list said is not used.
         std::fs::write(windows_file(&app), json!({said.1: {"said": 32_768, "holds": 16_384}}).to_string())

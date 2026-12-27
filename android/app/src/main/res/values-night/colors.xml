@@ -22,4 +22,6 @@
     <color name="warn">#CCA700</color>
     <color name="danger">#F48771</color>
     <color name="ask_edge">#877312</color>
+    <!-- Whether the signs in the system's bars are dark while the app starts. -->
+    <bool name="day">false</bool>
 </resources>

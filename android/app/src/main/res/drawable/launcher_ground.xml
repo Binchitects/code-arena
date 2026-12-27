@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The tile's colours, up to where a launcher may cut them (launcher_mark). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0 H108 V108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#FF0B0E15"
+                android:endX="54"
+                android:endY="90"
+                android:startColor="#FF1C263A"
+                android:startX="54"
+                android:startY="18"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+</vector>

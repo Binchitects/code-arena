@@ -25,7 +25,9 @@ import {
   isBlind,
 } from "./attach";
 import { Glyph } from "./glyph";
+import { joins } from "./queue-view";
 import { listen, send, session, vscode } from "./stream";
+import { readerOf } from "./window.ts";
 
 const [limits, setLimits] = createSignal(NO_LIMITS);
 const [uploads, setUploads] = createSignal<Upload[]>([]);
@@ -185,8 +187,9 @@ export function picturesInto(form: () => HTMLFormElement) {
   return over;
 }
 
-/** Whether the model chosen is said not to see pictures. */
-const blind = () => isBlind(session.modelInfo.find((m) => m.id === session.model));
+/** The model that will read the pictures, and whether it is said not to see them. */
+const reader = () => readerOf(session.context, session.model, session.running, joins());
+const blind = () => isBlind(session.modelInfo.find((m) => m.id === reader()));
 
 /** The chips over the box's words, and what there is to say of them. */
 export function PictureChips() {
@@ -217,7 +220,7 @@ export function PictureChips() {
             </For>
           </ul>
           <Show when={blind()}>
-            <p class="muted">{session.model} cannot see images: it gets their names only.</p>
+            <p class="muted">{reader()} cannot see images: it gets their names only.</p>
           </Show>
         </Show>
         <Show when={note()}>

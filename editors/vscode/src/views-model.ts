@@ -9,7 +9,7 @@ import { changePrefix, parsedLine } from "./protocol";
 const HEAD = 64;
 const TYPE_RE = /^\{\s*(?:"to_face"\s*:\s*\d{1,9}\s*,\s*)?"type"\s*:\s*"([a-z_]+)"/;
 
-const WATCHED = new Set(["state", "status", "projects", "sessions", "tools", "servers", "plugins", "hooks", "turn_start", "turn_end", "project_needed", "notice", "session_found", "tool_settings", "legacy_found", "legacy_done"]);
+const WATCHED = new Set(["state", "status", "projects", "sessions", "tools", "servers", "plugins", "hooks", "turn_start", "turn_end", "project_needed", "notice", "session_found", "tool_settings", "legacy_found", "legacy_done", "settings_changed"]);
 
 /** The kind of a driver line when a view reads it, else null. */
 export function watchedType(line: string): string | null {
@@ -22,7 +22,7 @@ export type Kind = "gate" | "toolinfo" | "projects" | "sessions" | "tools" | "se
 /** What a line tells the views: which data changed, and what to ask the driver for again. */
 export interface Update {
   changed: Set<Kind>;
-  ask: Set<"projects" | "sessions">;
+  ask: Set<"projects" | "sessions" | "tools">;
 }
 
 export interface Named {
@@ -62,6 +62,8 @@ export interface ToolGroup {
   locked: boolean;
   askFirst: boolean;
   functions: string[];
+  /** How many of its tools the model in force is told by name only. */
+  listed: number;
   loaded: boolean;
 }
 export interface ServerItem {
@@ -138,6 +140,10 @@ export class ViewModel {
   hooks: { items: HookItem[]; waiting: HookItem[] } | null = null;
   toolInfo: Record<string, ToolInfo> = Object.create(null);
   mode = "";
+  /** The model in force with the size of its window, and which of the listed models call no tools. */
+  model = "";
+  private size = 0;
+  private toolless = new Set<string>();
   running = false;
   session = "";
   folder = "";
@@ -147,6 +153,25 @@ export class ViewModel {
   /** Forgets what a driver said (it ended; a new one is asked again). */
   reset(): void {
     Object.assign(this, new ViewModel());
+  }
+
+  /** What stands over the tools while the model in force calls none. */
+  get noTools(): string | undefined {
+    return this.toolless.has(this.model) ? `${this.model} calls no tools: none of these is used while it is the model.` : undefined;
+  }
+
+  /** The model as `state` and `status` say it: another one, or another window for it, is told more tools or fewer. A
+   * status said during a turn has no window: the model it names is the next one, and takes over with the turn's end. */
+  private modelField(m: Record<string, unknown>, u: Update): void {
+    const size = num(obj(m.context).size);
+    if (typeof m.model !== "string" || size === 0) return;
+    if (this.model !== "" && (this.model !== m.model || this.size !== size)) u.ask.add("tools");
+    this.model = m.model;
+    this.size = size;
+  }
+
+  private modelsField(v: unknown): void {
+    if (Array.isArray(v)) this.toolless = new Set(v.map(obj).filter((x) => x.tools === false).map((x) => str(x.id)));
   }
 
   /** Reads one line of the driver. */
@@ -163,6 +188,8 @@ export class ViewModel {
         this.running = m.running === true;
         this.mode = str(m.mode, this.mode);
         this.projectField(m.project, u);
+        this.modelsField(m.model_info);
+        this.modelField(m, u);
         u.changed.add("mode");
         u.ask.add("sessions");
         if (obj(m.legacy_chats).said !== undefined && str(obj(m.legacy_chats).said) !== "") {
@@ -175,6 +202,11 @@ export class ViewModel {
         this.running = m.running === true;
         this.mode = str(m.mode, this.mode);
         this.projectField(m.project, u);
+        this.modelField(m, u);
+        u.changed.add("mode");
+        break;
+      case "settings_changed":
+        this.modelsField(m.model_info);
         u.changed.add("mode");
         break;
       case "turn_start":
@@ -261,6 +293,7 @@ export class ViewModel {
                   locked: o.locked === true,
                   askFirst: o.ask_first === true,
                   functions: arr(o.functions).filter((f): f is string => typeof f === "string"),
+                  listed: num(o.listed),
                   loaded: o.loaded !== false,
                 },
               ]

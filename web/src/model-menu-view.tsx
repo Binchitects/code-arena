@@ -5,6 +5,7 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import { type Row, SEARCH_ABOVE, build, found, levelsOf, modelsOf, remember } from "./model-menu";
 import { Glyph } from "./glyph";
 import { send, session } from "./stream";
+import { modelLine } from "./window.ts";
 
 const KEY = "codeArena.recentModels";
 
@@ -95,6 +96,8 @@ export function ModelMenu() {
     const first = top().findIndex((r) => r.kind === "model" && r.checked);
     setAt(first < 0 ? (stops()[0] ?? 0) : first);
     setOpen(true);
+    // They are looked at: their server may say something else of them by now.
+    send({ type: "models" });
     queueMicrotask(() => (list?.querySelector<HTMLInputElement>("input") ?? list)?.focus());
   };
 
@@ -153,7 +156,7 @@ export function ModelMenu() {
         disabled={session.running}
         onClick={begin}
       >
-        <span class="mm-button-name">{session.model || "Model"}</span>
+        <span class="mm-button-name">{modelLine(session.context, session.model, session.running) || "Model"}</span>
         <svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.6" />
         </svg>

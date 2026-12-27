@@ -98,7 +98,8 @@ function Status() {
   const cell = createMemo(() => cellOf(app));
   const counts = createMemo(() => countsOf(app, list));
   const chat = () => OF_A_CHAT.includes(screen().at) && open();
-  const room = () => (session.context?.size ? `${tokens(session.context.used)} of ${tokens(session.context.size)}` : "");
+  // As long as it is the window of the model named beside it: a chat Arena answers has a model of its own.
+  const room = () => (session.context?.size && open()?.way !== "arena" ? `${tokens(session.context.used)} of ${tokens(session.context.size)}` : "");
   return (
     <div class="ph-status" classList={{ away: cell().away }}>
       <div class="ph-cell" role="status"><Codicon name={cell().sign} /> <span class="ph-cut">{cell().words}</span></div>

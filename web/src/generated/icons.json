@@ -19,6 +19,7 @@
   "cloud": 60330,
   "color-mode": 60102,
   "comment-discussion": 60103,
+  "dashboard": 60109,
   "debug-disconnect": 60112,
   "diff": 60129,
   "diff-multiple": 60451,

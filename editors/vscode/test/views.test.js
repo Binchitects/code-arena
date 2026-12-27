@@ -61,6 +61,26 @@ test("state and status say the project rule; a driver that says nothing of it ne
   assert.deepEqual([old.gateKnown, old.held], [false, false]);
 });
 
+test("another model, or another window for it, asks for the tools again, and one that calls none is said", () => {
+  const m = new ViewModel();
+  const said = (type, model, size, more = {}) => m.apply(face({ type, model, mode: "ask", running: false, context: { used: 9, size, compact_at: 80 }, ...more }));
+  const info = [{ id: "large", tools: true }, { id: "none", tools: false }];
+  assert.ok(!said("state", "large", 1000000, { model_info: info }).ask.has("tools"), "asked as the driver begins anyway");
+  assert.ok(!said("status", "large", 1000000).ask.has("tools"));
+  assert.ok(said("status", "large", 20000).ask.has("tools"));
+  assert.equal(m.noTools, undefined);
+  // Chosen during a turn: said without a window, in force with the turn's end.
+  assert.ok(!m.apply(face({ type: "status", model: "none", mode: "ask", running: true })).ask.has("tools"));
+  assert.equal(m.noTools, undefined);
+  assert.ok(said("status", "none", 20000).ask.has("tools"));
+  assert.match(m.noTools, /^none calls no tools/);
+  // The list says something else of it now.
+  m.apply(face({ type: "settings_changed", model_info: [{ id: "none", tools: true }] }));
+  assert.equal(m.noTools, undefined);
+  m.apply(face({ type: "tools", groups: [{ id: "a", on: true, functions: ["x", "y"], listed: 1 }] }));
+  assert.equal(m.tools[0].listed, 1);
+});
+
 test("a refusal for want of a project holds, and a projects reply with a current one releases", () => {
   const m = new ViewModel();
   let u = m.apply(face({ type: "project_needed", text: "Pick a Farzan project" }));

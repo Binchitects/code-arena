@@ -20,11 +20,11 @@ import { newerAfter, noNewer } from "./update.ts";
 import { NO_PAGING, OLDER_WAIT_MS, type Paging, isUnreadableNotice, olderFailed, olderRequest, pagingIdle, olderWanted, pagingAfter, pagingOfState, prepend } from "./older.ts";
 import { type Gate, PhoneTransport, type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
 import { type Line, heard } from "./phone/lines.ts";
+import type { Compact, Context } from "./window.ts";
 
-export type { Item, Tool };
+export type { Context, Item, Tool };
 export { lastOfQuestion, lastOfTurn } from "./thread.ts";
 
-export type Context = { used: number; size: number; compact_at?: number | null };
 
 export type Detail = {
   context: Context;
@@ -40,6 +40,8 @@ export type Session = {
   modelInfo: Info[];
   thinkingLevels: string[];
   context?: Context;
+  /** Where the chat compacts for the model it has. */
+  compact?: Compact;
   running: boolean;
   model: string;
   mode: string;
@@ -294,6 +296,7 @@ export function onMessage(m: any): void {
         modelInfo: Array.isArray(m.model_info) ? m.model_info : [],
         thinkingLevels: Array.isArray(m.thinking_levels) ? m.thinking_levels : [],
         context: m.context,
+        compact: m.compact,
         startedAt: m.running
           ? m.turn_started_at !== undefined
             ? startedHere(m.turn_started_at, m.now, Date.now())
@@ -350,8 +353,24 @@ export function onMessage(m: any): void {
       break;
     case "status":
       // Said while a turn runs (the mode changed), it leaves out the window and the branch: those stay as they are.
-      setSession({ model: m.model, mode: m.mode, running: m.running, thinking: m.thinking, context: "context" in m ? m.context : session.context, branch: "branch" in m ? m.branch : session.branch });
+      // Another model, or another window for it: what filled the one before is not shown as this one's.
+      if (m.context && detail.data && (m.context.size !== detail.data.context.size || m.context.model !== detail.data.context.model)) setDetail("data", undefined);
+      setSession({
+        model: m.model,
+        mode: m.mode,
+        running: m.running,
+        thinking: "thinking" in m ? m.thinking : session.thinking,
+        context: "context" in m ? m.context : session.context,
+        compact: "compact" in m ? m.compact : session.compact,
+        branch: "branch" in m ? m.branch : session.branch,
+      });
       if (detail.open) send({ type: "context" });
+      break;
+    case "step_end":
+      if (m.context) setSession({ context: m.context });
+      break;
+    case "compact_set":
+      setSession({ context: m.context ?? session.context, compact: { at: m.at, tokens: m.tokens } });
       break;
     case "tasks":
       setTasks({
@@ -367,7 +386,7 @@ export function onMessage(m: any): void {
       break;
     case "context_detail":
       setDetail("data", m);
-      setSession("context", m.context);
+      setSession({ context: m.context });
       break;
     case "user":
       // A note's turn (a job's end, a goal's next turn) is no question: it is part of the answer of question `within`.

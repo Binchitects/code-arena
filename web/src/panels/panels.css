@@ -15,6 +15,11 @@
   cursor: pointer;
 }
 
+/* Beside another thing a button is as wide as its words. */
+.pn-view .pn-row > .vs-button {
+  width: auto;
+}
+
 .pn-view .vs-button.secondary {
   background: transparent;
   color: var(--text);
@@ -243,6 +248,30 @@
   display: block;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.pn-of {
+  font-weight: 400;
+}
+
+.pn-notebook summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.pn-notebook summary::-webkit-details-marker {
+  display: none;
+}
+
+.pn-notebook .pn-chev {
+  display: inline-flex;
+}
+
+.pn-notebook[open] summary .pn-chev {
+  transform: rotate(90deg);
 }
 
 .pn-dot {

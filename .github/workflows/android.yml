@@ -174,7 +174,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && needs.build.outputs.apk == 'success' && (github.ref == 'refs/heads/android' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # Fetched each time, as the runner has neither: Android's emulator (350 MB) and a plain Android 16 without Google's
       # services (844 MB; the smaller one made for tests has no SystemUI, which asks for the screen lock). Sizes of the
@@ -253,7 +253,8 @@ jobs:
       # The try-out APK in the emulator, started with the word for it, lets pairing's and the sign-in's screens be in them.
       - name: The app, installed and used
         if: steps.script.outputs.there == 'true'
-        timeout-minutes: 25
+        # The walk, and then a tour of every other screen for its pictures, which ends itself after a quarter of an hour.
+        timeout-minutes: 45
         run: |
           PATH="$ANDROID_HOME/platform-tools:$PATH" \
             bash scripts/android-emulator.sh "$RUNNER_TEMP/code-arena-android-debug.apk" "$PWD/target/debug/code-arena"

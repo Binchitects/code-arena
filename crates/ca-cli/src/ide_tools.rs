@@ -367,6 +367,8 @@ fn groups(rows: &[Row], servers: &[ServerRow], off: &BTreeSet<String>) -> Vec<Va
             "locked": locked,
             "ask_first": asks,
             "functions": tools.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+            // How many of them the model has by name only, and asks for (a small window, or a server with many).
+            "listed": tools.iter().filter(|r| r.at == Where::Listed).count(),
             "loaded": true,
         }));
     }

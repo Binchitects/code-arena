@@ -597,6 +597,10 @@ impl Session {
         told: &mut mpsc::UnboundedReceiver<Told>,
         stop: &mut watch::Receiver<Stop>,
     ) {
+        // The models as they were listed beside the last turn.
+        if let Some(said) = session::take_look(&self.app, &mut self.p) {
+            self.to.notice(&said);
+        }
         let model = self.p.agent.model.clone();
         let with = prompt::With {
             workspace: &self.p.agent.ctx.workspace,
@@ -849,6 +853,7 @@ async fn turn(
         ));
     }
     p.memory.end_capture();
+    session::look_again(app, p);
     crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
     session::begin_message_turn(p, ui, message).await;
     // A goal of the terminal's is not worked on here: the turn is the person's message, and runs until it ends.

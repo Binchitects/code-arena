@@ -1,6 +1,7 @@
 //! Pictures that go with a person's message without Arena: a file known for one by its first bytes, held as the
 //! message sends it, and what the model reads of it in the words (its name, and whether it is shown).
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 
@@ -198,6 +199,24 @@ pub(crate) fn drop_refused(history: &mut [ca_llm::Message]) -> bool {
     any
 }
 
+/// The conversation as a model that does not see is sent it: each picture named as unseen where it stood. What is kept
+/// stays as it is, so that a model that sees is shown them again.
+pub(crate) fn unseen(history: &[ca_llm::Message]) -> Cow<'_, [ca_llm::Message]> {
+    if history.iter().all(|m| m.images.is_empty()) {
+        return Cow::Borrowed(history);
+    }
+    let mut history = history.to_vec();
+    for m in history.iter_mut().filter(|m| !m.images.is_empty()) {
+        m.images.clear();
+        if m.content.contains(SHOWN) {
+            m.content = m.content.replace(SHOWN, UNSEEN);
+        } else if !m.content.contains(UNSEEN) {
+            m.content.push_str(&format!("\n{UNSEEN}"));
+        }
+    }
+    Cow::Owned(history)
+}
+
 /// A message's words for a provider's app, which is not given its pictures.
 pub(crate) fn not_given(text: &str) -> String {
     text.replace(SHOWN, NOT_GIVEN)
@@ -308,6 +327,22 @@ mod tests {
         assert!(at("./private/a.png", &ws, &policy).is_err());
         let outside = out.path().join("b.png");
         assert!(at(&outside.to_string_lossy(), &ws, &policy).expect_err("outside").contains("outside the folders"));
+    }
+
+    #[test]
+    fn a_model_that_does_not_see_reads_of_the_pictures_and_what_is_kept_has_them_still() {
+        let mut m = ca_llm::Message::user(format!("look{}", attached(&[picture("a.png")], None, &[]).section));
+        m.images = vec!["data:image/png;base64,AA".into()];
+        let mut bare = ca_llm::Message::tool("c1", "a screenshot");
+        bare.images = vec!["data:image/png;base64,BB".into()];
+        let history = vec![bare, m, ca_llm::Message::user("words")];
+        let sent = unseen(&history);
+        assert!(sent.iter().all(|m| m.images.is_empty()));
+        assert!(sent[0].content.ends_with(UNSEEN) && sent[1].content.contains(UNSEEN));
+        assert!(!sent[1].content.contains(SHOWN));
+        assert_eq!(sent[2].content, "words");
+        assert!(history[0].images.len() == 1 && history[1].content.contains(SHOWN));
+        assert_eq!(unseen(&sent)[0].content, sent[0].content, "said once");
     }
 
     #[test]

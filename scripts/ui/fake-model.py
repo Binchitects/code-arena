@@ -241,7 +241,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # FAKE_MODELS=8 lists that many models (qwen, qwen-large, then model-3 ...), for the model menu's pictures.
         count = int(os.environ.get("FAKE_MODELS", "2"))
         ids = ["qwen", "qwen-large"] + [f"model-{n}" for n in range(3, count + 1)]
-        out = json.dumps({"data": [{"id": i} for i in ids[: max(count, 2)]]}).encode()
+        listed = {"data": [{"id": i} for i in ids[: max(count, 2)]]}
+        # /tmp/models.json is the list while it is there (written, or written again, at any time: a model served with
+        # another window): {"data": [{"id": "a", "model_name": "a", "model_info": {"max_input_tokens": 256000}}]}.
+        if os.path.exists("/tmp/models.json"):
+            with open("/tmp/models.json", encoding="utf-8") as f:
+                listed = json.load(f)
+        out = json.dumps(listed).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
