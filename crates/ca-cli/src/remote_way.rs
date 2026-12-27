@@ -19,6 +19,10 @@ use tokio::sync::broadcast;
 
 use crate::remote::Target;
 
+pub mod channels;
+pub mod file;
+pub mod ports;
+
 /// This computer's sign-in, for the hosts its windows are on.
 #[derive(Clone, Default)]
 pub struct Own {

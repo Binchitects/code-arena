@@ -63,6 +63,12 @@ zip.workspace = true
 # Code Arena's releases on GitHub, asked with a client of their own (ide_update::github).
 reqwest.workspace = true
 url.workspace = true
+# The door of a session on an SSH host to its window's computer (remote_way/door.rs): in the tree by ca-server.
+bytes = "1"
+futures-util.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 base64 = "0.22"
 sha2 = "0.10"
 ring = "0.17"
@@ -97,7 +103,6 @@ ca-tools = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
 wiremock.workspace = true
 tokio-tungstenite = "0.26"
-futures-util.workspace = true
 
 [lints]
 workspace = true
