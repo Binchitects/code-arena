@@ -14,8 +14,7 @@
 //!   brings are not among them: the host's extensions are the window's.
 //! - The PET's characters are this computer's. One is brought in or taken away in a window on this computer.
 //!
-//! Beside the look, what a window on a host asks of this computer alone: `remote_log` opens this computer's log, and
-//! [`sign_in`] signs in here.
+//! Beside the look, what a window on a host asks of this computer alone: [`sign_in`] signs in here.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -163,18 +162,6 @@ impl Look {
                 let mut all = mine.pets(&json!({"type": "pets"}));
                 all["error"] = json!(ELSEWHERE);
                 say(&to_ui, all);
-            }
-            "remote_log" => {
-                std::thread::spawn(move || {
-                    let opened = match crate::log::path() {
-                        Some(file) => crate::ide_media::system_open(&file),
-                        None => Err("none is kept".into()),
-                    };
-                    if let Err(e) = opened {
-                        let text = format!("The log could not be opened: {e}.");
-                        say(&to_ui, json!({"type": "notice", "text": text, "toast": true}));
-                    }
-                });
             }
             "remote_here" | "remote_sign_in" | "remote_sign_in_code" => mine.sign_in.asked(m, &to_ui),
             _ => return false,
