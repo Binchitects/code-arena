@@ -111,6 +111,8 @@ struct Arena {
     gate: Arc<(Mutex<bool>, Condvar)>,
     /// How the lists are answered: with this status, after so long.
     lists: Arc<Mutex<(u16, Duration)>>,
+    /// How often the models were listed.
+    listed: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 fn model(id: &str, window: u64, most: u64, sees: bool, calls: bool, thinks: bool) -> Value {
@@ -134,6 +136,7 @@ impl Arena {
             asked: Arc::default(),
             gate: Arc::new((Mutex::new(true), Condvar::new())),
             lists: Arc::new(Mutex::new((200, Duration::ZERO))),
+            listed: Arc::default(),
         }
     }
 
@@ -167,7 +170,10 @@ impl Arena {
                 let ids: Vec<Value> = models.iter().map(|m| json!({"id": m["model_name"]})).collect();
                 list(json!({"data": ids}))
             }
-            "/v1/model/info" => list(json!({"data": models})),
+            "/v1/model/info" => {
+                self.listed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                list(json!({"data": models}))
+            }
             _ => {
                 let body: Value = serde_json::from_slice(&r.body).expect("json");
                 let sees = |m: &Value| m["model_name"] != body["model"] || m["model_info"]["supports_vision"] == true;
@@ -460,6 +466,21 @@ async fn a_picture_shown_before_is_named_to_a_model_that_sees_none_and_shown_aga
         assert!(named.to_string().contains(ca_agent::pictures::UNSEEN), "{named}");
     }
     assert_eq!(asked[0]["messages"][1], asked[5]["messages"][1], "as it was first shown");
+    // The list asked again by itself says what it said: the server's no holds, and it is not asked once more.
+    choose(page, "small").await;
+    for (words, shows) in [("four", vec![true, false]), ("five", vec![false])] {
+        let before = arena.requests().len();
+        say(page, json!({"type": "send", "text": words})).await;
+        until(page, |v| v["type"] == "turn_end").await;
+        assert_eq!(arena.requests()[before..].iter().map(shown).collect::<Vec<_>>(), shows, "{words}");
+        tokio::time::sleep(Duration::from_millis(3_200)).await;
+        let lists = arena.listed.load(std::sync::atomic::Ordering::Relaxed);
+        say(page, json!({"type": "models"})).await;
+        while arena.listed.load(std::sync::atomic::Ordering::Relaxed) == lists {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
 }
 
 /// The person's providers written by hand while a chat is open: what they say of its model holds in it.

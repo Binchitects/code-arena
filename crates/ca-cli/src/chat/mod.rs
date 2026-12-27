@@ -1803,9 +1803,9 @@ pub(crate) async fn command(
                 session::take_models(app, p, ms);
             }
             let was = p.agent.thinking.clone();
-            session::change_model(app, p, rest);
             // Chosen by the person, again or anew: what its server did with pictures is found out with the next.
             p.agent.gateway.ask_pictures_anew(rest);
+            session::change_model(app, p, rest);
             ui.say(&format!("The model is {rest}."));
             ui.say(&ui.dim(&session::window_line(p)));
             if p.agent.thinking != was {

@@ -1709,9 +1709,9 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
     match ide_ext::kind(m) {
         "model" => {
             if let Some(name) = m["model"].as_str().filter(|n| !n.is_empty()) {
-                session::change_model(app, p, name);
                 // Chosen by the person, again or anew: what its server did with pictures is found out with the next.
                 p.agent.gateway.ask_pictures_anew(name);
+                session::change_model(app, p, name);
                 send(out, status(p, sh));
                 // The menu no longer says what is not known any more.
                 crate::ide_chat::pickers::tell_sight(sh);
