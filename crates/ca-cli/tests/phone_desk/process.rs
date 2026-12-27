@@ -42,10 +42,19 @@ impl On {
     }
 
     fn phone(&self, word: &str) -> std::process::Output {
+        self.words(&[word])
+    }
+
+    fn words(&self, words: &[&str]) -> std::process::Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
-        c.args(["phone", word]).current_dir(self.0.path()).env("CODE_ARENA_HOME", self.0.path());
+        c.arg("phone").args(words).current_dir(self.0.path()).env("CODE_ARENA_HOME", self.0.path());
         c.envs(self.1.iter().map(|(k, v)| (k, v)));
         c.stdin(Stdio::null()).output().expect("runs")
+    }
+
+    /// What an update on Windows asks of the process `pid`: the exit code.
+    fn make_room(&self, pid: u64) -> i32 {
+        self.words(&["make-room", &pid.to_string()]).status.code().expect("a code")
     }
 
     fn instance(&self) -> Option<Value> {
@@ -491,4 +500,79 @@ fn a_fault_of_the_desks_stops_the_run_a_phone_began_before_the_process_is_starte
     assert_eq!(lender.read(), None, "its line ended with the process");
     nothing_runs_on(&on, &[process, run]);
     until("another process", || on.instance().filter(|i| i["pid"] != json!(process) && i["port"].is_number()));
+}
+
+fn pid_of(on: &On) -> u64 {
+    on.instance().and_then(|i| i["pid"].as_u64()).expect("its process")
+}
+
+/// The way of an update on Windows: the process with nothing at work goes at once and tells its phones that a newer one
+/// comes, and one word brings it back; not when phones were switched off meanwhile.
+#[test]
+fn the_process_makes_room_for_an_update_and_comes_back_unless_phones_were_switched_off() {
+    let on = On::new();
+    let first = pid_of(&on);
+    let mut phone = paired(&on, &["look"]).phone;
+    // Said to one that is there, the word to come back changes nothing.
+    assert!(on.phone("come-back").status.success());
+    assert_eq!(pid_of(&on), first);
+
+    assert_eq!(on.make_room(first), 0);
+    assert_eq!(phone.next("phone_bye")["why"], "newer");
+    until("its file is gone", || on.instance().is_none().then_some(()));
+    #[cfg(target_os = "linux")]
+    until("the process is gone", || (!Path::new(&format!("/proc/{first}/exe")).exists()).then_some(()));
+    assert_eq!(on.make_room(first), 1, "there is none");
+
+    assert!(on.phone("come-back").status.success());
+    let second = pid_of(&on);
+    assert_ne!(second, first);
+    assert_eq!(on.make_room(second), 0);
+    assert!(on.phone("off").status.success());
+    let out = on.phone("come-back");
+    assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    assert!(on.instance().is_none(), "switched off, they stay off");
+}
+
+/// The number in the file may be another program's by now, or the caller may have an older one: nothing is said to
+/// anybody then, and nobody ends.
+#[test]
+fn a_number_that_is_another_programs_by_now_is_asked_nothing() {
+    let on = On::new();
+    let mine = u64::from(std::process::id());
+    let there = pid_of(&on);
+    assert_eq!(on.make_room(mine), 1, "not the one the file names");
+    assert_eq!(pid_of(&on), there);
+
+    // One that was cut off left its file: its number is this test's now, and at its port is a program with another key.
+    let kept = on.instance().expect("there");
+    assert_eq!(on.make_room(there), 0);
+    until("its file is gone", || on.instance().is_none().then_some(()));
+    let other = std::net::TcpListener::bind("127.0.0.1:0").expect("listens");
+    let mut stale = kept;
+    stale["pid"] = json!(mine);
+    stale["port"] = json!(other.local_addr().expect("an address").port());
+    std::fs::write(on.0.path().join("data/phone.instance"), stale.to_string()).expect("written");
+    let answers = std::thread::spawn(move || drop(other.accept()));
+    assert_eq!(on.make_room(mine), 1);
+    answers.join().expect("it was asked and hung up");
+}
+
+/// With a phone's work going on it stays, and is not told to go either: it is there still when the work is over.
+#[test]
+fn a_phones_work_is_not_cut_for_an_update_and_the_process_does_not_go_after_it() {
+    let slow = flows::never_answers();
+    let on = On::with(flows::vars(&slow));
+    let (mut phone, process, run) = runs_through_the_door(&on);
+    until("the model is asked", || (!slow.asked().is_empty()).then_some(()));
+    assert_eq!(on.make_room(process), 3);
+    assert_eq!(flows::records_in(on.0.path()).pop().expect("a record")["outcome"]["state"], "running");
+    phone.say(&json!({"type": "phone_flow_stop", "n": 2, "id": "schedule:notes"}));
+    assert!(phone.next("phone_flow_stop")["said"].is_string());
+    nothing_runs_on(&on, &[run]);
+    // Longer than it takes to look whether what it waited for is over.
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(pid_of(&on), process);
+    assert!(on.lends().is_some(), "it answers");
+    assert_eq!(on.make_room(process), 0, "now it goes");
 }
