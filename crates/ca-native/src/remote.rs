@@ -422,7 +422,10 @@ pub fn host_rows(m: &Value) -> Vec<quick::Item> {
     let row = |h: &str, glyph: &'static str| {
         let id = format!("host:{h}");
         match failed(h) {
-            Some(why) => quick::item(&id, &format!("Reconnect to {h}")).description(&why).icon("warning"),
+            // The row has said the host's name, and is short.
+            Some(why) => quick::item(&id, &format!("Reconnect to {h}"))
+                .description(why.strip_prefix(h).map_or(why.as_str(), str::trim_start))
+                .icon("warning"),
             None => quick::item(&id, h).icon(glyph),
         }
     };
@@ -1347,7 +1350,7 @@ mod tests {
         // The one that failed says why, and is connected to again from here.
         assert_eq!(
             (rows[4].label.as_str(), rows[4].description.as_str()),
-            ("Reconnect to build", "build could not be reached: timed out")
+            ("Reconnect to build", "could not be reached: timed out")
         );
         assert!(host_rows(&json!({"hosts": [], "recent": []})).is_empty());
     }
