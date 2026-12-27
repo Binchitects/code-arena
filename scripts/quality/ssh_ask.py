@@ -8,6 +8,7 @@ import os
 import pathlib
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,12 +16,19 @@ import threading
 import time
 
 ENGINE, IMAGE, TESTS, FOLDER = sys.argv[1:5]
+# The program for the host: one that runs there.
+REAL = os.environ.get("HOST_PROGRAM", "")
+HERE = "this-computer"
 MOST = 60
 PLAYED = "remote_window::rig::a_window_spoken_to_over_its_input_and_output"
 
 
 class Failed(Exception):
     pass
+
+
+class NotHere(Exception):
+    """The case cannot be run with what there is."""
 
 
 def check(so, what):
@@ -61,6 +69,10 @@ class Host:
         check(started.returncode == 0, "the container did not start: " + started.stderr[-500:])
         self.id = started.stdout.strip()
         self.port = int(run(ENGINE, "port", self.id, "2222/tcp", check=True).stdout.split()[0].rsplit(":", 1)[1])
+        return self.ready()
+
+    def ready(self):
+        """It answers with a key of its own, and lets the person in with theirs."""
         self.configure()
         # The first answers come before the person's name and key are set up there.
         plain = ["ssh", "-F", self.dir / "config", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
@@ -84,20 +96,33 @@ class Host:
         (self.dir / "known").write_text(self.keys)
         return self
 
+    def inside(self, script):
+        """The words that run `script` on the host as root."""
+        return [ENGINE, "exec", "-i", self.id, "sh", "-c", script]
+
     def root(self, script):
-        done = run(ENGINE, "exec", self.id, "sh", "-c", script)
+        done = run(*self.inside(script), stdin=subprocess.DEVNULL)
         check(done.returncode == 0, f"on the host: {script}: {done.stderr[-300:]}")
         return done.stdout
 
     def put(self, path, text):
         """A program put on the host at `path`."""
-        done = run(ENGINE, "exec", "-i", self.id, "sh", "-c",
-                   f'mkdir -p "$(dirname {path})" && cat > {path} && chmod 755 {path}', input=text)
+        done = run(*self.inside(f'mkdir -p "$(dirname {path})" && cat > {path} && chmod 755 {path}'), input=text)
         check(done.returncode == 0, f"{path} could not be put on the host: {done.stderr[-300:]}")
+
+    def program_there(self):
+        """The real program on the host's PATH."""
+        if not REAL:
+            raise NotHere("HOST_PROGRAM names no program that runs on the host")
+        with open(REAL, "rb") as f:
+            done = subprocess.run(self.inside("cat > /usr/local/bin/code-arena && chmod 755 /usr/local/bin/code-arena"),
+                                  stdin=f, capture_output=True, text=True)
+        check(done.returncode == 0, f"the program could not be put on the host: {done.stderr[-300:]}")
+        self.root("/usr/local/bin/code-arena --version")
 
     def said(self):
         """What sshd wrote down."""
-        return run(ENGINE, "exec", self.id, "sh", "-c", "cat /config/logs/openssh/current; true").stdout
+        return self.root("cat /config/logs/openssh/current; true")
 
     def runs(self):
         """How each ssh of the window's was started, one a line."""
@@ -107,6 +132,40 @@ class Host:
     def stop(self):
         if self.id:
             run(ENGINE, "rm", "-f", self.id)
+
+
+class Here(Host):
+    """This computer as the host, with a person made for it: for a machine that is thrown away after."""
+
+    PROGRAM = "/usr/local/bin/code-arena"
+
+    def inside(self, script):
+        return [*([] if os.geteuid() == 0 else ["sudo", "-n"]), "sh", "-c", script]
+
+    def start(self):
+        there = run("id", self.user).returncode == 0 or any(map(os.path.exists, (self.home, self.PROGRAM)))
+        check(not there, f"{self.user}, {self.home} or {self.PROGRAM} is on this computer already")
+        self.id = "here"
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            self.port = s.getsockname()[1]
+        keys, logs = f"{self.home}/keys", f"{self.home}/logs/openssh"
+        config = (f"ListenAddress 127.0.0.1:{self.port}\nHostKey {keys}/host\nPidFile {keys}/pid\nUsePAM yes\n"
+                  "PasswordAuthentication yes\nAllowTcpForwarding no\nLogLevel VERBOSE\nMaxStartups 100\n")
+        self.root(f"useradd -M -d {self.home} -s /bin/bash {self.user}\nmkdir -p {self.home}/.ssh {keys} {logs} /run/sshd\n"
+                  f"echo '{(self.dir / 'key.pub').read_text().strip()}' > {self.home}/.ssh/authorized_keys\n"
+                  f"chown -R {self.user} {self.home}; chown -R root {keys}; chmod 700 {self.home}/.ssh {keys}\n"
+                  f"ssh-keygen -q -t ed25519 -N '' -C '' -f {keys}/host")
+        done = run(*self.inside("chpasswd"), input=f"{self.user}:{self.password}\n")
+        check(done.returncode == 0, f"no password could be set: {done.stderr[-300:]}")
+        self.put(f"{keys}/config", config)
+        self.root(f"{shutil.which('sshd', path='/usr/sbin:/sbin:' + os.environ['PATH'])} -f {keys}/config "
+                  f"-E {logs}/current")
+        return self.ready()
+
+    def stop(self):
+        if self.id:
+            run(*self.inside(f"kill \"$(cat {self.home}/keys/pid)\"; ps -u {self.user} -o pid= | xargs -r kill -9; sleep 1; "
+                             f"userdel {self.user}; rm -rf {self.home} {self.PROGRAM}"))
 
 
 class Window:
@@ -176,7 +235,7 @@ def case(f):
 
 
 def tried(f, dir):
-    host, window = Host(dir), None
+    host, window = (Here if IMAGE == HERE else Host)(dir), None
     try:
         host.start()
         if len(inspect.signature(f).parameters) > 1:
@@ -186,6 +245,8 @@ def tried(f, dir):
         else:
             f(host)
         return None
+    except NotHere as e:
+        return e
     except Failed as e:
         return str(e)
     finally:
@@ -209,8 +270,9 @@ def main():
         dir = top / f.__name__
         dir.mkdir()
         why = tried(f, dir)
-        failed += bool(why)
-        print(f"{'FAILED' if why else 'ok':7}{f.__name__}" + (f": {why}" if why else ""), flush=True)
+        failed += isinstance(why, str)
+        word = "ok" if why is None else "FAILED" if isinstance(why, str) else "not run"
+        print(f"{word:8}{f.__name__}" + (f": {why}" if why else ""), flush=True)
     if os.environ.get("KEEP"):
         print(f"kept: {top}")
     else:
