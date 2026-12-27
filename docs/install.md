@@ -142,7 +142,8 @@ do that without an administrator:
   and update. A held app (`scoop hold`), and one installed for all users, are left alone.
   [Phones](phone.md) may stay on: once nothing else of Code Arena runs, the process that answers them makes room, and is
   started again when the manager is through, whether it updated anything or not. Your phone cannot reach the computer
-  meanwhile. While work begun from a phone goes on, nothing is updated: it is tried again when you next close Code Arena.
+  meanwhile. While work begun from a phone goes on, or a phone has a chat open that no window has, nothing is updated: it
+  is tried again when you next close Code Arena.
 - **pacman, Nix, Chocolatey, `cargo install`, and a system package of unknown origin:** only said, with the command.
 
 apt and dnf need an administrator, and Code Arena never asks for, sees or keeps that password. There are two ways:
