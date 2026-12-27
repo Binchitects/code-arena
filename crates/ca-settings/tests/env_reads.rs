@@ -159,6 +159,11 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/tests/real_tools.rs", "std::env::var(\"REAL_TOOLS_REQUIRED\")"),
     ("ca-cli/tests/real_tools.rs", "std::env::var_os(\"HOME\")"),
     ("ca-cli/tests/real_tools.rs", "std::env::var_os(var)"),
+    // What ssh says of a question it starts this program for, and whether there is a display it would ask on.
+    ("ca-cli/src/remote/ask.rs", "std::env::var_os(\"SSH_ASKPASS_PROMPT\")"),
+    ("ca-cli/src/remote.rs", "std::env::var_os(\"DISPLAY\")"),
+    // The person's login shell on a host, asked there for the variables their terminal has.
+    ("ca-cli/src/login_env.rs", "std::env::var_os(\"SHELL\")"),
 ];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

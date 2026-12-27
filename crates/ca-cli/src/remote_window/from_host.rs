@@ -106,7 +106,8 @@ mod tests {
             "term_exit term_open term_out term_started terms",
         ),
         (
-            "the host's programs: its tasks, tests, debuggers, kernels and language servers run there",
+            "the host's programs: its tasks, tests, debuggers, kernels and language servers run there. (A notebook's \
+             output in HTML is written to a page of its own here and opened in the browser on a click only.)",
             "build_configuration dap_msg debug_failed debug_needs debug_sessions debug_source debug_started debug_state \
              debug_stop debug_untrusted event lsp_log lsp_msg lsp_servers lsp_state nb_done nb_kernel nb_output nb_start \
              problems problems_running response run_configs run_failed run_needs run_started run_stop run_untrusted \

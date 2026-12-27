@@ -54,6 +54,10 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ),
     ("CODE_ARENA_SSH", "the ssh program SSH hosts are reached with, when it is not the system's ssh"),
     (ASK, "set by code-arena for the ssh it starts: which window a question of ssh's is asked in"),
+    (
+        LOGIN_ENV,
+        "set by code-arena for a window's session on an SSH host: how it came by the variables of the person's login shell",
+    ),
     ("CODE_ARENA_REMOTE_BUILDS", "a folder of static builds to upload to SSH hosts, looked in first"),
     (MEMDIAG, "1: the window prints a line of its memory counts to stderr each second (a diagnostic)"),
     (MEMDIAG_CMD, "the file the memory diagnostic reads its commands from (default /tmp/code-arena-memdiag.cmd)"),
@@ -69,6 +73,9 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
 
 /// The variable by which this program knows that ssh runs it to ask something (`SSH_ASKPASS`), and for which window.
 pub const ASK: &str = "CODE_ARENA_ASK";
+
+/// The variable a window's driver on a host starts itself anew with, once it asked the login shell for its variables.
+pub const LOGIN_ENV: &str = "CODE_ARENA_LOGIN_ENV";
 
 /// The variables that give a test a session on a host that ends sooner without its window.
 pub const HOLD_LIMIT: &str = "CODE_ARENA_HOLD_LIMIT_MS";
