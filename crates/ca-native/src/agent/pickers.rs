@@ -217,18 +217,19 @@ pub fn model_thinks(ui: Ui, model: &str) -> bool {
     ui.state::<Pickers>().infos.with(|i| thinks(i, model))
 }
 
+/// Whether a `status` is said while a turn runs: it leaves the window out, and its model and thinking are those chosen
+/// last, which the next turn takes.
+pub fn of_the_next_turn(ui: Ui, m: &Value) -> bool {
+    m["running"] == true && m["context"].is_null() && !ui.model.with_untracked(String::is_empty)
+}
+
 /// The model a message sent now goes to: the one chosen, but the one that answers while Enter joins its turn.
 pub fn next_reader(ui: Ui) -> String {
     let joins = ui.running.get() && {
         let bar = ui.state::<super::queue_bar::Bar>();
         bar.knows.get() && !bar.enter_queues.get()
     };
-    if !joins {
-        return current(ui, Picker::Model);
-    }
-    // Whose window is shown is who answers; `ui.model` may be the next one's by now (a mode changed meanwhile says it).
-    let answers = ui.state::<super::ring::Context>().window.with(|w| w.model.clone());
-    if answers.is_empty() { ui.model.get() } else { answers }
+    if joins { ui.model.get() } else { current(ui, Picker::Model) }
 }
 
 /// The models asked again: they are looked at, and their server may say something else of them by now.
@@ -1144,7 +1145,18 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             set_if_new(me.infos, infos);
         }
         "status" => {
-            let left = me.pending.with_untracked(|p| settled(p, m));
+            let mut left = me.pending.with_untracked(|p| settled(p, m));
+            if of_the_next_turn(ui, m) {
+                // Chosen on another face: shown here too.
+                for (which, key, now) in
+                    [(Picker::Model, "model", ui.model), (Picker::Thinking, "thinking", ui.thinking)]
+                {
+                    if let Some(v) = m[key].as_str().filter(|v| now.with_untracked(|n| n != v)) {
+                        left.retain(|(w, _)| *w != which);
+                        left.push((which, v.to_string()));
+                    }
+                }
+            }
             set_if_new(me.pending, left);
             if let Some(on) = m["team"].as_bool() {
                 set_if_new(me.team, on);
@@ -1240,6 +1252,8 @@ mod tests {
         ui.take(&json!({"type": "step_end", "context": {"used": 1, "size": 9, "model": "sees"}}), &send);
         ui.take(&json!({"type": "status", "model": "blind", "mode": "plan", "running": true}), &send);
         assert_eq!(next_reader(ui), "sees", "though the next model is said by now");
+        assert_eq!(ui.model.get_untracked(), "sees", "whose window is still shown");
+        assert_eq!(current(ui, Picker::Model), "blind", "the pick shows what was chosen, here or on another face");
         // The turn is over and the other model in force: pictures attached before are said not to be seen.
         ui.take(&json!({"type": "status", "model": "blind", "mode": "ask", "running": false}), &send);
         assert_eq!(next_reader(ui), "blind");
