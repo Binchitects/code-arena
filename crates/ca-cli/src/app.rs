@@ -6,7 +6,12 @@ use anyhow::{Context as _, bail};
 use ca_core::Paths;
 use ca_settings::{Connection, Env, Settings};
 
+use crate::remote_way::{To, Way, way_to};
 use crate::ui::Ui;
+
+/// Said on a host whose window's computer is not to be asked.
+const NOT_FROM_HERE: &str =
+    "this host does not ask through your window's computer: choose it under Model for This Host";
 
 #[derive(Clone)]
 pub struct App {
@@ -94,7 +99,13 @@ impl App {
         let Some(url) = &self.connection.url else {
             bail!("not signed in: run code-arena login --url https://YOUR-ARENA")
         };
-        Ok(ca_arena::ArenaClient::new(url, self.connection.api_key.clone(), self.ca())?)
+        let key = self.connection.api_key.clone();
+        Ok(match way_to(To::Arena) {
+            Way::Straight => ca_arena::ArenaClient::new(url, key, self.ca())?,
+            // Its own name stays what its chats and pages go by.
+            Way::Door(d) => ca_arena::ArenaClient::with_client(url, Some(d.key), d.client).asked_at(&d.url),
+            Way::Shut => bail!("{NOT_FROM_HERE}"),
+        })
     }
 
     pub fn edition(&self) -> ca_settings::Edition {
@@ -105,7 +116,8 @@ impl App {
     pub fn providers(&self) -> Vec<(ca_llm::providers::Provider, ca_core::Secret)> {
         let mut out = Vec::new();
         for (name, entry) in self.connection.usable_providers() {
-            match ca_llm::providers::Provider::parse(name, &entry.settings()) {
+            let settings = crate::remote_way::there::whole(name, entry.settings());
+            match ca_llm::providers::Provider::parse(name, &settings) {
                 Ok(p) => out.push((p, entry.api_key.clone().unwrap_or_default())),
                 Err(e) => self.ui.say(&self.ui.yellow(&format!("The provider {e}: left out."))),
             }
@@ -148,7 +160,15 @@ impl App {
 
     fn arena_or_providers(&self) -> anyhow::Result<ca_llm::Gateway> {
         match self.edition() {
-            ca_settings::Edition::Standalone => return Ok(ca_llm::Gateway::standalone(self.providers(), self.ca())?),
+            ca_settings::Edition::Standalone => {
+                // Through the window's computer: the door says of Arena's models that there are none.
+                if let Some(d) = crate::remote_way::there::no_arena() {
+                    let mut g = ca_llm::Gateway::with_client(&d.url, d.key, d.client);
+                    g.set_providers(self.providers());
+                    return Ok(g);
+                }
+                return Ok(ca_llm::Gateway::standalone(self.providers(), self.ca())?);
+            }
             ca_settings::Edition::None => bail!(
                 "nothing to ask a model of yet: code-arena login --url https://YOUR-ARENA (Farzan Arena, the managed edition), or code-arena login --provider NAME (your own key: anthropic, openai, deepseek, openrouter, mistral, ollama, or any OpenAI-compatible API with --url)"
             ),
@@ -160,7 +180,11 @@ impl App {
             );
         };
         let key = self.connection.api_key.clone().unwrap_or_default();
-        let mut g = ca_llm::Gateway::new(&gw, key, self.ca())?;
+        let mut g = match way_to(To::Gateway) {
+            Way::Straight => ca_llm::Gateway::new(&gw, key, self.ca())?,
+            Way::Door(d) => ca_llm::Gateway::with_client(&d.url, d.key, d.client),
+            Way::Shut => bail!("{NOT_FROM_HERE}"),
+        };
         g.set_providers(self.providers());
         Ok(g)
     }

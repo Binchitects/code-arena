@@ -18,6 +18,10 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 #[path = "ide_stdio/hold.rs"]
 mod hold;
 
+/// A session that asks through its window's computer.
+#[path = "ide_stdio/way.rs"]
+mod way;
+
 struct Kill(Child);
 
 impl Drop for Kill {

@@ -39,15 +39,26 @@ pub fn published(info: &Info) -> Published {
 
 /// What this Arena last said, if it ever answered.
 fn kept(app: &App) -> Option<Published> {
-    let text = std::fs::read_to_string(app.paths.data.join(FILE)).ok()?;
+    kept_in(&app.paths.data, app.connection.url.as_ref())
+}
+
+fn kept_in(data: &Path, arena: Option<&String>) -> Option<Published> {
+    let text = std::fs::read_to_string(data.join(FILE)).ok()?;
     let k: Kept = serde_json::from_str(&text).ok()?;
-    (Some(&k.arena) == app.connection.url.as_ref()).then_some(k.said)
+    (Some(&k.arena) == arena).then_some(k.said)
 }
 
 /// Keeps what Arena said for the next start. A folder that cannot be written only means it is asked again.
 pub fn keep(app: &App, said: &Published) {
     let Some(arena) = app.connection.url.clone() else { return };
     write(&app.paths.data.join(FILE), arena, said.clone());
+}
+
+/// The same for what a host asked of this computer's Arena (`remote_way::exit`).
+pub fn keep_for(data: &Path, arena: Option<&str>, info: &Info) {
+    if let Some(arena) = arena {
+        write(&data.join(FILE), arena.to_string(), published(info));
+    }
 }
 
 fn write(file: &std::path::Path, arena: String, said: Published) {
@@ -83,6 +94,11 @@ pub async fn learn(app: &App) {
 /// The address in use, by what is kept.
 pub fn address(app: &App) -> CoreIntel {
     app.connection.core_intel(&kept(app).unwrap_or_default())
+}
+
+/// The same for a connection alone, by what is kept in the data folder `data`.
+pub fn address_of(c: &Connection, data: Option<&Path>) -> CoreIntel {
+    c.core_intel(&data.and_then(|d| kept_in(d, c.url.as_ref())).unwrap_or_default())
 }
 
 /// Said when Arena's published address was not taken.

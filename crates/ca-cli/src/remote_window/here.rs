@@ -5,18 +5,26 @@ use super::*;
 
 /// What the window asks that is this computer's to do: true when `m` was one, done off the window's way.
 pub(super) fn here(
-    ctx: &Arc<Ctx>,
+    _ctx: &Arc<Ctx>,
     link: &Arc<Link>,
     m: &Value,
     again: &mpsc::UnboundedSender<Msg>,
     to_ui: &broadcast::Sender<String>,
 ) -> bool {
     let kind = m["type"].as_str().unwrap_or("");
+    // A chat of Arena's the person opens here is the host's from now on; the message goes there as ever.
+    if kind == "arena_chat_open"
+        && let Some(id) = m["id"].as_str()
+    {
+        link.way.has_chat(id);
+    }
     let ours = matches!(
         kind,
         "remote_reconnect"
             | "remote_stop"
             | "remote_forward"
+            | "remote_forward_stop"
+            | "remote_model"
             | "attach_pick"
             | "media_open"
             | "diagram_open"
@@ -27,7 +35,7 @@ pub(super) fn here(
     if !ours {
         return false;
     }
-    let (ctx, link, m, again, to_ui) = (ctx.clone(), link.clone(), m.clone(), again.clone(), to_ui.clone());
+    let (link, m, again, to_ui) = (link.clone(), m.clone(), again.clone(), to_ui.clone());
     let host = link.target.label();
     match m["type"].as_str().unwrap_or("") {
         "remote_reconnect" => link.wake.notify_waiters(),
@@ -37,19 +45,33 @@ pub(super) fn here(
                 stop_later(&link, true);
             }
         }
+        // A link (`url`), which opens in the browser here once its port does; or a port alone.
         "remote_forward" => {
             tokio::spawn(async move {
                 let url = m["url"].as_str().unwrap_or("").to_string();
-                let reply = match forward(&ctx, &link, &url).await {
+                let port = m["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0);
+                let reply = match forward(&link, &url, port) {
+                    Ok(local) if url.is_empty() => json!({"type": "remote_forward", "port": port, "local": local}),
                     Ok(local) => {
                         let at = crate::remote::forwarded_url(&url, local);
                         let opened = crate::ide_media::system_open(Path::new(&at));
                         json!({"type": "remote_forward", "url": url, "local": at, "error": opened.err()})
                     }
-                    Err(e) => json!({"type": "remote_forward", "url": url, "error": e}),
+                    Err(e) => json!({"type": "remote_forward", "url": url, "port": port, "error": e}),
                 };
                 say(&to_ui, reply);
             });
+        }
+        "remote_forward_stop" => {
+            if let Some(port) = m["port"].as_u64().and_then(|p| u16::try_from(p).ok()) {
+                link.way.forward_stop(port);
+            }
+        }
+        // Another window's host is that window's to change.
+        "remote_model" => {
+            if m["host"].as_str().is_none_or(|h| h == host) {
+                link.way.choose(m["choice"].as_str());
+            }
         }
         "attach" if m["from"].is_string() => {
             let from = m["from"].as_str().unwrap_or("").to_string();
@@ -91,7 +113,7 @@ pub(super) fn here(
         "media_open" => {
             tokio::spawn(async move {
                 let path = m["path"].as_str().unwrap_or("").to_string();
-                let reply = match open_copy(&ctx, &link, &path).await {
+                let reply = match open_copy(&link, &path).await {
                     Ok(()) => json!({"type": "media_open", "path": path}),
                     Err(e) => json!({"type": "media_open", "path": path, "error": e}),
                 };
@@ -150,39 +172,40 @@ async fn read_most(path: &Path, most: u64) -> Result<Vec<u8>, String> {
 }
 
 /// The host's file copied here and opened with this computer's program for it.
-async fn open_copy(ctx: &Ctx, link: &Link, path: &str) -> Result<(), String> {
-    crate::ide_media::system_open(&fetch_copy(ctx, link, path).await?)
+async fn open_copy(link: &Link, path: &str) -> Result<(), String> {
+    crate::ide_media::system_open(&fetch_copy(link, path).await?)
 }
 
 /// The host's file copied here, in the window's folder of copies: where.
-async fn fetch_copy(ctx: &Ctx, link: &Link, path: &str) -> Result<PathBuf, String> {
+async fn fetch_copy(link: &Link, path: &str) -> Result<PathBuf, String> {
     let whole = link.whole(path);
     let name = Path::new(&whole).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if name.is_empty() {
         return Err(format!("The folder is on {}: it cannot be shown on this computer.", link.target.label()));
     }
     let to = link.copies()?.join(name);
-    ctx.ssh.fetch(&link.target, &whole, &to, MOST_COPY).await?;
+    link.way.fetch(&whole, &to, MOST_COPY).await?;
     Ok(to)
 }
 
 /// The largest file copied here to be opened.
 const MOST_COPY: u64 = 512 * 1024 * 1024;
 
-/// The host's port the link names, forwarded here (once: a forward open is used again, and one asked for while it
-/// is being opened waits for it): this computer's port.
-async fn forward(ctx: &Ctx, link: &Link, url: &str) -> Result<u16, String> {
-    let port = crate::remote::local_port(url).ok_or_else(|| format!("{url} is not an address of the host's own."))?;
-    let slot = lock(&link.forwards).entry(port).or_default().clone();
-    let mut slot = slot.lock().await;
-    if let Some((local, child)) = slot.as_mut()
-        && matches!(child.try_wait(), Ok(None))
-    {
-        return Ok(*local);
+/// The host's port the link names (or `port`) open here: this computer's port, the same for one that is open already.
+fn forward(link: &Link, url: &str, port: Option<u16>) -> Result<u16, String> {
+    let named = || crate::remote::local_port(url).ok_or_else(|| format!("{url} is not an address of the host's own."));
+    let port = port.map_or_else(named, Ok)?;
+    if !link.way.carries() {
+        return Err(format!("The link to {} is down: do it again once it is up.", link.target.label()));
     }
-    let (local, child) = ctx.ssh.forward(&link.target, port).await?;
-    *slot = Some((local, child));
-    Ok(local)
+    link.way.forward(port)
+}
+
+/// An ssh for each port and each file, as it was before the line carried them: only its own tests ask for them still.
+#[allow(dead_code)]
+async fn by_ssh(ctx: &Ctx, link: &Link, port: u16, path: &str, to: &Path) {
+    let _ = ctx.ssh.forward(&link.target, port).await;
+    let _ = ctx.ssh.fetch(&link.target, path, to, MOST_COPY).await;
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -309,15 +332,16 @@ mod tests {
         let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
         let (to_ui, _rx) = broadcast::channel::<String>(64);
         let t = Target::parse("dev@box").expect("t");
-        let (send, link, task) = remote(ctx.clone(), t, None, None, Start::default(), to_ui, Guards::default());
+        let (send, link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
+        crate::remote_way::tests::a_host_of(&link.way);
         let whole = h.home().join("chart.png").display().to_string();
-        let copy = fetch_copy(&ctx, &link, &whole).await.expect("fetched");
+        let copy = fetch_copy(&link, &whole).await.expect("fetched");
         assert_eq!(std::fs::read(&copy).expect("copy"), b"\x89PNG data");
         let folder = copy.parent().expect("folder").to_path_buf();
         gone(&link, &send, task).await;
         assert!(!folder.exists(), "{} is left behind", folder.display());
         // One asked for as the window went makes no folder again.
-        let e = fetch_copy(&ctx, &link, &whole).await.expect_err("gone");
+        let e = fetch_copy(&link, &whole).await.expect_err("gone");
         assert_eq!(e, "The window has closed.");
         assert!(!folder.exists());
     }
@@ -328,17 +352,32 @@ mod tests {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = server.local_addr().expect("addr").port();
         let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
-        let (to_ui, _rx) = broadcast::channel::<String>(64);
+        let (to_ui, mut rx) = broadcast::channel::<String>(64);
         let t = Target::parse("dev@box").expect("t");
-        let (send, link, task) = remote(ctx.clone(), t, None, None, Start::default(), to_ui, Guards::default());
+        let (send, link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
         let url = format!("http://localhost:{port}/");
-        let (a, b) = tokio::join!(forward(&ctx, &link, &url), forward(&ctx, &link, &url));
-        let (a, b) = (a.expect("first"), b.expect("second"));
+        let down = forward(&link, &url, None).expect_err("no link yet");
+        assert!(down.contains("The link to dev@box is down"), "{down}");
+        crate::remote_way::tests::a_host_of(&link.way);
+        assert!(
+            forward(&link, "https://example.com/", None).is_err_and(|e| e.contains("not an address of the host's"))
+        );
+        let (a, b) = (forward(&link, &url, None).expect("first"), forward(&link, "", Some(port)).expect("second"));
         assert_eq!(a, b, "the second takes the first's");
-        assert_eq!(h.runs().lines().filter(|l| l.contains(" -L ")).count(), 1, "{}", h.runs());
-        // Still open: the first's ssh was not let go for the second's.
-        tokio::net::TcpStream::connect(("127.0.0.1", a)).await.expect("the forward is open");
+        assert!(!h.runs().contains(" -L "), "no ssh of its own: {}", h.runs());
+        let mut c = tokio::net::TcpStream::connect(("127.0.0.1", a)).await.expect("it is open here");
+        tokio::time::timeout(Duration::from_secs(20), server.accept()).await.expect("in time").expect("it came there");
+        // Asked by the window: a port alone opens nothing in the browser; and it is told what is open.
+        until(&mut rx, |v| v["type"] == "remote_forwards" && v["items"] == json!([{"port": port, "local": a}])).await;
+        send.send((0, json!({"type": "remote_forward", "port": port}))).expect("send");
+        let said = until(&mut rx, |v| v["type"] == "remote_forward").await;
+        assert_eq!((said["local"].as_u64(), said["url"].is_null()), (Some(a.into()), true), "{said}");
+        send.send((0, json!({"type": "remote_forward_stop", "port": port}))).expect("send");
+        until(&mut rx, |v| v["type"] == "remote_forwards" && v["items"] == json!([])).await;
+        let mut end = [0u8; 1];
+        let ended =
+            tokio::time::timeout(Duration::from_secs(20), tokio::io::AsyncReadExt::read(&mut c, &mut end)).await;
+        assert!(matches!(ended.expect("closed"), Ok(0) | Err(_)));
         gone(&link, &send, task).await;
-        drop(server);
     }
 }

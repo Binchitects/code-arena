@@ -18,13 +18,14 @@ use crate::ide_chat::times::TurnTimes;
 use crate::lost_output::Stream;
 use crate::overview::face;
 use crate::remote_face::{Held as Locks, PROTOCOL, TAKEN_UP_END, Wrote, drive, holder, lines_to, write_line};
+use crate::remote_way::{Pieces, there};
 
 /// The most bytes of a socket's path: past it (108 on Linux, 104 on macOS) none can be bound.
 const MOST_PATH: usize = 100;
 /// How long either end of the socket is waited for while a link is joined.
 const ANSWER: Duration = Duration::from_secs(5);
-/// The most of a line read while a link is joined: the list of the messages read is the longest.
-const MOST_LINE: u64 = 64 * 1024;
+/// The most of a line read while a link is joined: a certificate that goes along with a lent key is the longest.
+const MOST_LINE: u64 = 1024 * 1024;
 /// The longest key of a `send` kept for the list: the window's own are far shorter.
 const MOST_KEY: usize = 128;
 /// How often a held driver looks whether anything is left to do.
@@ -135,6 +136,8 @@ impl Links {
 /// A driver whose session goes on when its link drops.
 pub struct Hold {
     data: PathBuf,
+    /// The driver's, for what a link brings with it.
+    rt: tokio::runtime::Handle,
     limits: Limits,
     /// What the window shows to take the session up: in memory alone, here and there.
     key: String,
@@ -241,6 +244,7 @@ fn clear_left(dir: &Path) {
 
 /// This driver's own files taken away as it ends, its socket last: while that is there the others are.
 pub fn clear_own(data: &Path) {
+    there::close();
     for what in ["held", "log", "sock"] {
         let _ = std::fs::remove_file(own(data, std::process::id(), what));
     }
@@ -301,6 +305,7 @@ impl Hold {
         let heard = wires.to_ui.subscribe();
         let hold = Arc::new(Hold {
             data: data.to_path_buf(),
+            rt: tokio::runtime::Handle::current(),
             limits,
             key,
             locks,
@@ -371,12 +376,19 @@ impl Hold {
         self.rekeyed.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Every line of link `n`'s input, given to the driver for as long as it is the present one; then its end.
-    pub fn reads(&self, n: u64, input: impl BufRead) {
+    /// Every line of link `n`'s input, given to the driver for as long as it is the present one; then its end. `beside`:
+    /// its number among the links of the channels beside the session (`remote_way`; 0: it carries none).
+    pub fn reads(&self, n: u64, beside: u64, input: impl BufRead) {
         for line in input.lines() {
             let Ok(line) = line else { break };
             if line.trim().is_empty() {
                 continue;
+            }
+            if beside > 0 && crate::remote_face::begins_as(&line, "way") {
+                match crate::remote_face::beside(beside, &line) {
+                    Ok(()) => continue,
+                    Err(()) => break,
+                }
             }
             let Some(m) = serde_json::from_str::<Value>(&line).ok().filter(Value::is_object) else {
                 crate::log::line("the window sent a line that is not a message: passed over");
@@ -406,13 +418,14 @@ impl Hold {
         self.lost(n);
     }
 
-    /// The session's lines written to link `n` for as long as it is the present one, to its last word.
-    pub fn writes(&self, n: u64, from: broadcast::Receiver<String>, out: impl Write) {
+    /// The session's lines written to link `n` for as long as it is the present one, to its last word, and `pieces`
+    /// between them.
+    pub fn writes(&self, n: u64, from: broadcast::Receiver<String>, out: impl Write, pieces: Option<Pieces>) {
         let mine = || {
             let l = lock(&self.links);
             l.n == n && l.held.is_none()
         };
-        match lines_to(from, out, mine, |_| None) {
+        match lines_to(from, out, mine, |_| None, pieces) {
             Wrote::All => drop(self.wrote.send(())),
             Wrote::Failed => self.lost(n),
             Wrote::Left => {}
@@ -425,6 +438,10 @@ impl Hold {
         let mut l = lock(&self.links);
         if l.n != n || l.held.is_some() || l.ended.is_some() {
             return;
+        }
+        // What the link carried beside the session ends with it: under the lock, as the next link's begins.
+        if let Some(t) = there::current() {
+            t.ended();
         }
         let now = Instant::now();
         l.held = Some(Since { at: SystemTime::now(), clock: now });
@@ -647,11 +664,20 @@ impl Hold {
         }
         ca_session::live::set_face(face::REMOTE);
         let _ = std::fs::remove_file(own(&self.data, std::process::id(), "held"));
+        // A window that took a session up brings the way with it, whatever the one before it did.
+        let pieces = if m["way"] == true {
+            Some(self.rt.block_on(async { there::begin(&self.data) }).link())
+        } else {
+            if let Some(t) = there::current() {
+                t.ended();
+            }
+            None
+        };
         drop(l);
         crate::log::line("the window is back: its session goes on with it");
         // What the process says goes to the link before, which may be there and silent: nothing may wait on it.
         self.output(true);
-        if crate::remote_face::forwarded_again(&m["arena"]) {
+        if crate::remote_face::forwarded_again(&m) {
             self.rekeyed.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = self.to_driver.send((0, json!({"type": "hold_key"})));
         }
@@ -662,12 +688,13 @@ impl Hold {
         let _ = link.set_read_timeout(None);
         let _ = link.set_write_timeout(None);
         let h = self.clone();
+        let beside = pieces.as_ref().map_or(0, Pieces::link);
         std::thread::spawn(move || {
-            h.writes(n, from, &out);
+            h.writes(n, from, &out, pieces);
             // The relay ends with the last word it carried.
             let _ = out.shutdown(std::net::Shutdown::Both);
         });
-        self.reads(n, input);
+        self.reads(n, beside, input);
     }
 }
 
@@ -716,7 +743,8 @@ pub fn ask(data: &Path, session: &str, theirs: &Value) -> Answer {
     let hello = json!({
         "type": "hold_hello", "protocol": PROTOCOL, "version": ca_core::VERSION, "session": session,
         "key": attach["key"], "stop": attach["stop"], "only": attach["only"], "end": attach["end"],
-        "arena": theirs["arena"],
+        "arena": theirs["arena"], "ca": theirs["ca"], "way": theirs["way"], "door": theirs["door"],
+        "project": theirs["project"],
     });
     let (Ok(input), true) = (link.try_clone(), say(&mut &link, &hello).is_ok()) else { return Answer::Silent };
     let mut input = BufReader::new(input);
@@ -729,9 +757,33 @@ pub fn ask(data: &Path, session: &str, theirs: &Value) -> Answer {
     }
 }
 
+/// All that comes, each part on its way as it comes. Not `std::io::copy`: on Linux that has the kernel move it from the
+/// socket to the pipe (`splice`), and who reads the pipe was seen to hear of a part only with the next (Linux 7.0): what
+/// the session said came every five seconds, with its `alive`.
+fn passed(from: &mut impl BufRead, to: &mut impl Write) -> std::io::Result<()> {
+    loop {
+        let n = match from.fill_buf() {
+            Ok([]) => return Ok(()),
+            Ok(part) => {
+                to.write_all(part)?;
+                to.flush()?;
+                part.len()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => 0,
+            Err(e) => return Err(e),
+        };
+        from.consume(n);
+    }
+}
+
 /// The window's link carried to and from the held driver until either ends. What was read of the window's after its
 /// hello is in `input` still, and goes first.
-pub fn carry(c: Carried, key: &str, mut input: impl Read + Send + 'static, mut out: impl Write) -> std::io::Result<()> {
+pub fn carry(
+    c: Carried,
+    key: &str,
+    mut input: impl BufRead + Send + 'static,
+    mut out: impl Write,
+) -> std::io::Result<()> {
     let Carried { link, input: mut from, said } = c;
     link.set_read_timeout(None)?;
     link.set_write_timeout(None)?;
@@ -742,11 +794,11 @@ pub fn carry(c: Carried, key: &str, mut input: impl Read + Send + 'static, mut o
     )?;
     let mut to = link.try_clone()?;
     std::thread::spawn(move || {
-        let _ = std::io::copy(&mut input, &mut to);
+        let _ = passed(&mut input, &mut to);
         // The window's end is the driver's to hear, which may still say its last word.
         let _ = to.shutdown(std::net::Shutdown::Write);
     });
-    let _ = std::io::copy(&mut from, &mut out);
+    let _ = passed(&mut from, &mut out);
     out.flush()
 }
 

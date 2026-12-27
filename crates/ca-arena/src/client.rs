@@ -49,6 +49,8 @@ impl Raw {
 #[derive(Clone)]
 pub struct ArenaClient {
     base: String,
+    /// Where it is asked when that is not at its own address (see [`ArenaClient::asked_at`]).
+    at: Option<String>,
     key: Option<Secret>,
     http: reqwest::Client,
 }
@@ -67,7 +69,13 @@ impl ArenaClient {
 
     /// One that asks through a client made by who calls (`ca_net::way`).
     pub fn with_client(base: &str, key: Option<Secret>, http: reqwest::Client) -> Self {
-        Self { base: base.trim_end_matches('/').to_string(), key, http }
+        Self { base: base.trim_end_matches('/').to_string(), at: None, key, http }
+    }
+
+    /// The same Arena asked at another address (a door to another computer that reaches it). [`ArenaClient::base`] stays
+    /// its true one: chats, pages and what is kept of it go by that.
+    pub fn asked_at(self, at: &str) -> Self {
+        Self { at: Some(at.trim_end_matches('/').to_string()), ..self }
     }
 
     pub fn base(&self) -> &str {
@@ -87,7 +95,8 @@ impl ArenaClient {
 
     /// A request with no time limit: a stream that stays open (`/watch`).
     pub(crate) fn untimed(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        let mut r = self.http.request(method, format!("{}{path}", self.base)).header("X-Requested-With", "code-arena");
+        let at = self.at.as_deref().unwrap_or(&self.base);
+        let mut r = self.http.request(method, format!("{at}{path}")).header("X-Requested-With", "code-arena");
         if let Some(k) = &self.key {
             r = r.bearer_auth(k.expose());
         }
@@ -229,6 +238,20 @@ mod tests {
             .await;
         let c = ArenaClient::new(&server.uri(), Some(Secret::new("sk-test")), None).expect("client");
         assert_eq!(c.me().await.expect("me").user_name, "sara");
+    }
+
+    #[tokio::test]
+    async fn one_asked_at_another_address_keeps_its_arena_s_own_name() {
+        let (arena, door) = (MockServer::start().await, MockServer::start().await);
+        Mock::given(path("/door/api/code-arena/me"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"userName": "sara"})))
+            .mount(&door)
+            .await;
+        let c = ArenaClient::new(&arena.uri(), Some(Secret::new("run")), None).expect("client");
+        let c = c.asked_at(&format!("{}/door/", door.uri()));
+        assert_eq!(c.me().await.expect("me").user_name, "sara");
+        assert_eq!(c.base(), arena.uri());
+        assert!(arena.received_requests().await.expect("kept").is_empty(), "its own address hears nothing");
     }
 
     #[tokio::test]

@@ -178,46 +178,78 @@ pub fn write_line(out: &mut impl Write, text: &str) -> std::io::Result<()> {
     out.write_all(b"\n")
 }
 
-/// The window's hello when it forwarded the Arena key: the connection read again (a project's settings, a session
-/// taken up, the providers changed) is given it again, for this run alone, until the person signs in or out here.
+/// What the window's hello gave this run of Arena: the key lent whole (`arena`, with `ca`), or what may be asked through
+/// the window's computer (`door`), and the project for a folder that has none. The connection read again (a project's
+/// settings, a session taken up, the providers changed) is given it again, for this run alone, until the person signs
+/// in or out here.
 static FORWARDED: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
 
 fn forwarded() -> std::sync::MutexGuard<'static, Option<Value>> {
     FORWARDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// What of a window's hello is kept for the run, or none when it gives nothing.
+fn given(theirs: &Value) -> Option<Value> {
+    let mut kept = json!({});
+    if theirs["arena"]["key"].as_str().is_some_and(|k| !k.is_empty()) {
+        (kept["arena"], kept["ca"]) = (theirs["arena"].clone(), theirs["ca"].clone());
+    } else if theirs["way"] == true && theirs["door"].is_object() {
+        kept["door"] = theirs["door"].clone();
+    } else {
+        return None;
+    }
+    kept["project"] = theirs["project"].clone();
+    Some(kept)
+}
+
 /// The forwarded key, if any, applied to a connection just read that becomes the run's own (`App::load`, the
-/// providers read again). Never to one read to be changed and written back: the key is not kept on the host.
+/// providers read again), or the door in its place. Never to one read to be changed and written back: the key is not
+/// kept on the host.
 pub fn forwarded_key(connection: &mut ca_settings::Connection) {
-    if let Some(theirs) = forwarded().as_ref() {
-        take_key(connection, theirs);
+    let given = forwarded().clone();
+    if let Some(theirs) = given {
+        take_key(connection, &theirs);
     }
 }
 
+/// What may be asked through the window's computer, when that is how the run asks.
+pub fn given_door() -> Option<Value> {
+    forwarded().as_ref().map(|g| &g["door"]).filter(|d| d.is_object()).cloned()
+}
+
+/// The person's project, for a folder of the host's that has none.
+pub fn given_project() -> Option<String> {
+    forwarded().as_ref()?["project"].as_str().filter(|p| !p.is_empty()).map(str::to_string)
+}
+
 /// Whether the run's Arena key is the one the window forwarded (a sign-out here forgets it, and does not revoke
-/// the key of the window's computer).
+/// the key of the window's computer), or the way through its computer.
 pub fn key_is_forwarded() -> bool {
     forwarded().is_some()
 }
 
-/// The person signed in or out on the host: the forwarded key is not put back over their choice.
+/// The person signed in or out on the host: the forwarded key is not put back over their choice. The window hears it.
 pub fn forget_forwarded() {
-    *forwarded() = None;
+    forwarded().take();
+    if let Some(t) = crate::remote_way::there::current() {
+        let file = crate::app::paths().credentials_file();
+        let own = ca_settings::Connection::load(&file, &ca_settings::Env::from_process());
+        t.login(own.is_ok_and(|c| c.edition() != ca_settings::Edition::None));
+    }
 }
 
-/// The Arena key a window that took its session up again sent (`arena`; none: it forwards none any more), kept as its
-/// first hello's was. Whether it is another than before: the session is then to be taken up with it.
-#[cfg(unix)]
-pub fn forwarded_again(arena: &Value) -> bool {
-    let key = arena["key"].as_str().filter(|k| !k.is_empty());
+/// What a window gives of Arena from now on (`theirs`: its hello when it took its session up again, or what it said
+/// anew; none: it forwards nothing any more), kept as its first hello's was. Whether it is another than before: the
+/// session is then to be taken up with it.
+pub fn forwarded_again(theirs: &Value) -> bool {
+    let given = given(theirs);
     let mut now = forwarded();
-    let was = now.as_ref().map_or(&Value::Null, |v| &v["arena"]);
-    let changed = if key.is_some() { was != arena } else { !was.is_null() };
+    let changed = *now != given;
     if changed {
-        if let Some(k) = key {
+        if let Some(k) = given.as_ref().and_then(|g| g["arena"]["key"].as_str()) {
             crate::log::hide(k);
         }
-        *now = key.map(|_| json!({"arena": arena}));
+        *now = given;
     }
     changed
 }
@@ -636,8 +668,12 @@ pub fn follow_session(data: std::path::PathBuf, held: Held) -> impl FnMut(&str) 
     }
 }
 
-/// The Arena key a window forwarded: applied to this run's connection, in memory, and kept out of the log.
+/// The Arena key a window forwarded: applied to this run's connection, in memory, and kept out of the log. Or the door
+/// it gave in place of one.
 pub fn take_key(connection: &mut ca_settings::Connection, theirs: &Value) {
+    if theirs["door"].is_object() {
+        return crate::remote_way::there::applied(connection, &theirs["door"]);
+    }
     let a = &theirs["arena"];
     let Some(key) = a["key"].as_str().filter(|k| !k.is_empty()) else { return };
     crate::log::hide(key);
@@ -647,6 +683,13 @@ pub fn take_key(connection: &mut ca_settings::Connection, theirs: &Value) {
     }
     if let Some(g) = a["gateway"].as_str().filter(|g| !g.is_empty()) {
         connection.gateway = Some(g.to_string());
+    }
+    // An Arena with a certificate of its own is not known to this host.
+    if let Some(pem) = theirs["ca"].as_str().filter(|p| !p.is_empty()) {
+        match crate::remote_way::there::certificate(&crate::app::paths().data, pem) {
+            Ok(file) => (connection.ca, connection.ca_source) = (Some(file), None),
+            Err(e) => crate::log::line(&format!("Arena's certificate could not be kept: {e}")),
+        }
     }
 }
 
@@ -678,10 +721,26 @@ pub fn lines_in(
     to_driver: tokio::sync::mpsc::UnboundedSender<(u64, Value)>,
     passes: impl Fn(Value) -> Option<Value>,
 ) {
+    lines_beside(input, to_driver, passes, 0);
+}
+
+/// The same for link `link` of the channels beside the session (`remote_way`; 0: it carries none).
+fn lines_beside(
+    input: impl BufRead,
+    to_driver: tokio::sync::mpsc::UnboundedSender<(u64, Value)>,
+    passes: impl Fn(Value) -> Option<Value>,
+    link: u64,
+) {
     for line in input.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
+        }
+        if link > 0 && begins_as(&line, "way") {
+            match beside(link, &line) {
+                Ok(()) => continue,
+                Err(()) => break,
+            }
         }
         match serde_json::from_str::<Value>(&line) {
             Ok(v) if v.is_object() => {
@@ -701,6 +760,12 @@ pub fn lines_in(
     let _ = to_driver.send((0, json!({"type": "quit"})));
 }
 
+/// A `way` line of the window's. `Err`: it broke the rules of the channels, and its link is to end.
+pub(crate) fn beside(link: u64, line: &str) -> Result<(), ()> {
+    let Some(t) = crate::remote_way::there::current() else { return Ok(()) };
+    t.heard(link, line).map_err(|e| crate::log::line(&format!("the link to the window ends: {e}")))
+}
+
 /// The session's messages written to a window ([`lines_to`]); a write that fails (the link went) is `quit`.
 /// `seen` is shown each message first, and may give a line to say after it.
 pub fn lines_out(
@@ -708,8 +773,9 @@ pub fn lines_out(
     out: impl Write,
     to_driver: tokio::sync::mpsc::UnboundedSender<(u64, Value)>,
     seen: impl FnMut(&str) -> Option<String>,
+    pieces: Option<crate::remote_way::Pieces>,
 ) {
-    if lines_to(from_driver, out, || true, seen) == Wrote::Failed {
+    if lines_to(from_driver, out, || true, seen, pieces) == Wrote::Failed {
         let _ = to_driver.send((0, json!({"type": "quit"})));
     }
 }
@@ -726,17 +792,49 @@ pub enum Wrote {
 }
 
 /// The session's messages (those for this face) become lines, flushed whenever none waits, to its `bye`, for as long
-/// as `present`; a message the line fell behind on is `behind` (the window asks for the state again).
+/// as `present`; a message the line fell behind on is `behind` (the window asks for the state again). `pieces`: what the
+/// line carries beside the session, a piece only while no message waits.
 pub fn lines_to(
     mut from_driver: tokio::sync::broadcast::Receiver<String>,
     out: impl Write,
     present: impl Fn() -> bool,
     mut seen: impl FnMut(&str) -> Option<String>,
+    pieces: Option<crate::remote_way::Pieces>,
 ) -> Wrote {
     use tokio::sync::broadcast::error::RecvError;
     let mut out = std::io::BufWriter::with_capacity(64 * 1024, out);
+    let mut pieces = pieces.and_then(|p| Some((p, crate::remote_way::there::current()?.runtime().clone())));
     loop {
-        let text = match from_driver.blocking_recv() {
+        // What is written goes before anything is waited for, whatever the line last looked at was (another face's).
+        let waits = from_driver.is_empty() && !pieces.as_ref().is_some_and(|(p, _)| p.ready());
+        if waits && !out.buffer().is_empty() && out.flush().is_err() {
+            return Wrote::Failed;
+        }
+        let said = match &mut pieces {
+            None => from_driver.blocking_recv(),
+            Some((pieces, rt)) => {
+                let next = rt.block_on(async {
+                    tokio::select! {
+                        biased;
+                        said = from_driver.recv() => Ok(said),
+                        piece = pieces.next() => Err(piece),
+                    }
+                });
+                match next {
+                    Ok(said) => said,
+                    Err(piece) => {
+                        if !present() {
+                            return Wrote::Left;
+                        }
+                        if write_line(&mut out, &piece).is_err() {
+                            return Wrote::Failed;
+                        }
+                        continue;
+                    }
+                }
+            }
+        };
+        let text = match said {
             Ok(text) if !ca_server::is_for(&text, 0) => continue,
             Ok(text) => text,
             Err(RecvError::Lagged(_)) => json!({"type": "behind"}).to_string(),
@@ -746,9 +844,7 @@ pub fn lines_to(
             return Wrote::Left;
         }
         let after = seen(&text);
-        let wrote = write_line(&mut out, &text)
-            .and_then(|()| after.map_or(Ok(()), |a| write_line(&mut out, &a)))
-            .and_then(|()| if from_driver.is_empty() { out.flush() } else { Ok(()) });
+        let wrote = write_line(&mut out, &text).and_then(|()| after.map_or(Ok(()), |a| write_line(&mut out, &a)));
         if wrote.is_err() {
             return Wrote::Failed;
         }
@@ -896,6 +992,11 @@ pub async fn serve(
     if limits.is_some() {
         ours["holds"] = json!(true);
     }
+    // To a window on another computer alone: the line carries more than the session (`remote_way`).
+    if client.is_none() && !folders_only {
+        ours["way"] = json!(true);
+        ours["own_login"] = json!(app.connection.edition() != ca_settings::Edition::None);
+    }
     write_line(&mut output, &ours.to_string()).and_then(|()| output.flush())?;
     // An unknown client is refused right after the hello, with words the other end shows as they are.
     let client = match Client::of(client) {
@@ -1007,10 +1108,10 @@ pub async fn serve(
         }
         _ => Vec::new(),
     };
-    if theirs["arena"]["key"].as_str().is_some_and(|k| !k.is_empty()) {
-        *forwarded() = Some(theirs.clone());
-    }
-    take_key(&mut app.connection, &theirs);
+    let way = client == Client::Window && !folders_only && theirs["way"] == true;
+    let there = way.then(|| crate::remote_way::there::begin(&app.paths.data));
+    forwarded_again(&theirs);
+    forwarded_key(&mut app.connection);
     if folders_only {
         let data = app.paths.data.clone();
         tokio::task::block_in_place(|| folders(input, output, &data, home.as_deref()));
@@ -1021,6 +1122,11 @@ pub async fn serve(
         r => r,
     };
     let (to_driver, from_ui) = tokio::sync::mpsc::unbounded_channel();
+    if let Some(t) = there {
+        t.drives(&to_driver);
+    }
+    let pieces = there.map(crate::remote_way::there::There::link);
+    let link = pieces.as_ref().map_or(0, crate::remote_way::Pieces::link);
     let (to_ui, _) = tokio::sync::broadcast::channel::<String>(4096);
     let recv = to_ui.subscribe();
     let (wrote, written) = std::sync::mpsc::channel::<()>();
@@ -1065,8 +1171,8 @@ pub async fn serve(
         #[cfg(unix)]
         Some(h) => {
             let reader = h.clone();
-            std::thread::spawn(move || reader.reads(1, input));
-            std::thread::spawn(move || h.writes(1, recv, output));
+            std::thread::spawn(move || reader.reads(1, link, input));
+            std::thread::spawn(move || h.writes(1, recv, output, pieces));
         }
         #[cfg(not(unix))]
         Some(never) => match never {},
@@ -1089,11 +1195,16 @@ pub async fn serve(
                 Client::Phone => crate::ide_phone::for_driver(&v),
                 Client::Window | Client::Vscode => Some(v),
             };
-            std::thread::spawn(move || lines_in(input, quit, passes));
+            std::thread::spawn(move || {
+                lines_beside(input, quit, passes, link);
+                if let Some(t) = there {
+                    t.ended();
+                }
+            });
             let quit = to_driver.clone();
             let seen = follow_session(data, held.clone());
             std::thread::spawn(move || {
-                lines_out(recv, output, quit, seen);
+                lines_out(recv, output, quit, seen, pieces);
                 let _ = wrote.send(());
             });
         }
@@ -1134,6 +1245,7 @@ pub async fn serve(
     drop(to_driver);
     let args = crate::ide::IdeArgs { opts, resume, face: crate::ide::Face::Native { from_ui, to_ui } };
     let code = crate::ide::run(app, args).await;
+    crate::remote_way::there::close();
     // `bye` and what came before it are written before the process ends (the driver's last senders go with it).
     #[cfg(unix)]
     let linked = hold.is_none_or(|h| h.finish());
@@ -1424,7 +1536,7 @@ mod tests {
         to_ui.send(ca_server::to_face(0, json!({"type": "mine"})).to_string()).expect("c");
         drop(to_ui);
         let out = Shared::default();
-        lines_out(recv, out.clone(), tx, |_| None);
+        lines_out(recv, out.clone(), tx, |_| None, None);
         let text = String::from_utf8(out.0.lock().expect("lock").clone()).expect("utf-8");
         let kinds: Vec<String> = text
             .lines()
@@ -1443,7 +1555,7 @@ mod tests {
         to_ui.send(ca_server::to_face(0, json!({"type": "alive"})).to_string()).expect("alive");
         drop(to_ui);
         let out = Shared::default();
-        lines_out(recv, out.clone(), tx, |_| None);
+        lines_out(recv, out.clone(), tx, |_| None, None);
         let text = String::from_utf8(out.0.lock().expect("lock").clone()).expect("utf-8");
         assert!(text.lines().count() == 1 && begins_as(&text, "bye"), "{text}");
     }
@@ -1469,7 +1581,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         to_ui.send(json!({"type": "state", "session": "s1"}).to_string()).expect("state");
         // The state takes the session's lock; its line cannot be written: the driver is asked to quit.
-        lines_out(recv, Gone, tx, follow_session(data.path().to_path_buf(), held.clone()));
+        lines_out(recv, Gone, tx, follow_session(data.path().to_path_buf(), held.clone()), None);
         assert_eq!(rx.try_recv().expect("quit").1["type"], "quit");
         // The writer has ended, the driver is still stopping its session: a driver of the next link must wait.
         assert!(drive(data.path(), "s1").expect("lock").is_none(), "the lock went with the writer");
