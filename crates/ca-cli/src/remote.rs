@@ -637,6 +637,23 @@ pub fn why_not(t: &Target, code: Option<i32>, stderr: &str) -> Failed {
     Failed::new(if ssh_s { Why::Unreachable } else { Why::Other }, text)
 }
 
+/// Why the line ended once it was signed in. Its last words may all be the host's then, and its end too (ssh ends as the
+/// command there did): whatever they look like, they say nothing of a key or a sign-in, and no command to run comes of
+/// them.
+pub fn why_ended(t: &Target, code: Option<i32>, stderr: &str) -> Failed {
+    let (host, last) = (t.label(), last_word(stderr));
+    if code == Some(255) {
+        let text = if last.is_empty() { "." } else { &format!(": {last}") };
+        return Failed::new(Why::Unreachable, format!("The link to {host} dropped{text}"));
+    }
+    let text = match code {
+        _ if !last.is_empty() => format!("On {host}: {last}"),
+        Some(c) => format!("ssh to {host} ended with exit code {c}."),
+        None => format!("ssh to {host} was stopped."),
+    };
+    Failed::new(Why::Other, text)
+}
+
 /// A host that runs Windows, which has no `sh` to begin with.
 pub fn windows(t: &Target) -> Failed {
     Failed::new(Why::Windows, format!("{} runs Windows, which cannot be a host yet.", t.label()))

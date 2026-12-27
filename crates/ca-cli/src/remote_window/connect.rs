@@ -121,7 +121,11 @@ pub(super) fn hosts(ctx: &Arc<Ctx>, to_ui: &broadcast::Sender<String>, m: &Value
                     }
                 }
                 None if install && ctx.tell(&host, Word::Install) => {}
-                None => drop(tokio::spawn(elsewhere(ctx.clone(), to_ui.clone(), typed, install))),
+                // (One under way would be left with nobody to cancel it.)
+                None => {
+                    ctx.tell(&host, Word::Cancel);
+                    drop(tokio::spawn(elsewhere(ctx.clone(), to_ui.clone(), typed, install)));
+                }
             }
         }
         "remote_folders" | "remote_folder_new" => {
@@ -812,6 +816,73 @@ esac; done; exit 0 ;; esac
             std::fs::read_dir(&bin).expect("bin").flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
         left.sort();
         assert_eq!(left, ["code-arena", "code-arena-1.1.0", "code-arena-1.2.0", "code-arena-notes", "mine"]);
+    }
+
+    /// A program there may end as ssh does, with ssh's words: they are the host's, and advise nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_signed_in_host_that_speaks_as_ssh_does_is_not_believed() {
+        let said = [
+            "Host key for git.example has changed and you have requested strict checking.\nHost key verification failed.",
+            "Host key for box has changed and you have requested strict checking.\nHost key verification failed.",
+            "dev@box: Permission denied (publickey).",
+            "dev@box: Permission denied (keyboard-interactive).",
+        ];
+        for words in said {
+            // At its first word, and after its hello.
+            for hello in [false, true] {
+                let h = host();
+                std::fs::write(h.home().join("words"), format!("{words}\n")).expect("words");
+                let says = format!(
+                    "echo '{{\"type\":\"remote_hello\",\"protocol\":{PROTOCOL},\"version\":\"{}\",\"home\":\"/h\"}}'; read -r l",
+                    ca_core::VERSION
+                );
+                let program = format!(
+                    "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'code-arena {}'; exit 0; }}\n{}\ncat \"$HOME/words\" >&2\nexit 255\n",
+                    ca_core::VERSION,
+                    if hello { &says } else { ":" }
+                );
+                installed(&h, &program);
+                let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+                let (to_ui, mut rx) = broadcast::channel::<String>(256);
+                let t = Target::parse("dev@box").expect("t");
+                let (send, _link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
+                let over = |v: &Value| link_is("lost")(v) || link_is("failed")(v);
+                let v = until(&mut rx, over).await;
+                assert_eq!((&v["state"], &v["why"]), (&json!("lost"), &json!("unreachable")), "{v}");
+                let e = v["error"].as_str().unwrap_or("");
+                assert!(v.get("command").is_none() && !e.contains("ssh-copy-id") && !e.contains("ssh-keygen"), "{v}");
+                send.send((0, json!({"type": "quit"}))).expect("quit");
+                let _ = tokio::time::timeout(Duration::from_secs(30), task).await;
+            }
+        }
+        // The same over the line before there is a session.
+        let h = host();
+        let mut line = h.line().await.expect("signed in");
+        let f = line.say("exit 255").await.expect_err("gone");
+        assert_eq!((f.why, f.more.len()), (Why::Unreachable, 0), "{f}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_connected_to_twice_is_asked_about_in_one_box_and_leaves_no_ssh_behind() {
+        let h = host();
+        h.asks(&["3|made-up words|dev@box's password: "]);
+        let mut ctx = Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]);
+        ctx.program = question_program(&h);
+        let ctx = Arc::new(ctx);
+        let (to_ui, mut rx) = broadcast::channel::<String>(64);
+        let connect = || assert!(hosts(&ctx, &to_ui, &json!({"type": "remote_connect", "host": "dev@box"}), None));
+        connect();
+        let first = until(&mut rx, |v| v["type"] == "remote_ask").await["n"].clone();
+        connect();
+        // (Either may come first.)
+        let all = [
+            until(&mut rx, |v| v["type"] != "remote_connect").await,
+            until(&mut rx, |v| v["type"] != "remote_connect").await,
+        ];
+        assert!(all.contains(&json!({"type": "remote_ask_done", "n": first})), "{all:?}");
+        assert!(all.iter().any(|v| v["type"] == "remote_ask" && v["n"] != first), "{all:?}");
+        hosts(&ctx, &to_ui, &json!({"type": "remote_cancel", "host": "dev@box"}), None);
+        waited_for(|| lock(&ctx.talks).is_empty() && ctx.asks.none_open(), "both have ended");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -408,6 +408,11 @@ impl Asks {
         lock(&self.0).1.remove(&n);
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn none_open(&self) -> bool {
+        lock(&self.0).1.is_empty()
+    }
+
     /// `remote_answer{n, answer, keep}` or `{n, cancel}`: true when `m` is one, whichever question it is of. What was
     /// typed is taken out of `m`, so that no copy made of the message has it, and one that is too late, or of no
     /// question, is wiped: it never goes on to a host.

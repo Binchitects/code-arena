@@ -2,7 +2,7 @@
 
 use super::super::ask::{Asker, Asks};
 use super::super::build::checked;
-use super::super::tests::{Host, host, host_without, question_program, says_version, write_program};
+use super::super::tests::{Host, host, host_without, question_program, write_program};
 use super::*;
 
 fn target() -> Target {
@@ -78,7 +78,9 @@ async fn a_build_cut_half_way_or_changed_on_the_way_leaves_nothing_there() {
     let build = h.dir.path().join("build");
     // Lines a shell would run, should they ever come to it.
     let lines = "touch \"$HOME/pwned\"\n".repeat(200_000);
-    write_program(&build, &format!("{}exit 0\n{lines}", says_version(v)));
+    // (It ends when it is asked its version, and not when a shell reads it line after line.)
+    let version = format!("#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'code-arena {v}'; exit 0; }}\n");
+    write_program(&build, &(version + &lines));
     let sum = checked(&build).expect("sum");
     let left = |h: &Host| -> Vec<String> {
         let bin = std::fs::read_dir(h.home().join(".code-arena/bin")).into_iter().flatten().flatten();
@@ -103,8 +105,9 @@ async fn a_build_cut_half_way_or_changed_on_the_way_leaves_nothing_there() {
     let mut line = h.line().await.expect("signed in");
     let f = line.put(&build, &sum, |_| {}).await.expect_err("not put");
     assert_eq!(f.why, Why::NoProgram, "{f}");
+    // (The host has time to run what it was sent before the line goes.)
+    tokio::time::sleep(Duration::from_millis(700)).await;
     drop(line);
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(left(&h), Vec::<String>::new());
     assert!(!h.home().join("pwned").exists());
     // A home that cannot be written is said in the host's own words, and nothing is sent.
@@ -125,7 +128,8 @@ async fn a_build_cut_half_way_or_changed_on_the_way_leaves_nothing_there() {
     }
     drop(line);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!h.home().join(".code-arena/bin").join(format!("code-arena-{v}")).exists() || left(&h).len() == 1);
+    // (What is left of it there with a real ssh, `ssh_ask.sh` looks at.)
+    assert!(!h.home().join(".code-arena/bin").join(format!("code-arena-{v}")).exists());
     assert!(!h.home().join("pwned").exists());
 }
 

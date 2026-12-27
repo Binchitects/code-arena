@@ -18,7 +18,7 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::Notify;
 
 use super::ask::{End, Kind, Run};
-use super::{Failed, Probe, SESSION_MISSED, Ssh, Target, Why, no_console, package_folder, quote, why_not};
+use super::{Failed, Probe, SESSION_MISSED, Ssh, Target, Why, no_console, package_folder, quote, why_ended, why_not};
 
 /// What is started on the host, in `sh` whatever the login shell is.
 const LOOP: &str = r#"sh -c 'echo ca_sh; while read -r l; do eval "$l"; echo "ca_end=$?"; done'"#;
@@ -326,11 +326,7 @@ impl Line {
     /// The line went while something was asked of it.
     async fn gone(&mut self) -> Failed {
         let code = self.code().await;
-        let words = self.words.last();
-        if words.trim().is_empty() {
-            return Failed::new(Why::Unreachable, format!("The link to {} dropped.", self.t.label()));
-        }
-        why_not(&self.t, code, &words)
+        why_ended(&self.t, code, &self.words.last())
     }
 
     async fn write(&mut self, line: &str) -> Result<(), Failed> {

@@ -988,7 +988,7 @@ async fn up(
     let started = line.session(&crate::remote::session_words(&program, folder.as_deref(), &words)).await;
     let crate::remote::line::Session { mut child, to: mut stdin, from: stdout, words, mut heard } =
         started.map_err(Down::of)?;
-    let said_by_ssh = |code: Option<i32>| crate::remote::why_not(&t, code, &words.last());
+    let said_by_ssh = |code: Option<i32>| crate::remote::why_ended(&t, code, &words.last());
     // The host's hello is heard first: ours (which may carry the Arena key) goes only to a host of this version.
     let said = Arc::new(Said::new());
     let mut lines = BufReader::new(Heard { inner: stdout, said: said.clone() }).lines();

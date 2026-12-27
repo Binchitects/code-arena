@@ -164,6 +164,17 @@ def a_link_made_by_itself_asks_nobody(host):
 
 
 @case
+def a_host_whose_key_has_a_name_of_its_own(host):
+    """ssh names the host by its `HostKeyAlias` when it asks for the password."""
+    ready(host).configure("HostKeyAlias Devbox", key=None)
+    (host.dir / "known").write_text(host.keys.replace(f"[127.0.0.1]:{host.port}", "devbox"))
+    window = begun(host, there=True)
+    answer(window, asked(window, "password", keep=True, title="Password for box"), host.password)
+    window.link("up")
+    window.close()
+
+
+@case
 def cancelled_while_it_is_asked(host):
     host.trusted().configure(key=None)
     window = begun(host)
