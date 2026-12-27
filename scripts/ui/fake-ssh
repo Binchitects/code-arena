@@ -8,15 +8,24 @@
 #   FAKE_SSH_LOG    each run's arguments are appended to it, one run a line
 #   FAKE_SSH_DOWN   when this file exists the host cannot be reached (exit 255, as ssh)
 #   FAKE_SSH_DENY   when this file exists the host takes no key (exit 255, as ssh)
+#   FAKE_SSH_FAILS  when this file exists ssh says its words and ends (exit 255): a changed host key, say
+#   FAKE_SSH_ASKS   when this file exists: what ssh asks before the host lets it in, one question a line, in order,
+#                   as `TRIES|ANSWER|QUESTION` (made-up answers; `\n` in a question is a line's end). Each is asked
+#                   through SSH_ASKPASS, as ssh does without a terminal, up to TRIES times until ANSWER comes, then
+#                   the host refuses. With BatchMode, or no such program, nothing is asked and ssh ends.
 set -u
 [ -n "${FAKE_SSH_HOME:-}" ] || { echo "fake-ssh: FAKE_SSH_HOME is not set" >&2; exit 255; }
 [ -n "${FAKE_SSH_LOG:-}" ] && printf '%s\n' "$*" >>"$FAKE_SSH_LOG"
-nocmd=0 forward="" dest=""
+nocmd=0 forward="" dest="" batch=0
 while [ $# -gt 0 ]; do
   case $1 in
     -N) nocmd=1; shift ;;
     -L) forward=$2; shift 2 ;;
-    -o | -p | -S | -i | -F | -J | -l | -O | -E) shift 2 ;;
+    -o)
+      [ "$2" = BatchMode=yes ] && batch=1
+      shift 2
+      ;;
+    -p | -S | -i | -F | -J | -l | -O | -E) shift 2 ;;
     --) dest=${2:-}; shift 2; break ;;
     -*) shift ;;
     *) dest=$1; shift; break ;;
@@ -30,6 +39,30 @@ fi
 if [ -n "${FAKE_SSH_DENY:-}" ] && [ -e "$FAKE_SSH_DENY" ]; then
   echo "$dest: Permission denied (publickey)." >&2
   exit 255
+fi
+if [ -n "${FAKE_SSH_FAILS:-}" ] && [ -e "$FAKE_SSH_FAILS" ]; then
+  cat "$FAKE_SSH_FAILS" >&2
+  exit 255
+fi
+if [ -n "${FAKE_SSH_ASKS:-}" ] && [ -e "$FAKE_SSH_ASKS" ]; then
+  asks=0
+  # ssh asks through the program when it is told to, or when it has a display (and no terminal, as here).
+  [ "$batch" = 0 ] && [ -n "${SSH_ASKPASS:-}" ] && [ -n "${SSH_ASKPASS_REQUIRE:-}${DISPLAY:-}" ] && asks=1
+  while IFS='|' read -r tries answer question <&3; do
+    refused="$dest: Permission denied (publickey,password)."
+    case $question in *'(yes/no/[fingerprint])? ') refused="Host key verification failed." ;; esac
+    [ "$asks" = 1 ] || { echo "$refused" >&2; exit 255; }
+    # (The dot keeps the space a question ends with.)
+    question=$(printf '%b.' "$question")
+    while :; do
+      # The program's end other than 0 is no answer; ssh asks again all the same.
+      said=$("$SSH_ASKPASS" "${question%.}" </dev/null) || said=""
+      [ "$said" = "$answer" ] && break
+      tries=$((tries - 1))
+      [ "$tries" -gt 0 ] || { echo "$refused" >&2; exit 255; }
+      echo "Permission denied, please try again." >&2
+    done
+  done 3<"$FAKE_SSH_ASKS"
 fi
 if [ -n "$forward" ]; then
   # [bind:]LOCAL:HOST:PORT

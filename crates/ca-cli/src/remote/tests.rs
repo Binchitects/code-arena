@@ -491,3 +491,54 @@ fn a_socket_s_place_is_in_a_folder_of_its_owner_s_alone_and_short_enough_for_one
     let far = d.path().join("x".repeat(MOST_SOCKET_PATH));
     assert!(private_socket(&far, "ask").is_err());
 }
+
+/// The stand-in asks as ssh does: through the program it is given, again after a wrong answer, and not at all when it
+/// may not.
+#[cfg(unix)]
+#[test]
+fn the_fake_ssh_asks_through_the_program_it_is_given() {
+    let h = host();
+    let at = |name: &str| h.dir.path().join(name);
+    let questions = [
+        r"1|yes|The authenticity of host 'box' can't be established.\nAre you sure (yes/no/[fingerprint])? ",
+        "3|open sesame|dev@box's password: ",
+    ];
+    std::fs::write(at("asks"), questions.join("\n") + "\n").expect("asks");
+    // Its answers are the lines of a file, one after another.
+    let asker = format!(
+        "#!/bin/sh\ncd {}\nprintf '%s\\n--\\n' \"$1\" >> asked\nhead -n 1 answers\nsed -i 1d answers\n",
+        quote(&h.dir.path().display().to_string())
+    );
+    write_program(&at("asker"), &asker);
+    let run = |answers: &str, more: &[&str], asker: bool| {
+        std::fs::write(at("answers"), answers).expect("answers");
+        let _ = std::fs::remove_file(at("asked"));
+        let mut c = std::process::Command::new(&h.ssh.program);
+        c.env("FAKE_SSH_ASKS", at("asks")).env_remove("DISPLAY").env_remove("SSH_ASKPASS");
+        c.args(more).args(["--", "dev@box", "echo in"]);
+        if asker {
+            c.env("SSH_ASKPASS", at("asker")).env("SSH_ASKPASS_REQUIRE", "force");
+        }
+        let out = c.output().expect("run");
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+        (
+            out.status.code(),
+            text(&out.stdout),
+            text(&out.stderr),
+            std::fs::read_to_string(at("asked")).unwrap_or_default(),
+        )
+    };
+    let (code, said, wrong, asked) = run("yes\nwrong\nopen sesame\n", &[], true);
+    assert_eq!((code, said.as_str(), wrong.as_str()), (Some(0), "in", "Permission denied, please try again."));
+    assert!(asked.starts_with("The authenticity of host 'box' can't be established.\nAre you sure"), "{asked}");
+    assert_eq!(asked.matches("dev@box's password: \n").count(), 2);
+    let (code, _, wrong, asked) = run("no\n", &[], true);
+    assert_eq!((code, wrong.as_str(), asked.matches("--\n").count()), (Some(255), "Host key verification failed.", 1));
+    let (code, _, wrong, asked) = run("yes\na\nb\nc\n", &[], true);
+    assert_eq!((code, asked.matches("password").count()), (Some(255), 3));
+    assert!(wrong.ends_with("Permission denied (publickey,password)."), "{wrong}");
+    for (more, asker) in [(&["-o", "BatchMode=yes"][..], true), (&[], false)] {
+        let (code, _, _, asked) = run("yes\nopen sesame\n", more, asker);
+        assert_eq!((code, asked.as_str()), (Some(255), ""));
+    }
+}
