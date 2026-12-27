@@ -4,6 +4,7 @@
 import { For, Show, createSignal } from "solid-js";
 import { ask as toEditor, vscode } from "../stream";
 import { toHost } from "../host";
+import { Glyph } from "../glyph";
 import { Icon } from "./icon";
 import { FileEditor } from "./editor";
 import { Said, Sure } from "./parts";
@@ -212,7 +213,7 @@ export function MemorySection() {
       </Show>
       <Show when={data.memory.notebook}>
         <details class="pn-notebook">
-          <summary>The project's notebook</summary>
+          <summary><span class="pn-chev"><Glyph c="▸" /></span> The project's notebook</summary>
           <pre>{data.memory.notebook}</pre>
         </details>
       </Show>
@@ -367,7 +368,7 @@ export function ProvidersSection() {
           {(a) => (
             <p>
               <Show when={a().signed_in} fallback={<span>Not signed in to Arena.</span>}>
-                <span>Signed in as {a().name || a().user}{a().host ? ` on ${a().host}` : ""}.</span>
+                <span>Signed in{a().name || a().user ? ` as ${a().name || a().user}` : ""}{a().host ? ` on ${a().host}` : ""}.</span>
               </Show>
               <Show when={a().problem}><span class="pn-error"> {a().problem}</span></Show>
             </p>

@@ -605,3 +605,545 @@
 :root[data-host="browser"] .tabs:not(:has(.tab)) {
   display: none;
 }
+
+/* The pages inside: settings and its neighbours (panels/), and what opens over the chat's box or the page (account,
+   tasks, context, metrics, schedules, the backlog, the trust dialogs). As the window draws its Settings: a title's
+   row, the sections at the left as in a side bar, the page at the right on the editor's ground. */
+:root[data-host="browser"] .pn-view {
+  display: grid;
+  grid-template: 35px minmax(0, 1fr) / 220px minmax(0, 1fr);
+  background: var(--c-editor-bg);
+  color: var(--c-fg);
+  font-size: var(--w-text);
+  line-height: 1.5;
+}
+
+:root[data-host="browser"] .pn-head {
+  grid-column: 1 / -1;
+  gap: var(--w-gap);
+  padding: 0 var(--w-gap);
+  background: var(--c-title-bg);
+  color: var(--c-title-fg);
+  border-bottom: 1px solid var(--c-title-border);
+}
+
+:root[data-host="browser"] .pn-head h2 {
+  font-size: var(--w-text);
+  font-weight: 400;
+}
+
+:root[data-host="browser"] .pn-logo {
+  width: 18px;
+  height: 18px;
+}
+
+:root[data-host="browser"] .pn-nav {
+  flex-direction: column;
+  gap: 0;
+  padding: var(--w-gap) 0;
+  overflow: hidden auto;
+  background: var(--c-side-bg);
+  border-right: 1px solid var(--c-side-border);
+  border-bottom: 0;
+}
+
+:root[data-host="browser"] .pn-nav button {
+  gap: var(--w-gap);
+  min-height: 28px;
+  padding: 0 var(--w-gap-lg);
+  color: var(--c-side-fg);
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+}
+
+:root[data-host="browser"] .pn-nav button .icon {
+  color: var(--c-icon);
+}
+
+:root[data-host="browser"] .pn-nav button:hover:not(:disabled) {
+  background: var(--c-list-hover);
+}
+
+:root[data-host="browser"] .pn-nav button.on,
+:root[data-host="browser"] .pn-nav button.on .icon {
+  color: var(--c-list-selected-fg);
+}
+
+:root[data-host="browser"] .pn-nav button.on {
+  background: var(--c-list-selected);
+}
+
+:root[data-host="browser"] .pn-nav button:focus-visible {
+  outline-offset: calc(-1 * var(--ring-width));
+}
+
+:root[data-host="browser"] .pn-body {
+  max-width: none;
+  margin: 0;
+  padding: 20px 28px 40px;
+}
+
+:root[data-host="browser"] .pn-body > * {
+  max-width: 760px;
+}
+
+:root[data-host="browser"] .pn-body h2 {
+  color: var(--c-settings-header);
+  font-size: 20px;
+  line-height: 1.3;
+}
+
+/* Side by side there is no room for both: the sections are a row over the page. */
+@media (max-width: 720px) {
+  :root[data-host="browser"] .pn-view {
+    grid-template: 35px auto minmax(0, 1fr) / minmax(0, 1fr);
+  }
+
+  :root[data-host="browser"] .pn-nav {
+    flex-direction: row;
+    padding: 0;
+    overflow: auto hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--c-side-border);
+  }
+
+  :root[data-host="browser"] .pn-body {
+    padding: 14px 14px 28px;
+  }
+}
+
+:root[data-host="browser"] .pn-muted {
+  color: var(--c-desc);
+  font-size: var(--w-text);
+}
+
+:root[data-host="browser"] .pn-group {
+  margin: 14px 0;
+}
+
+/* A part's name, as in the side bar: a row with its chevron. */
+:root[data-host="browser"] .pn-group h3 {
+  font-size: var(--w-text);
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--c-settings-header);
+}
+
+:root[data-host="browser"] .pn-group:has(> h3 > button) {
+  margin: 0;
+}
+
+:root[data-host="browser"] .pn-group h3 button {
+  display: flex;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 6px 0 2px;
+  border-radius: var(--w-r-sm);
+}
+
+:root[data-host="browser"] .pn-group h3 button:hover {
+  background: var(--c-list-hover);
+}
+
+:root[data-host="browser"] .pn-group h3 .pn-muted {
+  font-weight: 400;
+}
+
+:root[data-host="browser"] .pn-item,
+:root[data-host="browser"] .pn-setting {
+  padding: 10px 12px 12px 14px;
+}
+
+:root[data-host="browser"] .pn-item:hover,
+:root[data-host="browser"] .pn-setting:hover {
+  background: var(--c-settings-row-hover);
+}
+
+:root[data-host="browser"] .pn-setting.modified {
+  border-left-color: var(--c-settings-modified);
+}
+
+/* A list of things is a card with lines between, as the window's lists of the like are. */
+:root[data-host="browser"] .pn-list:has(> .pn-item) {
+  border: 1px solid var(--c-widget-border);
+  border-radius: var(--w-r-lg);
+  overflow: hidden;
+}
+
+:root[data-host="browser"] .pn-item + .pn-item {
+  border-top: 1px solid var(--c-widget-border);
+}
+
+:root[data-host="browser"] .pn-tools {
+  gap: 10px;
+  margin: 12px 0;
+}
+
+:root[data-host="browser"] .pn-search {
+  min-height: var(--w-h-lg);
+  background: var(--c-input-bg);
+  border-color: var(--c-input-border);
+  border-radius: var(--w-r-md);
+}
+
+:root[data-host="browser"] .pn-search:focus-within {
+  border-color: var(--c-focus);
+}
+
+:root[data-host="browser"] .pn-search input:not([type="checkbox"], [type="radio"]) {
+  background: transparent;
+  border: 0;
+}
+
+/* Its box has the ring. */
+:root[data-host="browser"] .pn-search input[type="search"]:focus-visible:focus-visible:focus-visible {
+  outline-color: transparent;
+}
+
+:root[data-host="browser"] .pn-tabs {
+  gap: 0;
+}
+
+:root[data-host="browser"] .pn-tabs button {
+  padding: 4px 10px;
+  color: var(--c-panel-title-inactive);
+  border: 0;
+  border-bottom: 1px solid transparent;
+  border-radius: 0;
+}
+
+:root[data-host="browser"] .pn-tabs button.on {
+  color: var(--c-panel-title);
+  border-bottom-color: var(--c-panel-title-border);
+}
+
+:root[data-host="browser"] .pn-form {
+  gap: var(--w-gap);
+  margin: 14px 0;
+}
+
+:root[data-host="browser"] .pn-field :is(select, input[type="number"]) {
+  width: min(320px, 100%);
+}
+
+:root[data-host="browser"] .pn-form :is(.vs-button, .pn-sure) {
+  align-self: flex-start;
+}
+
+:root[data-host="browser"] .pn-form .pn-row :is(.vs-button, .pn-sure) {
+  align-self: center;
+}
+
+:root[data-host="browser"] .pn-link {
+  color: var(--c-link);
+}
+
+:root[data-host="browser"] .pn-badge {
+  color: var(--c-desc);
+  border-color: var(--c-widget-border);
+}
+
+:root[data-host="browser"] .pn-badge.ok {
+  color: var(--c-ok);
+}
+
+:root[data-host="browser"] .pn-badge.bad {
+  color: var(--c-error);
+}
+
+:root[data-host="browser"] :is(.pn-ask, .pn-callout) {
+  padding: 10px 12px;
+  background: var(--c-widget);
+  border-radius: var(--w-r-lg);
+}
+
+:root[data-host="browser"] .pn-ask {
+  border-color: var(--c-widget-border);
+}
+
+:root[data-host="browser"] .pn-body pre {
+  padding: 10px 12px;
+  font-family: var(--w-mono-font);
+  font-size: var(--w-text-sm);
+  background: var(--c-code);
+  border: 1px solid var(--c-widget-border);
+  border-radius: var(--w-r-lg);
+}
+
+/* What opens over the chat's box, and over the page. */
+:root[data-host="browser"] :is(.view-panel, .context-panel) {
+  background: var(--c-widget);
+  border-color: var(--c-widget-border);
+  border-radius: var(--w-r-lg);
+  padding: 10px 12px 12px;
+  font-size: var(--w-text);
+}
+
+:root[data-host="browser"] .context-panel header {
+  gap: var(--w-gap);
+}
+
+:root[data-host="browser"] .metrics-panel .pick {
+  flex: none;
+}
+
+:root[data-host="browser"] .meter {
+  background: var(--c-widget-border);
+}
+
+:root[data-host="browser"] :is(.view-panel, .trust-dialog) h3 {
+  color: var(--c-fg);
+}
+
+:root[data-host="browser"] .view-panel .session {
+  min-height: 28px;
+  padding: 0 var(--w-gap);
+  align-items: center;
+  border: 0;
+  border-radius: var(--w-r-sm);
+}
+
+:root[data-host="browser"] .view-panel .session:hover:not(:disabled) {
+  background: var(--c-list-hover);
+}
+
+:root[data-host="browser"] .view-panel .session[aria-current="true"] {
+  color: var(--c-list-selected-fg);
+  background: var(--c-list-selected);
+  opacity: 1;
+}
+
+:root[data-host="browser"] .view-panel .session[aria-current="true"] .muted {
+  color: inherit;
+}
+
+:root[data-host="browser"] .bl-column {
+  border: 0;
+  border-radius: var(--w-r-lg);
+  padding: 2px 8px 8px;
+  background: var(--c-side-bg);
+}
+
+:root[data-host="browser"] .view-panel ul.plain > li.bl-card {
+  padding: 6px 8px;
+  background: var(--c-input-bg);
+  border-color: var(--c-widget-border);
+  border-radius: var(--w-r-md);
+}
+
+:root[data-host="browser"] .bl-said {
+  background: var(--c-widget);
+}
+
+:root[data-host="browser"] .slash-menu {
+  color: var(--c-quick-fg);
+  background: var(--c-quick-bg);
+  border-color: var(--c-quick-border);
+  border-radius: var(--w-r-lg);
+}
+
+:root[data-host="browser"] .slash-list {
+  padding: 4px;
+}
+
+:root[data-host="browser"] .slash-list > li {
+  border-radius: var(--w-r-sm);
+}
+
+:root[data-host="browser"] .slash-list > li.on {
+  color: var(--c-quick-focus-fg);
+  background: var(--c-quick-focus-bg);
+}
+
+:root[data-host="browser"] .slash-list > li.on .muted {
+  color: inherit;
+}
+
+:root[data-host="browser"] .trust-dialog {
+  color: var(--c-fg);
+  background: var(--c-widget);
+  border-color: var(--c-widget-border);
+  border-radius: var(--w-r-xl);
+  font-size: var(--w-text);
+}
+
+:root[data-host="browser"] .restricted {
+  background: var(--c-widget);
+  border-color: var(--c-widget-border);
+  border-left-color: var(--c-warning);
+  border-radius: var(--w-r-md);
+}
+
+:root[data-host="browser"] .sched {
+  padding: 0 0 14px;
+  color: var(--c-fg);
+  background: var(--c-widget);
+  border-color: var(--c-widget-border);
+  border-radius: var(--w-r-xl);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--w-text);
+}
+
+:root[data-host="browser"] .sched > :not(.sched-head) {
+  margin-inline: 16px;
+}
+
+/* Its name and its buttons stay while a long form scrolls. */
+:root[data-host="browser"] .sched-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 0 10px;
+  padding: 8px 8px 8px 16px;
+  background: var(--c-widget);
+  border-bottom: 1px solid var(--c-widget-border);
+}
+
+:root[data-host="browser"] .sched-head h2 {
+  font-size: var(--w-text);
+}
+
+:root[data-host="browser"] .sched-form {
+  gap: 10px;
+}
+
+:root[data-host="browser"] :is(.sched-form, .view-form) fieldset {
+  margin: 4px 0 0;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--c-widget-border);
+  border-radius: 0;
+}
+
+:root[data-host="browser"] :is(.sched-form, .view-form) legend {
+  padding: 0 var(--w-gap) 0 0;
+  color: var(--c-fg);
+  font-size: var(--w-text);
+  font-weight: 600;
+}
+
+:root[data-host="browser"] .sched-seg {
+  gap: 0;
+  width: fit-content;
+  border: 1px solid var(--c-widget-border);
+  border-radius: var(--w-r-md);
+  overflow: hidden;
+}
+
+:root[data-host="browser"] .sched-seg button {
+  min-height: var(--w-h-lg);
+  padding: 0 var(--w-gap-lg);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+:root[data-host="browser"] .sched-seg button.on {
+  color: var(--c-list-selected-fg);
+  background: var(--c-list-selected);
+}
+
+:root[data-host="browser"] .sched-seg button:focus-visible {
+  outline-offset: calc(-1 * var(--ring-width));
+}
+
+/* Their buttons, fields and boxes to tick: the window's sizes and colours. */
+:root[data-host="browser"] :is(.pn-view, .view-panel, .context-panel, .sched, .trust-dialog) :is(.vs-button, button.small, .view-actions button, .sched-foot button):not(.quiet, .link, .session) {
+  width: auto;
+  min-height: 26px;
+  padding: 0 var(--w-pad-button);
+  color: var(--c-button2-fg);
+  background: var(--c-button2-bg);
+  border: 1px solid var(--c-button-border);
+  border-radius: var(--w-r-md);
+  font-size: var(--w-text);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+:root[data-host="browser"] :is(.pn-view, .view-panel, .context-panel, .sched, .trust-dialog) :is(.vs-button, button.small, .view-actions button, .sched-foot button):not(.quiet, .link, .session):hover:not(:disabled) {
+  background: var(--c-button2-hover);
+}
+
+:root[data-host="browser"] :is(.pn-view, .view-panel, .context-panel, .sched, .trust-dialog) :is(.vs-button:not(.secondary), button.primary, .sched-foot button[type="submit"]):not(.quiet, .link, .session) {
+  color: var(--c-button-fg);
+  background: var(--c-button-bg);
+}
+
+:root[data-host="browser"] :is(.pn-view, .view-panel, .context-panel, .sched, .trust-dialog) :is(.vs-button:not(.secondary), button.primary, .sched-foot button[type="submit"]):not(.quiet, .link, .session):hover:not(:disabled) {
+  background: var(--c-button-hover);
+}
+
+:root[data-host="browser"] .pn-view .vs-button:not(.secondary):focus-visible {
+  outline: var(--w-ring-strong) solid var(--c-fg);
+}
+
+:root[data-host="browser"] :is(.pn-view, .view-panel, .context-panel, .sched, .trust-dialog) :is(input:not([type="checkbox"], [type="radio"]), select, textarea):not(.pn-search input, .pn-text) {
+  min-height: 26px;
+  padding: 3px var(--field-end, var(--w-gap)) 3px var(--w-gap);
+  color: var(--c-input-fg);
+  background-color: var(--c-input-bg);
+  border: 1px solid var(--c-input-border);
+  border-radius: var(--w-r-md);
+  font: inherit;
+  font-size: var(--w-text);
+}
+
+:root[data-host="browser"] .pn-view .pn-text {
+  padding: 10px 12px;
+  color: var(--c-input-fg);
+  background: var(--c-input-bg);
+  border: 1px solid var(--c-input-border);
+  border-radius: var(--w-r-lg);
+  font-family: var(--w-mono-font);
+  line-height: 1.5;
+}
+
+:root[data-host="browser"] :is(.pn-view, .view-panel, .context-panel, .sched, .trust-dialog) select {
+  appearance: none;
+  --field-end: 26px;
+  background-image:
+    linear-gradient(to top right, transparent calc(50% - 0.8px), currentColor calc(50% - 0.8px), currentColor calc(50% + 0.8px), transparent calc(50% + 0.8px)),
+    linear-gradient(to top left, transparent calc(50% - 0.8px), currentColor calc(50% - 0.8px), currentColor calc(50% + 0.8px), transparent calc(50% + 0.8px));
+  background-repeat: no-repeat;
+  background-size: 5px 5px, 5px 5px;
+  background-position: right 14px center, right 9px center;
+  cursor: pointer;
+}
+
+:root[data-host="browser"] select option {
+  color: var(--c-menu-fg);
+  background: var(--c-menu-bg);
+}
+
+:root[data-host="browser"] input[type="checkbox"] {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  vertical-align: middle;
+  color: var(--c-checkbox-fg);
+  background: var(--c-checkbox-bg);
+  border: 1px solid var(--c-checkbox-border);
+  border-radius: var(--w-r-sm);
+  cursor: pointer;
+}
+
+:root[data-host="browser"] input[type="checkbox"]:checked::before {
+  content: "\eab2";
+  font: normal 14px/1 "arena-icons";
+}
+
+:root[data-host="browser"] input[type="checkbox"]:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+:root[data-host="browser"] :is(.pn-switch, label.inline, .sched-check) {
+  gap: var(--w-gap);
+}

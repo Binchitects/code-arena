@@ -244,6 +244,12 @@ export function groupSettings(entries: Entry[], query: string): { section: strin
   return [...by.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([section, list]) => ({ section, entries: list }));
 }
 
+/** A setting's title as the window says it: `workbench.editor.enablePreview` is "Workbench › Editor" and "Enable Preview". */
+export function titleOf(key: string): [category: string, name: string] {
+  const parts = key.split(".").map((p) => (p.charAt(0).toUpperCase() + p.slice(1)).replace(/([a-z0-9])([A-Z])/g, "$1 $2"));
+  return [parts.slice(0, -1).join(" › "), parts.at(-1)!];
+}
+
 export type Layer = "user" | "project";
 
 /** Whether this setting can be changed in the form: not an object, not locked by the edition or a managed policy. */
