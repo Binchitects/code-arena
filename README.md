@@ -90,7 +90,7 @@ says so once, the first time. How it goes depends on how Code Arena was installe
 | --- | --- | --- |
 | Install script, archive | fetched, checked and put in place, **once the releases are signed**: until then it is fetched and checked, and one click on Update Now (or `code-arena update`) installs it | |
 | Homebrew | `brew upgrade` for Code Arena alone | a version you chose or pinned stays |
-| Scoop, winget (as you) | their own update of Code Arena alone, once every Code Arena is closed | for all users: the administrator's |
+| Scoop, winget (as you) | their own update of Code Arena alone, once every Code Arena is closed (phones may stay on) | for all users: the administrator's |
 | apt | where the system installs updates by itself (`unattended-upgrades`) | Update Now asks for the administrator's password in the system's own dialog |
 | dnf | where the system installs updates by itself (`dnf-automatic`) | as apt |
 | pacman, Nix, Chocolatey, `cargo install` | never | the command is said |

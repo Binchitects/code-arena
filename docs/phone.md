@@ -80,6 +80,10 @@ Arena (its window, its page in a browser, or an editor with its extension), when
 `code-arena phone on`. It ends when phones are switched off: at once by `phone off` and by the switch, and within seconds of a change in the settings file. `code-arena uninstall`
 ends it and takes it out of the login; the next `code-arena install` puts that back.
 
+A newer Code Arena takes its place once nothing a phone began is at work. On Windows, with Scoop or winget, that needs every
+other Code Arena closed, the PET too; phones are away for as long as the update takes, and connect again by themselves
+([install.md](install.md#updates-by-themselves)).
+
 It needs Code Arena installed on the computer. The program inside the VS Code extension cannot be that process, as VS Code
 deletes its folder at an update; its sessions are there on the phone all the same while an installed Code Arena answers phones.
 
