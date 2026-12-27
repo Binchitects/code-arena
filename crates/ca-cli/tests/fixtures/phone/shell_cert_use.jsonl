@@ -1,0 +1,2 @@
+{"way": "shell>engine", "m": {"type": "shell_cert_use", "sha256": "bcb140b32689d51b4cbe6aa97efe68058f1bcc048771725ae2fa8438595511ae", "use": "yes"}}
+{"way": "shell>engine", "m": {"type": "shell_cert_use", "sha256": "bcb140b32689d51b4cbe6aa97efe68058f1bcc048771725ae2fa8438595511ae", "use": "no"}}

@@ -1,11 +1,14 @@
-//! Arena's own way, with no computer: signing in ([`signin`]), its chats ([`chats`]), a message and its answer
+//! Arena's own way, with no computer: signing in ([`signin`]), its address and certificate in somebody's own network
+//! ([`connect`], [`cert`]), its chats ([`chats`]), a message and its answer
 //! ([`answer`]), and here how an Arena is reached and who holds the key while it is used.
 //!
 //! The key lies on the disk only as bytes the keystore closed. It is opened when Arena is first needed, and let go
 //! [`Times::let_go`] after the last request, or at once when the app locks or goes behind with no answer under way.
 
 pub mod answer;
+pub mod cert;
 pub mod chats;
+pub mod connect;
 mod look;
 pub mod signin;
 #[cfg(test)]
@@ -92,6 +95,8 @@ struct State {
     /// How often the screen of a sign-in was opened, used or left: a form that was asked for before is not drawn.
     screens: u64,
     account: Seen,
+    /// What the person gives on the way to an Arena, and what a computer said of its own.
+    given: connect::Given,
     open: Option<Open>,
     /// Somebody waits to let the clients go.
     leaving: bool,
@@ -341,10 +346,19 @@ pub struct Place {
     pub url: String,
     /// `https://gateway.DOMAIN`.
     pub gateway: String,
-    /// The network address its two names are at; none: the phone looks the names up.
+    /// The IP address its two names are at; none: the phone looks the names up.
     pub address: Option<IpAddr>,
-    /// The one CA trusted beside the system's, in PEM.
+    /// The one CA trusted beside the system's, in PEM. A sign-in that 2.13.0 kept may hold the several of a computer's
+    /// file.
     pub ca: Option<Vec<u8>>,
+    /// A server's own certificate (DER), which counts as exactly that one. Never beside `ca`.
+    pub own: Option<Vec<u8>>,
+    /// The person set the address, or emptied it: what a computer knows does not change it.
+    pub mine_address: bool,
+    /// The person gave the certificate, or said yes to it; with no certificate they took it away.
+    pub mine_cert: bool,
+    /// The computer that knows this Arena, by its name.
+    pub from: Option<String>,
 }
 
 /// Why a typed address is not taken.
@@ -404,16 +418,17 @@ impl Place {
             return Err(NoPlace::Plain);
         }
         let (url, gateway) = plain(&url).zip(plain(&gateway)).ok_or(NoPlace::NoAddress)?;
-        Ok(Place { url, gateway, address: None, ca: None })
+        Ok(Place { url, gateway, ..Place::default() })
     }
 
-    /// The way there: https alone, no redirect, no proxy, this phone's own certificates and the one CA. Reads the phone's
-    /// certificates the first time: not on a thread of the runtime.
+    /// The way there: https alone, no redirect, no proxy, this phone's own certificates and the one that was given for
+    /// this Arena. Reads the phone's certificates the first time: not on a thread of the runtime.
     pub fn way(&self, core: &Core) -> Way {
-        let names = [&self.url, &self.gateway].map(|u| host_of(u).0.to_string());
+        let names = self.hosts().map(str::to_string);
         Way {
             system: System::Read(core.roots()),
             ca: self.ca.clone(),
+            own: self.own.clone(),
             addresses: self.address.map(|a| names.map(|n| (n, a)).into()).unwrap_or_default(),
         }
     }
@@ -534,7 +549,8 @@ mod places {
             assert_eq!(Place::of(url, None), Err(NoPlace::NoAddress), "{url}");
             assert_eq!(Place::of(url, Some(honest)), Err(NoPlace::NoAddress), "{url}");
             let gateway = url.replace("arena.home", "gateway.arena.home");
-            assert!(Place::of("arena.home", Some(&gateway)).is_err(), "{gateway}");
+            let why = if gateway.starts_with("https://") { NoPlace::NoAddress } else { NoPlace::Plain };
+            assert_eq!(Place::of("arena.home", Some(&gateway)), Err(why), "{gateway}");
         }
     }
 
@@ -548,10 +564,11 @@ mod places {
             ("https://b\u{fc}cher.example", None, ["xn--bcher-kva.example", "gateway.xn--bcher-kva.example"]),
         ] {
             let p = Place::of(url, gateway).unwrap();
+            assert_eq!(p.hosts(), hosts, "{url}");
             for (address, host) in [&p.url, &p.gateway].into_iter().zip(hosts) {
-                assert_eq!(host_of(address).0, host, "{address}");
                 let asked = url::Url::parse(address).unwrap();
-                assert_eq!((asked.host_str(), asked.port()), (Some(host), host_of(address).1), "{address}");
+                assert_eq!(asked.host_str(), Some(host), "{address}");
+                assert_eq!(asked.port(), host_of(address).1, "{address}");
             }
         }
         let p = Place::of("https://arena.home:8443/", Some("https://g.example/llm/v1")).unwrap();

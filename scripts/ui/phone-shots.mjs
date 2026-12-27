@@ -5,7 +5,7 @@
 //   cd web && npx vite build --mode android; cd ..
 //   node scripts/ui/phone-shots.mjs [FOLDER] [--only NAME] [--looks dark,light,...]
 //
-// Looks: dark, light (360 x 740), large (Android's largest usual words, 1.3), wide (412 x 915), keyboard (360 x 420: what
+// Looks: dark, light (360 x 740), large (Android's largest usual words, 1.3), huge (all it can, 2), wide (412 x 915), keyboard (360 x 420: what
 // is left over the keyboard), turned (740 x 360). The Persian ones are screens of their own. What is real, over the engine and the program, is
 // phone-real.mjs.
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -21,6 +21,7 @@ const LOOKS = {
   light: { dark: false },
   large: { font: 1.3 },
   "large-light": { font: 1.3, dark: false },
+  huge: { font: 2 },
   wide: { width: 412, height: 915 },
   keyboard: { height: 420 },
   turned: { width: 740, height: 360 },
@@ -49,7 +50,7 @@ const rows = [
 ];
 const APP = {
   type: "app_state", computer: { known: true, away: false, name: "SHOP-PC" }, arena: { known: true, away: false, name: "llm.example" },
-  computers: [{ id: "a", name: "SHOP-PC", shown: true }], can: ["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"], rights: ["look", "answer", "work"], while_working: "queue", version: "2.13.0",
+  computers: [{ id: "a", name: "SHOP-PC", shown: true }], can: ["find", "follow", "send", "queue", "answer", "changes", "tasks", "new", "flows", "arena"], rights: ["look", "answer", "work"], while_working: "queue", version: "2.13.1",
 };
 const AWAY = { ...APP, top: "SHOP-PC is away since 14:02. Chats go through Arena.", computer: { known: true, away: true, since: today(14, 2), name: "SHOP-PC" }, can: [], rights: [] };
 const BOTH = { ...AWAY, top: "SHOP-PC is away since 14:02. Arena does not answer either.", arena: { known: true, away: true, since: today(14, 2), name: "llm.example" } };
@@ -84,7 +85,7 @@ const FA = [
   user("جمع سبد خرید با کوپن اشتباه است. لطفاً `total()` را درست کن.", 1),
   says("کوپن **دو بار** کم می‌شد: یک بار از هر سطر و یک بار از جمع.\n\n1. تابع `total()` حالا کوپن را فقط از جمع کم می‌کند.\n2. سبد خالی صفر است، نه منفی پنج.\n\n```ts\nreturn Math.max(0, sum - coupon);\n```\n\nThe tests are green again.\n\n- همهٔ ۲۱۴ آزمون درست است\n- فایل `src/basket.ts` عوض شد", 1, { ended: "done", usage: { ms: 12_000, model: "qwen3-coder" } }),
 ];
-const state = (row, messages, more = {}) => ({ type: "state", row, folder: SHOP, model: "qwen3-coder", mode: "ask", branch: "main", running: false, now: NOW, messages, queued: [], queue: {}, while_working: "queue", ...more });
+const state = (row, messages, more = {}) => ({ type: "state", row, folder: SHOP, model: "qwen3-coder", mode: "ask", branch: "main", context: { used: 7400, size: 32_000 }, running: false, now: NOW, messages, queued: [], queue: {}, while_working: "queue", ...more });
 const waits = [
   { id: 12, text: "Also check the empty basket.", later: true, after: true },
   { id: 13, text: "سپس نسخهٔ تازه را بساز.", later: true, after: true, again: true, phone: "Pixel 8" },
@@ -130,7 +131,7 @@ const ASKS = [{ type: "tool_waiting", row: "s:basket", id: "x", name: "run_shell
 const QUESTION = { type: "question", row: "s:basket", id: 3, questions: [{ header: "Coupon", question: "Which one is taken off first?", options: [{ label: "The coupon", description: "As the shop does today" }, { label: "The member's discount", description: "Cheaper for members, by some cents" }, { label: "Whatever is more" }], multi: false }] };
 const TASKS = { type: "tasks", row: "s:move", plan: { title: "Move the pictures", steps: [{ number: 1, title: "Count what is there", status: "done" }, { number: 2, title: "Copy them, and compare", status: "working" }, { number: 3, title: "Change the addresses", status: "todo" }] }, goal: { text: "Every old address leads to its picture", status: "working", turns: 2 } };
 const chat = (row) => `#chat/${encodeURIComponent(row)}`;
-const arena = (more) => (row) => [state(row, [user("Give me five names for the summer sale.", 1), says("1. Sun Days\n2. The Long Evening\n3. Light Things\n4. Half the Heat\n5. Barefoot Week", 1, { ended: "done" }), ...(more.messages ?? [])], { title: "Names for the summer sale", folder: undefined, mode: "chat", model: "qwen3", ...more.state }), { type: "arena_state", row, state: "idle", model: "qwen3", write: true, ...more.arena }];
+const arena = (more) => (row) => [state(row, [user("Give me five names for the summer sale.", 1), says("1. Sun Days\n2. The Long Evening\n3. Light Things\n4. Half the Heat\n5. Barefoot Week", 1, { ended: "done" }), ...(more.messages ?? [])], { title: "Names for the summer sale", folder: undefined, branch: undefined, context: undefined, mode: "chat", model: "qwen3", ...more.state }), { type: "arena_state", row, state: "idle", model: "qwen3", write: true, ...more.arena }];
 
 /** What a file or a page the model read may have told it to write. */
 const HOSTILE = `<script>window.__bad = 4</script>
@@ -150,7 +151,8 @@ const type = (words, box = ".ph-write textarea") => async (p) => {
   await p.tap(box);
   await p.type(words);
 };
-const has = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
+/** Capitals may be the look's alone. */
+const has = (text) => `document.body.innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`;
 /** A finger draws the thread down until what was before is there: a thread that is only put somewhere by a script was
  * not moved by anybody, and may go back to its end. */
 async function up(p, there) {
@@ -162,7 +164,7 @@ async function up(p, there) {
   await p.until(there);
 }
 export const SCREENS = {
-  first: { w: { app: { type: "app_state", computer: { known: false }, arena: { known: false }, can: [], rights: [], version: "2.13.0" }, rows: [] } },
+  first: { w: { app: { type: "app_state", computer: { known: false }, arena: { known: false }, can: [], rights: [], version: "2.13.1" }, rows: [] } },
   work: {},
   "work-down": { do: (p) => p.evaluate("document.querySelector('.ph-scroll').scrollTop = 9999") },
   "work-empty": { w: { rows: rows.slice(12) } },
@@ -219,11 +221,12 @@ export const SCREENS = {
 
 // ---- the run ----
 
-/** What an eye may miss: something wider than the phone, words cut at their side, a button too small for a finger. */
+/** What an eye may miss: something wider than the phone, words cut at their side or at their beginning, a button too small for a
+ * finger. */
 const CHECK = `(() => {
   const bad = []; const w = innerWidth;
   const shown = (e) => e.checkVisibility({ visibilityProperty: true }) && !e.closest("[hidden]");
-  const inside = (e) => { for (let p = e.parentElement; p; p = p.parentElement) { const o = getComputedStyle(p).overflowX; if (p.matches("pre, .md-table, .md-code") && o !== "visible") return true; } return false; };
+  const inside = (e) => { for (let p = e.parentElement; p; p = p.parentElement) { const o = getComputedStyle(p).overflowX; if (p.matches("pre, .md-table, .md-code, .ph-computers") && o !== "visible") return true; } return false; };
   if (document.documentElement.scrollWidth > w) bad.push("the page is wider than the phone");
   for (const e of document.querySelectorAll(".ph *")) {
     if (!shown(e) || e.closest("svg")) continue;
@@ -232,6 +235,14 @@ const CHECK = `(() => {
     if ((r.right > w + 1 || r.left < -1) && !inside(e)) bad.push("over the edge: " + e.tagName + "." + e.className + " " + Math.round(r.left) + ".." + Math.round(r.right));
     if (e.matches("button, input:not([type=checkbox]):not([type=radio]), select, textarea, .question-option, .ph-check") && !e.matches(".prose *, .user .link") && (r.height < 43.5 || r.width < 43.5)) bad.push("small: " + e.tagName + "." + e.className + " " + Math.round(r.width) + "x" + Math.round(r.height) + " " + e.innerText.slice(0, 20));
     if (e.matches("textarea, input:not([type=checkbox]):not([type=radio])") && parseFloat(getComputedStyle(e).fontSize) < 16) bad.push("words under 16px: " + e.className);
+    // One line that ends in dots: what is left out is its end, in whichever direction its words run.
+    const cs = getComputedStyle(e);
+    const first = !e.matches(".sr") && cs.textOverflow === "ellipsis" && cs.whiteSpace === "nowrap" && e.scrollWidth > e.clientWidth + 1 ? document.createTreeWalker(e, NodeFilter.SHOW_TEXT).nextNode() : null;
+    if (first && first.data.length) {
+      const sign = document.createRange(); sign.setStart(first, 0); sign.setEnd(first, 1);
+      const c = sign.getBoundingClientRect();
+      if (c.width && (c.right > r.right + 1 || c.left < r.left - 1)) bad.push("cut at its beginning: " + e.tagName + "." + e.className + " " + e.innerText.slice(0, 20));
+    }
   }
   return [...new Set(bad)];
 })()`;

@@ -7,6 +7,7 @@ import { has, pcName, serves } from "../may";
 import { folderName } from "../rows";
 import { moment } from "../when";
 import { BackHead, Nothing, Scroll, Waits, minute } from "./parts";
+import { way } from "../way";
 
 type Run = { run: string; state: string; started?: number; ended?: number; row?: string; ask?: string };
 type Flow = { id: string; kind: "schedule" | "arena"; name: string; folder?: string; when?: string; next?: number; on: boolean; running: boolean; runs?: Run[] };
@@ -71,7 +72,7 @@ function FlowCard(props: { flow: Flow }) {
     <section class="ph-section ph-flow">
       <div class="ph-item-row">
         <div class="ph-item-words">
-          <span dir="auto"><strong>{f().name}</strong></span>
+          <strong dir={way(f().name)}>{f().name}</strong>
           <span class="muted ph-small">{[f().kind === "arena" ? "Arena agent" : folderName(f().folder), f().when].filter(Boolean).join(" · ")}</span>
           <Show when={next()}><span class="muted ph-small">{next()}</span></Show>
           <Show when={last()}>{(l) => <span class="muted ph-small">{lastWords(l())}</span>}</Show>
@@ -95,8 +96,8 @@ function FlowCard(props: { flow: Flow }) {
               <div class="ph-item-row run">
                 <div class="ph-item-words"><span>{RUN[r.state] ?? r.state}</span><Show when={r.started}><span class="muted ph-small">{moment(r.started!, minute())}</span></Show></div>
                 <span class="ph-go">
-                <Show when={r.row}><button type="button" class="quiet" onClick={() => goTo({ at: "chat", row: r.row! })}>Chat</button></Show>
-                <Show when={f().kind === "schedule"}><button type="button" class="quiet" onClick={() => goTo({ at: "log", id: f().id, run: r.run })}>Output</button></Show>
+                <Show when={r.row}><button type="button" class="link" onClick={() => goTo({ at: "chat", row: r.row! })}>Chat</button></Show>
+                <Show when={f().kind === "schedule"}><button type="button" class="link" onClick={() => goTo({ at: "log", id: f().id, run: r.run })}>Output</button></Show>
                 </span>
               </div>
             )}
@@ -135,7 +136,7 @@ export function Log() {
       <Scroll>
         <Show when={end()} fallback={<Waits words="Looking for the output" />}>
           <Show when={end()!.cut}><p class="ph-hint">Its beginning is left out: only the end is shown.</p></Show>
-          <Show when={text()} fallback={<Nothing title={end()!.error ?? (end()!.ended ? "It wrote nothing" : "It has written nothing yet")} />}><pre class="ph-log" dir="auto">{text()}</pre></Show>
+          <Show when={text()} fallback={<Nothing title={end()!.error ?? (end()!.ended ? "It wrote nothing" : "It has written nothing yet")} />}><pre class="ph-log" dir={way(text())}>{text()}</pre></Show>
           <Show when={!end()!.ended && !end()!.error}><div class="working ph-pad"><span class="spinner" aria-hidden="true" /> It still runs</div></Show>
           <Show when={text() && end()!.error}><p class="ph-hint">{end()!.error}</p></Show>
         </Show>

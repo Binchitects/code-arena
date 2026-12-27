@@ -237,6 +237,26 @@ public class ShownTest {
     }
 
     @Test
+    public void aCertificateIsLookedAtOverTheScreenThatWantsIt() {
+        shown.go(Shown.What.SETTINGS);
+        assertFalse("nobody wants one", shown.cert(Shown.What.CERT));
+        Shown.What[] both = {Shown.What.ARENA, Shown.What.CONNECTION};
+        for (Shown.What each : both) {
+            shown.go(Shown.What.SETTINGS);
+            shown.go(each);
+            assertTrue(shown.cert(Shown.What.PASTE));
+            assertTrue("read", shown.cert(Shown.What.CERT));
+            assertTrue(shown.isIn(each));
+            assertEquals(0, shown.back());
+            assertEquals(each, shown.what());
+            assertTrue(shown.isIn(each));
+            assertEquals(0, shown.back());
+            assertEquals("where it was opened from", Shown.What.SETTINGS, shown.what());
+            assertFalse(shown.isIn(each));
+        }
+    }
+
+    @Test
     public void anEngineThatBeganAnewKnowsNothingOfWhatWasOpen() {
         question(4);
         assertTrue(shown.press(4, "allow"));
@@ -250,6 +270,10 @@ public class ShownTest {
         shown.go(Shown.What.SETTINGS);
         shown.anew();
         assertEquals("the shell's own", Shown.What.SETTINGS, shown.what());
+        shown.go(Shown.What.ARENA);
+        assertTrue(shown.cert(Shown.What.CERT));
+        shown.anew();
+        assertEquals("the certificate is not with the engine any more", Shown.What.ARENA, shown.what());
     }
 
     /** What stands on these is a secret for a while: it is in no picture of the screen. */
@@ -262,7 +286,9 @@ public class ShownTest {
                     each == Shown.What.FORM
                             || each == Shown.What.CAMERA
                             || each == Shown.What.DIGITS
-                            || each == Shown.What.ARENA;
+                            || each == Shown.What.ARENA
+                            || each == Shown.What.PASTE
+                            || each == Shown.What.CERT;
             assertEquals(each.name(), secret, shown.isSecret());
             assertFalse(each.name(), shown.isQuestion());
         }

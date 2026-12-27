@@ -4,40 +4,40 @@
 import { For, type JSX, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { render } from "solid-js/web";
 import { Codicon } from "../icon";
-import { UNTOLD, cssVars } from "../themes";
-import { NOTHING_ASKED } from "../window-colors";
-import { app, goTab, keepDrafts, list, note, notes, open, openShell, opened, refresh, screen, start, there, unnote } from "./phone";
+import { tokens } from "../answer";
+import { session } from "../stream";
+import { app, goTab, keepDrafts, list, note, notes, open, openShell, opened, screen, start, there, unnote } from "./phone";
 import type { Tab } from "./nav";
-import { topWays } from "./may";
 import { groups } from "./rows";
+import { TAB } from "./signs";
+import { cellOf, countsOf, insteadArena } from "./status";
 import { About, Task } from "./views/about";
 import { Change, Changes } from "./views/changes";
 import { Chat } from "./views/chat";
 import { History } from "./views/history";
 import { Folders, Models, New } from "./views/new";
-import { Waits, minute } from "./views/parts";
+import { Mark, Trouble, Waits, minute } from "./views/parts";
 import { Log, Schedules } from "./views/schedules";
 import { Search } from "./views/search";
 import { Work } from "./views/work";
 import "../style.css";
 import "./phone.css";
+import { way } from "./way";
 
-const root = document.documentElement;
-root.dataset.host = "phone";
-
-// The two looks of the window, by the phone's own: dark or light, and stronger where it asks for that.
-const [dark, contrast] = [matchMedia("(prefers-color-scheme: dark)"), matchMedia("(prefers-contrast: more)")];
-function wear(): void {
-  const theme = dark.matches ? UNTOLD.dark : UNTOLD.light;
-  for (const [k, v] of Object.entries(cssVars(theme, { ...NOTHING_ASKED, contrast: contrast.matches }))) root.style.setProperty(k, v);
-  // Green and amber words on white: darker than the window's, which a phone in the sun would lose.
-  if (theme.type === "light") for (const k of ["--ok", "--warning"]) root.style.setProperty(k, `color-mix(in srgb, ${root.style.getPropertyValue(k)} 78%, black)`);
-  root.style.colorScheme = theme.type;
-  root.dataset.themeKind = theme.type;
+/** The keyboard is up: what frames the words gives way to them. A web view says it by its height alone: it is little, or
+ * less than it was at this width, while somewhere is written. A press beside the words takes the focus from them before
+ * it is a press: what stands under the finger may not move by that, so the frame comes back a moment later. */
+let [width, tallest, later] = [0, 0, 0];
+function keys(e?: Event): void {
+  clearTimeout(later);
+  const writes = document.activeElement?.matches("textarea, input:not([type=checkbox], [type=radio])") === true;
+  if (!writes && e?.type.startsWith("focus")) return void (later = window.setTimeout(keys, 300));
+  if (innerWidth !== width) [width, tallest] = [innerWidth, 0];
+  tallest = Math.max(tallest, innerHeight);
+  document.documentElement.toggleAttribute("data-keys", writes && (innerHeight < tallest - 120 || innerHeight <= 460));
 }
-dark.addEventListener("change", wear);
-contrast.addEventListener("change", wear);
-wear();
+for (const e of ["resize", "focusin", "focusout"]) addEventListener(e, keys);
+keys();
 
 const nav = start(history, location.hash);
 addEventListener("popstate", () => nav.moved(location.hash));
@@ -70,17 +70,18 @@ function Keep(props: { when: boolean; children: JSX.Element }) {
   );
 }
 
-const TABS: [Tab, string, string][] = [["work", "Work", "checklist"], ["history", "History", "history"], ["new", "New", "add"]];
+const TABS: [Tab, string][] = [["work", "Work"], ["history", "History"], ["new", "New"]];
 
 function Bar() {
-  const waits = createMemo(() => (list.old ? 0 : groups(list.rows, minute()).needs.length));
+  const waits = createMemo(() => (list.old || app.computer.away ? 0 : groups(list.rows, minute()).needs.length));
   return (
-    <nav class="ph-bar" aria-label="Screens">
+    <nav class="ph-bar" role="tablist" aria-label="Screens">
       <For each={TABS}>
-        {([at, name, icon]) => (
-          <button type="button" aria-current={screen().at === at ? "page" : undefined} onClick={() => goTab(at)}>
-            <span class="ph-bar-icon"><Codicon name={icon} /><Show when={at === "work" && waits()}><span class="ph-badge">{waits()}<span class="sr"> need you</span></span></Show></span>
-            {name}
+        {([at, name]) => (
+          <button type="button" role="tab" aria-selected={screen().at === at} onClick={() => goTab(at)}>
+            <span class="ph-bar-icon"><Codicon name={TAB[at]} /><Show when={at === "work" && waits()}><span class="ph-badge" aria-hidden="true">{waits()}</span></Show></span>
+            <span>{name}</span>
+            <Show when={at === "work" && waits()}><span class="sr">, {waits()} need you</span></Show>
           </button>
         )}
       </For>
@@ -88,28 +89,46 @@ function Bar() {
   );
 }
 
-/** The line at the top: there only while something is wrong, and as the engine says it. */
-function Top() {
-  const ways = createMemo(() => topWays(app));
+/** The screens whose status bar is the open chat's. */
+const OF_A_CHAT: readonly string[] = ["chat", "changes", "change", "about"];
+
+/** The window's status bar: whom the phone is with, and what was told of the work or of the open chat. What does not
+ * fit is left out from its end, whole; the first cell stays. */
+function Status() {
+  const cell = createMemo(() => cellOf(app));
+  const counts = createMemo(() => countsOf(app, list));
+  const chat = () => OF_A_CHAT.includes(screen().at) && open();
+  const room = () => (session.context?.size ? `${tokens(session.context.used)} of ${tokens(session.context.size)}` : "");
   return (
-    <Show when={app.top}>
-      <div class="ph-top" role="status">
-        <Codicon name="warning" />
-        <span>{app.top}</span>
-        <span class="ph-top-ways">
-          <Show when={ways().signIn}><button type="button" class="link" onClick={() => openShell("arena")}>Sign in</button></Show>
-          <Show when={ways().again}><button type="button" class="link" onClick={() => void refresh()}>Try now</button></Show>
-        </span>
+    <div class="ph-status" classList={{ away: cell().away }}>
+      <div class="ph-cell" role="status"><Codicon name={cell().sign} /> <span class="ph-cut">{cell().words}</span></div>
+      <div class="ph-status-more">
+        <Show when={chat()} fallback={
+          <>
+            <Show when={insteadArena(app)}><span><Codicon name="cloud" /> Arena</span></Show>
+            <Show when={counts().running}>{(n) => <span><Codicon name="sync" /> {n()} running</span>}</Show>
+            <Show when={counts().waits}>{(n) => <span><Codicon name="question" /> {n() === 1 ? "1 waits" : `${n()} wait`}</span>}</Show>
+            <Show when={app.version}><span class="far">{app.version}</span></Show>
+          </>
+        }>
+          {(o) => (
+            <>
+              <Show when={o().way === "arena" && app.computer.known}><span><Codicon name="cloud" /> Arena</span></Show>
+              <Show when={session.branch}><span><Codicon name="source-control" /> <span class="ph-cut">{session.branch}</span></span></Show>
+              <Show when={room()}><span class="far">{room()}</span></Show>
+            </>
+          )}
+        </Show>
       </div>
-    </Show>
+    </div>
   );
 }
 
 /** Sentences that belong to nothing on the screen. */
 function Notes() {
   return (
-    <div class="ph-notes" classList={{ up: screen().at === "chat" }} role="status" aria-live="polite">
-      <For each={notes()}>{(n) => <button type="button" onClick={() => unnote(n.id)}><span dir="auto">{n.text}</span><Codicon name="close" /></button>}</For>
+    <div class="ph-notes" classList={{ up: ["chat", "new"].includes(screen().at) }} role="status" aria-live="polite">
+      <For each={notes()}>{(n) => <button type="button" onClick={() => unnote(n.id)}><span dir={way(n.text)}>{n.text}</span><Codicon name="close" /></button>}</For>
     </div>
   );
 }
@@ -137,10 +156,12 @@ function Link() {
   };
   return (
     <Show when={to()}>
-      <div class="ph-leads" role="dialog" aria-label="Where this link leads">
-        <p class="muted ph-small">This link leads to</p>
-        <span ref={words} class="path">{to()}</span>
-        <div class="buttons"><button type="button" class="primary" onClick={copy}>Copy the address</button><button type="button" onClick={() => setTo(undefined)}>Close</button></div>
+      <div class="ph-scrim" onClick={(e) => e.target === e.currentTarget && setTo(undefined)}>
+        <div class="ph-leads" role="dialog" aria-modal="true" aria-label="Where this link leads">
+          <p>This link leads to</p>
+          <span ref={words} class="path">{to()}</span>
+          <div class="ph-two"><button type="button" onClick={() => setTo(undefined)}>Close</button><button type="button" class="primary" onClick={copy}>Copy the address</button></div>
+        </div>
       </div>
     </Show>
   );
@@ -150,40 +171,44 @@ function Link() {
 function First() {
   return (
     <main class="ph-screen ph-first">
-      <div class="ph-scroll">
-        <h1>Code Arena</h1>
-        <p>See what your coding agent does on your computer, answer its questions and give it work, from here.</p>
-        <section class="card">
-          <h2>With your computer</h2>
-          <ol>
-            <li>Open Code Arena on the computer.</li>
-            <li>Press the gear, then Phones, and press Add a Phone. It shows a code of black and white squares.</li>
-            <li>Press the button below, and point this phone at the squares.</li>
-          </ol>
-          <button type="button" class="primary ph-wide" onClick={() => openShell("pair")}>Connect a computer</button>
-        </section>
-        <section class="card">
-          <h2>Or with Arena alone</h2>
-          <p>Your chats are there though the computer is off, and you can go on with them.</p>
-          <button type="button" class="ph-wide" onClick={() => openShell("arena")}>Sign in to Arena</button>
-        </section>
+      <div class="ph-scroll ph-bare">
+        <div class="ph-empty">
+          <Mark />
+          <h1>Code Arena</h1>
+          <p>See what your coding agent does on your computer, answer its questions and give it work, from here.</p>
+          <button type="button" class="primary" onClick={() => openShell("pair")}>Connect a computer</button>
+          <p class="ph-small">Both in the same network.</p>
+          <button type="button" onClick={() => openShell("arena")}>Sign in to Arena</button>
+          <p class="ph-small">Your chats, also while the computer is off.</p>
+        </div>
         <div class="ph-center"><button type="button" class="link" onClick={() => openShell("settings")}>Settings</button><button type="button" class="link" onClick={() => openShell("about")}>About this app</button></div>
       </div>
     </main>
   );
 }
 
+/** Whoever does not see the screen is told which one came: its name has the focus, unless something in it has already. */
+function tellScreen(): void {
+  setTimeout(() => {
+    const now = document.querySelector(".ph-screen:not([hidden])");
+    if (!now || now.contains(document.activeElement)) return;
+    const name = now.querySelector("h1");
+    name?.setAttribute("tabindex", "-1");
+    name?.focus({ preventScroll: true });
+  });
+}
+
 function Phone() {
   const at = () => screen().at;
   const nobody = () => !app.computer.known && !app.arena.known;
   const tabs = () => TABS.some(([t]) => t === at());
+  createEffect(on(screen, tellScreen, { defer: true }));
   return (
     <div class="ph">
       <Switch>
         <Match when={!there()}><main class="ph-screen ph-first"><Waits words="Starting" /></main></Match>
-        <Match when={nobody()}><Top /><First /></Match>
+        <Match when={nobody()}><Trouble /><First /></Match>
         <Match when={true}>
-          <Top />
           <div class="ph-screens">
             <Keep when={at() === "work"}><Work /></Keep>
             <Keep when={at() === "history"}><History /></Keep>
@@ -204,11 +229,13 @@ function Phone() {
             <Show when={at() === "log"}><main class="ph-screen"><Log /></main></Show>
             <Show when={at() === "folders"}><main class="ph-screen"><Folders /></main></Show>
             <Show when={at() === "models"}><main class="ph-screen"><Models /></main></Show>
+            <Notes />
           </div>
           <Show when={tabs()}><Bar /></Show>
+          <Status />
         </Match>
       </Switch>
-      <Notes />
+      <Show when={!there() || nobody()}><Notes /></Show>
       <Link />
     </div>
   );

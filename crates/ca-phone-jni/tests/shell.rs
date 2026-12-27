@@ -171,9 +171,12 @@ fn a_yes_is_for_what_was_read_and_is_pressed_under_no_other_window() {
     for flag in ["FLAG_WINDOW_IS_OBSCURED", "FLAG_WINDOW_IS_PARTIALLY_OBSCURED"] {
         assert!(covered.contains(flag), "{flag}");
     }
-    for (name, button) in
-        [("Sheet.java", "uncovered(allow)"), ("Front.java", "uncovered(allow)"), ("Forms.java", "uncovered(yes)")]
-    {
+    for (name, button) in [
+        ("Sheet.java", "uncovered(allow, foot)"),
+        ("Front.java", "uncovered(allow, foot)"),
+        ("Forms.java", "uncovered(yes, foot)"),
+        ("Certs.java", "uncovered(yes, foot)"),
+    ] {
         assert!(text(name).contains(button), "{name}: {button}");
     }
     assert!(method(text("Main.java"), "private void guard(").contains("setHideOverlayWindows(alone)"));
@@ -185,7 +188,9 @@ fn allow_sleeps_for_a_moment_and_the_prompt_ends_with_its_question() {
     let files = java();
     let text = |name: &str| -> &str { &files.iter().find(|(n, _)| n == name).unwrap().1 };
     let buttons = method(text("Sheet.java"), "private void buttons(");
-    assert!(buttons.contains("allow.setEnabled(may && at.allow && read && left == 0)"), "{buttons}");
+    assert!(buttons.contains("boolean ready = may && at.allow && read && left == 0;"), "{buttons}");
+    assert!(buttons.contains("allow.setEnabled(ready);"), "{buttons}");
+    assert_eq!(text("Sheet.java").matches("allow.setEnabled(").count(), 1);
     let app = text("App.java");
     let sheet = method(app, "private void sheet(");
     assert!(sheet.contains("asked != null && at != Answer.SIGNING"), "{sheet}");
@@ -194,7 +199,7 @@ fn allow_sleeps_for_a_moment_and_the_prompt_ends_with_its_question() {
     assert!(buttons.contains("&& app.isFront()") && buttons.contains("moment.drawn(seen, now)"), "{buttons}");
     assert!(method(app, "void front(").contains("shown.isQuestion()) draw()"));
     // One the person closed changes nothing that stands there: no sign-in and no pairing is given up for it.
-    assert!(sheet.find("shown.isClosed(").unwrap() < sheet.find("leavesSignIn()").unwrap(), "{sheet}");
+    assert!(sheet.find("shown.isClosed(").unwrap() < sheet.find(" leaves();").unwrap(), "{sheet}");
 }
 
 /// What the engine's parts begin with: the keys, then that the app is locked, before anything can be opened. And the
@@ -221,7 +226,15 @@ fn what_is_secret_is_in_no_picture_no_notice_and_no_log() {
     let text = |name: &str| -> &str { &files.iter().find(|(n, _)| n == name).unwrap().1 };
     let main = text("Main.java");
     assert!(method(main, "private void guard(").contains("FLAG_SECURE"));
-    assert!(method(main, "void draw(").contains("app.shown.isSecret()"));
+    let draw = method(main, "private void draw(boolean anew)");
+    assert!(draw.contains("boolean secret = !app.locked() && app.shown.isSecret();"), "{draw}");
+    assert!(draw.contains("guard(secret, asks || secret);"), "{draw}");
+    // A certificate's number is compared, and a private key may be pasted by mistake.
+    let secret = method(text("Shown.java"), "synchronized boolean isSecret()");
+    let secret = secret.split("return true;").next().unwrap();
+    for screen in ["FORM", "CAMERA", "DIGITS", "ARENA", "PASTE", "CERT"] {
+        assert!(secret.contains(&format!("case {screen}:")), "{screen}");
+    }
     let notices = text("Notices.java");
     assert!(notices.contains("static Notification lasting(Context app)"), "it is given no words");
     for (_, said) in notices.match_indices("setContent").map(|(i, m)| (m, &notices[i..])) {
@@ -229,7 +242,17 @@ fn what_is_secret_is_in_no_picture_no_notice_and_no_log() {
         assert!(said.contains("(app.getString(R.string.") || said.contains("setContentIntent("), "{said}");
     }
     assert_eq!(files.iter().filter(|(_, t)| t.contains("Notification.Builder(")).count(), 1);
-    for name in ["Forms.java", "Secret.java", "SignIn.java", "Out.java", "Line.java"] {
+    for name in [
+        "Forms.java",
+        "Certs.java",
+        "Connect.java",
+        "Way.java",
+        "Cert.java",
+        "Secret.java",
+        "SignIn.java",
+        "Out.java",
+        "Line.java",
+    ] {
         assert!(!text(name).contains("Log."), "{name}");
     }
 }

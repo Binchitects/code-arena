@@ -12,7 +12,7 @@ import { out } from "./gate.ts";
 import { itemsOf, openAsBefore, usedOf } from "./kept.ts";
 import type { Line } from "./lines.ts";
 import { type App, type ArenaState, type Open, follows } from "./may.ts";
-import { Nav, type Past, type Screen, rowOf } from "./nav.ts";
+import { type Face, Nav, type Past, type Screen, rowOf } from "./nav.ts";
 import { type List, NONE, type Row, nameOf, taken } from "./rows.ts";
 
 /** The engine's words when it had a fault and began anew: it knows nothing of the page then. */
@@ -70,6 +70,8 @@ let nav: Nav | undefined;
 export const goTo = (s: Screen): void => nav?.open(s);
 export const goTab = (at: "work" | "history" | "new"): void => nav?.tab(at);
 export const goBack = (): void => nav?.back();
+/** Another face of the open chat. */
+export const goFace = (at: Face): void => void (open() && nav?.face(at, open()!.row));
 export const goInstead = (s: Screen): void => nav?.instead(s);
 
 // ---- the row on the screen ----

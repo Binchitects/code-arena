@@ -208,6 +208,14 @@ async fn open(core: &Arc<Core>, m: &Value) {
         let own = core.clone();
         core.run(async move { arena::signin::form(&own).await });
     }
+    if m["what"] == "settings" {
+        let own = core.clone();
+        core.run(async move {
+            if arena::connect::asked(&own).await {
+                settings(&own).await;
+            }
+        });
+    }
 }
 
 pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizing<Vec<u8>>>) {
@@ -224,6 +232,14 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
         "shell_pairing_end" => pair::end(core),
         "shell_signin" | "shell_signin_code" | "shell_key" | "shell_ca" => arena::signin::shell(core, &m, secret).await,
         "shell_signin_end" => arena::signin::end(core),
+        // Beside the lines that come, as in `open`.
+        "shell_signin_form" => {
+            let own = core.clone();
+            core.run(async move { arena::signin::form(&own).await });
+        }
+        "shell_place" | "shell_cert" | "shell_cert_use" | "shell_cert_none" | "shell_connection" => {
+            arena::connect::shell(core, &m, secret).await;
+        }
         "shell_front" => {
             line::shell(core, &m).await;
             arena::shell(core, &m).await;
@@ -259,12 +275,14 @@ pub(crate) async fn shell(core: &Arc<Core>, bytes: &[u8], secret: Option<Zeroizi
             match m["what"].as_str() {
                 Some("computer") => {
                     pair::forget(core, id).await;
+                    arena::connect::left(core);
                     core.calls.shell(&done("computer"));
                 }
                 what => {
                     let all = what != Some("arena");
                     if all {
                         pair::forget(core, None).await;
+                        arena::connect::left(core);
                     }
                     let revoked = arena::signin::forget(core).await;
                     if all {

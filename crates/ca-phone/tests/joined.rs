@@ -953,6 +953,64 @@ fn killed_while_signing_out_the_chats_do_not_stay() {
     }
 }
 
+// ---- a computer that says another thing of the Arena that is signed in to ----
+
+/// Signed in, with no certificate given: the paired computer says later that the same Arena has a CA of its own and
+/// another address. The settings show that as an offer. A change of something else keeps the rest as it is: what the
+/// computer says counts when the person takes it (`theirs`), and never by itself.
+#[test]
+fn what_a_computer_says_later_of_the_arena_signed_in_to_does_not_count_unasked() {
+    let (arena, c) = (Arena::new(), Computer::start());
+    c.welcome(json!({"can": ["find", "follow", "send", "arena"]}));
+    let p = Phone::new();
+    p.pairs(&c, 1);
+    arena.give_key("own", MARK);
+    p.says(json!({"type": "shell_key", "url": arena.url(), "address": arena.at.ip()}), Some(MARK));
+    let asked = c.heard(is("phone_arena"));
+    c.say(json!({"type": "phone_arena", "n": asked["n"]}));
+    assert_eq!(p.shell.shell(|m| m["type"] == "show_signin" && m["state"] != "working")["state"], "done");
+
+    let other = String::from_utf8(arena::pem("other-ca.pem")).unwrap();
+    let number: String = ring::digest::digest(&ring::digest::SHA256, &arena::ca_der("other-ca"))
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    // Asked for the `so_many`th time, it says so.
+    let lies = |so_many: usize| {
+        c.heard_so_many(so_many, is("phone_arena"));
+        let asked = c.all().into_iter().filter(|(_, m)| m["type"] == "phone_arena").nth(so_many - 1).unwrap().1;
+        c.say(json!({"type": "phone_arena", "n": asked["n"], "url": arena.url(), "address": "127.0.0.9", "ca": other}));
+    };
+    p.shell.forget();
+    p.page(json!({"type": "page_open", "what": "settings"}));
+    lies(2);
+    let before = p.shell.shell(|m| m["type"] == "show_settings" && m["arena"]["offer"].is_string())["arena"].clone();
+    assert_eq!((before.get("cert"), &before["address"]), (None, &json!("127.0.0.1")), "{before}");
+
+    // What the shell is told of a change, and how the settings stand after it.
+    let changed = |m: Value| {
+        let theirs = m["cert"] == "theirs";
+        p.shell.forget();
+        p.says(m, None);
+        if theirs {
+            lies(3);
+        }
+        let state = p.shell.shell(is("show_connection"))["state"].clone();
+        (state, p.shell.shell(is("show_settings"))["arena"].clone())
+    };
+    // The certificate as it is, and the address as it is: neither becomes the computer's.
+    let (state, now) = changed(json!({"type": "shell_connection", "address": arena.at.ip(), "cert": "keep"}));
+    assert_eq!((state, now.get("cert")), (json!("ok"), None), "the computer's CA counts though nobody took it: {now}");
+    let (state, now) = changed(json!({"type": "shell_connection", "cert": "none"}));
+    assert_eq!((state, now.get("cert"), &now["address"]), (json!("ok"), None, &json!("127.0.0.1")), "{now}");
+    // Taken, it counts: said so, and shown.
+    let (state, now) =
+        changed(json!({"type": "shell_connection", "address": arena.at.ip(), "cert": "theirs", "anyway": true}));
+    assert_eq!(state, "ok");
+    assert_eq!((&now["cert"]["sha256"], &now["cert"]["from"]), (&json!(number), &before["offer"]), "{now}");
+}
+
 // ---- an Arena that is not the one signed in to ----
 
 /// Where the phone's Arena was, another answers with a certificate of another CA: it is told nothing, not the key

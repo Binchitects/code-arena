@@ -1303,6 +1303,9 @@ pub const TO_PAGE_PASSES: &[&str] = &[
     "phone_change",
 ];
 
+const ADDRESS_SAID: &str = "the IP address its two names are at. Empty: the person emptied it, and the names are looked up. None: as it was, or as the paired computer knows it";
+const CERT_SAID: &str = "the certificate that counts beside the phone's own: its `sha256` as `show_cert` or this form had it, `none` when the person took it away, `theirs` for the paired computer's. None: as it was";
+
 /// What the shell says to the engine.
 pub const SHELL_TO_ENGINE: &[Message] = &[
     line(
@@ -1341,12 +1344,19 @@ pub const SHELL_TO_ENGINE: &[Message] = &[
         "Signing in to Arena. The password comes beside the line (`secret`), never in it.",
         &[
             must("url", Text(LINE)),
-            note(may("address", Text(64)), "the network address the names are at"),
+            note(may("address", Text(64)), ADDRESS_SAID),
+            note(may("cert", Text(64)), CERT_SAID),
             must("user", Text(LINE)),
             note(may("budget", Amount), "dollars a month for the phone's key; 10 unless changed"),
         ],
     ),
     line("shell_signin_code", Nobody, "The second factor's code (`secret`).", &[]),
+    line(
+        "shell_signin_form",
+        Nobody,
+        "The form of the sign-in was opened from the shell's own settings: `show_signin` with `ready` says what is known for it, as it does after `page_open` with `arena`.",
+        &[],
+    ),
     line(
         "shell_signin_end",
         Nobody,
@@ -1357,13 +1367,46 @@ pub const SHELL_TO_ENGINE: &[Message] = &[
         "shell_key",
         Nobody,
         "A key made in Arena and pasted (`secret`).",
-        &[must("url", Text(LINE)), may("address", Text(64))],
+        &[
+            must("url", Text(LINE)),
+            note(may("address", Text(64)), ADDRESS_SAID),
+            note(may("cert", Text(64)), CERT_SAID),
+        ],
     ),
     line(
         "shell_ca",
         Nobody,
-        "The person's answer about a CA nobody here knows (`show_ca`).",
+        "The person's answer about a certificate nobody here knows (`show_ca`).",
         &[must("sha256", Text(64)), must("trust", Yes)],
+    ),
+    line(
+        "shell_place",
+        Nobody,
+        "Arena's address as it stands in the form, asked for its two names (`show_place`).",
+        &[must("url", Text(LINE))],
+    ),
+    line(
+        "shell_cert",
+        Nobody,
+        "A certificate the person chose or pasted, for Arena alone. Its bytes come beside the line (`secret`), as they may hold a private key by mistake: PEM or DER, at most 64 KB. `show_cert` answers.",
+        &[note(may("url", Text(LINE)), "the address in the form, to say whether it is for that Arena")],
+    ),
+    line(
+        "shell_cert_use",
+        Nobody,
+        "The person's answer about the certificate of the last `show_cert`. One that is not valid today is not taken.",
+        &[must("sha256", Text(64)), must("use", Word(&["yes", "no"]))],
+    ),
+    line("shell_cert_none", Nobody, "What was read and chosen, and is not in use yet, is forgotten.", &[]),
+    line(
+        "shell_connection",
+        Nobody,
+        "In the settings, signed in: another way to the same Arena. Its two names are connected to and nothing is sent; when both are right it is kept, else it stays as it was. `show_connection` answers.",
+        &[
+            note(may("address", Text(64)), ADDRESS_SAID),
+            must("cert", Text(64)),
+            note(may("anyway", Yes), "kept without trying it"),
+        ],
     ),
     line("shell_front", Nobody, "The app is in front, or behind.", &[must("front", Yes)]),
     line(
@@ -1395,6 +1438,22 @@ pub const SHELL_TO_ENGINE: &[Message] = &[
     ),
     line("shell_again", Nobody, "\"Start again\" pressed, after `show_fault` with `down`.", &[]),
 ];
+
+/// A certificate as the shell shows it.
+const CERT: &[Field] = &[
+    must("sha256", Text(64)),
+    note(may("name", Text(LINE)), "the one it gives itself, which anybody can choose"),
+    note(must("until", Number), "the last moment it is good"),
+    note(must("kind", Word(&["ca", "own"])), "a CA, or a server's own that counts as exactly itself"),
+    note(must("der", Bytes(1, 64 * 1024)), "the certificate, for Android's own reader"),
+    note(
+        may("from", Text(LINE)),
+        "the computer that brought it, by its name; none: the person gave it, or said yes to it",
+    ),
+];
+const FROM: &str =
+    "the computer that brought what is there of address and certificate, by its name; none: the person gave some of it";
+const OFFER: &str = "a computer whose certificate for this Arena is not used, by its name: `theirs` takes it";
 
 /// What the engine says to the shell.
 pub const ENGINE_TO_SHELL: &[Message] = &[
@@ -1447,16 +1506,62 @@ pub const ENGINE_TO_SHELL: &[Message] = &[
         "Where signing in to Arena stands.",
         &[
             must("state", Word(&["ready", "working", "code", "done", "failed"])),
-            note(may("url", Text(LINE)), "known from the computer, for the form"),
+            note(may("url", Text(LINE)), "of the sign-in there was, or known from the computer, for the form"),
             may("address", Text(64)),
+            note(may("gateway", Text(LINE)), "the name the answers come from"),
+            may("cert", Object(CERT)),
+            note(may("from", Text(LINE)), FROM),
+            note(may("offer", Text(LINE)), OFFER),
             may("text", Text(WORDS)),
         ],
     ),
     line(
         "show_ca",
         Nobody,
-        "An Arena shows a certificate of a CA nobody here knows. Nothing was sent to it.",
-        &[must("sha256", Text(64)), may("name", Text(LINE)), must("text", Text(WORDS))],
+        "An Arena shows a certificate of a CA nobody here knows, or one it signed itself. Nothing was sent to it.",
+        &[
+            must("sha256", Text(64)),
+            may("name", Text(LINE)),
+            must("text", Text(WORDS)),
+            note(may("kind", Word(&["own"])), "the server's own certificate; none: its CA's"),
+        ],
+    ),
+    line(
+        "show_place",
+        Nobody,
+        "The two names of the address asked for, or why it is none.",
+        &[
+            note(must("url", Text(LINE)), "as it was asked"),
+            may("name", Text(LINE)),
+            note(may("gateway", Text(LINE)), "the name the answers come from"),
+            note(may("cert", Text(WORDS)), "why the chosen certificate is not right for them"),
+            may("text", Text(WORDS)),
+            note(may("number", Text(64)), "an IP address was written there"),
+        ],
+    ),
+    line(
+        "show_cert",
+        Nobody,
+        "The certificate that was read, for the person to look at. It counts for nothing yet.",
+        &[
+            must("state", Word(&["look", "not_valid", "refused"])),
+            may("sha256", Text(64)),
+            may("name", Text(LINE)),
+            may("until", Number),
+            may("kind", Word(&["ca", "own"])),
+            may("der", Bytes(1, 64 * 1024)),
+            note(
+                may("names", List(&Text(LINE), 2)),
+                "which of Arena's two names it is for, and neither for a CA that looks like a server's own made without names; none: no address yet. With fewer than two, `text` warns",
+            ),
+            may("text", Text(WORDS)),
+        ],
+    ),
+    line(
+        "show_connection",
+        Nobody,
+        "What came of `shell_connection`.",
+        &[must("state", Word(&["ok", "failed"])), must("text", Text(WORDS))],
     ),
     line(
         "show_screen",
@@ -1485,6 +1590,11 @@ pub const ENGINE_TO_SHELL: &[Message] = &[
                     must("url", Text(LINE)),
                     may("user", Text(LINE)),
                     note(may("key", Text(LINE)), "the name the phone's key has in Arena, never the key"),
+                    may("address", Text(64)),
+                    note(may("gateway", Text(LINE)), "the name the answers come from"),
+                    may("cert", Object(CERT)),
+                    note(may("from", Text(LINE)), FROM),
+                    note(may("offer", Text(LINE)), OFFER),
                 ]),
             ),
             note(may("fault", Text(LINE)), "the last one: file, line, thread, version, time; none of anybody's words"),

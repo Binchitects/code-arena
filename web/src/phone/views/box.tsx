@@ -7,7 +7,8 @@ import { tooLong } from "../box";
 import { app, boxFor, goTo, keepDrafts, open, openRow, queue, sendTo, setQueue, stop, stopping, turn, write } from "../phone";
 import { boxOf, pcName, saidToo } from "../may";
 import { saysOf, wordsOf } from "../waits";
-import { IconButton } from "./parts";
+import { IconButton, Round } from "./parts";
+import { way } from "../way";
 
 /** Words of the person's: as tall as they are, up to some lines; 16 px, so that no phone zooms into it. */
 export function Words(props: { value: string; label: string; hint: string; locked?: boolean; onInput: (text: string) => void; rows?: number; focus?: boolean }) {
@@ -54,8 +55,16 @@ export function BoxView() {
   const send_ = (when: "now" | "after") => sendTo(row(), when);
   const hint = () => (!may().goes ? "Write, to send it later" : running() ? "Write to it while it works" : "Write a message");
   const way = (label: string, when: "now" | "after", main: boolean): JSX.Element => (
-    <button type="button" classList={{ primary: main }} disabled={!ready()} onClick={() => send_(when)}>{label}</button>
+    <button type="button" class="ph-capsule" classList={{ primary: main }} disabled={!ready()} onClick={() => send_(when)}>
+      <span><Show when={when === "after"}><Codicon name="list-ordered" /></Show>{label}<Show when={when === "now"}><Codicon name="arrow-up" /></Show></span>
+    </button>
   );
+  /** What is told of the session under the words: how it works, and with what. Neither is chosen here. */
+  const mode = () => MODE[session.mode ?? ""];
+  const stops = () => turn() === undefined || stopping() === turn();
+  const stopWords = () => (stopping() !== undefined && stopping() === turn() ? "Stopping" : "Stop");
+  /** Nothing can be written: Stop stands alone, with its word. */
+  const alone = () => !may().there && !left();
   return (
     <div class="ph-box">
       <Show when={may().queue || may().waits}><Waits only={!may().queue} /></Show>
@@ -70,33 +79,42 @@ export function BoxView() {
       </Show>
       <Show when={saidToo(may().says, box().said)}>{(said) => <p class="ph-says danger" role="alert">{said()}</p>}</Show>
       <Show when={may().there || left() || (may().stop && running())}>
-        <div class="ph-write" classList={{ sent: on_(), bare: !may().there && !left() }}>
-          <Show when={may().there || left()}>
+        <div class="ph-write" classList={{ sent: on_(), bare: alone() }}>
+          <Show when={!alone()}>
             <Words value={box().text} label="Message" hint={hint()} locked={on_() || left()} onInput={(t) => write(row(), t)} />
           </Show>
           <div class="ph-ways">
-            <Show when={arena()}>
-              <button type="button" class="quiet ph-model" disabled={running()} onClick={() => goTo({ at: "models", of: row() })}>
-                <span>{arena()!.model ?? session.model ?? "Model"}</span> <Codicon name="chevron-down" />
-              </button>
-            </Show>
-            <Show when={running() && may().stop}>
-              <button type="button" class="ph-stop" classList={{ alone: !words() }} disabled={turn() === undefined || stopping() === turn()} onClick={stop}>
-                <span class="ph-square" aria-hidden="true" /> {stopping() !== undefined && stopping() === turn() ? "Stopping" : "Stop"}
-              </button>
+            <Show when={!alone()}>
+              <Show when={arena()} fallback={
+                <span class="ph-told">
+                  <Show when={mode()}><span><Codicon name="shield" /> {mode()}</span></Show>
+                  <Show when={session.model}><span class="ph-cut">{session.model}</span></Show>
+                </span>
+              }>
+                <span class="ph-told">
+                  <button type="button" class="ph-model" disabled={running()} onClick={() => goTo({ at: "models", of: row() })}>
+                    <span class="ph-cut">{arena()!.model ?? session.model ?? "Model"}</span> <Codicon name="chevron-down" />
+                  </button>
+                </span>
+              </Show>
             </Show>
             <span class="ph-go">
-            <Show when={on_()}><span class="muted ph-small" role="status">Sending</span></Show>
-            <Show when={may().there && running() && words()}>
-              <Show when={open()!.way !== "arena"} fallback={way("Queue", "after", true)}>
-                <Show when={queues()} fallback={way("Into this run", "now", true)}>
-                  <Show when={steers()} fallback={<>{way("Into this run", "now", false)}{way("Queue", "after", true)}</>}>
-                    {way("Queue", "after", false)}{way("Into this run", "now", true)}
+              <Show when={on_()}><span class="muted ph-small" role="status">Sending</span></Show>
+              <Show when={running() && may().stop}>
+                <Show when={alone()} fallback={<Round class="ph-stop" label={stopWords()} disabled={stops()} onClick={stop} />}>
+                  <button type="button" class="ph-capsule ph-stop" disabled={stops()} onClick={stop}><span><span class="ph-square" aria-hidden="true" />{stopWords()}</span></button>
+                </Show>
+              </Show>
+              <Show when={may().there && running() && words()}>
+                <Show when={open()!.way !== "arena"} fallback={way("Queue", "after", true)}>
+                  <Show when={queues()} fallback={way("Into this run", "now", true)}>
+                    <Show when={steers()} fallback={<>{way("Into this run", "now", false)}{way("Queue", "after", true)}</>}>
+                      {way("Queue", "after", false)}{way("Into this run", "now", true)}
+                    </Show>
                   </Show>
                 </Show>
               </Show>
-            </Show>
-            <Show when={may().there && !running()}>{way("Send", "now", true)}</Show>
+              <Show when={may().there && !running()}><Round class="primary" icon="arrow-up" label="Send" disabled={!ready()} onClick={() => send_("now")} /></Show>
             </span>
           </div>
         </div>
@@ -105,6 +123,8 @@ export function BoxView() {
   );
 }
 
+/** How the session works, as the window's own pill says it. */
+const MODE: Record<string, string> = { ask: "Ask", "auto-edit": "Auto-edit", plan: "Plan", yolo: "Yolo" };
 const again = (state: string) => (state === "not_sent" ? "Send it again" : state === "beside" ? "Add it to Arena" : "Ask again");
 
 /** What waits, each a turn of its own once the work is over: in order, with what can be done with it. `only`: it is
@@ -133,13 +153,15 @@ function Waits(props: { only: boolean }) {
           <button type="button" class="ph-queue-open" aria-expanded={unfolded()} onClick={() => setUnfolded(!unfolded())}>
             <Codicon name={unfolded() ? "chevron-down" : "chevron-right"} />
             <span class="ph-queue-words" classList={{ whole: unfolded() }}>
-              <span>{many()}</span>
+              <strong>{many()}</strong>
               <span class="muted ph-small" dir="auto">{saysOf(queue, props.only, pcName(app)) ?? (unfolded() ? "" : rows()[0]!.text)}</span>
             </span>
           </button>
-          <Show when={!props.only}><Show when={queue.held} fallback={<Show when={unfolded()}><button type="button" onClick={() => say({ type: "queue_hold" })}>Hold</button></Show>}>
-            <button type="button" class="primary" onClick={() => say({ type: "queue_continue" })}>Continue</button>
-          </Show></Show>
+          <Show when={!props.only}>
+            <Show when={queue.held} fallback={<button type="button" class="link" onClick={() => say({ type: "queue_hold" })}>Hold</button>}>
+              <button type="button" class="link" onClick={() => say({ type: "queue_continue" })}>Continue</button>
+            </Show>
+          </Show>
         </div>
         <Show when={queue.error}><p class="ph-says danger" role="alert">{queue.error}</p></Show>
         <Show when={unfolded()}>
@@ -154,7 +176,7 @@ function Waits(props: { only: boolean }) {
           </ol>
           <Show when={rows().length > 1 && !props.only}>
             <div class="ph-queue-foot">
-              <button type="button" class="quiet" classList={{ danger: sure() }} onClick={() => (sure() ? (setSure(false), say({ type: "queue_clear", only: "after" })) : setSure(true))}>
+              <button type="button" class="link" classList={{ danger: sure() }} onClick={() => (sure() ? (setSure(false), say({ type: "queue_clear", only: "after" })) : setSure(true))}>
                 {sure() ? "Really remove them all?" : "Remove all"}
               </button>
             </div>
@@ -182,11 +204,11 @@ function OneWaits(props: { row: Waiting; rows: Waiting[]; only: boolean; chosen:
     props.choose();
   };
   return (
-    <li>
+    <li classList={{ chosen: props.chosen }}>
       <Show when={text() !== undefined} fallback={
         <button type="button" class="ph-wait" aria-expanded={props.chosen} onClick={props.choose}>
-          <span class="ph-wait-words" classList={{ whole: props.chosen }} dir="auto">{props.row.text}</span>
-          <Show when={notes()}><span class="muted ph-small ph-wait-of" dir="auto">{notes()}</span></Show>
+          <span class="ph-wait-words" classList={{ whole: props.chosen }} dir={way(props.row.text)}>{props.row.text}</span>
+          <Show when={notes()}><span class="muted ph-small ph-wait-of" dir={way(notes())}>{notes()}</span></Show>
         </button>
       }>
         <div class="ph-write">

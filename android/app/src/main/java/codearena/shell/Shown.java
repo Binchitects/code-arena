@@ -18,6 +18,12 @@ final class Shown {
         /** Signing in to Arena. */
         ARENA,
         SETTINGS,
+        /** The way to the Arena that is signed in to. */
+        CONNECTION,
+        /** A certificate is pasted, for one of the two before. */
+        PASTE,
+        /** One is looked at. */
+        CERT,
         ABOUT,
         LICENCES
     }
@@ -26,6 +32,9 @@ final class Shown {
 
     /** Where Back leads from a screen that the settings opened. */
     private What under = What.NOTHING;
+
+    /** What a certificate is pasted or looked at for: ARENA or CONNECTION. */
+    private What wants = What.ARENA;
 
     /** The number of the sheet that is open; 0: none. */
     private long sheet;
@@ -67,12 +76,36 @@ final class Shown {
             case CAMERA:
             case DIGITS:
             case ARENA:
+            // A private key may be pasted by mistake, and a certificate's number is compared.
+            case PASTE:
+            case CERT:
                 return true;
             case SHEET:
                 return !question;
             default:
                 return false;
         }
+    }
+
+    /** Whether that screen is there, or one that was opened from it for a certificate. */
+    synchronized boolean isIn(What screen) {
+        return what == screen || (isForCert(what) && wants == screen);
+    }
+
+    private static boolean isForCert(What what) {
+        return what == What.PASTE || what == What.CERT;
+    }
+
+    synchronized boolean isForCert() {
+        return isForCert(what);
+    }
+
+    /** A certificate is pasted or looked at, for the screen that is there; whether there is one that wants it. */
+    synchronized boolean cert(What to) {
+        if (what == What.ARENA || what == What.CONNECTION) wants = what;
+        if (!isIn(What.ARENA) && !isIn(What.CONNECTION)) return false;
+        what = to;
+        return true;
     }
 
     /** Another of the shell's screens, or the page: a sheet that was open is not any more. */
@@ -159,8 +192,14 @@ final class Shown {
             case LICENCES:
                 what = What.ABOUT;
                 break;
+            case PASTE:
+            case CERT:
+                // What is typed there, and where the settings are, stays too.
+                what = wants;
+                break;
             case FORM:
             case ARENA:
+            case CONNECTION:
             case ABOUT:
                 go(under);
                 break;
@@ -193,9 +232,10 @@ final class Shown {
         return true;
     }
 
-    /** The engine's parts began anew: they know no sheet and no pairing of before. */
+    /** The engine's parts began anew: they know no sheet, no pairing and no certificate of before. */
     synchronized void anew() {
         leavesPairing();
         if (what == What.SHEET || what == What.DIGITS) go(What.NOTHING);
+        if (what == What.CERT) what = wants;
     }
 }

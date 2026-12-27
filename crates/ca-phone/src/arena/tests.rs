@@ -130,6 +130,7 @@ fn phone_at(folder: &Path, at: std::net::SocketAddr, times: Times) -> Phone {
         gateway: format!("https://gateway.{}:{}", stand_in::NAME, at.port()),
         address: Some(at.ip()),
         ca: Some(stand_in::pem("ca.pem")),
+        ..Place::default()
     };
     let closed = KEY.bytes().map(|b| !b).collect();
     let account = Account { place, user: Some(stand_in::USER.into()), key_name: None, closed };
@@ -989,4 +990,21 @@ fn signed_out_in_mid_answer_nothing_of_it_stays() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(says(&arena, &chat).len(), 3);
+}
+
+/// The settings' try makes the connection to both names and sends nothing: no request, no key.
+#[test]
+fn trying_a_connection_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = StandIn::new();
+    let p = phone(dir.path(), &arena);
+    let place = p.wait_for(super::signin::account(&p.core)).unwrap().place.clone();
+    let sent = |w: &stand_in::World| (w.lines, w.bytes);
+    let before = sent(&arena.world());
+    let tried = |place: &Place| p.wait_for(super::connect::tried(&p.core, place));
+    assert_eq!(tried(&place), Ok(()));
+    let (name, no_ca) = (stand_in::NAME, Place { ca: None, ..place });
+    assert_eq!(tried(&no_ca), Err(words::nobody_knows_it(name)));
+    arena.wait("both names", |w| (w.lines == before.0 + 2).then_some(()));
+    assert_eq!(arena.world().bytes, before.1);
 }

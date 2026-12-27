@@ -220,7 +220,7 @@ mod tests {
             let latest = format!("https://arena.invalid:{}/o/r/releases/latest", self.port);
             move || {
                 let addresses = vec![("arena.invalid".to_string(), Ipv4Addr::LOCALHOST.into())];
-                let way = Way { system: System::Read(Arc::default()), ca: Some(pem("ca.pem")), addresses };
+                let way = Way { system: System::Read(Arc::default()), ca: Some(pem("ca.pem")), own: None, addresses };
                 Some(Asks { way, latest })
             }
         }

@@ -1,32 +1,111 @@
-/* The Android app's own look, over style.css: the window's colours and signs, laid out for a hand. Every rule stands
-   under .ph or the app's own root, so the page in a browser and in the editor stays as it is. The shell keeps the page clear
-   of the system's bars and of the keyboard: with the keyboard up the page is only lower. Words are 16px where they are
-   read and written (no phone zooms into a box then), and a finger's place is 44px at least. */
+/* The Android app's own look, over style.css: one column of the Code Arena window, laid out for a hand. Every rule stands
+   under .ph or the app's own root, so the page in a browser and in the editor stays as it is. The shell keeps the page
+   clear of the system's bars and of the keyboard: with the keyboard up the page is only lower. Words are 16px where they
+   are read and written (no phone zooms into a box then), a finger's place is 44px at least, and nothing that holds words
+   has a fixed height: Android's larger letters make every size of words larger, and nothing else. */
 @font-face {
   font-family: "arena-icons";
   font-display: block;
   src: url("../../../crates/ca-native/assets/codicon.ttf") format("truetype");
 }
 
+/* The colours, all of them: those of the window's own two themes, with a few made for the phone (`colours.test.ts` holds
+   them to the themes and to what can be read). The app's screens in Java have the same (android's colors.xml). */
 :root[data-host="phone"] {
+  color-scheme: dark;
+  /* The bars of the frame; lists and chats; code and empty pages; cards and what lies over. */
+  --chrome: #181c23;
+  --panel: #12151b;
+  --editor: #0c0e13;
+  --raised: #20252e;
+  --input: #242a33;
+  --code: #1c2028;
+  --bubble: #1f242d;
+  --button2: #2c333e;
+  --button2-on: #363e4a;
+  --line: #2a2f37;
+  --edge: #363d48;
+  --text: #e9ebee;
+  --muted: #9aa3ae;
+  /* Blue words are --link, blue fills, lines and signs --accent: never the other way round. */
+  --link: #92c1fd;
+  --accent: #4c94ec;
+  --accent-on: #4482ce;
+  --on-accent: #080d16;
+  --row-on: #282b30;
+  --chosen: #1b283a;
+  --ok: #0dbc79;
+  --warn: #cca700;
+  --danger: #f48771;
+  --ask-edge: #877312;
+  --hit: #592c12;
+  --strip-warn: #7a6400;
+  --scrim: rgb(0 0 0 / 0.6);
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-host="phone"] {
+    color-scheme: light;
+    --chrome: #e9edf3;
+    --panel: #f5f7fa;
+    --editor: #ffffff;
+    --raised: #ffffff;
+    --input: #ffffff;
+    --code: #eef1f6;
+    --bubble: #e9edf3;
+    --button2: #e6eaf1;
+    --button2-on: #d8dee8;
+    --line: #dbe0e8;
+    --edge: #ccd3dd;
+    --text: #12161d;
+    --muted: #565e69;
+    --link: #0859ac;
+    --accent: #2474cf;
+    --accent-on: #1f63b0;
+    --on-accent: #fcfcfc;
+    --row-on: #e2e3e6;
+    --chosen: #dce7f5;
+    --ok: #007100;
+    --warn: #855f00;
+    --danger: #a1260d;
+    --ask-edge: #d9b868;
+    --hit: #f1c4a7;
+    --strip-warn: #725102;
+    --scrim: rgb(0 0 0 / 0.4);
+  }
+}
+
+/* A phone that asks for more contrast: no grey words, and edges that are seen. */
+@media (prefers-contrast: more) {
+  :root[data-host="phone"] {
+    --muted: var(--text);
+    --line: color-mix(in srgb, var(--text) 55%, var(--panel));
+    --edge: color-mix(in srgb, var(--text) 55%, var(--panel));
+  }
+}
+
+:root[data-host="phone"] {
+  /* The names that style.css has for them. */
+  --bg: var(--panel);
+  --button: var(--accent);
+  --accent-text: var(--on-accent);
+  --user: var(--bubble);
+  --selection: var(--chosen);
+  --warning: var(--warn);
   --font: Roboto, "Noto Sans", "Noto Naskh Arabic", system-ui, sans-serif;
   --mono: "Roboto Mono", "Droid Sans Mono", "Noto Sans Mono", "DejaVu Sans Mono", monospace;
   --r-sm: 4px;
   --r-md: 8px;
   --r-lg: 10px;
+  --r-xl: 12px;
   --hover: transparent;
-  --edge: color-mix(in srgb, var(--text) 14%, transparent);
+  --pressed: var(--row-on);
+  --ring: transparent;
+  --shadow-sm: none;
+  --shadow-lift: none;
   overflow: hidden;
   -webkit-text-size-adjust: none;
   text-size-adjust: none;
-}
-
-/* Before the page's own colours are there: no dark flash on a light phone. */
-@media (prefers-color-scheme: light) {
-  :root[data-host="phone"]:not([data-theme-kind]) {
-    background: #ffffff;
-    color-scheme: light;
-  }
 }
 
 :root[data-host="phone"] body {
@@ -37,7 +116,7 @@
 }
 
 :root[data-host="phone"] .icon {
-  font: normal 18px/1 "arena-icons";
+  font: normal 20px/1 "arena-icons";
   display: inline-block;
   flex: none;
   min-width: 1em;
@@ -50,6 +129,7 @@
   display: flex;
   flex-direction: column;
   position: relative;
+  background: var(--panel);
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
 }
 
@@ -61,52 +141,11 @@
   clip-path: inset(50%);
 }
 
-.ph button {
-  min-height: 44px;
-  min-width: 44px;
-  border-radius: var(--r-md);
-  border-color: var(--edge);
-  padding: 8px 14px;
-  line-height: 1.3;
-  touch-action: manipulation;
-}
-
-.ph button:active:not(:disabled) {
-  filter: brightness(1.12);
-  background-color: color-mix(in srgb, var(--text) 10%, var(--panel));
-}
-
-.ph button.primary:active:not(:disabled) {
-  background-color: var(--button);
-}
-
-.ph button.primary {
-  border-color: transparent;
-  font-weight: 500;
-}
-
-.ph button.primary:disabled {
-  opacity: 1;
-  background: color-mix(in srgb, var(--text) 10%, transparent);
-  color: var(--muted);
-}
-
-/* The box around the words shows where one writes. */
-.ph :is(textarea, .ph-search input):focus-visible {
-  outline: 0;
-  box-shadow: none;
-}
-
-.ph button.quiet,
-.ph button.link {
-  background: none;
-  border-color: transparent;
-}
-
-.ph button.link {
-  color: var(--accent);
-  text-decoration: none;
-  padding: 0 8px;
+.ph-cut {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ph h1,
@@ -115,16 +154,15 @@
   margin: 0;
 }
 
-.ph h2 {
-  font-size: 14px;
-  font-weight: 600;
+.ph h1:focus {
+  outline: 0;
 }
 
 .ph .in {
   color: var(--ok);
 }
 
-.ph .out {
+.ph :is(.out, .danger) {
   color: var(--danger);
 }
 
@@ -133,8 +171,205 @@
   overflow-wrap: anywhere;
 }
 
-.ph-small {
+.ph-small,
+.ph .ph-small {
   font-size: 13px;
+  line-height: 1.4;
+}
+
+/* ---- buttons ---- */
+
+/* The second button is what a button is; `primary` is the one there is at most of on a screen; `link` has no fill. */
+.ph button {
+  min-height: 48px;
+  min-width: 44px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-md);
+  background: var(--button2);
+  color: var(--text);
+  padding: 8px 18px;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.25;
+  touch-action: manipulation;
+  transition: none;
+}
+
+.ph button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.ph button:disabled {
+  opacity: 1;
+  background: var(--code);
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+/* A press is seen at once. */
+.ph button:active:not(:disabled) {
+  background: var(--button2-on);
+  filter: none;
+}
+
+.ph button.primary:active:not(:disabled) {
+  background: var(--accent-on);
+  border-color: var(--accent-on);
+}
+
+.ph button:is(.link, .quiet) {
+  min-height: 44px;
+  background: none;
+  border-color: transparent;
+  color: var(--link);
+  text-decoration: none;
+  padding: 8px 12px;
+}
+
+.ph button:is(.link, .quiet).danger {
+  color: var(--danger);
+}
+
+.ph button:is(.link, .quiet):active:not(:disabled) {
+  background: var(--row-on);
+}
+
+/* Buttons that are rows or tabs, and those whose look is on the inside: their place alone is the button. */
+.ph :is(.ph-row-open, .ph-link-row, .ph-option, .ph-file, .ph-fold, .ph-wait, .ph-queue-open, .ph-step, .tools-line, .ask-row, .ph-pill, .ph-icon, .ph-model, .ph-round, .ph-capsule, button.ph-item-words),
+.ph :is(.ph-bar, .ph-tabs, .ph-computers) button {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-weight: 400;
+  text-align: start;
+}
+
+.ph :is(.ph-row-open, .ph-link-row, .ph-option, .ph-file, .ph-fold, .ph-wait, .ph-queue-open, .ph-step, .tools-line, .ask-row, .ph-icon, .ph-model, .ph-item-words):active:not(:disabled) {
+  background: var(--row-on);
+}
+
+.ph :is(.ph-pill, .ph-round, .ph-capsule):active:not(:disabled),
+.ph :is(.ph-bar, .ph-tabs, .ph-computers) button:active:not(:disabled) {
+  background: none;
+}
+
+.ph .ph-icon {
+  flex: none;
+  width: 48px;
+  min-height: 48px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-md);
+}
+
+.ph .ph-icon:disabled {
+  background: none;
+  color: var(--edge);
+}
+
+/* The keyboard's focus (a switch or keys beside the phone): a stroke inside the shape. */
+.ph :is(button, a, select, input, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+.ph :is(button.primary, .ph-round.primary > span, .ph-capsule.primary > span):focus-visible {
+  outline-color: var(--text);
+}
+
+/* The box around the words shows where one writes, and a screen's name is no place to press. */
+.ph :is(textarea, .ph-search input, h1):focus-visible {
+  outline: 0;
+}
+
+.ph-round,
+.ph-capsule {
+  flex: none;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ph button:is(.ph-round, .ph-capsule) {
+  min-height: 44px;
+  padding: 0;
+  font-weight: 500;
+}
+
+.ph .ph-round {
+  width: 44px;
+}
+
+.ph :is(.ph-round, .ph-capsule) > span {
+  min-height: 36px;
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  background: var(--button2);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ph .ph-round > span {
+  width: 36px;
+  height: 36px;
+}
+
+.ph .ph-capsule > span {
+  max-width: 100%;
+  gap: 6px;
+  padding: 4px 14px;
+  font-size: 14px;
+  line-height: 1.3;
+}
+
+:root[data-host="phone"] :is(.ph-round, .ph-capsule) .icon {
+  font-size: 18px;
+}
+
+.ph :is(.ph-round, .ph-capsule).primary > span {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.ph :is(.ph-round, .ph-capsule):active:not(:disabled) > span {
+  background: var(--button2-on);
+}
+
+.ph :is(.ph-round, .ph-capsule).primary:active:not(:disabled) > span {
+  background: var(--accent-on);
+  border-color: var(--accent-on);
+}
+
+.ph :is(.ph-round, .ph-capsule):disabled {
+  background: none;
+}
+
+.ph :is(.ph-round, .ph-capsule):disabled > span {
+  background: var(--code);
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+.ph-square {
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--danger);
+}
+
+.ph button.ph-wide {
+  width: 100%;
 }
 
 /* Buttons that stay together at the line's end, also on a line of their own. */
@@ -143,12 +378,12 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
-  gap: 6px;
+  gap: 0 6px;
   margin-inline-start: auto;
 }
 
-.ph-wide {
-  width: 100%;
+.ph-go:empty {
+  display: none;
 }
 
 .ph-center {
@@ -156,10 +391,26 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  padding: 8px 16px;
+  padding: 12px 16px;
 }
 
-/* ---- the screens ---- */
+/* Two of a dialog, of one width; one over the other where they do not fit. */
+.ph-two {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ph-two button {
+  flex: 1 1 120px;
+}
+
+.ph .buttons button {
+  min-height: 44px;
+  font-size: 15px;
+}
+
+/* ---- the frame ---- */
 
 .ph-screens {
   flex: 1;
@@ -178,24 +429,219 @@
   display: none;
 }
 
+.ph-first {
+  flex: 1;
+}
+
+/* On a wide screen what is read stands in the middle, and the bars go across. */
 .ph-scroll {
   flex: 1;
   min-height: 0;
   overflow: hidden auto;
   overscroll-behavior: contain;
-  padding-bottom: 16px;
+  padding: 0 max(0px, calc((100% - 640px) / 2)) 16px;
 }
 
-.ph-top {
+.ph-bare {
+  background: var(--editor);
+  display: flex;
+  flex-direction: column;
+}
+
+.ph-list {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.ph-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  padding-inline: 14px 4px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
+}
+
+.ph-head .ph-logo {
+  flex: none;
+  width: 30px;
+  height: 30px;
+}
+
+.ph .ph-pill {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  margin-inline: 12px 4px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+}
+
+.ph-pill > span {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--editor);
+  color: var(--muted);
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.ph-pill:active > span {
+  background: var(--row-on);
+}
+
+:root[data-host="phone"] .ph-pill .icon {
+  font-size: 16px;
+}
+
+.ph-head.back {
+  padding-inline-start: 0;
+}
+
+.ph-head-words {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 12px 6px 0;
+}
+
+.ph-head h1 {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.25;
+  /* Beside the way back, whichever way its words run: as wide as its words, and no wider than its room. Then what the
+     dots leave out is its end, also when it is read from the right. */
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ph-head-sub {
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ph-head > .ph-counts {
+  padding: 0 12px;
+}
+
+.ph-dot {
+  margin: 0 5px;
+}
+
+.ph-live {
+  color: var(--link);
+}
+
+.ph-asks {
+  color: var(--warn);
+}
+
+/* A chat's three faces, as the window's own tabs over its agent. */
+.ph-tabs,
+.ph-computers {
+  flex: none;
+  display: flex;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+
+.ph-tabs {
+  flex-wrap: wrap;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
+  padding-inline: 8px;
+}
+
+.ph-chat-head .ph-head {
+  border-bottom: 0;
+}
+
+.ph .ph-tabs button {
+  position: relative;
+  flex: none;
+  min-height: 44px;
+  padding: 4px 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.ph-tab-words {
+  text-transform: uppercase;
+}
+
+.ph .ph-tabs button[aria-selected="true"],
+.ph .ph-computers button[aria-selected="true"],
+.ph .ph-bar button[aria-selected="true"] {
+  color: var(--text);
+}
+
+.ph-tabs button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 12px 0;
+  height: 2px;
+  background: var(--accent);
+}
+
+/* The paired computers, as the files over the window's editor. */
+.ph-computers {
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.ph .ph-computers button {
+  flex: none;
+  max-width: 70%;
+  min-height: 44px;
+  padding: 4px 16px;
   display: flex;
   align-items: center;
   gap: 8px;
+  font-size: 14px;
+  color: var(--muted);
+  border-inline-end: 1px solid var(--line);
+  border-top: 2px solid transparent;
+}
+
+.ph .ph-computers button[aria-selected="true"] {
+  background: var(--editor);
+  border-top-color: var(--accent);
+}
+
+:root[data-host="phone"] .ph-computers .icon {
+  font-size: 16px;
+}
+
+.ph-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
   padding: 4px 4px 4px 16px;
   font-size: 14px;
-  line-height: 1.35;
-  background: color-mix(in srgb, var(--warning) 14%, var(--bg));
-  border-bottom: 1px solid var(--edge);
-  flex: none;
+  line-height: 1.4;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
 }
 
 .ph-top > span:nth-child(2) {
@@ -203,8 +649,8 @@
   padding: 6px 0;
 }
 
-.ph-top .icon {
-  color: var(--warning);
+.ph-top > .icon {
+  color: var(--warn);
 }
 
 .ph-top-ways {
@@ -214,142 +660,43 @@
   align-items: stretch;
 }
 
-.ph-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 56px;
-  padding: 6px 4px 6px 16px;
-  border-bottom: 1px solid var(--edge);
-}
-
-.ph-head h1 {
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.ph-head.back {
-  padding-inline-start: 4px;
-}
-
-.ph-head.back h1 {
-  /* Beside the way back, whichever way its words run. */
-  text-align: left;
-  font-size: 17px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ph-head-words {
-  flex: 1;
-  min-width: 0;
-}
-
-.ph-head-sub {
-  font-size: 13px;
-  line-height: 1.35;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ph-head-words.whole h1,
-.ph-head-words .ph-head-sub {
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow-wrap: anywhere;
-}
-
-.ph-head-words.whole h1 {
-  -webkit-line-clamp: 4;
-}
-
-.ph-dot {
-  margin: 0 5px;
-}
-
-.ph-live {
-  color: var(--accent);
-}
-
-.ph-asks {
-  color: var(--warning);
-}
-
-.ph-pc {
-  flex: 1;
-  min-width: 0;
+.ph .ph-top button {
   font-size: 14px;
-  text-align: end;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0 4px;
 }
 
-select.ph-pc {
-  height: 44px;
-  font: inherit;
-  font-size: 14px;
-  color: var(--text);
-  background: none;
-  border: 0;
-  text-align: end;
-  text-align-last: end;
-}
-
-.ph .ph-icon {
-  flex: none;
-  width: 44px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  background: none;
-  border-color: transparent;
-}
-
-.ph-head .ph-icon .icon {
-  font-size: 20px;
-}
-
+/* The window's activity bar, lying down. */
 .ph-bar {
   flex: none;
   display: flex;
-  border-top: 1px solid var(--edge);
-  background: var(--panel);
+  background: var(--chrome);
+  border-top: 1px solid var(--line);
 }
 
-.ph-bar button {
+.ph .ph-bar button {
   flex: 1;
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  min-height: 58px;
-  padding: 8px 4px 7px;
-  border: 0;
-  border-radius: 0;
-  background: none;
+  justify-content: center;
+  gap: 4px;
+  min-height: 60px;
+  padding: 6px 4px;
   color: var(--muted);
   font-size: 12px;
+  line-height: 1.2;
 }
 
-.ph-bar button[aria-current] {
-  color: var(--accent);
-  font-weight: 600;
+.ph .ph-bar button[aria-selected="true"] {
+  font-weight: 500;
 }
 
-/* Written with the keyboard up, the words need the place. */
-@media (max-height: 460px) {
-  .ph:has(textarea:focus) .ph-bar {
-    display: none;
-  }
+.ph-bar button[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 2px;
+  background: var(--accent);
 }
 
 .ph-bar-icon {
@@ -357,26 +704,96 @@ select.ph-pc {
 }
 
 :root[data-host="phone"] .ph-bar .icon {
-  font-size: 22px;
+  font-size: 24px;
 }
 
+/* 18px, and more with larger letters. */
 .ph-badge {
-  position: absolute;
-  inset-block-start: -5px;
-  inset-inline-start: 16px;
-  min-width: 18px;
-  height: 18px;
+  min-width: 1.64em;
   padding: 0 5px;
-  border-radius: 9px;
-  background: var(--button);
-  color: var(--accent-text);
+  border-radius: 99px;
+  background: var(--accent);
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 600;
-  line-height: 18px;
+  letter-spacing: 0;
+  line-height: 1.64;
   text-align: center;
 }
 
-/* ---- the list ---- */
+.ph-badge.calm {
+  background: var(--edge);
+  color: var(--text);
+}
+
+.ph-bar-icon .ph-badge {
+  position: absolute;
+  inset-block-start: -5px;
+  inset-inline-start: 75%;
+}
+
+.ph-status {
+  flex: none;
+  display: flex;
+  min-height: 26px;
+  background: var(--chrome);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.ph-status .ph-cell,
+.ph-status-more > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.ph-status .ph-cell {
+  flex: none;
+  max-width: 75%;
+  margin-top: -1px;
+  padding: 4px 12px 4px 10px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 500;
+}
+
+.ph-status.away .ph-cell {
+  background: var(--strip-warn);
+  color: #ffffff;
+}
+
+:root[data-host="phone"] .ph-status .icon {
+  font-size: 14px;
+}
+
+/* What does not fit goes to a second line, which is not seen: whole words or none. */
+.ph-status-more {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
+  height: 0;
+  min-height: 100%;
+  gap: 0 12px;
+  padding-inline: 12px;
+}
+
+.ph-status-more > span {
+  height: 100%;
+  max-width: 100%;
+}
+
+.ph-status-more .far {
+  margin-inline-start: auto;
+  color: var(--muted);
+}
+
+/* ---- lists ---- */
 
 .ph-pull,
 .ph-waits,
@@ -390,92 +807,123 @@ select.ph-pc {
   overflow: hidden;
 }
 
-.ph-waits {
+.ph .ph-waits {
   padding: 24px 16px;
 }
 
+/* What works: a ring that turns, or stands where nothing is known of now. */
 .ph .spinner {
   flex: none;
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
+  margin: 2px;
+  border: 2px solid var(--button2);
+  border-top-color: var(--accent);
+  border-right-color: var(--accent);
+  animation-duration: 0.9s;
 }
 
 .ph .spinner.still {
   animation: none;
 }
 
-.ph-group h2,
-.ph-day {
-  padding: 18px 16px 6px;
-  color: var(--muted);
+/* A part's head: capitals by its look alone. The person's own words stay as they are. */
+.ph .ph-sec {
+  min-height: 40px;
+  padding: 16px 16px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.ph .ph-sec.own {
+  font-size: 14px;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .ph-count {
-  font-weight: 400;
-}
-
-.ph-kept {
-  padding: 10px 16px;
-  font-size: 14px;
+  margin-inline-start: 4px;
+  font-weight: 500;
   color: var(--muted);
-  text-align: center;
+  /* A number, or words of its own ("2 chats so far"): not the head's capitals. */
+  text-transform: none;
+  letter-spacing: 0;
 }
 
-.ph-grey {
-  opacity: 0.62;
+.ph .ph-kept {
+  padding: 12px 16px 0;
+  font-size: 13px;
+  color: var(--muted);
 }
 
-@media (prefers-contrast: more) {
-  .ph-grey {
-    opacity: 0.85;
-  }
+.ph-empty button.link .icon {
+  margin-inline-end: 4px;
+  vertical-align: -4px;
+}
+
+.ph .ph-thread-in .ph-kept {
+  padding: 0 0 8px;
 }
 
 .ph-row {
-  border-bottom: 1px solid var(--edge);
+  position: relative;
+}
+
+.ph-row:not(.card) + .ph-row:not(.card)::before,
+.ph-item-row + .ph-item-row::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0 0 auto 48px;
+  height: 1px;
+  background: var(--line);
 }
 
 .ph .ph-row-open {
   width: 100%;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 16px;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  text-align: start;
+  display: grid;
+  /* The sign grows with the letters, and its column with it. */
+  grid-template-columns: minmax(20px, auto) minmax(0, 1fr) auto;
+  gap: 0 12px;
+  padding: 11px 16px;
 }
 
 .ph-mark {
+  grid-row: 1 / span 3;
   flex: none;
-  width: 20px;
-  height: 21px;
+  min-width: 20px;
+  height: 22px;
   display: grid;
   place-items: center;
   color: var(--muted);
 }
 
-.ph-row[data-state="waiting"] .ph-mark,
-.ph-row[data-state="failed"] .ph-mark,
-.ph-row[data-state="interrupted"] .ph-mark {
-  color: var(--warning);
+:is([data-state="waiting"], [data-state="failed"], [data-state="interrupted"]) > .ph-mark,
+[data-state="waiting"] .ph-row-open > .ph-mark,
+:is([data-state="failed"], [data-state="interrupted"]) .ph-row-open > .ph-mark,
+.ph-mark:is([data-state="waiting"], [data-state="failed"], [data-state="interrupted"]) {
+  color: var(--warn);
 }
 
-.ph-row[data-state="done"] .ph-mark {
+[data-state="done"] .ph-row-open > .ph-mark,
+.ph-mark:is([data-state="done"], [data-state="completed"]) {
   color: var(--ok);
 }
 
-.ph-row-words {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.ph-row-title {
+  font-weight: 500;
+  line-height: 1.35;
 }
 
 .ph-row-title,
 .ph-row-first {
+  min-width: 0;
   overflow: hidden;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -483,48 +931,91 @@ select.ph-pc {
   overflow-wrap: anywhere;
 }
 
+.ph-row-time {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--muted);
+  text-align: end;
+}
+
 .ph-row-about {
+  grid-column: 2;
+  margin-top: 1px;
+  min-width: 0;
   font-size: 13px;
   line-height: 1.4;
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ph-row[data-state="waiting"] .ph-row-about,
-.ph-row[data-state="working"] .ph-row-about {
-  white-space: normal;
   overflow-wrap: anywhere;
 }
 
+.ph-row-open > .ph-counts {
+  grid-column: 3;
+  margin-top: 1px;
+}
+
+.ph-counts {
+  flex: none;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: end;
+  white-space: nowrap;
+}
+
 .ph-row-first {
-  -webkit-line-clamp: 1;
+  grid-column: 2 / 4;
+  margin-top: 2px;
   font-size: 14px;
   line-height: 1.4;
 }
 
-.ph-row-time {
-  flex: none;
-  font-size: 13px;
-  line-height: 21px;
-  color: var(--muted);
+/* The faces of a card, all of them: a raised fill with a stroke, and no shadow. */
+.ph .card {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  box-shadow: none;
+}
+
+.ph .ph-row.card {
+  margin: 4px 12px 8px;
+  padding: 0;
+  overflow: hidden;
+  border-color: var(--ask-edge);
+}
+
+.ph-row.card .ph-row-open {
+  padding: 12px 14px 10px;
 }
 
 .ph .ph-row-ask {
-  margin: 0 16px 12px 46px;
+  display: block;
+  width: calc(100% - 24px);
+  margin: 2px 12px 12px;
+}
+
+.ph-links {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.ph-links:empty {
+  display: none;
 }
 
 .ph .ph-link-row {
   width: 100%;
+  min-height: 52px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 16px;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  text-align: start;
+  gap: 12px;
+  padding: 8px 16px;
+}
+
+.ph .ph-link-row + .ph-link-row {
+  border-top: 1px solid var(--line);
 }
 
 .ph-link-row > span:nth-child(2) {
@@ -535,10 +1026,16 @@ select.ph-pc {
   color: var(--muted);
 }
 
+:root[data-host="phone"] .ph :is(.ph-link-row, .ph-file, .ph-step) .icon:last-child {
+  font-size: 16px;
+  color: var(--muted);
+}
+
 .ph .ph-link-row.card {
   border: 1px solid var(--edge);
   border-radius: var(--r-lg);
-  background: var(--panel);
+  background: var(--raised);
+  padding: 8px 14px;
 }
 
 .ph-nothing {
@@ -549,8 +1046,56 @@ select.ph-pc {
 
 .ph .ph-nothing h2 {
   font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
   color: var(--text);
   margin-bottom: 6px;
+}
+
+/* An empty page, as the window's with no file open. */
+.ph-empty {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px 28px;
+}
+
+.ph-empty .ph-logo {
+  width: 72px;
+  height: 72px;
+}
+
+.ph .ph-empty h2 {
+  margin-top: 18px;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.ph .ph-empty p {
+  max-width: 320px;
+  margin-top: 6px;
+  color: var(--muted);
+}
+
+.ph-empty button {
+  width: 280px;
+  max-width: 100%;
+  margin-top: 24px;
+}
+
+.ph .ph-empty button:is(.link, button + button) {
+  margin-top: 12px;
+}
+
+.ph .ph-empty button.link {
+  width: auto;
+  padding-inline: 4px;
+  font-size: 15px;
+  line-height: 1.5;
 }
 
 /* ---- a chat ---- */
@@ -564,7 +1109,7 @@ select.ph-pc {
 }
 
 .ph-thread-in {
-  padding: 8px 16px;
+  padding: 12px 16px 0;
 }
 
 /* What is far from the screen is not laid out; its height is remembered. */
@@ -579,13 +1124,23 @@ select.ph-pc {
 }
 
 .ph .user {
-  max-width: 92%;
-  margin: 14px 0 10px auto;
+  max-width: 88%;
+  margin: 10px 0 12px auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  line-height: 1.45;
   overflow: hidden;
 }
 
 .ph .user button.link {
-  padding: 0;
+  padding: 8px 0;
+}
+
+.ph .user.queued {
+  opacity: 1;
+  background: none;
+  border-style: dashed;
+  border-color: var(--edge);
 }
 
 .ph .user.note {
@@ -597,8 +1152,8 @@ select.ph-pc {
   margin-inline: 0;
 }
 
-.ph .user [dir="auto"],
-.ph .user[dir="auto"] {
+.ph .user [dir],
+.ph .user[dir] {
   text-align: start;
 }
 
@@ -606,31 +1161,125 @@ select.ph-pc {
   font-size: 13px;
 }
 
-.ph .notice {
+.ph :is(.notice, .error) {
+  margin: 10px 0;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--edge);
+  border-radius: 0;
+  background: none;
   font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ph .notice {
   color: var(--muted);
 }
 
 .ph .error {
-  overflow-wrap: anywhere;
+  border-left-color: var(--danger);
 }
 
 .ph .assistant {
-  margin: 6px 0 12px;
+  margin: 4px 0 12px;
 }
 
+.ph .prose {
+  line-height: 1.5;
+}
+
+.ph .prose :is(a, .md-file) {
+  color: var(--link);
+}
+
+.ph :is(.md-quote[data-callout="tip"], .md-quote[data-callout="warning"], .md-quote[data-callout="important"], .md-quote[data-callout="caution"]) {
+  color: var(--text);
+}
+
+.ph code.inline {
+  font-size: 0.88em;
+  color: var(--link);
+  background: var(--button2);
+  border: 0;
+  border-radius: 4px;
+  padding: 1px 5px;
+  overflow-wrap: anywhere;
+}
+
+/* Code in a box of its own, with the file's or language's name over it; it slides within. */
 .ph pre {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-md);
+  background: var(--editor);
+  box-shadow: none;
   font-size: 13px;
+  line-height: 1.6;
+}
+
+.ph .md-code {
+  margin-block: 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-md);
+  background: var(--editor);
+  overflow: hidden;
+}
+
+.ph .md-code pre {
+  border: 0;
+  border-radius: 0;
+}
+
+.ph .md-code-name {
+  min-height: 34px;
+  padding: 7px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.ph .md-table {
+  margin-block: 12px;
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-md);
+}
+
+.ph .md-table table {
+  font-size: 15px;
+}
+
+.ph .md-table :is(th, td) {
+  padding: 8px 12px;
+  border: 0;
+}
+
+.ph .md-table tr + tr td,
+.ph .md-table tbody td {
+  border-top: 1px solid var(--line);
+}
+
+.ph .md-table th {
+  background: var(--code);
 }
 
 .ph .tools-line {
   display: flex;
   width: 100%;
   min-height: 44px;
+  margin: 0;
   padding: 4px 0;
+  gap: 8px;
   font-size: 14px;
-  background: none;
-  text-align: start;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+:root[data-host="phone"] :is(.tools-line, .ph-step, .ph-fold, .ph-queue-open, .ph-answered) .icon {
+  font-size: 16px;
 }
 
 .ph-tools-words {
@@ -641,88 +1290,134 @@ select.ph-pc {
 .ph .tools-line .live {
   margin: 0;
   max-width: 100%;
-}
-
-.ph .tools-line .chevron {
-  flex: none;
-  width: 18px;
-  margin: 0;
-  text-align: start;
+  gap: 8px;
 }
 
 .ph-calls {
   list-style: none;
-  margin: 0 0 8px;
-  padding: 0 0 0 2px;
+  margin: 0 0 10px 7px;
+  padding: 0;
+  border-inline-start: 1px solid var(--edge);
 }
 
-.ph-call {
-  padding: 6px 0;
-  font-size: 14px;
-}
-
-.ph-call-head {
+.ph .ph-step {
+  width: 100%;
+  min-height: 34px;
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0 5px 14px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.ph button.ph-step {
+  min-height: 44px;
+}
+
+.ph button.ph-step:disabled {
+  background: none;
+}
+
+.ph-step-words {
+  flex: 1;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.ph-call-head > span:last-child {
-  min-width: 0;
+.ph-step > .icon:first-child {
+  color: var(--muted);
 }
 
-.ph-call .mark {
-  flex: none;
+.ph-call:is([data-state="failed"]) .ph-step > .icon:first-child {
+  color: var(--warn);
 }
 
-:root[data-host="phone"] .ph-call .icon {
-  font-size: 14px;
+.ph-step .spinner {
+  width: 14px;
+  height: 14px;
+  margin: 1px;
 }
 
-.ph-call.failed .mark {
-  color: var(--danger);
-}
-
-.ph .result {
+.ph .ph-call .result {
   max-height: 220px;
+  margin: 2px 0 8px 14px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  margin: 6px 0 4px;
 }
 
-.ph-took {
+.ph-by {
+  padding: 0 0 6px 40px;
   font-size: 13px;
   color: var(--muted);
 }
 
-.ph .card {
-  border-color: var(--edge);
+.ph-took {
+  margin: 4px 0;
+  font-size: 13px;
+  color: var(--muted);
 }
 
-.ph .card > p + .buttons {
+.ph .card > .buttons {
   margin-top: 10px;
 }
 
-.ph-ask {
-  border-color: color-mix(in srgb, var(--warning) 60%, transparent) !important;
+/* What waits for the person. */
+.ph .card.ask {
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--ask-edge);
+  background: var(--raised);
+  box-shadow: none;
+}
+
+.ph .ask-title {
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.ph-ask > .ask-title {
+  display: flex;
+  gap: 10px;
+}
+
+.ph-ask > .ask-title .icon {
+  color: var(--warn);
+  margin-top: 1px;
 }
 
 .ph .ask-subject {
   font-size: 14px;
-  padding: 10px;
+  line-height: 1.6;
+  padding: 10px 14px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-md);
+  background: var(--editor);
   max-height: 180px;
   overflow: auto;
 }
 
-.ph .questions {
-  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+.ph-ask > .ph-small {
+  text-align: center;
+}
+
+.ph .questions.asked {
+  border-color: var(--edge);
 }
 
 .ph .question-option {
   min-height: 48px;
   align-items: center;
+  gap: 12px;
   padding: 8px 12px;
+  border-color: var(--edge);
+  background: var(--input);
+}
+
+.ph .question-option.on {
+  background: var(--chosen);
+  border-color: var(--accent);
 }
 
 .ph .question-option input {
@@ -735,38 +1430,45 @@ select.ph-pc {
   display: none;
 }
 
-.ph .question-words .muted,
-.ph .question-head {
+.ph :is(.question-words .muted, .question-head) {
   font-size: 13px;
+}
+
+.ph .question-tag {
+  border-color: var(--edge);
 }
 
 .ph .question-own {
   text-overflow: ellipsis;
-  min-height: 44px;
+  min-height: 48px;
+  padding: 8px 14px;
+  font-size: 16px;
   border-radius: var(--r-md);
   border-color: var(--edge);
 }
 
 .ph .ask-row {
   min-height: 44px;
+  margin: 0;
   font-size: 14px;
   flex-wrap: wrap;
+  color: var(--muted);
 }
 
-.ph-answered {
+.ph .ph-answered {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
-  font-size: 14px !important;
-  min-width: 0;
+  min-height: 34px;
+  font-size: 14px;
 }
 
 .ph-answered .subject {
   min-width: 0;
 }
 
-.ph-answered.denied .icon {
-  color: var(--danger);
+.ph .working {
+  font-size: 14px;
 }
 
 .ph .ph-below {
@@ -774,27 +1476,22 @@ select.ph-pc {
   inset-block-end: 10px;
   inset-inline-start: 50%;
   translate: -50%;
+  min-height: 44px;
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 6px 16px 6px 12px;
   border-radius: 22px;
-  background: var(--button);
-  border-color: transparent;
-  color: var(--accent-text);
-  box-shadow: 0 2px 10px rgb(0 0 0 / 0.35);
-}
-
-[dir="rtl"] .ph-below {
-  translate: 50%;
+  background: var(--raised);
+  font-size: 14px;
 }
 
 /* ---- the box ---- */
 
 .ph-box {
-  flex: none;
-  border-top: 1px solid var(--edge);
+  flex: 0 1 auto;
   background: var(--panel);
-  padding: 8px 12px;
+  padding: 8px max(12px, calc((100% - 640px) / 2)) 10px;
   max-height: 80%;
   overflow: hidden auto;
   display: flex;
@@ -815,18 +1512,18 @@ select.ph-pc {
   align-items: center;
 }
 
-.ph-says {
+.ph .ph-says {
   font-size: 14px;
   line-height: 1.4;
   color: var(--muted);
   padding: 0 4px;
 }
 
-.ph-says.strong {
+.ph .ph-says.strong {
   color: var(--text);
 }
 
-.ph .danger {
+.ph .ph-says.danger {
   color: var(--danger);
 }
 
@@ -842,14 +1539,11 @@ select.ph-pc {
   flex-direction: column;
 }
 
-.ph-write:focus-within {
+/* Two wide while it is written in, and nothing moves by it. */
+.ph-write:has(textarea:focus) {
   border-color: var(--accent);
-}
-
-/* Stop alone, where nothing can be written: no box. */
-.ph-write.bare {
-  background: none;
-  border: 0;
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .ph-write textarea {
@@ -865,86 +1559,93 @@ select.ph-pc {
   font-family: var(--font);
   font-size: 16px;
   line-height: 1.45;
-  padding: 10px 14px 6px;
+  padding: 12px 14px 4px;
 }
 
-.ph-write textarea::placeholder {
+.ph :is(textarea, input)::placeholder {
   color: var(--muted);
   opacity: 1;
 }
 
 .ph-write.sent textarea {
-  opacity: 0.6;
+  color: var(--muted);
 }
 
 .ph-ways {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 0 6px 6px;
+  gap: 0 6px;
+  padding: 0 4px 4px 8px;
 }
 
-.ph .ph-ways button {
-  padding: 8px 12px;
+/* Stop alone, where nothing can be written: no box. */
+.ph-write.bare {
+  background: none;
+  border: 0;
+}
+
+.ph-write.bare .ph-ways {
+  padding: 0;
+}
+
+/* Told, not chosen here. */
+.ph-told {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 6px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.ph-told > span {
+  white-space: nowrap;
+}
+
+:root[data-host="phone"] :is(.ph-told, .ph-model) .icon {
+  font-size: 16px;
+  vertical-align: -2px;
 }
 
 .ph .ph-model {
   display: flex;
   align-items: center;
   gap: 4px;
-  min-width: 0;
-  max-width: 55%;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 4px 0;
   font-size: 14px;
   color: var(--muted);
 }
 
-.ph-model > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.ph button.ph-model:disabled {
+  background: none;
 }
 
-:root[data-host="phone"] .ph-model .icon {
-  font-size: 14px;
-}
-
-.ph .ph-stop {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ph .ph-stop.alone {
-  margin-inline-start: auto;
-}
-
-.ph-go:empty {
-  display: none;
-}
-
-.ph-square {
-  width: 11px;
-  height: 11px;
-  border-radius: 2px;
-  background: var(--danger);
-}
-
+/* What waits its turn. */
 .ph-queue {
+  counter-reset: wait;
   display: flex;
   flex-direction: column;
   flex: 0 1 auto;
   min-height: 64px;
   border: 1px solid var(--edge);
-  border-radius: 12px;
-  background: var(--bg);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  overflow: hidden;
 }
 
 .ph-queue-head {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding-inline-end: 6px;
+  padding-inline-end: 4px;
 }
 
 .ph .ph-queue-open {
@@ -953,16 +1654,17 @@ select.ph-pc {
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 0;
-  background: none;
-  text-align: start;
-  padding: 8px 10px;
+  padding: 6px 4px 6px 12px;
 }
 
 .ph-queue-words {
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+
+.ph-queue-words strong {
+  font-weight: 600;
 }
 
 .ph-queue-words > :last-child {
@@ -985,7 +1687,12 @@ select.ph-pc {
 }
 
 .ph-queue li {
-  border-top: 1px solid var(--edge);
+  counter-increment: wait;
+  border-top: 1px solid var(--line);
+}
+
+.ph-queue li.chosen {
+  background: var(--chosen);
 }
 
 .ph-queue li .ph-write {
@@ -993,14 +1700,25 @@ select.ph-pc {
 }
 
 .ph .ph-wait {
+  position: relative;
   width: 100%;
-  border: 0;
-  background: none;
-  text-align: start;
-  padding: 10px 14px;
+  min-height: 44px;
+  padding: 9px 14px 9px 36px;
   display: flex;
   flex-direction: column;
   justify-content: center;
+  font-size: 15px;
+}
+
+/* Its place, beside its words and none of them. */
+.ph-wait::before {
+  content: counter(wait);
+  position: absolute;
+  inset-inline-start: 14px;
+  inset-block-start: 11px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
 }
 
 .ph-wait-words {
@@ -1019,7 +1737,14 @@ select.ph-pc {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  padding: 0 6px 6px 12px;
+  gap: 0 4px;
+  padding: 0 2px 6px 32px;
+}
+
+.ph .ph-wait-tools > button {
+  min-height: 44px;
+  padding: 6px 14px;
+  font-size: 15px;
 }
 
 .ph-tools {
@@ -1027,34 +1752,53 @@ select.ph-pc {
   margin-inline-start: auto;
 }
 
+.ph .ph-tools .ph-icon {
+  width: 44px;
+  min-height: 44px;
+}
+
 .ph-queue-foot {
-  border-top: 1px solid var(--edge);
+  border-top: 1px solid var(--line);
   display: flex;
   justify-content: flex-end;
+  padding-inline-end: 4px;
 }
 
 /* ---- what else there is about a chat, files, schedules, New ---- */
 
 .ph-section {
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--edge);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  padding: 8px 0 12px;
+  border-bottom: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
 
-.ph-section > h2 {
-  color: var(--muted);
+.ph-section > :is(p, .buttons) {
+  padding-inline: 16px;
+}
+
+.ph-section > p + p {
+  margin-top: 4px;
+}
+
+.ph-section > .buttons {
+  margin-top: 10px;
 }
 
 .ph-fact {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(20px, auto) minmax(88px, min-content) minmax(0, 1fr);
+  gap: 0 12px;
+  padding: 9px 16px;
+  font-size: 15px;
+  line-height: 1.45;
 }
 
-.ph-fact .muted {
-  font-size: 13px;
+.ph-fact .icon {
+  color: var(--muted);
+}
+
+.ph-fact > .muted {
+  overflow-wrap: normal;
 }
 
 .ph-steps {
@@ -1065,29 +1809,34 @@ select.ph-pc {
 
 .ph-steps li {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 5px 0;
+  gap: 12px;
+  padding: 7px 16px;
+}
+
+.ph-steps :is(.icon, .spinner) {
+  margin-top: 2px;
 }
 
 .ph-steps .icon {
   color: var(--muted);
-  translate: 0 3px;
 }
 
 .ph-steps [data-status="done"] .icon {
   color: var(--ok);
 }
 
-.ph-steps [data-status="working"] .icon {
-  color: var(--accent);
+.ph-steps [data-status="failed"] .icon {
+  color: var(--warn);
 }
 
 .ph-item-row {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: 4px 12px;
+  min-height: 60px;
+  padding: 6px 8px 6px 16px;
 }
 
 .ph-item-words {
@@ -1097,42 +1846,54 @@ select.ph-pc {
   flex-direction: column;
   align-items: flex-start;
   text-align: start;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
 .ph button.ph-item-words {
-  border: 0;
-  background: none;
   padding: 6px 0;
   justify-content: center;
 }
 
+.ph-item-row > button.ph-wide {
+  margin: 0 8px 6px 0;
+}
+
+.ph-flow {
+  padding: 4px 0;
+}
+
+.ph-flow > button.primary {
+  display: block;
+  width: calc(100% - 32px);
+  margin: 4px 16px 8px;
+}
+
+.ph-flow .ph-item-row > button {
+  margin-inline-end: 8px;
+}
+
 .ph-item-row.run {
-  border-top: 1px solid var(--edge);
-  padding-top: 4px;
+  min-height: 52px;
+  padding-inline-start: 48px;
 }
 
 .ph .ph-fold {
-  border: 0;
-  background: none;
+  width: 100%;
+  min-height: 44px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0;
+  padding: 4px 16px;
   color: var(--muted);
   font-size: 14px;
-  text-align: start;
 }
 
-.ph-hint {
+.ph .ph-hint {
+  padding: 12px 16px;
   font-size: 14px;
   color: var(--muted);
   line-height: 1.45;
-}
-
-.ph-scroll > .ph-hint,
-.ph-found > .ph-hint {
-  padding: 12px 16px;
 }
 
 .ph-work {
@@ -1147,27 +1908,17 @@ select.ph-pc {
   padding: 0;
 }
 
-.ph-files li {
-  border-bottom: 1px solid var(--edge);
+.ph-files li + li {
+  border-top: 1px solid var(--line);
 }
 
 .ph .ph-file {
   width: 100%;
+  min-height: 60px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  text-align: start;
-}
-
-.ph .ph-files .ph-file {
-  border: 0;
-  border-radius: 0;
-  background: none;
-  padding: 10px 12px 10px 16px;
-}
-
-.ph .ph-call .ph-file {
-  margin: 6px 0;
+  gap: 12px;
+  padding: 9px 12px 9px 16px;
 }
 
 .ph-file .path {
@@ -1182,25 +1933,13 @@ select.ph-pc {
   font-family: var(--font);
 }
 
-.ph-file:disabled {
-  opacity: 1;
-}
-
-.ph-counts {
-  flex: none;
-  white-space: nowrap;
-}
-
-.ph-head .ph-counts {
-  padding: 0 12px;
-}
-
 .ph .ph-diff {
   max-height: none;
+  border: 0;
   border-radius: 0;
   overflow: visible;
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.6;
   background: none;
   padding: 8px 0;
 }
@@ -1210,7 +1949,6 @@ select.ph-pc {
 }
 
 .ph .ph-log {
-  margin: 0;
   border: 0;
   border-radius: 0;
   background: none;
@@ -1219,51 +1957,85 @@ select.ph-pc {
   padding: 12px 16px;
 }
 
-.ph-new {
+/* What is read as a file stands on the editor's own ground. */
+.ph-scroll:has(> :is(.ph-diff, .ph-log)) {
+  background: var(--editor);
+}
+
+.ph-screen:has(> .ph-new) .ph-scroll {
+  background: var(--editor);
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
+  padding-bottom: 0;
+}
+
+.ph-new {
+  flex: none;
+  max-height: 75%;
+  overflow: hidden auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px max(12px, calc((100% - 640px) / 2)) 10px;
+  border-top: 1px solid var(--line);
+}
+
+.ph-new > * {
+  flex: none;
 }
 
 .ph-new textarea {
-  min-height: 7em;
-  max-height: 45vh;
+  min-height: 60px;
 }
 
-.ph-new .ph-link-row {
-  padding-inline: 0;
+.ph .ph-where {
+  padding: 0 4px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .ph-choice {
   display: flex;
   border: 1px solid var(--edge);
-  border-radius: 12px;
+  border-radius: var(--r-md);
+  background: var(--editor);
   overflow: hidden;
 }
 
 .ph .ph-choice button {
+  position: relative;
   flex: 1;
-  min-height: 46px;
+  min-height: 44px;
+  padding: 6px 8px;
   border: 0;
   border-radius: 0;
   background: none;
+  font-size: 14px;
+  color: var(--muted);
 }
 
 .ph .ph-choice button[aria-checked="true"] {
-  background: var(--button);
-  color: var(--accent-text);
+  background: var(--chosen);
+  color: var(--text);
+}
+
+.ph-choice button[aria-checked="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--accent);
 }
 
 .ph .ph-pick {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px 10px 14px;
-  border-radius: 12px;
-  background: none;
-  text-align: start;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.ph .ph-pick > span {
+  min-width: 0;
 }
 
 .ph-check {
@@ -1271,86 +2043,113 @@ select.ph-pc {
   align-items: center;
   gap: 12px;
   min-height: 48px;
+  padding: 0 4px;
 }
 
 .ph-check input {
   flex: none;
   width: 22px;
   height: 22px;
-  accent-color: var(--button);
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .ph .ph-option {
   width: 100%;
+  min-height: 60px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 56px;
+  gap: 12px;
   padding: 10px 16px;
-  border: 0;
-  border-bottom: 1px solid var(--edge);
-  border-radius: 0;
-  background: none;
-  text-align: start;
 }
 
-.ph-option .icon {
+.ph .ph-option + .ph-option {
+  border-top: 1px solid var(--line);
+}
+
+.ph-option > .icon {
   color: var(--accent);
 }
 
+/* ---- the search ---- */
+
 .ph-search {
   flex: 1;
-  padding-inline-end: 12px;
-}
-
-.ph-search input {
-  width: 100%;
-  height: 44px;
-  font-family: var(--font);
-  font-size: 16px;
-  color: var(--text);
+  min-width: 0;
+  min-height: 48px;
+  margin: 4px 8px 4px 0;
+  padding-inline-start: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 2px solid var(--edge);
+  border-radius: var(--r-md);
   background: var(--input);
-  border: 1px solid var(--edge);
-  border-radius: 12px;
-  padding: 0 14px;
-  outline: 0;
 }
 
-.ph-search input:focus {
+.ph-search:focus-within {
   border-color: var(--accent);
 }
 
-.ph .ph-hit {
-  border-bottom: 1px solid var(--edge);
-}
-
-.ph-hit > .icon {
-  align-self: center;
+:root[data-host="phone"] .ph-search > .icon {
+  font-size: 16px;
   color: var(--muted);
 }
 
+.ph-search input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 16px;
+  appearance: none;
+}
+
+.ph-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.ph .ph-search .ph-icon {
+  width: 44px;
+  min-height: 44px;
+}
+
+.ph .ph-hit {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.ph-hit > :is(.ph-row-about, .ph-hit-text) {
+  grid-column: 1 / 3;
+}
+
 .ph-hit-text {
+  margin-top: 2px;
   font-size: 14px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.ph-hit-text mark {
-  background: color-mix(in srgb, var(--warning) 35%, transparent);
-  color: inherit;
-  border-radius: 2px;
+.ph-found .ph-row + .ph-row::before {
+  inset-inline-start: 16px;
 }
 
-.ph-stale {
-  opacity: 0.6;
+.ph-hit-text mark {
+  background: var(--hit);
+  color: inherit;
+  border-radius: 2px;
 }
 
 /* ---- over everything ---- */
 
 .ph-notes {
   position: absolute;
-  inset-inline: 12px;
-  inset-block-end: 72px;
+  inset-inline: max(12px, calc((100% - 640px) / 2));
+  inset-block-end: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1358,14 +2157,14 @@ select.ph-pc {
   z-index: 3;
 }
 
-/* Over a chat's box nothing may lie: there they stand under its head. */
+/* Over a box of words nothing may lie: there they stand under the screen's head. */
 .ph-notes.up {
-  inset-block: 72px auto;
+  inset-block: 108px auto;
 }
 
 /* What a note lies over can be scrolled out from under it. */
 .ph:has(.ph-notes button) .ph-scroll:not(.ph-thread) {
-  padding-block-end: 148px;
+  padding-block-end: 88px;
 }
 
 .ph .ph-notes button {
@@ -1373,12 +2172,13 @@ select.ph-pc {
   display: flex;
   align-items: center;
   gap: 10px;
-  text-align: start;
-  font-size: 14px;
-  line-height: 1.4;
   padding: 10px 10px 10px 14px;
-  background: var(--c-widget-bg, var(--panel));
-  box-shadow: 0 4px 18px rgb(0 0 0 / 0.35);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: start;
 }
 
 .ph-notes button > span:first-child {
@@ -1386,50 +2186,158 @@ select.ph-pc {
   overflow-wrap: anywhere;
 }
 
-.ph-leads {
+.ph-scrim {
   position: absolute;
-  inset-inline: 0;
-  inset-block-end: 0;
+  inset: 0;
   z-index: 4;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px 16px;
-  background: var(--panel);
-  border-top: 1px solid var(--edge);
-  box-shadow: 0 -4px 18px rgb(0 0 0 / 0.3);
-  max-height: 60%;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background: var(--scrim);
+}
+
+.ph-leads {
+  width: 100%;
+  max-width: 420px;
+  max-height: 100%;
   overflow: auto;
-}
-
-.ph-first .ph-scroll {
-  padding: 32px 20px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.ph-first h1 {
-  font-size: 26px;
-}
-
-.ph-first .card {
-  margin: 0;
-  padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--raised);
 }
 
-.ph .ph-first h2 {
-  font-size: 17px;
+.ph-leads .path {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--code);
+  font-size: 14px;
 }
 
-.ph-first ol {
-  margin: 0;
-  padding-inline-start: 22px;
+.ph-leads .ph-two {
+  margin-top: 8px;
 }
 
-.ph-first li {
-  padding: 3px 0;
+/* ---- the first start ---- */
+
+.ph-first .ph-empty .ph-logo {
+  width: 96px;
+  height: 96px;
+}
+
+.ph .ph-first h1 {
+  margin-top: 18px;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.ph .ph-first .ph-empty p {
+  max-width: 300px;
+}
+
+.ph .ph-first .ph-empty button + p + button {
+  margin-top: 16px;
+}
+
+/* ---- little height ---- */
+
+/* The keyboard is up (`main.tsx` says so): what frames the words gives way to what is written. */
+:root[data-keys] :is(.ph-bar, .ph-status, .ph-tabs) {
+  display: none;
+}
+
+@media (max-height: 460px) {
+  .ph-write textarea {
+    min-height: 44px;
+    max-height: 72px;
+  }
+
+  .ph-queue {
+    max-height: 142px;
+    overflow: hidden auto;
+  }
+
+  .ph-queue > * {
+    flex: none;
+  }
+
+  .ph-queue ol {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .ph-empty {
+    justify-content: flex-start;
+  }
+
+  .ph-screen:has(> .ph-new) .ph-empty {
+    padding-block: 12px;
+  }
+
+  .ph-screen:has(> .ph-new) .ph-empty :is(.ph-logo, h2, p) {
+    display: none;
+  }
+
+  .ph .ph-screen:has(> .ph-new) .ph-empty button {
+    margin-top: 0;
+  }
+}
+
+/* Turned: signs beside their words, and a chat's tabs in its head. */
+@media (min-width: 560px) and (max-height: 460px) {
+  .ph .ph-bar button {
+    flex-direction: row;
+    gap: 8px;
+    min-height: 48px;
+  }
+
+  .ph-bar-icon {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ph-bar-icon .ph-badge {
+    position: static;
+  }
+
+  .ph-top-ways {
+    flex-direction: row;
+  }
+
+  .ph-chat-head {
+    flex: none;
+    display: flex;
+    background: var(--chrome);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .ph-chat-head .ph-head {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .ph-tabs {
+    border: 0;
+    align-items: center;
+  }
+
+  .ph .ph-tabs button {
+    min-height: 56px;
+  }
+
+  .ph-notes.up {
+    inset-block-start: 64px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ph .spinner {
+    animation: none;
+  }
 }

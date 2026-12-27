@@ -8,8 +8,10 @@ import { type Agent, type Job, app, ask, beside, goTo, note, open, openQuestion,
 import { has, pcName, serves } from "../may";
 import { folderName } from "../rows";
 import { lasts } from "../when";
-import { BackHead, Nothing, Scroll, Waits, minute } from "./parts";
-import { title } from "./chat";
+import { BESIDE, STEP, WITH } from "../signs";
+import { ChatHead, title } from "./chat-head";
+import { BackHead, Nothing, Round, Scroll, Section, Waits, minute } from "./parts";
+import { way as reads } from "../way";
 
 const MODES: Record<string, string> = {
   ask: "Asks before it changes a file or runs a command",
@@ -33,11 +35,15 @@ function look(): void {
   for (const type of ["jobs", "agent_tasks", "loops"]) send({ type });
 }
 
-const STEP: Record<string, string> = { done: "check", working: "play", failed: "warning", skipped: "circle-slash" };
 const JOB: Record<string, string> = { running: "Runs", waiting: "Waits for you", completed: "Done", failed: "Failed", interrupted: "Interrupted", stopped: "Stopped", working: "Works", done: "Done" };
 
-function Line(props: { name: string; children: any }) {
-  return <div class="ph-fact"><span class="muted">{props.name}</span><span dir="auto">{props.children}</span></div>;
+function Fact(props: { icon: string; name: string; children: any }) {
+  return <div class="ph-fact"><Codicon name={props.icon} /><span class="muted">{props.name}</span><span dir="auto">{props.children}</span></div>;
+}
+
+/** The sign of a piece of work beside the chat, by its state. */
+function Stands(props: { state: string }) {
+  return <span class="ph-mark" data-state={props.state}><Show when={BESIDE[props.state]} fallback={<span class="spinner" aria-hidden="true" />}>{(s) => <Codicon name={s()} />}</Show></span>;
 }
 
 export function About() {
@@ -46,24 +52,27 @@ export function About() {
   const live = () => open()?.how === "followed" && open()?.way === "computer" && serves(app, "tasks");
   const agents = () => beside.agents;
   const jobs = () => beside.jobs.filter((j) => j.kind !== "sub-agent" && j.kind !== "loop");
+  const way = () => open()!.way ?? "computer";
   const nothing = () => !tasks.plan && !tasks.goal && !agents().length && !jobs().length && !beside.loops.length;
   return (
     <Show when={open()}>
-      <BackHead title={title()} sub="About this chat" whole />
+      <ChatHead on="about" />
       <Scroll>
         <section class="ph-section">
-          <Line name="Folder">{open()!.folder ?? r()?.folder ?? "None: a chat in Arena"}</Line>
-          <Show when={session.branch}><Line name="Branch">{session.branch}</Line></Show>
-          <Show when={open()!.arena?.model ?? session.model}>{(m) => <Line name="Model">{m()}</Line>}</Show>
-          <Show when={MODES[session.mode ?? ""]}>{(m) => <Line name="How it works">{m()}</Line>}</Show>
-          <Line name="Reached">{open()!.way === "arena" ? "Through Arena" : open()!.way === "kept" ? "Kept on this phone" : `On ${pcName(app)}`}</Line>
+          {/* Its head has room for a line of it. */}
+          <Fact icon="comment-discussion" name="Name">{title()}</Fact>
+          <Fact icon="folder" name="Folder">{open()!.folder ?? r()?.folder ?? "None: a chat in Arena"}</Fact>
+          <Show when={session.branch}><Fact icon="source-control" name="Branch">{session.branch}</Fact></Show>
+          <Show when={open()!.arena?.model ?? session.model}>{(m) => <Fact icon="sparkle" name="Model">{m()}</Fact>}</Show>
+          <Show when={MODES[session.mode ?? ""]}>{(m) => <Fact icon="shield" name="How it works">{m()}</Fact>}</Show>
+          <Fact icon={WITH[way()]} name="Reached">{way() === "arena" ? "Through Arena" : way() === "kept" ? "Kept on this phone" : `On ${pcName(app)}`}</Fact>
         </section>
         <Show when={live()}>
           <Show when={tasks.goal}>
             {(g) => (
               <section class="ph-section">
-                <h2>Goal</h2>
-                <p dir="auto">{g().text}</p>
+                <Section title="Goal" />
+                <p dir={reads(g().text)}>{g().text}</p>
                 <p class="muted ph-small">{[`${g().turns === 1 ? "1 turn" : `${g().turns} turns`} so far`, JOB[g().status] ?? g().status].join(" · ")}</p>
                 <Show when={has(app, "work") && g().status !== "done"}>
                   <div class="buttons">
@@ -77,12 +86,13 @@ export function About() {
           <Show when={tasks.plan}>
             {(p) => (
               <section class="ph-section">
-                <h2 dir="auto">Plan: {p().title}</h2>
+                <Section own title={`Plan: ${p().title}`} count={`${p().steps.filter((s) => s.status === "done").length} of ${p().steps.length}`} />
                 <ol class="ph-steps">
                   <For each={p().steps}>
                     {(s) => (
                       <li data-status={s.status}>
-                        <Codicon name={STEP[s.status] ?? "circle-large"} /> <span dir="auto">{s.title}</span>
+                        <Show when={s.status !== "working"} fallback={<span class="spinner" aria-hidden="true" />}><Codicon name={STEP[s.status] ?? STEP.todo!} /></Show>
+                        <span dir={reads(s.title)}>{s.title}</span>
                         <span class="sr">{s.status}</span>
                       </li>
                     )}
@@ -93,24 +103,25 @@ export function About() {
           </Show>
           <Show when={agents().length}>
             <section class="ph-section">
-              <h2>Sub-agents and tasks</h2>
+              <Section title="Sub-agents and tasks" count={agents().length} />
               <For each={agents()}>{(a) => <AgentRow a={a} />}</For>
             </section>
           </Show>
           <Show when={jobs().length}>
             <section class="ph-section">
-              <h2>Jobs</h2>
+              <Section title="Jobs" count={jobs().length} />
               <For each={jobs()}>{(j) => <JobRow j={j} />}</For>
             </section>
           </Show>
           <Show when={beside.loops.length}>
             <section class="ph-section">
-              <h2>Loops</h2>
+              <Section title="Loops" count={beside.loops.length} />
               <For each={beside.loops}>
                 {(l) => (
                   <div class="ph-item-row">
-                    <div class="ph-item-words"><span dir="auto">{l.prompt}</span><span class="muted ph-small">{[l.every_words, l.runs ? `${l.runs} runs` : ""].filter(Boolean).join(" · ")}</span></div>
-                    <Show when={has(app, "work")}><button type="button" onClick={() => does({ type: "loop_stop", id: l.id })}>Stop</button></Show>
+                    <span class="ph-mark"><Codicon name="sync" /></span>
+                    <div class="ph-item-words"><span dir={reads(l.prompt)}>{l.prompt}</span><span class="muted ph-small">{[l.every_words, l.runs ? `${l.runs} runs` : ""].filter(Boolean).join(" · ")}</span></div>
+                    <Show when={has(app, "work")}><Round class="ph-stop" label="Stop" onClick={() => does({ type: "loop_stop", id: l.id })} /></Show>
                   </div>
                 )}
               </For>
@@ -128,11 +139,12 @@ function AgentRow(props: { a: Agent }) {
   const words = () => [JOB[a().status] ?? a().status, a().status === "working" ? a().now : a().ms ? duration(a().ms!) : "", a().edits ? "may change files" : ""].filter(Boolean).join(" · ");
   return (
     <div class="ph-item-row">
+      <Stands state={a().status} />
       <button type="button" class="ph-item-words" onClick={() => goTo({ at: "task", row: open()!.row, id: a().id })}>
-        <span dir="auto">{a().title}</span>
-        <span class="muted ph-small" dir="auto">{words()}</span>
+        <span dir={reads(a().title)}>{a().title}</span>
+        <span class="muted ph-small" dir={reads(words())}>{words()}</span>
       </button>
-      <Show when={a().status === "working" && has(app, "answer")}><button type="button" onClick={() => does({ type: "agent_task_stop", id: a().id })}>Stop</button></Show>
+      <Show when={a().status === "working" && has(app, "answer")}><Round class="ph-stop" label="Stop" onClick={() => does({ type: "agent_task_stop", id: a().id })} /></Show>
     </div>
   );
 }
@@ -142,12 +154,13 @@ function JobRow(props: { j: Job }) {
   const runs = () => j().state === "running" || j().state === "waiting";
   return (
     <div class="ph-item-row">
+      <Stands state={j().state} />
       <div class="ph-item-words">
         <span class="path">{j().title}</span>
         <span class="muted ph-small">{[JOB[j().state] ?? j().state, runs() && j().started_ms ? lasts(j().started_ms!, minute()) : ""].filter(Boolean).join(" · ")}</span>
       </div>
-      <Show when={j().ask && has(app, "answer")}><button type="button" class="primary" onClick={() => openQuestion(open()!.row, j().ask)}>Open the question</button></Show>
-      <Show when={runs() && has(app, "answer")}><button type="button" onClick={() => does({ type: "job_stop", id: j().id })}>Stop</button></Show>
+      <Show when={runs() && has(app, "answer")}><Round class="ph-stop" label="Stop" onClick={() => does({ type: "job_stop", id: j().id })} /></Show>
+      <Show when={j().ask && has(app, "answer")}><button type="button" class="primary ph-wide" onClick={() => openQuestion(open()!.row, j().ask)}>Open the question</button></Show>
     </div>
   );
 }
@@ -184,8 +197,8 @@ export function Task() {
           {(s) => (
             <Show when={!s().error && (s().prompt || s().report || s().work)} fallback={<Nothing title={s().error ?? s().text ?? "Nothing is known of this task"} />}>
               <div class="ph-thread-in">
-                <Show when={s().prompt}><div class="user" dir="auto">{s().prompt}</div></Show>
-                <Show when={steps(s()).length}><ul class="ph-work"><For each={steps(s())}>{(w) => <li dir="auto">{w}</li>}</For></ul></Show>
+                <Show when={s().prompt}><div class="user" dir={reads(s().prompt)}>{s().prompt}</div></Show>
+                <Show when={steps(s()).length}><ul class="ph-work"><For each={steps(s())}>{(w) => <li dir={reads(w)}>{w}</li>}</For></ul></Show>
                 <Show when={s().report} fallback={<p class="notice">It has not reported yet.</p>}>{(r) => <Prose text={r()} />}</Show>
                 <Show when={own()?.ask && has(app, "answer")}>
                   <div class="buttons"><button type="button" class="primary" onClick={() => openQuestion(own()!.row, own()!.ask)}>Open the question</button></div>

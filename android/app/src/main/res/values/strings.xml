@@ -5,6 +5,7 @@
     <string name="old_web_view">The part of Android that draws this app is too old. Update \"Android System WebView\" or \"Chrome\" in your phone\'s app store, then open Code Arena again.</string>
     <string name="start_again">Start again</string>
     <string name="close">Close</string>
+    <string name="back">Back</string>
     <string name="cancel">Cancel</string>
     <string name="open">Open</string>
     <string name="done">Done</string>
@@ -12,10 +13,18 @@
     <string name="try_again">Try again</string>
 
     <string name="pair_title">Connect a computer</string>
-    <string name="pair_how">On the computer, press the gear in Code Arena, then Phones, and press Add a Phone. It shows a code for two minutes.</string>
+    <string name="pair_step_1">Open Code Arena on the computer.</string>
+    <string name="pair_step_2">Press the gear, then Phones.</string>
+    <string name="pair_phones">Phones…</string>
+    <string name="pair_step_3">Press Add a Phone. It shows a code for two minutes: read it with this phone.</string>
+    <string name="pair_add">Add a Phone</string>
     <string name="pair_camera">Read the code with the camera</string>
-    <string name="pair_paste">Or paste the code\'s text here:</string>
-    <string name="camera_title">Point the phone at the code on the computer\'s screen</string>
+    <string name="pair_paste">No camera? Paste the code\'s text here</string>
+    <string name="pair_paste_help">In the terminal it stands under the squares.</string>
+    <string name="pair_network">The phone and the computer have to be in one network, or in one VPN.</string>
+    <string name="camera_title">Read the code</string>
+    <string name="camera_how">Point the phone at the code on the computer\'s screen</string>
+    <string name="camera_paste">Paste the code\'s text instead</string>
     <string name="no_camera">The camera cannot be used. Allow it for Code Arena in Android\'s settings, or paste the code\'s text.</string>
     <string name="no_code">That is not a code of Code Arena.</string>
     <string name="pair">Pair</string>
@@ -25,10 +34,14 @@
     <string name="pair_waits">Compare the digits</string>
     <string name="pair_done">Paired</string>
     <string name="pair_failed">Not paired</string>
+    <string name="pair_waiting">Waiting for %1$s</string>
+    <string name="pair_not_same">Not the same? Somebody else read the code. Press Close here, and do not let that phone in.</string>
 
     <string name="allow_once">Allow once</string>
     <string name="deny">Deny</string>
+    <string name="question">Question</string>
     <string name="read_first">Scroll to the end to allow it.</string>
+    <string name="lock_next">Your fingerprint or screen lock is asked next.</string>
     <string name="sheet_sent">Sent. The computer has not taken it yet.</string>
     <string name="sheet_taken">The computer took your answer.</string>
     <string name="sheet_not_sent">Not sent.</string>
@@ -42,38 +55,93 @@
     <string name="arena_how">This phone gets a key of its own from your Arena. Your password is used once and is not kept.</string>
     <string name="arena_key_how">Paste a key that you made in Arena. It is kept on this phone, encrypted.</string>
     <string name="arena_url">Arena\'s address</string>
-    <string name="arena_address">Its network address, if the phone cannot find it by its name</string>
+    <string name="arena_url_sample" translatable="false">https://llm.example</string>
+    <string name="arena_address">IP address</string>
+    <string name="arena_address_sample" translatable="false">192.168.1.20</string>
+    <string name="arena_address_help">For a network that does not know the name. Empty: the name is looked up.</string>
+    <string name="arena_address_wrong">That is not an IP address. It looks like 192.168.1.20.</string>
     <string name="arena_user">User name</string>
     <string name="arena_password">Password</string>
-    <string name="arena_budget">The most this phone may spend, in dollars a month</string>
+    <string name="arena_budget">The most this phone may spend</string>
+    <string name="arena_budget_before" translatable="false">$</string>
+    <string name="arena_budget_after">a month</string>
+    <string name="arena_budget_said">The most this phone may spend, in dollars a month</string>
     <string name="arena_key">Key</string>
     <string name="arena_with_key">Use a key made in Arena instead</string>
-    <string name="arena_with_password">Use a name and a password instead</string>
+    <string name="arena_with_password">Use name and password instead</string>
     <string name="arena_working">Asking Arena…</string>
     <string name="arena_code_title">Your second factor</string>
     <string name="arena_code">Code</string>
     <string name="arena_done">Signed in to Arena</string>
-    <string name="arena_key_name">The phone\'s key there: %1$s</string>
+    <string name="arena_key_name">This phone\'s key there</string>
     <string name="sign_in">Sign in</string>
     <string name="sign_out">Sign out</string>
     <string name="sign_out_sure">Sign out of Arena? This phone\'s key is revoked there.</string>
-    <string name="too_long">The address, the network address or the user name is too long.</string>
+    <string name="too_long">The address, the IP address or the user name is too long.</string>
     <string name="no_limit">Say how many dollars a month this phone may spend: a number above 0.</string>
 
     <string name="ca_title">Do you know this Arena?</string>
-    <string name="ca_number">The SHA-256 fingerprint of its certificate authority:</string>
-    <string name="ca_name">The name it gives itself, which anybody can choose:</string>
-    <string name="ca_how">Compare the fingerprint with the one your Arena\'s administrator gives you. If they differ, somebody may be between this phone and Arena.</string>
+    <string name="ca_number">SHA-256 of its certificate authority</string>
+    <string name="ca_number_own">SHA-256 of its certificate</string>
+    <string name="ca_name">The name it gives itself, which anybody can choose</string>
+    <string name="ca_how">Compare the number with the one your Arena\'s administrator gives you. If they differ, somebody may be between this phone and Arena.</string>
     <string name="ca_no">Do not trust it</string>
     <string name="ca_yes">It is the same: trust it</string>
 
+    <string name="connection">Connection</string>
+    <string name="connection_none">IP address and certificate, for an Arena in your own network</string>
+    <string name="connection_plain">Found by its name, Android\'s certificates</string>
+    <string name="connection_from">From %1$s: %2$s</string>
+    <string name="connection_until">%1$s, until %2$s</string>
+    <string name="connection_title">Connection to Arena</string>
+    <string name="connection_go">Save and try it</string>
+    <string name="connection_trying">Trying it…</string>
+    <string name="connection_anyway">Keep it all the same</string>
+    <string name="opened">open</string>
+    <string name="closed">closed</string>
+    <string name="names">Server\'s name</string>
+    <string name="names_help">From the address above. The certificate has to be made out to both.</string>
+    <string name="names_none">Write Arena\'s address first.</string>
+    <string name="move_number">Put %1$s under Connection</string>
+    <string name="cert">Certificate</string>
+    <string name="cert_help">Only for an Arena whose certificate you or your company made: its CA, or the server\'s own self-signed certificate.</string>
+    <string name="cert_file">Choose a file</string>
+    <string name="cert_paste">Paste its text</string>
+    <string name="cert_paste_title">Paste the certificate</string>
+    <string name="cert_paste_label">The text of the certificate</string>
+    <string name="cert_paste_help">Paste all of it, with its first and its last line. Never paste a private key.</string>
+    <string name="cert_read">Read it</string>
+    <string name="cert_unread">That file could not be read. Try again, or paste its text.</string>
+    <string name="cert_until">Until %1$s · %2$s</string>
+    <string name="cert_theirs">The one from %1$s</string>
+    <string name="cert_use_theirs">Use the one from %1$s</string>
+    <string name="cert_came_from">It came from %1$s.</string>
+    <string name="cert_away">Take this certificate away</string>
+    <string name="cert_away_sure">Take this certificate away? Arena may not be reached without it.</string>
+    <string name="take_away">Take away</string>
+    <string name="cert_right">Is this the right certificate?</string>
+    <string name="cert_right_how">Compare its number with the one on the computer where it was made.</string>
+    <string name="cert_for">For</string>
+    <string name="cert_ca">a CA: it vouches for other certificates</string>
+    <string name="cert_by">Made by</string>
+    <string name="cert_itself">Itself</string>
+    <string name="cert_itself_own">Itself: self-signed</string>
+    <string name="cert_good_until">Good until</string>
+    <string name="sha256">SHA-256</string>
+    <string name="cert_not">Not this one</string>
+    <string name="cert_yes">Use it</string>
+    <string name="cert_anyway">Use it all the same</string>
+    <string name="cert_other">Choose another one</string>
+    <plurals name="cert_days">
+        <item quantity="one">%1$d day from now</item>
+        <item quantity="other">%1$d days from now</item>
+    </plurals>
+
     <string name="settings">Settings</string>
     <string name="computers">Computers</string>
-    <string name="no_computer">No computer is connected.</string>
     <string name="seen">Last reached %1$s</string>
     <string name="forget">Forget</string>
     <string name="forget_sure">Forget %1$s? To use it again you connect it again with a code.</string>
-    <string name="no_arena">You are not signed in.</string>
     <string name="this_phone">This phone</string>
     <string name="keep">Keep the list and the chats I opened on this phone, to read them offline</string>
     <string name="look_for_newer">Look once a day for a newer version of this app</string>
@@ -83,14 +151,15 @@
     <string name="forget_all_sure">Take everything off this phone: the computers, Arena with this phone\'s key, and all that was kept to read offline?</string>
     <string name="forgets">It is being taken off this phone. Wait a moment.</string>
     <string name="forgotten">Everything is taken off this phone.</string>
-    <string name="newer">Version %1$s of this app is out.</string>
-    <string name="newer_page">Open its page</string>
+    <string name="newer">Version %1$s is out</string>
+    <string name="newer_page">Open its page in the browser</string>
 
     <string name="about">About</string>
+    <string name="about_open">About Code Arena</string>
     <string name="version">Version %1$s</string>
     <string name="licence">Code Arena is free software under the MIT licence.</string>
     <string name="licences">Licences of what is in it</string>
-    <string name="last_fault">The last fault:</string>
+    <string name="last_fault">The last fault</string>
 
     <string name="not_shared">Those words could not be taken: they were empty, no text, or longer than 64 KB.</string>
     <string name="runs">While something runs</string>

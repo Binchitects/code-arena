@@ -4,7 +4,7 @@ import { Codicon } from "../../icon";
 import { app, ask, goTo, open, openRow, screen } from "../phone";
 import { serves } from "../may";
 import { BackHead, Counts, Nothing, Scroll, Waits } from "./parts";
-import { title } from "./chat";
+import { ChatHead } from "./chat-head";
 
 type File = { path: string; added: number; removed: number; created?: boolean; from?: string };
 type Lines = [string, number, number, string][];
@@ -24,7 +24,7 @@ export function Changes() {
   const away = () => !serves(app, "changes");
   return (
     <Show when={open()}>
-      <BackHead title="Changed files" sub={title()} />
+      <ChatHead on="changes" />
       <Scroll>
         <Show when={said() || away()} fallback={<Waits words="Looking for what changed" />}>
           <Show when={said()?.files.length} fallback={<Nothing title={said()?.error ?? (away() ? "The changed files are on the computer, and it cannot be asked now" : "No file was changed")} />}>

@@ -1,0 +1,2 @@
+{"way": "shell>engine", "m": {"type": "shell_cert"}}
+{"way": "shell>engine", "m": {"type": "shell_cert", "url": "https://arena.invalid"}}

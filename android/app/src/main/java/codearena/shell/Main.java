@@ -3,18 +3,25 @@ package codearena.shell;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.Editable;
+import android.util.Log;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.RenderProcessGoneDetail;
@@ -27,13 +34,13 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ScrollView;
 import android.window.OnBackInvokedDispatcher;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,12 +49,24 @@ import java.util.Map;
 public final class Main extends Activity {
     private static final int ASK_CAMERA = 1;
     private static final int ASK_NOTICES = 2;
+    private static final int PICK = 3;
+
+    /** A certificate has some two thousand bytes: one more than the engine takes is enough for it to say so. */
+    private static final int MOST = 64 * 1024 + 1;
+
+    /** What a person may have typed and nobody else holds: it goes from a screen into the same one drawn anew. */
+    private static final int[] TYPED = {
+        R.id.pair_code, R.id.arena_password, R.id.arena_key, R.id.arena_code, R.id.cert_text
+    };
 
     /** Where a newer version of the app is given out: this address and never one that came from anywhere. */
     private static final String RELEASES = "https://github.com/Binchitects/code-arena/releases/latest";
 
     private App app;
     private WebView web;
+
+    /** All there is, behind Android's bars too. */
+    private FrameLayout frame;
 
     /** The room over the page; empty while the page is what is shown. */
     private FrameLayout over;
@@ -63,13 +82,29 @@ public final class Main extends Activity {
 
     private Shown.What drawn;
 
+    /** "Connection" of what is drawn, or null: Forms and Own put it here. */
+    Connect connect;
+
+    /**
+     * The screen a certificate is looked at for, while it is: what was typed there, a password too, is still in it. And
+     * whether it has to be drawn anew, as the phone was turned meanwhile.
+     */
+    private View kept;
+
+    private Shown.What keptOf;
+    private Connect keptConnect;
+    private boolean stale;
+
+    /** How the phone was held, how large its letters were and whether it was dark, when it was drawn. */
+    private Configuration looked;
+
     /** The lock is what is drawn. */
     private boolean locked;
 
     /** The sheet of the question that is drawn, or null. */
     private Sheet sheet;
 
-    private final List<AlertDialog> dialogs = new ArrayList<>();
+    private final List<Dialog> dialogs = new ArrayList<>();
 
     private boolean askedForNotices;
 
@@ -84,7 +119,7 @@ public final class Main extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         web.setWebViewClient(new Page());
-        FrameLayout frame = new FrameLayout(this);
+        frame = new FrameLayout(this);
         frame.addView(web);
         over = new FrameLayout(this);
         frame.addView(over);
@@ -100,6 +135,7 @@ public final class Main extends Activity {
                     return WindowInsets.CONSUMED;
                 });
         setContentView(frame);
+        looked = new Configuration(getResources().getConfiguration());
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher()
                     .registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
@@ -184,29 +220,61 @@ public final class Main extends Activity {
 
     /** Draws what the app says is shown now. */
     void draw() {
+        draw(false);
+    }
+
+    /** anew: also what stays as it is while the same is shown. */
+    private void draw(boolean anew) {
         Shown.What what = app.shown.what();
         boolean secret = !app.locked() && app.shown.isSecret();
         locked = app.locked();
         boolean asks = !locked && app.shown.isQuestion();
         View next;
+        // A question always begins at its top.
+        View typed = !locked && what == drawn && what != Shown.What.SHEET ? front : null;
+        boolean forCert = !locked && (what == Shown.What.PASTE || what == Shown.What.CERT);
+        if (forCert && (drawn == Shown.What.ARENA || drawn == Shown.What.CONNECTION)) {
+            kept = front;
+            keptOf = drawn;
+            keptConnect = connect;
+            stale = false;
+        }
+        stale |= anew;
+        connect = null;
         if (asks) {
-            if (sheet == null || !sheet.isOf(app.sheet)) sheet = new Sheet(this, app);
+            if (anew || sheet == null || !sheet.isOf(app.sheet)) sheet = new Sheet(this, app, sheet);
             next = sheet.draw(app.sheet);
+        } else if (!locked && kept != null && what == Shown.What.ARENA && what == keptOf && !stale) {
+            // Only here a password stands in it.
+            sheet = null;
+            next = kept;
+            connect = keptConnect;
+            connect();
         } else {
             sheet = null;
             next = locked ? new Front(this, app).locked() : new Front(this, app).draw();
+            if (!locked && kept != null && what == keptOf) typed = kept;
+        }
+        if (!forCert) {
+            kept = null;
+            keptConnect = null;
         }
         guard(secret, asks || secret);
         if (next != front) {
             // The same screen with something changed in it stays where the person had scrolled it to.
-            boolean same = !locked && what == drawn;
-            int at = same && front instanceof ScrollView ? front.getScrollY() : 0;
+            View from = typed == null ? null : typed.findViewById(R.id.scroll);
+            // What came of a try stands at the top.
+            boolean tried = what == Shown.What.CONNECTION && app.tried != null && !anew;
+            int at = from == null || tried ? 0 : from.getScrollY();
+            if (typed != null && next != null) carries(typed, next);
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(over.getWindowToken(), 0);
             over.removeAllViews();
             front = next;
             if (next != null) over.addView(next);
-            if (at > 0 && next != null) next.post(() -> next.scrollTo(0, at));
+            View scroll = next == null ? null : next.findViewById(R.id.scroll);
+            if (at > 0 && scroll != null) scroll.post(() -> scroll.scrollTo(0, at));
         }
+        bars();
         drawn = locked ? null : what;
         // Out of sight it takes no touch and no reader reads it.
         web.setVisibility(next == null ? View.VISIBLE : View.INVISIBLE);
@@ -216,6 +284,72 @@ public final class Main extends Activity {
         return locked;
     }
 
+    /** What was typed into a screen, a password too, goes into the same one drawn anew, and stays nowhere else. */
+    private static void carries(View from, View to) {
+        for (int id : TYPED) {
+            EditText was = from.findViewById(id);
+            EditText is = to.findViewById(id);
+            if (was == null || is == null || was == is) continue;
+            Editable typed = was.getText();
+            if (is.length() == 0) is.setText(typed);
+            typed.clear();
+        }
+    }
+
+    /** "Connection" is given what is known by now, where it stands: nothing around it is drawn anew. */
+    void connect() {
+        if (connect != null) connect.update();
+    }
+
+    /** Behind Android's bars is the colour of what they lie against, and their signs are seen on it. */
+    @SuppressWarnings("deprecation") // The two colours: from Android 15 on the bars have none, and the frame's is seen.
+    void bars() {
+        // A screen with no bar of its own says its colour (Parts.frame); of the page's only the first one has none.
+        Object ground = front == null ? null : front.getTag();
+        int alone = front == null && app.isBare() ? R.color.editor : R.color.chrome;
+        int colour = getColor(ground instanceof Integer ? (Integer) ground : alone);
+        // What is seen of the page before it has drawn itself is not white.
+        web.setBackgroundColor(getColor(app.isBare() ? R.color.editor : R.color.panel));
+        frame.setBackgroundColor(colour);
+        getWindow().setStatusBarColor(colour);
+        getWindow().setNavigationBarColor(colour);
+        WindowInsetsController bars = getWindow().getInsetsController();
+        if (bars == null) return;
+        int dark =
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        bars.setSystemBarsAppearance(isNight() ? 0 : dark, dark);
+    }
+
+    private boolean isNight() {
+        int now = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return now == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    /**
+     * The phone was turned, or has larger letters, or is dark now. This screen is not made anew by it, as the page's
+     * would be lost: what is drawn over the page is drawn anew here.
+     */
+    @Override
+    public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        int other = now.diff(looked);
+        looked = new Configuration(now);
+        int seen =
+                ActivityInfo.CONFIG_UI_MODE
+                        | ActivityInfo.CONFIG_FONT_SCALE
+                        | ActivityInfo.CONFIG_DENSITY
+                        | ActivityInfo.CONFIG_ORIENTATION
+                        | ActivityInfo.CONFIG_SCREEN_SIZE;
+        if ((other & seen) == 0) return;
+        if (!app.locked() && app.shown.what() == Shown.What.CAMERA) {
+            // It lays itself out, and would be closed and opened again.
+            bars();
+            return;
+        }
+        draw(true);
+    }
+
     /** secret: no picture of the screen can be made. alone: where Android can, no other app draws over it. */
     private void guard(boolean secret, boolean alone) {
         int flag = WindowManager.LayoutParams.FLAG_SECURE;
@@ -223,43 +357,34 @@ public final class Main extends Activity {
         if (Build.VERSION.SDK_INT >= 31) getWindow().setHideOverlayWindows(alone);
     }
 
-    /** What the paired computer knows of its Arena, into the form's empty fields: the person may be typing. */
+    /** What the paired computer knows of its Arena, into the form as it stands: the person may be typing. */
     void fill(SignIn signin) {
-        fill(R.id.arena_url, signin.url);
-        fill(R.id.arena_address, signin.address);
-    }
-
-    private void fill(int id, String text) {
-        EditText field = over.findViewById(id);
-        if (field != null && field.getText().length() == 0 && !text.isEmpty()) field.setText(text);
+        EditText url = over.findViewById(R.id.arena_url);
+        if (url != null && url.length() == 0 && !signin.url.isEmpty()) url.setText(signin.url);
+        connect();
     }
 
     /** Words the person must have seen; again: what "Start again" does, or null for words alone. */
     void words(String text, Runnable again) {
-        AlertDialog.Builder dialog =
-                new AlertDialog.Builder(this)
-                        .setMessage(text)
-                        .setCancelable(again == null)
-                        .setPositiveButton(
-                                again == null ? R.string.close : R.string.start_again,
-                                (which, button) -> {
-                                    if (again != null) again.run();
-                                });
-        shows(dialog);
+        shows(text, 0, again == null ? R.string.close : R.string.start_again, again, again == null);
     }
 
     /** Asks once more before something is done that cannot be taken back. */
     void sure(String text, int yes, Runnable done) {
-        shows(
-                new AlertDialog.Builder(this)
-                        .setMessage(text)
-                        .setNegativeButton(R.string.cancel, null)
-                        .setPositiveButton(yes, (which, button) -> done.run()));
+        shows(text, R.string.cancel, yes, done, true);
     }
 
-    private void shows(AlertDialog.Builder made) {
+    /** no: the words of the button that does nothing, or 0 for none. done: null for nothing. */
+    private void shows(String text, int no, int yes, Runnable done, boolean cancelable) {
         if (isFinishing() || isDestroyed()) return;
-        AlertDialog dialog = made.create();
+        Dialog dialog = new Dialog(this, R.style.Over);
+        dialog.setContentView(new Front(this, app).asked(text, no, yes, done, dialog::dismiss));
+        dialog.setCancelable(cancelable);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(isNight() ? 0.6f : 0.4f);
+        }
         dialogs.add(dialog);
         dialog.setOnDismissListener(gone -> dialogs.remove(dialog));
         dialog.show();
@@ -267,7 +392,7 @@ public final class Main extends Activity {
 
     /** A dialog stands over the lock too: with the app locked there is none. */
     void closeDialogs() {
-        for (AlertDialog each : new ArrayList<>(dialogs)) each.dismiss();
+        for (Dialog each : new ArrayList<>(dialogs)) each.dismiss();
         dialogs.clear();
     }
 
@@ -280,9 +405,63 @@ public final class Main extends Activity {
         }
     }
 
+    // ---- a certificate out of a file ----
+
+    /** Android's own list of files: the app is given the one that is chosen, once, and no leave for any other. */
+    void picks() {
+        Intent any = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try {
+            startActivityForResult(any, PICK);
+        } catch (ActivityNotFoundException e) {
+            app.unread();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        Uri file = code == PICK && result == RESULT_OK && data != null ? data.getData() : null;
+        if (file == null) return;
+        ContentResolver files = getContentResolver();
+        App app = this.app;
+        // Where it lies may be far away: nothing waits for it.
+        new Thread(
+                        () -> {
+                            byte[] bytes = bytes(files, file);
+                            getMainExecutor()
+                                    .execute(
+                                            () -> {
+                                                if (bytes == null) {
+                                                    app.unread();
+                                                } else {
+                                                    app.read(bytes);
+                                                }
+                                            });
+                        },
+                        "file")
+                .start();
+    }
+
+    /** What is in it, up to one byte more than is taken, or null. A private key may be in it by mistake. */
+    private static byte[] bytes(ContentResolver files, Uri file) {
+        byte[] room = new byte[MOST];
+        try (InputStream in = files.openInputStream(file)) {
+            if (in == null) return null;
+            int all = 0;
+            for (int n = 0; n >= 0 && all < MOST; n = in.read(room, all, MOST - all)) all += n;
+            return Arrays.copyOf(room, all);
+        } catch (IOException | RuntimeException e) {
+            // Another app gives it, which may do as it likes. Its words are not for the log.
+            Log.w("codearena", "a file could not be read");
+            return null;
+        } finally {
+            Arrays.fill(room, (byte) 0);
+        }
+    }
+
     void camera() {
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            app.go(Shown.What.CAMERA);
+            app.camera(true);
         } else {
             requestPermissions(new String[] {Manifest.permission.CAMERA}, ASK_CAMERA);
         }
@@ -303,11 +482,7 @@ public final class Main extends Activity {
         super.onRequestPermissionsResult(code, names, answers);
         boolean may = answers.length > 0 && answers[0] == PackageManager.PERMISSION_GRANTED;
         if (code == ASK_CAMERA) {
-            if (may) {
-                app.go(Shown.What.CAMERA);
-            } else {
-                words(getString(R.string.no_camera), null);
-            }
+            app.camera(may);
         } else if (code == ASK_NOTICES && may) {
             app.mayNotify();
         }
@@ -348,7 +523,7 @@ public final class Main extends Activity {
     }
 
     /** A channel of its own for the page: its lines come in at Engine.page, which has no word for a yes. */
-    private void connect() {
+    private void opens() {
         WebMessagePort[] ends = web.createWebMessageChannel();
         ends[0].setWebMessageCallback(
                 new WebMessagePort.WebMessageCallback() {
@@ -404,7 +579,7 @@ public final class Main extends Activity {
         /** Called for a leaf the page turned too: the channel is made once for each page that was loaded. */
         @Override
         public void onPageFinished(WebView view, String url) {
-            if (port == null && Files.isPage(url)) connect();
+            if (port == null && Files.isPage(url)) opens();
         }
 
         /** The page's own process ended, for want of memory or by a fault: the screen is made anew. */

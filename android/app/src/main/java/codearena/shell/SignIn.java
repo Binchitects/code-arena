@@ -20,20 +20,30 @@ final class SignIn {
 
     Step step = Step.FORM;
     String url = "";
-    String address = "";
     String user = "";
     String budget = DOLLARS;
 
     /** A key made in Arena is pasted, in the place of name and password. */
     boolean pasted;
 
-    /** The engine's sentence to it; none: empty. */
+    /** The engine's sentence to it; none: empty. Whether it says what went wrong. */
     String text = "";
 
-    /** The certificate that is looked at. */
+    boolean failed;
+
+    /** What stands under "Connection". */
+    final Way way = new Way();
+
+    /** The certificate nobody here knows, which is looked at: its number, its own name, whether it is a CA. */
     String sha256 = "";
 
     String name = "";
+    boolean ca = true;
+
+    /** The Arena the engine knows a way to, and that way. */
+    private String known = "";
+
+    private Runnable knows = () -> {};
 
     /** What was typed is with the engine, which has not said yet how it ended. */
     private boolean going;
@@ -77,18 +87,34 @@ final class SignIn {
     /** What was typed cannot go to the engine. */
     void refuses(String why) {
         to(Step.FORM, why);
+        failed = true;
     }
 
-    /** The engine's show_signin. Whether another picture is to be drawn; if not, only empty fields may have been filled. */
-    boolean heard(String state, String url, String address, String text) {
+    /** What the engine knows of the Arena with that address, for the form's empty places. */
+    void knows(String url, String address, Cert cert, String from, String offer) {
+        known = url;
+        knows = () -> way.knows(address, cert, from, offer);
+        // The words come when they come: what the person typed meanwhile stays.
+        types(this.url.isEmpty() ? url : this.url);
+    }
+
+    /** Arena's address as it stands there now. The way to another Arena than that one is not this one's. */
+    void types(String url) {
+        this.url = url;
+        if (!url.isEmpty() && url.equals(known)) {
+            knows.run();
+        } else {
+            way.knows("", null, "", "");
+        }
+    }
+
+    /** The engine's show_signin. Whether another picture is to be drawn. */
+    boolean heard(String state, String text) {
         Step before = step;
         String said = this.text;
         switch (state) {
             case "ready":
-                // The computer's words for the form come when they come: what the person typed meanwhile stays, and so
-                // does what goes on.
-                if (this.url.isEmpty()) this.url = url;
-                if (this.address.isEmpty() && this.url.equals(url)) this.address = address;
+                // The words for the form change nothing in what goes on.
                 if (!going) to(Step.FORM, text);
                 break;
             case "working":
@@ -100,11 +126,13 @@ final class SignIn {
             case "done":
                 going = false;
                 left = false;
+                way.counts();
                 to(Step.DONE, text);
                 break;
             case "failed":
                 going = false;
                 to(Step.FORM, text);
+                failed = true;
                 break;
             default:
                 return false;
@@ -113,7 +141,8 @@ final class SignIn {
     }
 
     /** The engine's show_ca. */
-    void looks(String sha256, String name, String text) {
+    void looks(String sha256, String name, boolean ca, String text) {
+        this.ca = ca;
         this.sha256 = sha256;
         this.name = name;
         to(Step.CA, text);
@@ -122,5 +151,6 @@ final class SignIn {
     private void to(Step step, String text) {
         this.step = step;
         this.text = text;
+        failed = false;
     }
 }

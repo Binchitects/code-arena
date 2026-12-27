@@ -1,5 +1,5 @@
 //! Signing in to Arena and out again, with the engine from outside as the app has it: the shell's lines go in, the
-//! stand-in Arena is what answers. Its name resolves nowhere: it is reached by its network address.
+//! stand-in Arena is what answers. Its name resolves nowhere: it is reached by its IP address.
 #![allow(clippy::unwrap_used)]
 
 use std::path::Path;
@@ -506,6 +506,435 @@ fn a_certificate_that_no_yes_could_make_right_is_only_said() {
     let p = phone(dir.path(), &[]);
     p.password(&arena, PASSWORD);
     p.says("failed", words::NO_CA_SHOWN);
+    assert_eq!(arena.world().bytes, 0);
+}
+
+/// What the shell does with a file or a pasted text: its bytes beside the line, and the engine's word on them.
+impl Phone {
+    fn gives(&self, arena: &Arena, bytes: &[u8]) -> Value {
+        self.shell.forget();
+        let m = json!({"type": "shell_cert", "url": arena.url()});
+        self.engine.shell(m.to_string().as_bytes(), Some(Zeroizing::new(bytes.to_vec())));
+        self.shell.shell(|m| m["type"] == "show_cert")
+    }
+
+    /// Given, looked at, and said yes to: its number.
+    fn trusts(&self, arena: &Arena, name: &str) -> String {
+        let shown = self.gives(arena, &stand_in::pem(&format!("{name}.pem")));
+        assert_eq!(shown["state"], "look", "{shown}");
+        let sha256 = shown["sha256"].as_str().unwrap().to_string();
+        assert_eq!(sha256, hex(&stand_in::ca_der(name)));
+        self.say(json!({"type": "shell_cert_use", "sha256": sha256, "use": "yes"}), None);
+        sha256
+    }
+
+    fn password_with(&self, arena: &Arena, cert: &str) {
+        let m =
+            json!({"type": "shell_signin", "url": arena.url(), "address": arena.at.ip(), "cert": cert, "user": USER});
+        self.say(m, Some(PASSWORD));
+    }
+
+    fn connection(&self, m: &Value) -> (String, String) {
+        let mut m = m.clone();
+        m["type"] = json!("shell_connection");
+        self.say(m, None);
+        let m = self.shell.shell(|m| m["type"] == "show_connection");
+        (m["state"].as_str().unwrap().into(), m["text"].as_str().unwrap().into())
+    }
+
+    fn settings(&self) -> Value {
+        self.shell.forget();
+        self.engine.page(br#"{"type": "page_open", "what": "settings"}"#);
+        self.shell.shell(|m| m["type"] == "show_settings")
+    }
+}
+
+const NAMES: [&str; 2] = ["arena.invalid", "gateway.arena.invalid"];
+
+/// An Arena at home whose name resolves nowhere: its IP address and its certificate are given, a CA of its own, a
+/// self-signed one that is no CA, and one as openssl makes it. Both names are reached with it, and the next engine
+/// knows it still.
+#[test]
+fn an_arena_with_a_certificate_of_its_own_is_signed_in_to_by_name_and_number() {
+    for (serves, after, given, counts) in
+        [("arena", &[][..], "ca", "ca"), ("own", &[], "own", "own"), ("own-default", &[], "own-default", "own")]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let arena = Arena::with(serves, after, 0);
+        let p = phone(dir.path(), &[]);
+        let sha256 = p.trusts(&arena, given);
+        p.password_with(&arena, &sha256);
+        p.done();
+        let gateway = arena.asked("GET /v1/models");
+        assert!(gateway.host.starts_with("gateway.arena.invalid"), "{given}: {}", gateway.host);
+        drop(p);
+        let p = phone(dir.path(), &[]);
+        let cert = p.settings()["arena"].clone();
+        assert_eq!((&cert["cert"]["sha256"], &cert["cert"]["kind"]), (&json!(sha256), &json!(counts)), "{cert}");
+        assert_eq!((&cert["address"], &cert["from"]), (&json!("127.0.0.1"), &Value::Null));
+        // Asked for no second time, as nothing is said of it.
+        p.password(&arena, PASSWORD);
+        p.done();
+        p.sign_out();
+        p.says("ready", words::SIGNED_OUT);
+        assert!(!dir.path().join("arena-ca.pem").exists());
+    }
+}
+
+/// A CA that has a server's name in it too vouches for Arena's certificate as any other does: trusted once, the sign-in
+/// goes through, and it is not asked about for ever.
+#[test]
+fn an_unknown_ca_with_a_name_of_its_own_is_trusted_as_a_ca() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("named-ca-arena", &["named-ca"], 0);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    let shown = p.ca();
+    assert_eq!((&shown["text"], &shown["kind"]), (&json!(words::UNKNOWN_CA), &Value::Null));
+    assert_eq!(shown["sha256"], hex(&stand_in::ca_der("named-ca")));
+    p.trust(shown["sha256"].as_str().unwrap(), true);
+    p.done();
+    assert_eq!(p.settings()["arena"]["cert"]["kind"], "ca");
+}
+
+/// A certificate as openssl makes it when it is told a name alone: it is marked as a CA and has no name of a server in
+/// it. That is said where it is looked at, and when it answers: never that another one answers.
+#[test]
+fn a_certificate_with_no_name_of_a_server_in_it_is_said_to_be_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("own-bare", &[], 0);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    p.says("failed", words::NO_SERVER_NAME);
+    let shown = p.gives(&arena, &stand_in::pem("own-bare.pem"));
+    assert_eq!((&shown["state"], &shown["kind"], &shown["names"]), (&json!("look"), &json!("ca"), &json!([])));
+    assert_eq!(shown["text"], words::names_no_server(NAMES[0], NAMES[1]));
+    // Used all the same.
+    let sha256 = p.trusts(&arena, "own-bare");
+    p.password_with(&arena, &sha256);
+    p.says("failed", words::NO_SERVER_NAME);
+    assert_eq!(arena.world().bytes, 0);
+}
+
+/// Opened from the shell's own settings, the form begins with what is known, as it does when the page opens it.
+#[test]
+fn the_form_opened_from_the_settings_says_what_is_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("own", &[], 0);
+    let p = phone(dir.path(), &[]);
+    let form = || {
+        p.shell.forget();
+        p.say(json!({"type": "shell_signin_form"}), None);
+        p.shell.shell(|m| m["type"] == "show_signin")
+    };
+    assert_eq!(form(), json!({"type": "show_signin", "state": "ready"}));
+    let own = p.trusts(&arena, "own");
+    p.password_with(&arena, &own);
+    p.done();
+    let m = form();
+    assert_eq!((&m["state"], &m["url"], &m["cert"]["sha256"]), (&json!("ready"), &json!(arena.url()), &json!(own)));
+}
+
+/// The wrong one, one that is over, one that is for one of the names alone: said in words, and not a byte of the
+/// person's goes there.
+#[test]
+fn a_certificate_that_is_not_the_right_one_is_said_and_nothing_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = phone(dir.path(), &[]);
+    let arena = Arena::with("own", &[], 0);
+    let [name, gateway] = NAMES;
+    for wrong in ["own-other", "ca"] {
+        let sha256 = p.trusts(&arena, wrong);
+        p.password_with(&arena, &sha256);
+        p.says("failed", &words::another_answers(name));
+    }
+    // One a yes was not said to is not used, and one nobody gave is asked for again.
+    let sha256 = p.gives(&arena, &stand_in::pem("own.pem"))["sha256"].as_str().unwrap().to_string();
+    p.password_with(&arena, &sha256);
+    p.says("failed", words::ADD_IT_AGAIN);
+    p.say(json!({"type": "shell_cert_use", "sha256": sha256, "use": "no"}), None);
+    p.password_with(&arena, &sha256);
+    p.says("failed", words::ADD_IT_AGAIN);
+    // Chosen, and then the screen was left.
+    p.trusts(&arena, "own");
+    p.leaves();
+    p.password_with(&arena, &sha256);
+    p.says("failed", words::ADD_IT_AGAIN);
+    assert_eq!(arena.world().bytes, 0);
+
+    // One that is over is not even taken when it is given, and nothing is shown to say yes to when it answers.
+    let over = p.gives(&arena, &stand_in::pem("own-expired.pem"));
+    assert_eq!((&over["state"], &over["text"]), (&json!("not_valid"), &json!(words::NOT_VALID_TODAY)));
+    p.say(json!({"type": "shell_cert_use", "sha256": over["sha256"], "use": "yes"}), None);
+    p.password_with(&arena, over["sha256"].as_str().unwrap());
+    p.says("failed", words::ADD_IT_AGAIN);
+    let arena = Arena::with("own-expired", &[], 0);
+    p.password(&arena, PASSWORD);
+    p.says("failed", words::EXPIRED);
+    assert_eq!(arena.world().bytes, 0);
+
+    // For one of the two names: that is said when it is read. All the same it can be used, and only the answers fail.
+    let arena = Arena::with("own-one-name", &[], 0);
+    let shown = p.gives(&arena, &stand_in::pem("own-one-name.pem"));
+    assert_eq!((&shown["names"], &shown["text"]), (&json!([name]), &json!(words::not_for_answers(gateway))));
+    let sha256 = p.trusts(&arena, "own-one-name");
+    p.password_with(&arena, &sha256);
+    p.says("done", words::NO_GATEWAY);
+}
+
+/// A private key in the file: refused in words, nothing of it told or written anywhere.
+#[test]
+fn a_private_key_in_the_file_is_refused_and_never_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("own", &[], 0);
+    let p = phone(dir.path(), &[]);
+    let mut both = stand_in::pem("own.pem");
+    both.extend(stand_in::pem("own.key"));
+    for bytes in [stand_in::pem("own.key"), both] {
+        let m = p.gives(&arena, &bytes);
+        assert_eq!(m, json!({"type": "show_cert", "state": "refused", "text": words::HOLDS_A_KEY}));
+    }
+    let key = String::from_utf8(stand_in::pem("own.key")).unwrap();
+    let line = key.lines().nth(1).unwrap();
+    assert!(!p.hears.all.lock().unwrap().contains(line));
+    for (name, bytes) in files(dir.path()) {
+        assert!(!holds(&bytes, line), "{name}");
+    }
+    let m = p.gives(&arena, b"hello");
+    assert_eq!(m["text"], words::NO_CERTIFICATE);
+}
+
+/// With nothing given, a certificate that signed itself is shown with its own number, and counts as exactly that one.
+#[test]
+fn a_self_signed_certificate_that_answers_is_shown_and_trusted_as_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("own-default", &[], 0);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    let shown = p.ca();
+    let sha256 = hex(&stand_in::ca_der("own-default"));
+    assert_eq!(
+        (&shown["sha256"], &shown["kind"], &shown["text"]),
+        (&json!(sha256), &json!("own"), &json!(words::UNKNOWN_OWN))
+    );
+    assert_eq!(arena.world().bytes, 0);
+    p.trust(&sha256, true);
+    p.done();
+    assert_eq!(p.settings()["arena"]["cert"]["kind"], "own");
+    // Another one with the same names and the same mark as a CA is asked about anew.
+    let port = arena.at.port();
+    drop(arena);
+    let other = Arena::with("own-other", &[], port);
+    p.password(&other, PASSWORD);
+    assert_eq!(p.ca()["sha256"], hex(&stand_in::ca_der("own-other")));
+    assert_eq!(other.world().bytes, 0);
+}
+
+/// In the settings, signed in: tried before it is kept; what does not work stays unkept, but for
+/// the person's own word.
+#[test]
+fn the_connection_is_changed_while_signed_in_once_it_was_tried() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("own", &[], 0);
+    let p = phone(dir.path(), &[]);
+    assert_eq!(p.connection(&json!({"cert": "keep"})), ("failed".into(), words::NOT_SIGNED_IN.into()));
+    let own = p.trusts(&arena, "own");
+    p.password_with(&arena, &own);
+    p.done();
+    let file = || std::fs::read(dir.path().join("arena.wrapped")).unwrap();
+    let before = file();
+    let [name, _] = NAMES;
+    let address = Some(arena.at.ip());
+    let right = ("ok".into(), words::answers_at(name, address));
+    assert_eq!(p.connection(&json!({"address": arena.at.ip(), "cert": "keep"})), right);
+    assert_eq!(file(), before, "nothing was changed");
+
+    let failed = |text: String| ("failed".to_string(), text);
+    assert_eq!(p.connection(&json!({"cert": "none"})), failed(words::nobody_knows_it(name)));
+    let other = p.trusts(&arena, "own-other");
+    assert_eq!(p.connection(&json!({"cert": other})), failed(words::another_answers(name)));
+    let nobody = words::silent_at(name, "127.0.0.9".parse().ok(), arena.at.port());
+    assert_eq!(p.connection(&json!({"address": "127.0.0.9", "cert": "keep"})), failed(nobody));
+    assert_eq!(p.connection(&json!({"address": "", "cert": "keep"})), failed(words::name_leads_nowhere(name)));
+    assert_eq!(p.connection(&json!({"address": "home", "cert": "keep"})), failed(words::BAD_NETWORK_ADDRESS.into()));
+    assert_eq!(p.connection(&json!({"cert": "theirs"})), failed(words::computer_silent(None)));
+    assert_eq!(file(), before);
+
+    // Kept all the same, which was said of the one that failed; then the right one once more.
+    let kept = p.connection(&json!({"cert": other, "anyway": true}));
+    assert_eq!(kept, ("ok".into(), words::KEPT_UNTRIED.into()));
+    assert_eq!(p.settings()["arena"]["cert"]["sha256"], other);
+    let own = p.trusts(&arena, "own");
+    assert_eq!(p.connection(&json!({"cert": own})), right);
+    assert_eq!(p.connection(&json!({"cert": "none", "anyway": true})).0, "ok");
+    assert_eq!(p.settings()["arena"].get("cert"), None);
+    assert!(!dir.path().join("arena-ca.pem").exists());
+}
+
+/// Killed between the two files of a change: the certificate that is there is not the one that was meant, and counts
+/// for nothing.
+#[test]
+fn a_certificate_that_does_not_belong_to_the_sign_in_counts_for_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("own", &[], 0);
+    let p = phone(dir.path(), &[]);
+    let own = p.trusts(&arena, "own");
+    p.password_with(&arena, &own);
+    p.done();
+    drop(p);
+    std::fs::write(dir.path().join("arena-ca.pem"), stand_in::pem("own-default.pem")).unwrap();
+    let p = phone(dir.path(), &[]);
+    assert_eq!(p.settings()["arena"].get("cert"), None);
+    p.password(&arena, PASSWORD);
+    assert_eq!(p.ca()["sha256"], json!(own));
+}
+
+/// Killed between the two files of a sign-in that has a certificate, where one without was: the certificate that lies
+/// there was given for another sign-in, maybe for another Arena, and counts for nothing. A file as the version before
+/// wrote it, which had no number in it, still has its certificate.
+#[test]
+fn a_certificate_that_lies_beside_a_sign_in_without_one_counts_for_nothing() {
+    let (dir, certs, arena) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&arena, PASSWORD);
+    p.done();
+    assert_eq!(p.settings()["arena"].get("cert"), None);
+    assert!(!dir.path().join("arena-ca.pem").exists());
+    drop(p);
+    std::fs::write(dir.path().join("arena-ca.pem"), stand_in::pem("other-ca.pem")).unwrap();
+    let p = phone(dir.path(), &[certs.path()]);
+    assert_eq!(p.settings()["arena"].get("cert"), None, "a certificate nobody gave for this sign-in counts");
+    drop(p);
+
+    rewritten(dir.path(), |written| written["v"] = json!(1));
+    let p = phone(dir.path(), &[certs.path()]);
+    assert_eq!(p.settings()["arena"]["cert"]["sha256"], hex(&stand_in::ca_der("other-ca")));
+}
+
+/// The file of the sign-in, changed as another version or another program would have written it.
+fn rewritten(folder: &Path, change: impl FnOnce(&mut Value)) {
+    let file = folder.join("arena.wrapped");
+    let mut written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    change(&mut written);
+    std::fs::write(&file, written.to_string()).unwrap();
+}
+
+/// A sign-in as 2.13.0 kept it for an Arena that signed its certificate itself: that one lies where a CA belongs, and
+/// is none. It counts as the server's own from now on, so that the sign-in goes on and its key vouches for nothing.
+#[test]
+fn a_servers_own_certificate_that_was_kept_as_a_ca_counts_as_itself() {
+    let (dir, certs, good) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&good, PASSWORD);
+    p.done();
+    drop(p);
+    let arena = Arena::with("own", &[], 0);
+    std::fs::write(dir.path().join("arena-ca.pem"), stand_in::pem("own.pem")).unwrap();
+    let gateway = arena.url().replace("arena", "gateway.arena");
+    rewritten(dir.path(), |w| (w["v"], w["url"], w["gateway"]) = (json!(1), json!(arena.url()), json!(gateway)));
+    let p = phone(dir.path(), &[]);
+    let cert = p.settings()["arena"]["cert"].clone();
+    assert_eq!((&cert["kind"], &cert["sha256"]), (&json!("own"), &json!(hex(&stand_in::ca_der("own")))), "{cert}");
+    let right = ("ok".into(), words::answers_at(NAMES[0], Some(arena.at.ip())));
+    assert_eq!(p.connection(&json!({"address": arena.at.ip(), "cert": "keep"})), right);
+    drop(p);
+
+    // An address in the file that shows one name and asks another is nobody's sign-in.
+    rewritten(dir.path(), |w| w["url"] = json!(arena.url().replace("://", "://arena.invalid:x@elsewhere.")));
+    let p = phone(dir.path(), &[]);
+    assert!(p.settings()["arena"].is_null());
+}
+
+/// A certificate that is taken away counts for nothing from then on: the next thing that is asked is asked with
+/// clients that do not know it, and Arena hears nothing.
+#[test]
+fn a_certificate_that_was_taken_away_lets_nothing_more_through() {
+    for given in ["ca", "own"] {
+        let dir = tempfile::tempdir().unwrap();
+        let arena = if given == "ca" { Arena::with("arena", &[], 0) } else { Arena::with("own", &[], 0) };
+        let p = phone(dir.path(), &[]);
+        let sha256 = p.trusts(&arena, given);
+        p.password_with(&arena, &sha256);
+        p.done();
+        p.engine.page(br#"{"type": "page_ready"}"#);
+        p.engine.page(br#"{"type": "arena_models", "n": 1}"#);
+        p.shell.page(|m| m["type"] == "arena_models" && m["n"] == 1 && m["error"].is_null());
+        assert_eq!(p.connection(&json!({"cert": "none", "anyway": true})).0, "ok");
+        let (asked, lines) = {
+            let w = arena.world();
+            (w.asked.len(), w.lines)
+        };
+        for n in 2..5 {
+            p.engine.page(json!({"type": "arena_models", "n": n}).to_string().as_bytes());
+            p.shell.page(move |m| ["arena_models", "app_note"].contains(&m["type"].as_str().unwrap()) && m["n"] == n);
+        }
+        let w = arena.world();
+        assert_eq!((w.asked.len(), w.lines), (asked, lines), "{given}: {:?}", w.asked.last().map(|a| &a.path));
+    }
+}
+
+/// Two were looked at, and the yes names the first: it is no yes to the one that is looked at now, and none to the
+/// first, which is not looked at any more. Neither counts, and nothing is sent.
+#[test]
+fn a_yes_counts_for_the_certificate_that_is_looked_at_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("own", &[], 0);
+    let p = phone(dir.path(), &[]);
+    let number = |name: &str| {
+        let shown = p.gives(&arena, &stand_in::pem(&format!("{name}.pem")));
+        assert_eq!(shown["state"], "look", "{shown}");
+        shown["sha256"].as_str().unwrap().to_string()
+    };
+    let (first, second) = (number("own"), number("own-other"));
+    p.say(json!({"type": "shell_cert_use", "sha256": first, "use": "yes"}), None);
+    for cert in [&first, &second] {
+        p.password_with(&arena, cert);
+        p.says("failed", words::ADD_IT_AGAIN);
+    }
+    // A yes to the one that is looked at is none to the other, though that one is the server's.
+    p.say(json!({"type": "shell_cert_use", "sha256": second, "use": "yes"}), None);
+    p.password_with(&arena, &first);
+    p.says("failed", words::ADD_IT_AGAIN);
+    let w = arena.world();
+    assert_eq!((w.lines, w.bytes, w.asked.len()), (0, 0, 0));
+    assert!(!dir.path().join("arena-ca.pem").exists() && !dir.path().join("arena.wrapped").exists());
+}
+
+/// Arena's own certificate, shown behind one that its key made: it is no CA, and is not offered as one.
+#[test]
+fn a_certificate_that_is_no_ca_is_not_offered_as_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("by-arena", &["arena"], 0);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    p.says("failed", words::NO_CA_SHOWN);
+    assert_eq!(arena.world().bytes, 0);
+}
+
+/// A CA whose time is over is not offered, and one that was given before its time was over does not count after it.
+#[test]
+fn a_ca_whose_time_is_over_is_not_offered_and_does_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let arena = Arena::with("old-ca-arena", &["old-ca"], 0);
+    let p = phone(dir.path(), &[]);
+    p.password(&arena, PASSWORD);
+    p.says("failed", words::EXPIRED);
+    assert_eq!(arena.world().bytes, 0);
+    assert_eq!(p.gives(&arena, &stand_in::pem("old-ca.pem"))["state"], "not_valid");
+    drop(p);
+
+    // Signed in while it was good, as the version before wrote it down.
+    let (dir, certs, good) = known();
+    let p = phone(dir.path(), &[certs.path()]);
+    p.password(&good, PASSWORD);
+    p.done();
+    drop(p);
+    std::fs::write(dir.path().join("arena-ca.pem"), stand_in::pem("old-ca.pem")).unwrap();
+    let gateway = arena.url().replace("arena", "gateway.arena");
+    rewritten(dir.path(), |w| (w["v"], w["url"], w["gateway"]) = (json!(1), json!(arena.url()), json!(gateway)));
+    let p = phone(dir.path(), &[]);
+    let said = p.connection(&json!({"address": arena.at.ip(), "cert": "keep"}));
+    assert_eq!(said, ("failed".into(), words::EXPIRED.into()));
     assert_eq!(arena.world().bytes, 0);
 }
 

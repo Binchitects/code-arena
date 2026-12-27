@@ -126,11 +126,16 @@ export function groups(rows: readonly Row[], now: number): Groups {
   return out;
 }
 
+const newer = (a: Row, b: Row) => b.updated - a.updated || (a.row < b.row ? -1 : 1);
+
+/** The last few there are, to go on with. */
+export const newest = (rows: readonly Row[], most: number): Row[] => [...rows].sort(newer).slice(0, most);
+
 /** History: every row by its day, the newest first. */
 export function days(rows: readonly Row[], now: number): { day: string; rows: Row[] }[] {
   const out: { day: string; rows: Row[] }[] = [];
   let last: number | undefined;
-  for (const r of [...rows].sort((a, b) => b.updated - a.updated || (a.row < b.row ? -1 : 1))) {
+  for (const r of [...rows].sort(newer)) {
     const d = dayOf(r.updated);
     if (d !== last) out.push({ day: dayWords(r.updated, now), rows: [] });
     last = d;
@@ -180,3 +185,11 @@ export const openWords = (r: Row): string => (r.open && !r.write ? (OPEN[r.open]
 /** An answer's first line for the list: without the signs of its Markdown. */
 export const firstWords = (line: string): string =>
   line.replace(/^\s*(#{1,6}\s+|>\s+|[-*+]\s+|\d+[.)]\s+)+/, "").replace(/\*\*|__|`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+
+/** A row as it is read out, one button: what it is, how it stands, where, and `time` in words. */
+export function saidOf(r: Row, time: string): string {
+  const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+  const stands = r.state === "waiting" || r.state === "working" ? r.now || stateWords(r.state) : stateWords(r.state);
+  const files = r.files?.count ? (r.files.count === 1 ? "1 file changed" : `${r.files.count} files changed`) : "";
+  return [r.title || "Chat without a title", lower(stands), lower(whatOf(r)), folderName(r.folder), openWords(r), files, time].filter(Boolean).join(", ");
+}
