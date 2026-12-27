@@ -360,7 +360,8 @@ async fn a_message_that_waited_for_models_that_never_came_is_told_there_are_none
     say(page, json!({"type": "send", "text": "hello"})).await;
     let told = until(page, |v| v["type"] == "notice").await;
     let text = told["text"].as_str().unwrap_or("");
-    assert!(text.starts_with("The gateway lists no model"), "{text}");
+    // Not that it lists none: it answered with no list.
+    assert!(text.starts_with("The gateway could not be asked for its models"), "{text}");
 }
 
 #[tokio::test]
