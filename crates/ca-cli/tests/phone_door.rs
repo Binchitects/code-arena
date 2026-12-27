@@ -1582,8 +1582,10 @@ impl Line {
 fn said_by_phones() -> Vec<Value> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/phone");
     let mut all = Vec::new();
-    for file in std::fs::read_dir(dir).expect("the examples") {
-        let path = file.expect("a file").path();
+    let mut files: Vec<_> = std::fs::read_dir(dir).expect("the examples").map(|f| f.expect("a file").path()).collect();
+    // In the same order on every disk: a session is followed before it is left.
+    files.sort();
+    for path in files {
         if path.extension().is_some_and(|e| e == "jsonl") {
             let text = std::fs::read_to_string(&path).expect("read");
             let lines = text.lines().map(|l| serde_json::from_str::<Value>(l).expect("json"));
