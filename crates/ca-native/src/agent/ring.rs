@@ -103,7 +103,8 @@ impl Window {
     /// The share of the window it compacts at: the one set, or a smaller one where a large window is let grow to so
     /// many tokens only (0: only when needed).
     pub fn compacts_at(&self) -> u64 {
-        match (self.limit * 100).checked_div(self.size) {
+        // To the nearest: 80% of 32,768 is 26,214 tokens, which is 80% and not 79.
+        match (self.limit * 100 + self.size / 2).checked_div(self.size) {
             Some(share) if self.limit > 0 => self.at.min(share.max(1)),
             _ => self.at,
         }
@@ -870,6 +871,13 @@ mod tests {
             "compact": {"at": 80, "target": 25, "source": "default", "account": null, "reserve": 8_192, "tokens": 200_000}}));
         assert_eq!((w.size, w.reserve, w.compacts_at(), w.level()), (256_000, 8_192, 78, Level::Near));
         assert!(compacts(&w).starts_with("Compacts at 200K tokens, 78% of this window"), "{}", compacts(&w));
+        // A share that comes to a whole number of tokens a hair under it is said as it was set.
+        for (size, tokens) in [(32_768, 26_214), (131_072, 104_857)] {
+            let w = w.with(&json!({"type": "status", "context": {"used": 9_000, "size": size, "compact_at": 80},
+                "compact": {"at": 80, "target": 25, "source": "default", "reserve": 4_096, "tokens": tokens}}));
+            assert_eq!(w.compacts_at(), 80, "{size}");
+            assert_eq!(compacts(&w), "Compacts at 80% (the default), and always before a message would not fit.");
+        }
         // An older session says no tokens: the share set.
         let w = w.with(&json!({"compact": {"at": 80, "target": 25}}));
         assert_eq!(w.compacts_at(), 80);

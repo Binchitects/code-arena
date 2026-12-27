@@ -40,8 +40,12 @@ async fn ide_with(home: &Path, folder: &Path, gateway: &str, model: &str) -> (Ki
 async fn ide_opened(home: &Path, folder: &Path, gateway: &str, model: &str, more: &[&str]) -> (Kill, Page) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
     c.env("CODE_ARENA_HOME", home).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
-    for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE"] {
+    for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE", "ARENA_MODEL"] {
         c.env_remove(v);
+    }
+    // None named: the first one listed is the chat's.
+    if !model.is_empty() {
+        c.env("ARENA_MODEL", model);
     }
     let mut child = c
         .args(["ide", "--no-open", "-C"])
@@ -51,7 +55,6 @@ async fn ide_opened(home: &Path, folder: &Path, gateway: &str, model: &str, more
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", gateway)
-        .env("ARENA_MODEL", model)
         .stderr(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn()
@@ -611,4 +614,34 @@ async fn a_chat_opened_again_is_the_model_it_was_left_with_and_in_that_ones_wind
     let step = seen.iter().find(|v| v["type"] == "step_end").expect("a step");
     assert_eq!((&step["context"]["size"], &step["context"]["model"]), (&json!(256_000), &json!("small")), "{step}");
     assert_eq!(arena.requests().last().expect("asked")["model"], "small");
+}
+
+/// A chat whose model nobody chose (it is the first one listed), and that model no longer served: the first one that
+/// is takes its place, with its own window and its own levels of thinking, and the next message is asked of it. A
+/// model the person named stays theirs.
+#[tokio::test]
+async fn a_model_nobody_chose_that_is_no_longer_listed_gives_way_with_the_next_ones_window_and_thinking() {
+    let arena = Arena::new();
+    let server = arena.serve().await;
+    let (home, folder) = setup(json!({"agent.thinking": "high"}));
+    // Once, so that the models are known as the next one starts.
+    {
+        let (_child, mut page) = ide_with(home.path(), folder.path(), &server.uri(), "").await;
+        listed(&mut page).await;
+    }
+    arena.models.lock().expect("lock").remove(0);
+    let (_child, mut page) = ide_with(home.path(), folder.path(), &server.uri(), "").await;
+    let page = &mut page;
+    let mut seen = vec![];
+    let is = |v: &Value| matches!(v["type"].as_str(), Some("state" | "status")) && v["model"] == "small";
+    let now = until_seen(page, &mut seen, is).await;
+    assert_eq!(seen[0]["model"], "large", "as it was kept: {}", seen[0]);
+    assert_eq!(window(&now), json!(["small", "small", 256_000, 8_000, 200_000]), "{now}");
+    assert_eq!(now["thinking"], "default", "a level it has not: {now}");
+    say(page, json!({"type": "send", "text": "one"})).await;
+    until(page, |v| v["type"] == "turn_end").await;
+    let asked = arena.requests();
+    let last = asked.last().expect("asked");
+    assert_eq!(last["model"], "small");
+    assert!(last.get("reasoning_effort").is_none() && last.get("thinking").is_none(), "{last}");
 }

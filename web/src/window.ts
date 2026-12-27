@@ -14,7 +14,8 @@ export const percent = (c: Context | undefined): number => (c?.size ? Math.min(1
 export function compactsAt(c: Context | undefined, k: Compact | undefined): number | undefined {
   const at = c?.compact_at || undefined;
   if (!at || !c?.size || !k?.tokens) return at;
-  return Math.min(at, Math.max(1, Math.floor((100 * k.tokens) / c.size)));
+  // To the nearest: 80% of 32,768 is 26,214 tokens, which is 80% and not 79.
+  return Math.min(at, Math.max(1, Math.round((100 * k.tokens) / c.size)));
 }
 
 /** The line about it: "12K of 256K tokens · compacts at 80%". */

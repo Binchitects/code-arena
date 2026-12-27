@@ -31,7 +31,10 @@ test("a switch from a model of a million tokens to one of 256 thousand, and back
   assert.equal(s.session.context?.size, 256_000);
   assert.equal(ringTip(s.session.context, s.session.compact), "Context of small: 5%, 12K of 256K tokens, compacts at 78%");
   s.onMessage(status("small", 32_768, 26_214));
-  assert.equal(windowLine(s.session.context!, s.session.compact), "12K of 33K tokens · compacts at 79%");
+  // The share the person set is said as set: its tokens are a whole number, a hair under it.
+  assert.equal(windowLine(s.session.context!, s.session.compact), "12K of 33K tokens · compacts at 80%");
+  s.onMessage(status("small", 131_072, 104_857));
+  assert.equal(compactsAt(s.session.context, s.session.compact), 80);
   s.onMessage(status("large", 1_000_000, 200_000));
   assert.equal(compactsAt(s.session.context, s.session.compact), 20);
 });
