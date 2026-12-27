@@ -199,7 +199,7 @@ and in the app's settings, where it can be changed while you are signed in.
   server's own when it is self-signed. PEM or DER, 64 KB at most. Of a whole chain the CA on
   top is taken; a file with several that do not belong together is refused. The app shows whom it is for, who made it,
   until when it is good and its SHA-256, and it counts only once you have pressed **Use it**. It counts for this Arena
-  alone. One that is expired is refused, and one whose time ends later counts for nothing from then on. A certificate that
+  alone. One that is expired is refused, and one whose time ends later stops counting soon after. A certificate that
   is not marked as a CA counts as the server's own and vouches for no other. A file with a private key in it is refused,
   and nothing of it is kept: that key belongs on the server and nowhere else.
 
