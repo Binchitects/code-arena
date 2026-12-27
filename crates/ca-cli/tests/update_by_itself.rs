@@ -4,7 +4,7 @@
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use sha2::Digest;
@@ -16,6 +16,17 @@ struct Installed {
     server: MockServer,
 }
 
+/// The program copied by a process of its own: a file this one wrote may still be held open by a child another test is
+/// starting, and running it then fails with "Text file busy".
+fn copied(to: &Path) {
+    let built = env!("CARGO_BIN_EXE_code-arena");
+    if cfg!(windows) {
+        std::fs::copy(built, to).expect("copied");
+    } else {
+        assert!(Command::new("cp").arg(built).arg(to).status().expect("cp runs").success());
+    }
+}
+
 impl Installed {
     async fn new() -> Installed {
         let home = tempfile::tempdir().expect("home");
@@ -24,7 +35,7 @@ impl Installed {
         for d in ["home/config", "home/data"] {
             std::fs::create_dir_all(home.path().join(d)).expect("folder");
         }
-        std::fs::copy(env!("CARGO_BIN_EXE_code-arena"), bin.join("code-arena")).expect("the program");
+        copied(&bin.join("code-arena"));
         Installed { home, server: MockServer::start().await }
     }
 

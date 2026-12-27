@@ -15,7 +15,7 @@ impl Inside {
         let bin = home.path().join("extensions/binchitects.binchitects-code-arena-9.9.9-linux-x64/bin");
         std::fs::create_dir_all(&bin).expect("folder");
         let inside = Inside { home, bin };
-        std::fs::copy(env!("CARGO_BIN_EXE_code-arena"), inside.program()).expect("the program");
+        copied(&inside.program());
         std::fs::write(inside.bin.join("installed-by"), "vscode\n").expect("written");
         inside
     }
@@ -45,6 +45,17 @@ impl Inside {
 
     fn beside(&self) -> Vec<String> {
         names(&self.bin)
+    }
+}
+
+/// The program copied by a process of its own: a file this one wrote may still be held open by a child another test is
+/// starting, and running it then fails with "Text file busy".
+fn copied(to: &Path) {
+    let built = env!("CARGO_BIN_EXE_code-arena");
+    if cfg!(windows) {
+        std::fs::copy(built, to).expect("copied");
+    } else {
+        assert!(Command::new("cp").arg(built).arg(to).status().expect("cp runs").success());
     }
 }
 
