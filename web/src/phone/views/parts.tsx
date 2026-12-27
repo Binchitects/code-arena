@@ -9,6 +9,7 @@ import { clock, lasts, lastsLong } from "../when";
 import { has, serves, topWays } from "../may";
 import { REST, STATE } from "../signs";
 import { searchWords } from "../status";
+import { way } from "../way";
 
 /** The time, told anew twice a minute: for "12 min". */
 export const [minute, setMinute] = createSignal(Date.now());
@@ -88,7 +89,7 @@ export function BackHead(props: { title: string; sub?: JSX.Element; bare?: boole
       <header class="ph-head back">
         <IconButton icon="arrow-left" label="Back" onClick={goBack} />
         <div class="ph-head-words">
-          <h1 dir="auto">{props.title}</h1>
+          <h1 dir={way(props.title)}>{props.title}</h1>
           <Show when={props.sub}><div class="ph-head-sub">{props.sub}</div></Show>
         </div>
         {props.children}
@@ -100,7 +101,7 @@ export function BackHead(props: { title: string; sub?: JSX.Element; bare?: boole
 
 /** The head of a part of a list. `own`: its words are the person's, not the app's. */
 export function Section(props: { title: string; count?: JSX.Element; own?: boolean }) {
-  return <h2 class="ph-sec" classList={{ own: props.own }} dir={props.own ? "auto" : undefined}>{props.title} <Show when={props.count}><span class="ph-count">{props.count}</span></Show></h2>;
+  return <h2 class="ph-sec" classList={{ own: props.own }} dir={props.own ? way(props.title) : undefined}>{props.title} <Show when={props.count}><span class="ph-count">{props.count}</span></Show></h2>;
 }
 
 /** How many lines came and went; one that is none is not said. */
@@ -147,11 +148,11 @@ export function RowView(props: { row: Row; time: "lasts" | "clock"; ask?: boolea
     <div class="ph-row" classList={{ card: card() }} data-state={r().state}>
       <button type="button" class="ph-row-open" aria-label={said()} onClick={() => goTo(screenOfRow(r()))}>
         <Sign row={r()} />
-        <span class="ph-row-title" dir="auto">{r().title || "Chat without a title"}</span>
+        <span class="ph-row-title" dir={way(r().title)}>{r().title || "Chat without a title"}</span>
         <span class="ph-row-time">{time()}</span>
         <span class="ph-row-about">{about(r(), props.cost === true, !card())}</span>
         <Show when={r().files?.count}><Counts of={r().files!} /></Show>
-        <Show when={first()}><span class="ph-row-first" dir="auto">{first()}</span></Show>
+        <Show when={first()}><span class="ph-row-first" dir={way(first())}>{first()}</span></Show>
       </button>
       <Show when={card() && r().ask && serves(app, "answer") && has(app, "answer")}>
         <button type="button" class="primary ph-row-ask" onClick={() => openQuestion(r().row, r().ask)}>Open the question</button>

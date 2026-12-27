@@ -16,6 +16,7 @@ import { clock, moment } from "../when";
 import { BoxView } from "./box";
 import { ChatHead, asksBeside, second } from "./chat-head";
 import { Counts, Nothing, Waits, minute } from "./parts";
+import { way } from "../way";
 
 export function Chat() {
   const past = () => screen().at === "chat" && "before" in screen();
@@ -142,7 +143,7 @@ function Thread() {
             </div>
           </Show>
           <Show when={asksBeside()}>
-            <Asks title="A question waits for you" open={() => openQuestion(o().row, openRow()!.ask)}><p dir="auto">{openRow()!.now}</p></Asks>
+            <Asks title="A question waits for you" open={() => openQuestion(o().row, openRow()!.ask)}><p dir={way(openRow()!.now)}>{openRow()!.now}</p></Asks>
           </Show>
           <Show when={session.running && o().lost === undefined && !speaks()}>
             <div class="working" role="status"><span class="spinner" aria-hidden="true" /> Working</div>
@@ -191,8 +192,8 @@ function One(props: { item: Item; index: number }) {
           </div>
         )}
       </Match>
-      <Match when={x("notice")}>{(n) => <div class="notice" dir="auto">{n().text}</div>}</Match>
-      <Match when={x("error")}>{(e) => <div class="error" dir="auto">{e().text}</div>}</Match>
+      <Match when={x("notice")}>{(n) => <div class="notice" dir={way(n().text)}>{n().text}</div>}</Match>
+      <Match when={x("error")}>{(e) => <div class="error" dir={way(e().text)}>{e().text}</div>}</Match>
     </Switch>
   );
 }
@@ -206,7 +207,7 @@ function User(props: { text: string; note: boolean; files: number }) {
   const shown = () => (long() && !whole() ? `${props.text.split("\n").slice(0, 12).join("\n").slice(0, LONG).trimEnd()}…` : props.text);
   return (
     <div class="user" classList={{ note: props.note }}>
-      <div dir="auto">{shown()}</div>
+      <div dir={way(shown())}>{shown()}</div>
       <Show when={long()}>
         <button type="button" class="link" onClick={() => setWhole(!whole())}>{whole() ? "Show less" : "Show all"}</button>
       </Show>
@@ -294,7 +295,7 @@ const ANSWERS: Record<string, string> = { mode: "Settled on the computer", gone:
 function Asks(props: { title: string; open?: () => void; children?: JSX.Element; why?: string }) {
   return (
     <div class="card ask ph-ask" role="group" aria-label="A question waits for you">
-      <strong class="ask-title"><Codicon name="question" /> <span dir="auto">{props.title}</span></strong>
+      <strong class="ask-title"><Codicon name="question" /> <span dir={way(props.title)}>{props.title}</span></strong>
       {props.children}
       <Show when={props.open} fallback={<p class="muted">{props.why}</p>}>
         {(open) => (

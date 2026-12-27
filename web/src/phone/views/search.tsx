@@ -8,6 +8,7 @@ import { type Found, foundOf, parted } from "../found";
 import { moment } from "../when";
 import { searchWords } from "../status";
 import { IconButton, Nothing, Scroll, Section, Trouble, Waits, minute } from "./parts";
+import { way } from "../way";
 
 /** How many chats the hits are in. */
 const chats = (hits: Found["hits"]) => {
@@ -64,10 +65,10 @@ export function Search() {
                 {(h) => (
                   <div class="ph-row">
                     <button type="button" class="ph-row-open ph-hit" onClick={() => goTo({ at: "chat", row: h.row, ...(h.before ? { before: h.before } : {}) })}>
-                      <span class="ph-row-title" dir="auto">{h.title || "Chat without a title"}</span>
+                      <span class="ph-row-title" dir={way(h.title)}>{h.title || "Chat without a title"}</span>
                       <span class="ph-row-time">{h.at ? moment(h.at, minute()) : ""}</span>
                       <span class="ph-row-about">{folderName(h.folder)}</span>
-                      <span class="ph-hit-text" dir="auto"><For each={parted(h.text, s().words)}>{(p) => (p.hit ? <mark>{p.text}</mark> : p.text)}</For></span>
+                      <span class="ph-hit-text" dir={way(h.text)}><For each={parted(h.text, s().words)}>{(p) => (p.hit ? <mark>{p.text}</mark> : p.text)}</For></span>
                     </button>
                   </div>
                 )}

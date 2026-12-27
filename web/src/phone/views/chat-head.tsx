@@ -7,6 +7,7 @@ import { facesOf, serves, stateLine } from "../may";
 import type { Face } from "../nav";
 import { folderName } from "../rows";
 import { BackHead, Trouble } from "./parts";
+import { way } from "../way";
 
 /** Seconds, while something on the screen counts them. */
 export const [second, setSecond] = createSignal(Date.now());
@@ -43,7 +44,7 @@ export function ChatHead(props: { on: Face }) {
         <BackHead
           bare
           title={title()}
-          sub={<><span dir="auto">{where()}</span><Show when={state()}><span class="ph-dot">·</span><span classList={{ "ph-live": session.running && !open()!.lost, "ph-asks": waits() }} role={session.running && !waits() ? undefined : "status"}>{state()}</span></Show></>}
+          sub={<><span dir={way(where())}>{where()}</span><Show when={state()}><span class="ph-dot">·</span><span classList={{ "ph-live": session.running && !open()!.lost, "ph-asks": waits() }} role={session.running && !waits() ? undefined : "status"}>{state()}</span></Show></>}
         />
         <div class="ph-tabs" role="tablist" aria-label="This chat">
           <For each={facesOf(app, openRow(), open(), props.on)}>

@@ -221,7 +221,8 @@ export const SCREENS = {
 
 // ---- the run ----
 
-/** What an eye may miss: something wider than the phone, words cut at their side, a button too small for a finger. */
+/** What an eye may miss: something wider than the phone, words cut at their side or at their beginning, a button too small for a
+ * finger. */
 const CHECK = `(() => {
   const bad = []; const w = innerWidth;
   const shown = (e) => e.checkVisibility({ visibilityProperty: true }) && !e.closest("[hidden]");
@@ -234,6 +235,14 @@ const CHECK = `(() => {
     if ((r.right > w + 1 || r.left < -1) && !inside(e)) bad.push("over the edge: " + e.tagName + "." + e.className + " " + Math.round(r.left) + ".." + Math.round(r.right));
     if (e.matches("button, input:not([type=checkbox]):not([type=radio]), select, textarea, .question-option, .ph-check") && !e.matches(".prose *, .user .link") && (r.height < 43.5 || r.width < 43.5)) bad.push("small: " + e.tagName + "." + e.className + " " + Math.round(r.width) + "x" + Math.round(r.height) + " " + e.innerText.slice(0, 20));
     if (e.matches("textarea, input:not([type=checkbox]):not([type=radio])") && parseFloat(getComputedStyle(e).fontSize) < 16) bad.push("words under 16px: " + e.className);
+    // One line that ends in dots: what is left out is its end, in whichever direction its words run.
+    const cs = getComputedStyle(e);
+    const first = !e.matches(".sr") && cs.textOverflow === "ellipsis" && cs.whiteSpace === "nowrap" && e.scrollWidth > e.clientWidth + 1 ? document.createTreeWalker(e, NodeFilter.SHOW_TEXT).nextNode() : null;
+    if (first && first.data.length) {
+      const sign = document.createRange(); sign.setStart(first, 0); sign.setEnd(first, 1);
+      const c = sign.getBoundingClientRect();
+      if (c.width && (c.right > r.right + 1 || c.left < r.left - 1)) bad.push("cut at its beginning: " + e.tagName + "." + e.className + " " + e.innerText.slice(0, 20));
+    }
   }
   return [...new Set(bad)];
 })()`;

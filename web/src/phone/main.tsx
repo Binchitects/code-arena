@@ -22,6 +22,7 @@ import { Search } from "./views/search";
 import { Work } from "./views/work";
 import "../style.css";
 import "./phone.css";
+import { way } from "./way";
 
 /** The keyboard is up: what frames the words gives way to them. A web view says it by its height alone: it is little, or
  * less than it was at this width, while somewhere is written. A press beside the words takes the focus from them before
@@ -127,7 +128,7 @@ function Status() {
 function Notes() {
   return (
     <div class="ph-notes" classList={{ up: ["chat", "new"].includes(screen().at) }} role="status" aria-live="polite">
-      <For each={notes()}>{(n) => <button type="button" onClick={() => unnote(n.id)}><span dir="auto">{n.text}</span><Codicon name="close" /></button>}</For>
+      <For each={notes()}>{(n) => <button type="button" onClick={() => unnote(n.id)}><span dir={way(n.text)}>{n.text}</span><Codicon name="close" /></button>}</For>
     </div>
   );
 }

@@ -8,6 +8,7 @@ import { arenaAnswers, has, pcName, serves } from "../may";
 import { send } from "../../stream";
 import { Words } from "./box";
 import { BackHead, Mark, Nothing, Scroll, TitleBar, Waits } from "./parts";
+import { way } from "../way";
 
 const [folders, setFolders] = createSignal<Folder[]>();
 const [trouble, setTrouble] = createSignal<string>();
@@ -104,7 +105,7 @@ const ARENA = "This chat goes through Arena: no files, no commands.";
 function Pick(props: { on: boolean; name: string; sub?: string; words?: boolean; onClick: () => void }) {
   return (
     <button type="button" class="ph-option" role="radio" aria-checked={props.on} onClick={props.onClick}>
-      <span class="ph-item-words"><span dir="auto">{props.name}</span><Show when={props.sub}><span class="muted ph-small" classList={{ path: !props.words }}>{props.sub}</span></Show></span>
+      <span class="ph-item-words"><span dir={way(props.name)}>{props.name}</span><Show when={props.sub}><span class="muted ph-small" classList={{ path: !props.words }}>{props.sub}</span></Show></span>
       <Show when={props.on}><Codicon name="check" /></Show>
     </button>
   );

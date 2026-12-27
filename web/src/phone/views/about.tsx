@@ -11,6 +11,7 @@ import { lasts } from "../when";
 import { BESIDE, STEP, WITH } from "../signs";
 import { ChatHead, title } from "./chat-head";
 import { BackHead, Nothing, Round, Scroll, Section, Waits, minute } from "./parts";
+import { way as reads } from "../way";
 
 const MODES: Record<string, string> = {
   ask: "Asks before it changes a file or runs a command",
@@ -71,7 +72,7 @@ export function About() {
             {(g) => (
               <section class="ph-section">
                 <Section title="Goal" />
-                <p dir="auto">{g().text}</p>
+                <p dir={reads(g().text)}>{g().text}</p>
                 <p class="muted ph-small">{[`${g().turns === 1 ? "1 turn" : `${g().turns} turns`} so far`, JOB[g().status] ?? g().status].join(" · ")}</p>
                 <Show when={has(app, "work") && g().status !== "done"}>
                   <div class="buttons">
@@ -91,7 +92,7 @@ export function About() {
                     {(s) => (
                       <li data-status={s.status}>
                         <Show when={s.status !== "working"} fallback={<span class="spinner" aria-hidden="true" />}><Codicon name={STEP[s.status] ?? STEP.todo!} /></Show>
-                        <span dir="auto">{s.title}</span>
+                        <span dir={reads(s.title)}>{s.title}</span>
                         <span class="sr">{s.status}</span>
                       </li>
                     )}
@@ -119,7 +120,7 @@ export function About() {
                 {(l) => (
                   <div class="ph-item-row">
                     <span class="ph-mark"><Codicon name="sync" /></span>
-                    <div class="ph-item-words"><span dir="auto">{l.prompt}</span><span class="muted ph-small">{[l.every_words, l.runs ? `${l.runs} runs` : ""].filter(Boolean).join(" · ")}</span></div>
+                    <div class="ph-item-words"><span dir={reads(l.prompt)}>{l.prompt}</span><span class="muted ph-small">{[l.every_words, l.runs ? `${l.runs} runs` : ""].filter(Boolean).join(" · ")}</span></div>
                     <Show when={has(app, "work")}><Round class="ph-stop" label="Stop" onClick={() => does({ type: "loop_stop", id: l.id })} /></Show>
                   </div>
                 )}
@@ -140,8 +141,8 @@ function AgentRow(props: { a: Agent }) {
     <div class="ph-item-row">
       <Stands state={a().status} />
       <button type="button" class="ph-item-words" onClick={() => goTo({ at: "task", row: open()!.row, id: a().id })}>
-        <span dir="auto">{a().title}</span>
-        <span class="muted ph-small" dir="auto">{words()}</span>
+        <span dir={reads(a().title)}>{a().title}</span>
+        <span class="muted ph-small" dir={reads(words())}>{words()}</span>
       </button>
       <Show when={a().status === "working" && has(app, "answer")}><Round class="ph-stop" label="Stop" onClick={() => does({ type: "agent_task_stop", id: a().id })} /></Show>
     </div>
@@ -196,8 +197,8 @@ export function Task() {
           {(s) => (
             <Show when={!s().error && (s().prompt || s().report || s().work)} fallback={<Nothing title={s().error ?? s().text ?? "Nothing is known of this task"} />}>
               <div class="ph-thread-in">
-                <Show when={s().prompt}><div class="user" dir="auto">{s().prompt}</div></Show>
-                <Show when={steps(s()).length}><ul class="ph-work"><For each={steps(s())}>{(w) => <li dir="auto">{w}</li>}</For></ul></Show>
+                <Show when={s().prompt}><div class="user" dir={reads(s().prompt)}>{s().prompt}</div></Show>
+                <Show when={steps(s()).length}><ul class="ph-work"><For each={steps(s())}>{(w) => <li dir={reads(w)}>{w}</li>}</For></ul></Show>
                 <Show when={s().report} fallback={<p class="notice">It has not reported yet.</p>}>{(r) => <Prose text={r()} />}</Show>
                 <Show when={own()?.ask && has(app, "answer")}>
                   <div class="buttons"><button type="button" class="primary" onClick={() => openQuestion(own()!.row, own()!.ask)}>Open the question</button></div>

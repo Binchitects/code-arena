@@ -518,8 +518,10 @@
   font-size: 17px;
   font-weight: 600;
   line-height: 1.25;
-  /* Beside the way back, whichever way its words run. */
-  text-align: left;
+  /* Beside the way back, whichever way its words run: as wide as its words, and no wider than its room. Then what the
+     dots leave out is its end, also when it is read from the right. */
+  width: fit-content;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1147,8 +1149,8 @@
   margin-inline: 0;
 }
 
-.ph .user [dir="auto"],
-.ph .user[dir="auto"] {
+.ph .user [dir],
+.ph .user[dir] {
   text-align: start;
 }
 

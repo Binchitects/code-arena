@@ -8,6 +8,7 @@ import { app, boxFor, goTo, keepDrafts, open, openRow, queue, sendTo, setQueue, 
 import { boxOf, pcName, saidToo } from "../may";
 import { saysOf, wordsOf } from "../waits";
 import { IconButton, Round } from "./parts";
+import { way } from "../way";
 
 /** Words of the person's: as tall as they are, up to some lines; 16 px, so that no phone zooms into it. */
 export function Words(props: { value: string; label: string; hint: string; locked?: boolean; onInput: (text: string) => void; rows?: number; focus?: boolean }) {
@@ -206,8 +207,8 @@ function OneWaits(props: { row: Waiting; rows: Waiting[]; only: boolean; chosen:
     <li classList={{ chosen: props.chosen }}>
       <Show when={text() !== undefined} fallback={
         <button type="button" class="ph-wait" aria-expanded={props.chosen} onClick={props.choose}>
-          <span class="ph-wait-words" classList={{ whole: props.chosen }} dir="auto">{props.row.text}</span>
-          <Show when={notes()}><span class="muted ph-small ph-wait-of" dir="auto">{notes()}</span></Show>
+          <span class="ph-wait-words" classList={{ whole: props.chosen }} dir={way(props.row.text)}>{props.row.text}</span>
+          <Show when={notes()}><span class="muted ph-small ph-wait-of" dir={way(notes())}>{notes()}</span></Show>
         </button>
       }>
         <div class="ph-write">
