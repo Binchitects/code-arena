@@ -103,8 +103,24 @@ fn name_of(path: &str) -> &str {
 }
 
 /// A folder within another, as a path.
-fn join(dir: &str, name: &str) -> String {
+pub(crate) fn join(dir: &str, name: &str) -> String {
     if dir.ends_with(['/', '\\']) { format!("{dir}{name}") } else { format!("{dir}/{name}") }
+}
+
+/// Folders with those whose names begin with a dot last, each part in the order it had.
+pub fn dots_last(folders: Vec<String>) -> Vec<String> {
+    let (dots, mut plain): (Vec<String>, Vec<String>) = folders.into_iter().partition(|f| f.starts_with('.'));
+    plain.extend(dots);
+    plain
+}
+
+/// The dialog's title: in a window on a host it names the host, whose folders these are.
+pub fn title(host: Option<&str>) -> String {
+    on(host, "Open Folder")
+}
+
+fn on(host: Option<&str>, words: &str) -> String {
+    host.map_or_else(|| words.to_string(), |h| format!("{words} on {}", crate::remote::short(h)))
 }
 
 /// Whether what is typed is a whole path to go to: `/…`, `~`, `~/…`, `C:\…`, `C:/…`.
@@ -234,6 +250,7 @@ fn dialog_over(ui: Ui, send: &Send, m: &Value) {
         .filter(|e| e["dir"] == true)
         .filter_map(|e| e["name"].as_str().map(str::to_string))
         .collect();
+    let folders = dots_last(folders);
     let h = home(ui);
     let purpose = st.purpose.get_untracked();
     let mut items = st.recent.with_untracked(|r| rows(&dir, m["parent"].as_str(), &folders, r, h.as_deref()));
@@ -262,7 +279,7 @@ fn dialog_over(ui: Ui, send: &Send, m: &Value) {
         }
     };
     let send = send.clone();
-    quick::pick(title)
+    quick::pick(&on(crate::remote::host_now().as_deref(), title))
         .placeholder(&format!("{}: type to narrow, or a whole path", tilde(&dir, h.as_deref())))
         .items(items)
         .free(|typed| {
@@ -518,6 +535,15 @@ mod tests {
         // The top has no "..", and its folders are not given a second "/".
         let top = rows("/", None, &["etc".into()], &[], None);
         assert_eq!(top.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["open:/", "go:/etc"]);
+    }
+
+    #[test]
+    fn the_dialog_names_the_host_its_folders_are_on_and_lists_the_dot_folders_last() {
+        assert_eq!(title(None), "Open Folder");
+        assert_eq!(title(Some("sara@devbox:2222")), "Open Folder on devbox");
+        assert_eq!(on(Some("sara@devbox"), "Add Folder to Workspace"), "Add Folder to Workspace on devbox");
+        let all = [".cache", "app", ".ssh", "lib"].map(str::to_string).to_vec();
+        assert_eq!(dots_last(all), ["app", "lib", ".cache", ".ssh"]);
     }
 
     #[test]
