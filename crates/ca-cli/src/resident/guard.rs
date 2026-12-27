@@ -2,7 +2,8 @@
 //! `pet.instance` (which only the person may read) where it listens on 127.0.0.1 and with which key it is spoken to.
 //!
 //! - One word a connection, a line of at most [`MOST`] bytes:
-//!   `{"key", "verb": "pet" | "stop" | "ping" | "moved" | "room"}`, answered `{"ok": true, "version", …}`. A key that is not its own is not answered.
+//!   `{"key", "verb": "pet" | "stop" | "ping" | "moved" | "room"}`, answered `{"ok": true, "version", …}`. A key that is
+//!   not its own is not answered.
 //! - An IDE joins with `{"key", "verb": "join", "protocol", "version", "pid", "folder"}` and is answered `{"ok": true}`,
 //!   or `{"ok": false, "why": "version"}` by one of another version; lines go both ways after it (`ides.rs`).
 //!

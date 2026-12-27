@@ -525,9 +525,9 @@ fn the_process_makes_room_for_an_update_and_comes_back_unless_phones_were_switch
     assert_eq!(on.make_room(first), 1, "there is none");
 
     assert!(on.phone("come-back").status.success());
-    let second = pid_of(&on);
-    assert_ne!(second, first);
-    assert_eq!(on.make_room(second), 0);
+    // Its number may be the first one's again: Windows gives them out anew.
+    assert!(on.lends().is_some(), "it answers");
+    assert_eq!(on.make_room(pid_of(&on)), 0);
     assert!(on.phone("off").status.success());
     let out = on.phone("come-back");
     assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
