@@ -36,6 +36,12 @@ MOVES = ("window_animation_scale", "transition_animation_scale", "animator_durat
 DRAWN = 1
 # How long a phone's lock stays open before the phone counts as open.
 SETTLED = 10
+# The word the try-out build is started with, so that in the emulator its screens with a secret are in a picture too
+# (Main.java). The app that is given out knows no such word, and on a phone the try-out build does not hear it either.
+PICTURES = "pictures"
+EMULATOR = "ranchu"
+# A certificate nobody keeps a key of, as one line of base64: the protocol's own example.
+CERT = ROOT / "crates/ca-cli/tests/fixtures/phone/show_cert.jsonl"
 PAIR = re.compile(os.environ.get("PAIR_WORDS") or r"connect a computer|pair a computer|add a computer|^read the code$", re.IGNORECASE)
 
 
@@ -169,7 +175,7 @@ class Part:
         self.says = node.get("content-desc") or ""
         self.id = (node.get("resource-id") or "").rpartition("/")[2]
         self.enabled = node.get("enabled") == "true"
-        self.secret = node.get("password") == "true" or self.id in ("pair_code", "pair_digits")
+        self.secret = node.get("password") == "true" or self.id in ("pair_code", "pair_digits", "cert_text")
         x, y, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds") or "[0,0][0,0]"))
         self.room = right > x and bottom > y
         self.middle = ((x + right) // 2, (y + bottom) // 2)
@@ -238,8 +244,8 @@ class Android:
         return high, wide
 
     def picture(self, name: str) -> None:
-        """What a person sees, kept in OUT. A screen that shows a secret is black in it, by the app's own doing: of
-        pairing, of signing in and of a certificate there is none, and no build of the app allows one."""
+        """What a person sees, kept in OUT. A screen that shows a secret is black in it, by the app's own doing, but
+        in the try-out build in the emulator, which `opens` asks for it: what stands on these is made up for the walk."""
         out = os.environ.get("OUT")
         if not out:
             return
@@ -276,6 +282,10 @@ class Android:
         self.shell("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS", may_fail=True)
         self.shell("logcat", "-b", "crash", "-c", may_fail=True)
         self.shell("logcat", "-b", "events", "-c", may_fail=True)
+        hardware = self.shell("getprop", "ro.hardware", may_fail=True).strip()
+        if hardware != EMULATOR:
+            print(f"pairing, signing in and the certificate will be black in their pictures: this is {hardware or 'no emulator'}",
+                  flush=True)
         self.opens()
 
     def awake(self) -> None:
@@ -305,7 +315,13 @@ class Android:
         self.shell("input", "keyevent", "KEYCODE_ENTER")
 
     def opens(self) -> None:
-        self.shell("am", "start", "-W", "-n", SCREEN)
+        self.shell("am", "start", "-W", "-n", SCREEN, "--ez", PICTURES, "true")
+
+    def keyboard_away(self) -> None:
+        """Android's keyboard lies over what is pressed next: Back puts it away, and nothing else while it is up."""
+        if "mInputShown=true" in self.shell("dumpsys", "input_method", may_fail=True):
+            self.shell("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(DRAWN)
 
     def pid(self) -> str:
         return self.shell("pidof", APP, may_fail=True).strip()
@@ -319,25 +335,31 @@ class Android:
             lambda part: PAIR.search(part.text) or PAIR.search(part.says)))
         self.picture("first-start")
         self.tap(opens)
+        wait("the screen that connects a computer", lambda: self.named("pair_code"))
+        self.picture("pair")
         self.press("pair_code")
         self.shell("input", "text", code)
         wait("the code in its field", lambda: self.find(lambda part: part.id == "pair_code" and code in part.text))
         self.press("pair_go")
+        wait("pairing's question", lambda: self.named("pair_allow"))
+        self.picture("pair-question")
         self.press("pair_allow")
 
     def digits(self) -> str:
         found = wait("the six digits", lambda: self.named("pair_digits"))
+        self.picture("pair-digits")
         return found.text.replace(" ", "")
 
     def paired(self) -> None:
         wait("paired", lambda: self.word("Paired"))
+        self.picture("paired")
         self.press("pair_close")
 
     def shows(self, title: str) -> None:
         wait(f"“{title}” on the screen", lambda: self.word(title))
 
     def own_screens(self, title: str) -> None:
-        """The app's own screens that are no secret, by day and at night."""
+        """The app's own screens, by day and at night; signed out, Connection is the sign-in's."""
         self.picture("list")
         self.tap(wait("the page's button for the settings", lambda: self.find(
             lambda part: "Settings" in (part.text, part.says))))
@@ -346,6 +368,8 @@ class Android:
         # Signed out, it opens the sign-in with its fold open: two fields of it are there.
         self.press("connection")
         wait("the IP address under Connection", lambda: self.named("arena_address"))
+        self.picture("sign-in")
+        self.certificate()
         self.press("bar_back")
         self.press("open_about")
         wait("About", lambda: self.named("open_licences"))
@@ -366,6 +390,24 @@ class Android:
         self.picture("list-at-night")
         self.shell("cmd", "uimode", "night", "no")
         self.shows(title)
+
+    def certificate(self) -> None:
+        """A certificate pasted under Connection, looked at and said yes to; leaving the sign-in forgets it."""
+        text = json.loads(CERT.read_text("utf-8").splitlines()[0])["m"]["der"]
+        self.press("cert_paste")
+        wait("the field a certificate is pasted into", lambda: self.named("cert_text"))
+        self.picture("certificate-paste")
+        self.press("cert_text")
+        self.shell("input", "text", text)
+        wait("the certificate in its field", lambda: self.find(
+            lambda part: part.id == "cert_text" and text[-16:] in part.text), 2 * LONG)
+        self.keyboard_away()
+        self.press("cert_read")
+        wait("the certificate to look at", lambda: self.named("cert_yes"))
+        self.picture("certificate")
+        self.press("cert_yes")
+        wait("the certificate under Connection", lambda: self.named("arena_address") and self.word("arena.invalid"))
+        self.picture("sign-in-with-certificate")
 
     def turned_and_back(self, title: str) -> None:
         before = self.pid()
@@ -542,7 +584,7 @@ def walk(computer: Computer, phone: Android | Engine) -> None:
     step("paired by the pasted code, and the computer's list is there")
     if phone.own_screens:
         phone.own_screens(TITLE)
-        step("the settings, Connection, About and the licences, by day and at night")
+        step("the settings, Connection with a certificate, About and the licences, by day and at night")
     else:
         print("not tried here: the app's own screens", flush=True)
     if phone.turned_and_back:
@@ -598,8 +640,17 @@ def read_right() -> None:
     # What the walk presses by its name is there under that name.
     names = (ROOT / "android/app/src/main/res/values/ids.xml").read_text("utf-8")
     walks = Path(__file__).read_text("utf-8")
-    for name in re.findall(r'(?:press|named)\("(\w+)"\)', walks):
+    for name in re.findall(r'(?:press|named)\("(\w+)"\)', walks) + re.findall(r'part\.id == "(\w+)"', walks):
         assert f'name="{name}"' in names or name == "aerr_wait", name
+    # The word for the pictures is the one the app hears, and the certificate is one line a keyboard can type.
+    shell = ROOT / "android/app/src/main/java/codearena/shell/Main.java"
+    assert f'String PICTURES = "{PICTURES}";' in shell.read_text("utf-8")
+    assert f'String EMULATOR = "{EMULATOR}";' in shell.read_text("utf-8")
+    said = []
+    phone.opens()
+    assert said == [("shell", f"am start -W -n {SCREEN} --ez pictures true")], said
+    text = json.loads(CERT.read_text("utf-8").splitlines()[0])["m"]
+    assert text["state"] == "look" and re.fullmatch(r"[A-Za-z0-9+/=]{100,1000}", text["der"]), text
 
 
 def main() -> int:

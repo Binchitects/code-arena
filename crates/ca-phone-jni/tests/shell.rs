@@ -268,3 +268,45 @@ fn no_sentence_names_a_command() {
         assert!(!w.contains("code-arena") && !w.contains('`') && !w.contains("--"), "{w}");
     }
 }
+
+/// What a build's own file says of picturing a screen with a secret (`res/values/bools.xml` of a source set).
+fn pictures(set: &str) -> String {
+    let text = read(&format!("../{set}/res/values/bools.xml"));
+    text.split("<bool name=\"pictures\">").nth(1).unwrap().split('<').next().unwrap().to_string()
+}
+
+/// A screen with a secret is in a picture in one build alone: the try-out's, which is never given out, in Android's
+/// emulator, started with the word for it. The build that is given out has no file that says yes, and no way to one.
+#[test]
+fn only_the_try_out_build_in_the_emulator_lets_a_secret_be_pictured() {
+    assert_eq!((pictures("main").as_str(), pictures("debug").as_str()), ("false", "true"));
+    // No other kind of build has files of its own, and the build's own words make none and turn nothing round.
+    let sets = main_folder().join("..");
+    let mut kinds: Vec<String> =
+        std::fs::read_dir(&sets).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    kinds.sort();
+    assert_eq!(kinds, ["debug", "main", "test"]);
+    let build = std::fs::read_to_string(sets.join("../build.gradle")).unwrap();
+    for never in ["pictures", "resValue", "sourceSets", "buildConfig", "debuggable", "initWith"] {
+        assert!(!build.contains(never), "{never}");
+    }
+    let files = java();
+    let uses = |word: &str| -> Vec<&str> {
+        files.iter().flat_map(|(n, t)| std::iter::repeat_n(n.as_str(), t.matches(word).count())).collect()
+    };
+    let main = &files.iter().find(|(n, _)| n == "Main.java").unwrap().1;
+    // The flag is set at one place, and what takes it off is said once, by the build first and by the emulator next.
+    assert_eq!(uses("FLAG_SECURE"), ["Main.java"]);
+    assert_eq!(uses("R.bool.pictures"), ["Main.java"]);
+    assert!(method(main, "private void guard(").contains("setFlags(secret && !pictured ? flag : 0, flag)"));
+    assert_eq!(main.matches("pictured = ").count(), 1);
+    assert!(
+        main.contains(
+            "pictured = getResources().getBoolean(R.bool.pictures) && EMULATOR.equals(Build.HARDWARE) && asksForPictures();"
+        ),
+        "the build says it first"
+    );
+    assert!(main.contains("String EMULATOR = \"ranchu\";"));
+    // The camera's own picture is in none, whoever asks.
+    assert!(files.iter().find(|(n, _)| n == "Scan.java").unwrap().1.contains("picture.setSecure(true);"));
+}

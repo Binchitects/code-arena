@@ -62,8 +62,20 @@ public final class Main extends Activity {
     /** Where a newer version of the app is given out: this address and never one that came from anywhere. */
     private static final String RELEASES = "https://github.com/Binchitects/code-arena/releases/latest";
 
+    /**
+     * What the walk in Android's emulator starts the try-out build with (scripts/android-emulator.py), so that there is
+     * a picture of its screens of pairing and of signing in too. The app that is given out knows no such word.
+     */
+    private static final String PICTURES = "pictures";
+
+    /** Android's emulator, by the name of its hardware: on no phone a screen with a secret can be pictured. */
+    private static final String EMULATOR = "ranchu";
+
     private App app;
     private WebView web;
+
+    /** A screen that shows a secret can be pictured all the same: the try-out build in the emulator, asked to. */
+    private boolean pictured;
 
     /** All there is, behind Android's bars too. */
     private FrameLayout frame;
@@ -142,6 +154,8 @@ public final class Main extends Activity {
             // The picture among the recent apps would show a chat to whoever holds the phone, locked app or not.
             setRecentsScreenshotEnabled(false);
         }
+        // First what the build itself says, which is no in every one but the try-out's (res/values/bools.xml).
+        pictured = getResources().getBoolean(R.bool.pictures) && EMULATOR.equals(Build.HARDWARE) && asksForPictures();
         // A screen that is made anew was given its link before.
         if (saved == null) takes(getIntent());
         app.shows(this);
@@ -175,6 +189,15 @@ public final class Main extends Activity {
         if (line == null) return;
         brought.add(line);
         app.makesRoom();
+    }
+
+    private boolean asksForPictures() {
+        try {
+            return getIntent().getBooleanExtra(PICTURES, false);
+        } catch (RuntimeException e) {
+            // Another app packs what it likes: what cannot be unpacked asks for nothing.
+            return false;
+        }
     }
 
     private static byte[] shared(Intent intent) {
@@ -353,7 +376,7 @@ public final class Main extends Activity {
     /** secret: no picture of the screen can be made. alone: where Android can, no other app draws over it. */
     private void guard(boolean secret, boolean alone) {
         int flag = WindowManager.LayoutParams.FLAG_SECURE;
-        getWindow().setFlags(secret ? flag : 0, flag);
+        getWindow().setFlags(secret && !pictured ? flag : 0, flag);
         if (Build.VERSION.SDK_INT >= 31) getWindow().setHideOverlayWindows(alone);
     }
 
