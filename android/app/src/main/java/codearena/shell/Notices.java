@@ -31,6 +31,7 @@ final class Notices {
         Intent wiped = new Intent(app, Stay.class).setAction(Stay.WIPED);
         return new Notification.Builder(app, RUNS)
                 .setSmallIcon(R.drawable.notice)
+                .setColor(app.getColor(R.color.accent))
                 .setContentTitle(app.getString(R.string.app_name))
                 .setContentText(app.getString(R.string.runs_now))
                 .setShowWhen(false)

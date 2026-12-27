@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's mark on its tile, sharp at any size: the geometry and the colours of scripts/make-icons.py. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <path
+        android:pathData="M284,64 H740 A220,220 0 0 1 960,284 V740 A220,220 0 0 1 740,960 H284 A220,220 0 0 1 64,740 V284 A220,220 0 0 1 284,64 Z"
+        android:strokeColor="#FF3E4E6C"
+        android:strokeWidth="8">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#FF0B0E15"
+                android:endX="512"
+                android:endY="960"
+                android:startColor="#FF1C263A"
+                android:startX="512"
+                android:startY="64"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M372,330 L212,512 L372,694 M652,330 L812,512 L652,694"
+        android:strokeColor="#FF4C94EC"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="84" />
+    <path
+        android:fillColor="#FFBEDCFF"
+        android:pathData="M512,312 L546,478 L640,512 L546,546 L512,712 L478,546 L384,512 L478,478 Z" />
+</vector>

@@ -1,11 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A prompt's mark and its line, in one colour as Android wants a notice's icon. -->
+<!-- The mark without its tile, in one colour as Android wants a notice's icon: heavier, as make-icons.py has the small ones. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M4,6 L5.8,4.2 L13.6,12 L5.8,19.8 L4,18 L10,12 Z M13,17 H20 V19.6 H13 Z" />
+    android:viewportWidth="854"
+    android:viewportHeight="854">
+    <group
+        android:translateX="-85"
+        android:translateY="-85">
+        <path
+            android:pathData="M372,330 L212,512 L372,694 M652,330 L812,512 L652,694"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="112" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M512,296 L570,454 L660,512 L570,570 L512,728 L454,570 L364,512 L454,454 Z" />
+    </group>
 </vector>
