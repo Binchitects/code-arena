@@ -373,10 +373,12 @@ mod linux {
         for inode in new.keys() {
             seen.0.insert(*inode, None);
         }
+        // What the driver listens on itself is its own, though a program it is just starting has it for a moment too.
+        let own: BTreeSet<u64> = sockets(top).into_iter().collect();
         // Lowest number last: of a server and the workers it shares its socket with, the server is named.
         for (pid, first) in ours.iter().rev() {
             for inode in sockets(*pid) {
-                let Some(port) = new.get(&inode) else { continue };
+                let Some(port) = new.get(&inode).filter(|_| !own.contains(&inode)) else { continue };
                 let line = command_line(*pid);
                 let program = name_of(line.split('\0').next().unwrap_or(""));
                 let by_hand = all.get(pid).is_some_and(|p| p.terminal)
@@ -632,7 +634,11 @@ mod tests {
         // A server of this very process is the driver's own.
         let own = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
         let mut seen = linux::Seen::default();
+        // A program that has the driver's socket too, as each has that is just being started.
+        let too = std::os::fd::OwnedFd::from(own.try_clone().expect("the same socket"));
+        let mut holds = std::process::Command::new("sleep").arg("60").stdin(too).spawn().expect("sleep");
         let found = linux::look(&mut seen, std::process::id());
+        let _ = holds.kill().and_then(|()| holds.wait());
         assert!(found.contains(&open(port, "python3", true)), "{found:?}");
         let own = own.local_addr().expect("bound").port();
         assert!(found.iter().all(|o| o.port != own), "{found:?}");
