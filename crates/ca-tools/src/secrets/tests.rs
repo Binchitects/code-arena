@@ -235,11 +235,22 @@ fn what_only_looks_like_a_secret_is_left_as_it_is() {
 }
 
 /// Private keys that are in the repository on purpose, each a file of one key: of certificates for names that resolve
-/// nowhere (`arena.invalid`), by a CA nobody trusts, used by a stand-in server in tests (crates/ca-net/tests/certs/make.sh).
-const TEST_KEYS: [&str; 3] = [
+/// nowhere (`arena.invalid`), by themselves or by a CA nobody trusts, used by a stand-in server in tests
+/// (crates/ca-net/tests/certs/make.sh).
+const TEST_KEYS: [&str; 13] = [
     "crates/ca-net/tests/certs/arena.key",
+    "crates/ca-net/tests/certs/by-arena.key",
+    "crates/ca-net/tests/certs/named-ca-arena.key",
+    "crates/ca-net/tests/certs/old-ca-arena.key",
     "crates/ca-net/tests/certs/other-ca-arena.key",
     "crates/ca-net/tests/certs/other-name.key",
+    "crates/ca-net/tests/certs/own-bare.key",
+    "crates/ca-net/tests/certs/own-default.key",
+    "crates/ca-net/tests/certs/own-early.key",
+    "crates/ca-net/tests/certs/own-expired.key",
+    "crates/ca-net/tests/certs/own-one-name.key",
+    "crates/ca-net/tests/certs/own-other.key",
+    "crates/ca-net/tests/certs/own.key",
 ];
 
 #[test]
