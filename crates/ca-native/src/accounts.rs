@@ -11,6 +11,10 @@
 //! name, user, host, url, admin, problem}`; `sign_in{url, user, password}` and `sign_in_code{code}` answered with
 //! `sign_in{status, error, url, user}`; `sign_out` with `signed_out{revoked, error}`; `feedback{kind, text, id}`
 //! with `feedback{id, status, error}`.
+//!
+//! In a window on a host its session signs in there. **Sign In on This Computer** signs in here all the same, answered
+//! by the window's process (`remote_sign_in`, `remote_sign_in_code`), which also says this computer's Arena
+//! (`remote_here{arena, signed_in}`): its address is in the box when the host is signed in.
 
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
@@ -18,12 +22,13 @@ use floem::views::{Decorators, empty};
 use serde_json::{Value, json};
 
 use crate::state::{Send, Ui};
-use crate::widgets::popup::{self, At, Item, entry, line};
+use crate::widgets::popup::{self, Item, entry, line};
 use crate::widgets::{dialog, quick, toast};
 
 /// The commands, under VS Code's id for the button and Code Arena's own for the rest.
 pub const MENU: &str = crate::activity_bar::ACCOUNTS;
 pub const SIGN_IN: &str = "codeArena.accounts.signIn";
+pub const SIGN_IN_HERE: &str = "codeArena.accounts.signInHere";
 pub const SIGN_OUT: &str = "codeArena.accounts.signOut";
 pub const FEEDBACK: &str = "codeArena.sendFeedback";
 
@@ -133,6 +138,10 @@ pub fn rows(a: &Account) -> Vec<Row> {
 #[derive(Clone, Copy)]
 struct Accounts {
     account: RwSignal<Account>,
+    /// This computer's own Arena, in a window on a host.
+    here: RwSignal<String>,
+    /// Where this window signs in now.
+    at: RwSignal<At>,
     /// The user name this window signs in as, while it waits for the driver's answer.
     signing_in: RwSignal<Option<String>>,
     /// The toast that says a sign-in or a sign-out is under way.
@@ -148,6 +157,8 @@ impl crate::ext::State for Accounts {
         Accounts {
             known: ui.scope.create_rw_signal(false),
             account: ui.scope.create_rw_signal(Account::default()),
+            here: ui.scope.create_rw_signal(String::new()),
+            at: ui.scope.create_rw_signal(At::Session),
             signing_in: ui.scope.create_rw_signal(None),
             working: ui.scope.create_rw_signal(None),
             feedback: ui.scope.create_rw_signal(0),
@@ -183,6 +194,8 @@ pub fn register(_ui: Ui, _send: &Send) {
     let signed_in = |ui: Ui| state(ui).account.with_untracked(|a| a.signed_in);
     add(command(MENU, "Accounts", "Accounts", open_menu).hidden());
     add(command(SIGN_IN, "Accounts", "Sign In with User Name and Password...", sign_in));
+    add(command(SIGN_IN_HERE, "Accounts", "Sign In on This Computer...", |ui, send| sign_in_at(ui, send, At::Here))
+        .when(crate::remote::is_on_host));
     add(command(SIGN_OUT, "Accounts", "Sign Out", sign_out).enabled(signed_in));
     add(command(FEEDBACK, "Help", "Send Feedback...", feedback).enabled(signed_in));
     use crate::menus::{Menu, add as put, item};
@@ -203,7 +216,7 @@ fn open_menu(ui: Ui, send: &Send) {
             }
         })
         .collect();
-    let at = crate::activity_bar::foot_button().map(At::beside);
+    let at = crate::activity_bar::foot_button().map(popup::At::beside);
     match at {
         Some(at) => popup::open(ui, at, items),
         None => as_pick(ui, send, &a),
@@ -238,42 +251,77 @@ fn run(ui: Ui, send: &Send, a: &Account, act: Act) {
     }
 }
 
-/// The sign-in's title, which names the host in a window on one (its session signs in there).
-fn sign_in_title() -> String {
-    match crate::remote::host_now() {
-        Some(h) => format!("Sign In to Arena on {h}"),
-        None => "Sign In to Arena".into(),
+/// Where a sign-in is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum At {
+    /// Where the session is: this computer, or the host.
+    Session,
+    /// This computer, from a window on a host: its own process answers.
+    Here,
+}
+
+impl At {
+    /// The type of a message to it, by the session's name for it.
+    fn says(self, kind: &str) -> String {
+        match self {
+            At::Session => kind.to_string(),
+            At::Here => format!("remote_{kind}"),
+        }
+    }
+
+    /// The sign-in's title, which names the host in a window on one (its session signs in there).
+    fn title(self) -> String {
+        match (self, crate::remote::host_now()) {
+            (At::Here, _) => "Sign In to Arena on This Computer".into(),
+            (At::Session, Some(h)) => format!("Sign In to Arena on {}", crate::remote::short(&h)),
+            (At::Session, None) => "Sign In to Arena".into(),
+        }
     }
 }
 
 /// The address, the user name, the password; then the driver signs in.
 fn sign_in(ui: Ui, send: &Send) {
+    sign_in_at(ui, send, At::Session);
+}
+
+/// The address a sign-in's box begins with: the session's own Arena, else this computer's.
+fn address(ui: Ui, at: At) -> String {
     let a = state(ui).account.get_untracked();
+    let here = state(ui).here.get_untracked();
+    match at {
+        At::Session if !a.url.is_empty() => a.url,
+        At::Session if !a.host.is_empty() => a.host,
+        _ => here,
+    }
+}
+
+fn sign_in_at(ui: Ui, send: &Send, at: At) {
     let send = send.clone();
     let needed = |what: &'static str| move |v: &str| v.trim().is_empty().then(|| format!("{what} is needed."));
-    quick::input(&sign_in_title())
+    quick::input(&at.title())
         .placeholder("https://arena.example.com")
         .prompt("The Arena's address")
-        .value(if a.url.is_empty() { &a.host } else { &a.url })
+        .value(&address(ui, at))
         .validate(needed("The address"))
         .open(ui, move |url| {
             let Some(url) = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()) else { return };
-            quick::input(&sign_in_title())
+            quick::input(&at.title())
                 .placeholder("User name")
                 .prompt(&format!("Your user name on {url}"))
                 .validate(needed("A user name"))
                 .open(ui, move |user| {
                     let Some(user) = user.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()) else { return };
-                    quick::input(&sign_in_title())
+                    quick::input(&at.title())
                         .placeholder("Password")
                         .prompt(&format!("{user}'s password"))
                         .password()
                         .open(ui, move |password| {
                             let Some(password) = password.filter(|p| !p.is_empty()) else { return };
                             let me = state(ui);
+                            me.at.set(at);
                             me.signing_in.set(Some(user.clone()));
                             working(ui, &format!("Signing in to {url}..."));
-                            send(json!({"type": "sign_in", "url": url, "user": user, "password": password}));
+                            send(json!({"type": at.says("sign_in"), "url": url, "user": user, "password": password}));
                         });
                 });
         });
@@ -281,12 +329,13 @@ fn sign_in(ui: Ui, send: &Send) {
 
 /// The second factor's code, asked once the password was taken (again, with Arena's words, when one was refused).
 fn ask_code(ui: Ui, send: &Send, user: String, error: Option<&str>) {
+    let at = state(ui).at.get_untracked();
     let send = send.clone();
     let prompt = match error {
         Some(e) => format!("{e} Try another code, from your authenticator app or a recovery code."),
         None => "The code from your authenticator app, or a recovery code".to_string(),
     };
-    quick::input(&sign_in_title())
+    quick::input(&at.title())
         .placeholder("Code")
         .prompt(&prompt)
         .validate(|v| v.trim().is_empty().then(|| "A code is needed.".into()))
@@ -297,7 +346,7 @@ fn ask_code(ui: Ui, send: &Send, user: String, error: Option<&str>) {
             };
             working(ui, "Signing in...");
             state(ui).signing_in.set(Some(user));
-            send(json!({"type": "sign_in_code", "code": code}));
+            send(json!({"type": at.says("sign_in_code"), "code": code}));
         });
 }
 
@@ -379,7 +428,13 @@ fn done_working(ui: Ui) {
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let me = state(ui);
     match m["type"].as_str().unwrap_or("") {
-        "state" => send(json!({"type": "account"})),
+        "state" => {
+            send(json!({"type": "account"}));
+            if crate::remote::is_on_host(ui) {
+                send(json!({"type": "remote_here"}));
+            }
+        }
+        "remote_here" => me.here.set(m["arena"].as_str().unwrap_or("").to_string()),
         "account" => {
             let a = Account::of(m);
             if me.account.with_untracked(|was| *was != a) {
@@ -389,7 +444,10 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 me.known.set(true);
             }
         }
-        "sign_in" => {
+        kind @ ("sign_in" | "remote_sign_in") => {
+            if kind != me.at.get_untracked().says("sign_in") {
+                return false;
+            }
             let user = m["user"].as_str().unwrap_or("");
             // The answer to another window's sign-in is that window's to show; one with no user (no sign-in
             // waited for the code) is the answer to whichever window waits.
@@ -405,13 +463,16 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 "2fa" => ask_code(ui, send, user.to_string(), error),
                 "ok" => {
                     me.signing_in.set(None);
-                    toast::info(ui, &format!("Signed in to {} as {user}.", host_of(m["url"].as_str().unwrap_or(""))));
+                    let on = if kind == "remote_sign_in" { " on this computer" } else { "" };
+                    let arena = host_of(m["url"].as_str().unwrap_or(""));
+                    toast::info(ui, &format!("Signed in to {arena} as {user}{on}."));
                 }
                 _ => {
                     me.signing_in.set(None);
                     let error = error.unwrap_or("Arena did not say why.").to_string();
+                    let at = me.at.get_untracked();
                     toast::error_of(&format!("Could not sign in: {error}"))
-                        .action("Try Again", sign_in)
+                        .action("Try Again", move |ui, send| sign_in_at(ui, send, at))
                         .source("Accounts")
                         .show_in(ui);
                 }

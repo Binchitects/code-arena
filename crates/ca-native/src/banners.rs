@@ -1,11 +1,13 @@
 //! The banners under the title bar, as VS Code draws its banner (26 px, `banner.*` colours, an icon, the words, an
 //! X): the session stopped, no model, Arena's broadcasts. And what covers the window while it has nothing to show:
-//! the skeleton until the session's first `state`, and "Opening <folder>…" while another folder is opened.
+//! the skeleton until the session's first `state` (in a window on a host, `remote_page.rs` in its place), and
+//! "Opening <folder>…" while another folder is opened.
 //!
 //! - `driver_stopped` (said by the window itself when the session's messages end): a banner that stays; the editor
 //!   and its unsaved text stay as they are, the chat's box keeps what is typed in it (nothing is sent), and Exit
 //!   keeps nothing aside (`session_stopped`).
-//! - `state`: `no_model` and `signed_out` (the no-model banner, which the person may close), `broadcasts`.
+//! - `state`: `no_model`, `signed_out` and `no_model_text` (the no-model banner, which the person may close, with the
+//!   button that mends it: Sign In; on a host, on this computer or there, or Model for This Host…), `broadcasts`.
 //! - `broadcasts{items: [{id, level, text}]}`: Arena's, the newest first; X sends `broadcast_dismiss{id}`, a
 //!   critical one has none.
 //! - `state.legacy_chats{count, said}` and `legacy_found{count, said}`: chats of the older .NET Code Arena are on this
@@ -45,7 +47,7 @@ pub struct Banners {
     /// The session's messages ended.
     pub stopped: RwSignal<bool>,
     /// What the no-model banner says (none: the session has a model), and whether the person closed it.
-    pub no_model: RwSignal<Option<&'static str>>,
+    pub no_model: RwSignal<Option<NoModel>>,
     pub no_model_closed: RwSignal<bool>,
     pub broadcasts: RwSignal<Vec<Shown>>,
     /// Old chats wait to be brought over (what to say), and what bringing them over came to.
@@ -72,15 +74,52 @@ impl crate::ext::State for Banners {
 /// The words of the banner while the session stops.
 pub const STOPPED: &str = "Code Arena's session has stopped: the editor and your unsaved text stay, but nothing is saved, run or answered until the IDE is opened again.";
 
-/// What the no-model banner says, from `state`; none while the session has a model.
-pub fn no_model(m: &Value) -> Option<&'static str> {
+/// Why the session has no model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoModel {
+    /// No Arena is signed in to.
+    SignedOut,
+    /// A gateway answered, and lists none for this key.
+    NoneListed,
+    /// The session's own words (`no_model_text`): the gateway was not found or not reached, and by whom.
+    Said(String),
+}
+
+impl NoModel {
+    /// The banner's words.
+    pub fn text(&self) -> String {
+        const WORKS: &str = "the editor, terminal, git and tasks work, the agent has no model.";
+        match self {
+            NoModel::SignedOut => format!("Not signed in to an Arena: {WORKS}"),
+            NoModel::NoneListed => format!("The gateway lists no model for your key: {WORKS}"),
+            NoModel::Said(text) => text.clone(),
+        }
+    }
+
+    /// The buttons that mend it, by the commands they run; `host`: the one the window is on.
+    pub fn buttons(&self, host: Option<&str>) -> Vec<(String, &'static str)> {
+        match (self, host) {
+            (NoModel::SignedOut, None) => vec![("Sign In".into(), crate::accounts::SIGN_IN)],
+            (NoModel::SignedOut, Some(h)) => vec![
+                ("Sign In on This Computer".into(), crate::accounts::SIGN_IN_HERE),
+                (format!("Sign In on {}", crate::remote::short(h)), crate::accounts::SIGN_IN),
+            ],
+            (_, None) => vec![],
+            (_, Some(_)) => vec![("Model for This Host...".into(), crate::remote::MODEL)],
+        }
+    }
+}
+
+/// What the no-model banner is about, from `state`; none while the session has a model.
+pub fn no_model(m: &Value) -> Option<NoModel> {
     if m["no_model"] != true {
         return None;
     }
-    Some(if m["signed_out"] == true {
-        "Not signed in to an Arena: the editor, terminal, git and tasks work, the agent has no model. Sign in with code-arena login and open the IDE again."
-    } else {
-        "The gateway lists no model for your key: the editor, terminal, git and tasks work, the agent has no model."
+    let said = m["no_model_text"].as_str().map(crate::remote_ask::shown_words).filter(|t| !t.is_empty());
+    Some(match said {
+        _ if m["signed_out"] == true => NoModel::SignedOut,
+        Some(text) => NoModel::Said(text),
+        None => NoModel::NoneListed,
     })
 }
 
@@ -128,7 +167,7 @@ pub fn register(_ui: Ui, _send: &Send) {
     let ready = |ui: Ui| !ui.state::<Banners>().stopped.get();
     crate::chat_bridge::sent_with("banners.stopped", 0, crate::chat_bridge::with(|_, _| {}).ready(ready));
     layers::add(Place::Banner, "banners.stopped", 0, |ui, _| stopped(ui).into_any());
-    layers::add(Place::Banner, "banners.no-model", 10, |ui, _| no_model_banner(ui).into_any());
+    layers::add(Place::Banner, "banners.no-model", 10, |ui, send| no_model_banner(ui, send).into_any());
     layers::add(Place::Banner, "banners.broadcasts", 20, |ui, send| broadcasts_banner(ui, send).into_any());
     layers::add(Place::Banner, "banners.legacy", 30, |ui, send| legacy_banner(ui, send).into_any());
     layers::add(Place::Over, "banners.skeleton", 5, |ui, _| skeleton(ui).into_any());
@@ -233,14 +272,60 @@ fn stopped(ui: Ui) -> impl IntoView {
         .style(move |s| s.width_full().apply_if(!me.stopped.get(), |s| s.hide()))
 }
 
-fn no_model_banner(ui: Ui) -> impl IntoView {
-    let me = ui.state::<Banners>();
-    let close: Box<dyn Fn()> = Box::new(move || me.no_model_closed.set(true));
-    container(row(ui, "info", |c| c.banner_icon, move || me.no_model.get().unwrap_or("").to_string(), Some(close)))
-        .style(move |s| {
-            let shown = me.no_model.get().is_some() && !me.no_model_closed.get() && !me.stopped.get();
-            s.width_full().apply_if(!shown, |s| s.hide())
-        })
+fn no_model_banner(ui: Ui, send: Send) -> impl IntoView {
+    let (t, me) = (ui.colors, ui.state::<Banners>());
+    let words = floem::reactive::create_memo(move |_| me.no_model.get().map(|n| n.text()).unwrap_or_default());
+    let which = floem::reactive::create_memo(move |_| {
+        let host = crate::remote::host(ui);
+        me.no_model.get().map(|n| n.buttons(host.as_deref())).unwrap_or_default()
+    });
+    let buttons = floem::views::dyn_container(
+        move || which.get(),
+        move |all| {
+            let send = send.clone();
+            floem::views::h_stack_from_iter(all.into_iter().enumerate().map(move |(i, (words, id))| {
+                let send = send.clone();
+                crate::widgets::form::button(
+                    ui,
+                    move || words.clone(),
+                    i == 0,
+                    || true,
+                    move || {
+                        crate::commands::run(ui, &send, id);
+                    },
+                )
+            }))
+            .style(|s| s.gap(6.0))
+            .into_any()
+        },
+    )
+    .style(move |s| s.flex_shrink(0.0_f32).margin_right(4.0).apply_if(which.with(Vec::is_empty), |s| s.hide()));
+    let close = crate::widgets::action(t, "close", move || me.no_model_closed.set(true));
+    h_stack((
+        icon("info", 16.0).style(move |s| s.flex_shrink(0.0_f32).margin_right(6.0).color(t.get().banner_icon)),
+        // Whole, on as many lines as it takes: the buttons beside it leave it little room in a narrow window.
+        label(move || words.get()).style(|s| {
+            s.flex_grow(1.0_f32)
+                .flex_basis(0.0)
+                .min_width(0.0)
+                .margin_right(8.0)
+                .font_size(12.0)
+                .text_overflow(TextOverflow::Wrap)
+        }),
+        buttons,
+        close,
+    ))
+    .style(move |s| {
+        let c = t.get();
+        let shown = me.no_model.with(Option::is_some) && !me.no_model_closed.get() && !me.stopped.get();
+        s.width_full()
+            .min_height(crate::widgets::look::H_LG)
+            .padding_horiz(8.0)
+            .items_center()
+            .background(c.banner_bg)
+            .color(c.banner_fg)
+            .apply_if(!shown, |s| s.hide())
+    })
 }
 
 fn broadcasts_banner(ui: Ui, send: Send) -> impl IntoView {
@@ -319,7 +404,8 @@ fn legacy_banner(ui: Ui, send: Send) -> impl IntoView {
 
 /// The window's shape, drawn plain until the session's first `state`: the activity bar, the side bar with a few
 /// rows, the editor, the status bar (under the title bar, which stays usable; the banners' row is drawn over by it
-/// while it shows, so it gives way to any that has something to say: [`shape_only`]).
+/// while it shows, so it gives way to any that has something to say: [`shape_only`]). A window on a host has its page
+/// of steps from the first moment, in this one's place.
 fn skeleton(ui: Ui) -> impl IntoView {
     let t = ui.colors;
     let bar = move |w: f64| {
@@ -334,7 +420,7 @@ fn skeleton(ui: Ui) -> impl IntoView {
     let side = v_stack((bar(150.0), bar(110.0), bar(170.0), bar(90.0), bar(130.0)))
         .style(move |s| s.width(260.0).height_full().padding(16.0).background(t.get().side_bg));
     let activity = empty().style(move |s| s.width(48.0).height_full().background(t.get().activity_bg));
-    let editor = container(label(move || crate::remote::starting_text(ui)))
+    let editor = container(label(|| "Starting the session…"))
         .style(move |s| s.flex_grow(1.0_f32).height_full().items_center().justify_center().color(t.get().desc));
     let body = h_stack((activity, side, editor)).style(|s| s.flex_grow(1.0_f32).width_full());
     let status = empty().style(move |s| s.height(22.0).width_full().background(t.get().status_bg));
@@ -346,16 +432,17 @@ fn skeleton(ui: Ui) -> impl IntoView {
             .inset_bottom(0.0)
             .background(t.get().editor_bg)
             .apply_if(
-                !shape_only(ui.loaded.get(), ui.state::<Banners>().stopped.get(), crate::remote::says_why(ui)),
+                !shape_only(ui.loaded.get(), ui.state::<Banners>().stopped.get(), crate::remote::host(ui).is_some()),
                 |s| s.hide(),
             )
     })
 }
 
-/// Whether the window shows its shape alone: until the session has spoken (`loaded`), has stopped, or the host it is
-/// on could not be reached (`says_why`). The banner of the last two is then the window's word, and is under the shape.
-fn shape_only(loaded: bool, stopped: bool, says_why: bool) -> bool {
-    !loaded && !stopped && !says_why
+/// Whether the window shows its shape alone: until the session has spoken (`loaded`) or has stopped (the banner of
+/// that is then the window's word, and is under the shape); never on a host (`on_host`), whose page says how far the
+/// connection is, and why it is not made.
+fn shape_only(loaded: bool, stopped: bool, on_host: bool) -> bool {
+    !loaded && !stopped && !on_host
 }
 
 fn opening_cover(ui: Ui) -> impl IntoView {
@@ -386,22 +473,39 @@ mod tests {
     fn why_a_host_is_not_reached_is_not_under_the_window_s_shape() {
         let ui = Ui::new();
         let send: Send = std::rc::Rc::new(|_| {});
-        let link = |m: Value| {
-            crate::remote::take(ui, &m, &send);
-            shape_only(ui.loaded.get_untracked(), false, crate::remote::says_why(ui))
+        let shape = || {
+            let stopped = ui.state::<Banners>().stopped.get_untracked();
+            shape_only(ui.loaded.get_untracked(), stopped, crate::remote::is_on_host(ui))
         };
-        assert!(shape_only(false, false, crate::remote::says_why(ui)), "a local window's start");
-        assert_eq!(crate::remote::starting_text(ui), "Starting the session…");
-        assert!(link(json!({"type": "remote_link", "host": "dev@box", "state": "connecting"})));
-        assert_eq!(crate::remote::starting_text(ui), "Connecting to dev@box…");
-        for state in ["lost", "connecting", "failed", "connecting"] {
+        assert!(shape(), "a local window's start");
+        assert!(!crate::remote_page::is_shown(ui));
+        // On a host the page is there in the shape's place, in every state until the session speaks: from the first
+        // moment, with a reason, and up with nothing heard yet.
+        for state in ["connecting", "lost", "connecting", "failed", "connecting", "up"] {
             let m = json!({"type": "remote_link", "host": "dev@box", "state": state, "error": "No key."});
-            assert!(!link(m), "drawn over the reason: {state}");
+            crate::remote::take(ui, &m, &send);
+            assert!(!shape(), "drawn over the reason: {state}");
+            assert!(crate::remote_page::is_shown(ui), "nothing says it: {state}");
         }
-        // Up, and the session not heard yet: its shape again.
-        assert!(link(json!({"type": "remote_link", "host": "dev@box", "state": "up"})));
-        assert_eq!(crate::remote::starting_text(ui), "Starting the session…");
+        // The session stopped before it spoke: its banner is over neither.
+        take(ui, &json!({"type": "driver_stopped"}), &send);
+        assert!(!shape() && !crate::remote_page::is_shown(ui));
         assert!(!shape_only(true, false, false) && !shape_only(false, true, false));
+    }
+
+    #[test]
+    fn no_model_has_a_button_that_mends_it_and_blames_no_gateway_that_did_not_answer() {
+        let signed_out = no_model(&json!({"no_model": true, "signed_out": true})).expect("said");
+        assert!(!signed_out.text().contains("code-arena login"), "a button, not a command");
+        let words = |n: &NoModel, h: Option<&str>| n.buttons(h).into_iter().map(|b| b.0).collect::<Vec<_>>();
+        assert_eq!(words(&signed_out, None), ["Sign In"]);
+        assert_eq!(words(&signed_out, Some("sara@devbox")), ["Sign In on This Computer", "Sign In on devbox"]);
+        let why = "devbox could not reach the Arena: the agent there has no model.";
+        let said = no_model(&json!({"no_model": true, "no_model_text": why})).expect("said");
+        assert_eq!(said.text(), why);
+        assert_eq!(words(&said, Some("sara@devbox")), ["Model for This Host..."]);
+        assert_eq!(no_model(&json!({"no_model": true})), Some(NoModel::NoneListed));
+        assert_eq!(no_model(&json!({"no_model": false})), None);
     }
 
     #[test]
@@ -410,7 +514,7 @@ mod tests {
         let send: Send = std::rc::Rc::new(|_| {});
         let me = ui.state::<Banners>();
         assert!(!take(ui, &json!({"type": "state", "no_model": true, "signed_out": true}), &send));
-        assert!(me.no_model.get_untracked().expect("said").starts_with("Not signed in to an Arena"));
+        assert!(me.no_model.get_untracked().expect("said").text().starts_with("Not signed in to an Arena"));
         take(
             ui,
             &json!({"type": "state", "no_model": false, "broadcasts": [
