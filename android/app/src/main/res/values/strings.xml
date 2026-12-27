@@ -62,11 +62,13 @@
     <string name="arena_address_wrong">That is not an IP address. It looks like 192.168.1.20.</string>
     <string name="arena_user">User name</string>
     <string name="arena_password">Password</string>
+    <string name="arena_password_gone">The app was locked, so your password was forgotten. Type it again.</string>
     <string name="arena_budget">The most this phone may spend</string>
     <string name="arena_budget_before" translatable="false">$</string>
     <string name="arena_budget_after">a month</string>
     <string name="arena_budget_said">The most this phone may spend, in dollars a month</string>
     <string name="arena_key">Key</string>
+    <string name="arena_key_gone">The app was locked, so the key was forgotten. Paste it again.</string>
     <string name="arena_with_key">Use a key made in Arena instead</string>
     <string name="arena_with_password">Use name and password instead</string>
     <string name="arena_working">Asking Arena…</string>

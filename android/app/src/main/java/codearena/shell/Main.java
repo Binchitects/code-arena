@@ -251,6 +251,8 @@ public final class Main extends Activity {
         Shown.What what = app.shown.what();
         boolean secret = !app.locked() && app.shown.isSecret();
         locked = app.locked();
+        // Nothing that was typed as a secret stays behind the lock: the form says why it is empty.
+        if (locked && (empties(front) | empties(kept))) app.signin.emptied = true;
         boolean asks = !locked && app.shown.isQuestion();
         View next;
         // A question always begins at its top.
@@ -310,6 +312,18 @@ public final class Main extends Activity {
 
     boolean isLocked() {
         return locked;
+    }
+
+    /** What was typed as a secret is taken out of a screen, or of none; whether a password or a key for Arena was. */
+    private static boolean empties(View from) {
+        boolean was = false;
+        for (int id : TYPED) {
+            EditText field = from == null ? null : from.findViewById(id);
+            if (field == null) continue;
+            was |= field.length() > 0 && (id == R.id.arena_password || id == R.id.arena_key);
+            field.getText().clear();
+        }
+        return was;
     }
 
     /** What was typed into a screen, a password too, goes into the same one drawn anew, and stays nowhere else. */

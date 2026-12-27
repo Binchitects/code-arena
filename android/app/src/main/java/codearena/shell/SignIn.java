@@ -31,6 +31,9 @@ final class SignIn {
 
     boolean failed;
 
+    /** The app was locked over a password or a key that was typed: it is gone, and the form says why it is empty. */
+    boolean emptied;
+
     /** What stands under "Connection". */
     final Way way = new Way();
 
@@ -53,6 +56,7 @@ final class SignIn {
 
     /** The screen is opened: what goes on stands as it is, what is over begins anew. */
     void opens() {
+        emptied = false;
         if (!going) to(Step.FORM, "");
     }
 
@@ -60,6 +64,7 @@ final class SignIn {
     void begins() {
         going = true;
         left = false;
+        emptied = false;
         to(Step.WORKING, "");
     }
 
@@ -86,6 +91,7 @@ final class SignIn {
 
     /** What was typed cannot go to the engine. */
     void refuses(String why) {
+        emptied = false;
         to(Step.FORM, why);
         failed = true;
     }

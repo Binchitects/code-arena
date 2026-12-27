@@ -65,9 +65,11 @@ final class Forms extends Parts {
         EditText secret;
         if (at.pasted) {
             secret = secret(in, R.id.arena_key, R.string.arena_key);
+            if (at.emptied) speaks(note(in, say(R.string.arena_key_gone)));
         } else {
             field(in, R.id.arena_user, R.string.arena_user, at.user, PLAIN, typed -> at.user = typed.trim());
             secret = secret(in, R.id.arena_password, R.string.arena_password);
+            if (at.emptied) speaks(note(in, say(R.string.arena_password_gone)));
             int number = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
             TextView budget =
                     field(
@@ -99,6 +101,7 @@ final class Forms extends Parts {
                         Look.FLAT,
                         v -> {
                             at.pasted = !at.pasted;
+                            at.emptied = false;
                             screen.draw();
                         });
         over(other, 8);

@@ -404,3 +404,35 @@ fn the_form_under_a_certificate_is_drawn_anew_when_its_words_changed() {
     assert!(draw.contains("if (!locked && kept != null && what == keptOf) typed = kept;"), "{draw}");
     assert!(method(text("Main.java"), "void stales(").contains("stale = true;"));
 }
+
+/// Nothing that was typed as a secret is behind the lock, not even in the form that is kept under a certificate: the
+/// fields are emptied before the lock is drawn. The form that is there again says why it is empty, and nothing but that
+/// it is so is remembered.
+#[test]
+fn the_lock_takes_what_was_typed_as_a_secret_and_the_form_says_so() {
+    let files = java();
+    let text = |name: &str| -> &str { &files.iter().find(|(n, _)| n == name).unwrap().1 };
+    let main = text("Main.java");
+    let draw = method(main, "private void draw(boolean anew)");
+    let empties =
+        draw.find("if (locked && (empties(front) | empties(kept))) app.signin.emptied = true;").expect("emptied");
+    assert!(draw.find("locked = app.locked();").unwrap() < empties, "{draw}");
+    assert!(empties < draw.find("kept = front;").unwrap());
+    let how = method(main, "private static boolean empties(View from)");
+    assert!(how.contains("for (int id : TYPED)") && how.contains("field.getText().clear();"), "{how}");
+    // Every field that is no other one's to hold is on that list.
+    let typed = main.split("int[] TYPED = {").nth(1).unwrap().split('}').next().unwrap();
+    for name in ["Forms.java", "Certs.java", "Front.java"] {
+        for call in ["secret(in, R.id.", "area(in, R.id."] {
+            for id in text(name).split(call).skip(1).map(|t| t.split(',').next().unwrap()) {
+                assert!(typed.contains(&format!("R.id.{id}")), "{name}: {id}");
+            }
+        }
+    }
+    let form = method(text("Forms.java"), "private View form()");
+    for (field, gone) in [("arena_password", "arena_password_gone"), ("arena_key", "arena_key_gone")] {
+        let field = form.find(&format!("secret(in, R.id.{field}, ")).unwrap();
+        let said = form.find(&format!("if (at.emptied) speaks(note(in, say(R.string.{gone})));")).unwrap();
+        assert!(field < said, "{form}");
+    }
+}

@@ -68,6 +68,24 @@ public class SignInTest {
         assertEquals("llm.example", signin.url);
     }
 
+    /** The lock took the password: the form says so until the person signs in, or the screen is opened anew. */
+    @Test
+    public void thatTheLockTookThePasswordIsSaidUntilTheNextTry() {
+        signin.emptied = true;
+        signin.heard("ready", "");
+        assertTrue("the computer's words change nothing in it", signin.emptied);
+        signin.begins();
+        assertFalse(signin.emptied);
+        signin.heard("failed", "The user name or the password is not right.");
+        assertFalse("that has a reason of its own", signin.emptied);
+        signin.emptied = true;
+        signin.refuses("Too long.");
+        assertFalse(signin.emptied);
+        signin.emptied = true;
+        signin.opens();
+        assertFalse(signin.emptied);
+    }
+
     /** The screen is left while Arena is asked: the engine is told once, and the next one begins with the form. */
     @Test
     public void whatGoesOnIsGivenUpWhenItsScreenIsLeft() {
