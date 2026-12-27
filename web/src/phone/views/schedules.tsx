@@ -71,7 +71,7 @@ function FlowCard(props: { flow: Flow }) {
     <section class="ph-section ph-flow">
       <div class="ph-item-row">
         <div class="ph-item-words">
-          <span dir="auto"><strong>{f().name}</strong></span>
+          <strong dir="auto">{f().name}</strong>
           <span class="muted ph-small">{[f().kind === "arena" ? "Arena agent" : folderName(f().folder), f().when].filter(Boolean).join(" · ")}</span>
           <Show when={next()}><span class="muted ph-small">{next()}</span></Show>
           <Show when={last()}>{(l) => <span class="muted ph-small">{lastWords(l())}</span>}</Show>
@@ -95,8 +95,8 @@ function FlowCard(props: { flow: Flow }) {
               <div class="ph-item-row run">
                 <div class="ph-item-words"><span>{RUN[r.state] ?? r.state}</span><Show when={r.started}><span class="muted ph-small">{moment(r.started!, minute())}</span></Show></div>
                 <span class="ph-go">
-                <Show when={r.row}><button type="button" class="quiet" onClick={() => goTo({ at: "chat", row: r.row! })}>Chat</button></Show>
-                <Show when={f().kind === "schedule"}><button type="button" class="quiet" onClick={() => goTo({ at: "log", id: f().id, run: r.run })}>Output</button></Show>
+                <Show when={r.row}><button type="button" class="link" onClick={() => goTo({ at: "chat", row: r.row! })}>Chat</button></Show>
+                <Show when={f().kind === "schedule"}><button type="button" class="link" onClick={() => goTo({ at: "log", id: f().id, run: r.run })}>Output</button></Show>
                 </span>
               </div>
             )}

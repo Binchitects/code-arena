@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type App, type Open, arenaAnswers, boxOf, follows, has, saidToo, stateLine, topWays } from "./may.ts";
+import { type App, type Open, arenaAnswers, boxOf, facesOf, follows, has, saidToo, stateLine, topWays } from "./may.ts";
 import type { Row } from "./rows.ts";
 
 const app = (more: Partial<App> = {}): App => ({
@@ -96,4 +96,16 @@ test("why words did not go is said once, not again under what the box says alrea
   assert.equal(saidToo("Through Arena: no files, no commands.", "Arena is away."), "Arena is away.");
   assert.equal(saidToo(undefined, "Too long to send in one message."), "Too long to send in one message.");
   assert.equal(saidToo("Arena is away.", undefined), undefined);
+});
+
+test("a chat has the tab of its changes where there are some and the computer tells them", () => {
+  const [all, files] = [app({ can: ["follow", "changes"] }), { files: { count: 3, added: 1, removed: 0 } }];
+  assert.deepEqual(facesOf(all, row(files), open(), "chat"), ["chat", "changes", "about"]);
+  const none = (a: App, r: Row, o: Open) => assert.deepEqual(facesOf(a, r, o, "chat"), ["chat", "about"]);
+  none(all, row(), open());
+  none(app(), row(files), open());
+  none(all, row({ ...files, way: "arena" }), open({ way: "arena" }));
+  none(all, row({ ...files, follow: false }), open({ how: "read" }));
+  // It went away while they were looked at: the tab stays under the person's finger.
+  assert.deepEqual(facesOf(app({ computer: { known: true, away: true }, can: [] }), row(files), open(), "changes"), ["chat", "changes", "about"]);
 });

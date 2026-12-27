@@ -82,7 +82,7 @@ const parts = {
     const arena = await standInArena({ run: w.run });
 
     await step("the first start says what to do, and leads to the shell's screen", async () => {
-      await has("With your computer");
+      await has("Connect a computer");
       await shot("first-start");
       await press("Connect a computer");
       await engine.until((m) => m.type === "show_screen" && m.what === "pair", 0);
@@ -138,7 +138,7 @@ const parts = {
     });
     await step("a word is found in a chat's text, and the hit opens there", async () => {
       await tab("Work");
-      await press("Search");
+      await page.tap(".ph-screen:not([hidden]) .ph-pill");
       await writeIn(".ph-screen:not([hidden]) .ph-search input", "3. time");
       await page.until("document.querySelector('.ph-hit')");
       await shot("search");
@@ -594,7 +594,7 @@ const parts = {
       await shot("needs-you");
       const sheet = await answer(true);
       say(`     the sheet: ${short({ title: sheet.title, rows: sheet.rows, warning: sheet.warning })}`);
-      await page.until("!__shown().innerText.includes('Needs you')", 40_000);
+      await page.until("!__shown().innerText.toLowerCase().includes('needs you')", 40_000);
       await shot("answered");
     });
     await step("one that runs is stopped", async () => {

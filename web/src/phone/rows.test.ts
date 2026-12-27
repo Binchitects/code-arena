@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type List, NONE, type Row, days, firstWords, folderName, groups, nameOf, screenOfRow, taken, whatOf } from "./rows.ts";
+import { type List, NONE, type Row, days, firstWords, folderName, groups, nameOf, newest, saidOf, screenOfRow, taken, whatOf } from "./rows.ts";
+import { lastsLong } from "./when.ts";
 
 const NOW = new Date(2026, 11, 26, 15, 0).getTime();
 const DAY = 86_400_000;
@@ -75,4 +76,14 @@ test("a task the person began is not called a sub-agent", () => {
   assert.equal(whatOf(row("j:sub-agent:7f3a/yours-1798-1", NOW, { kind: "sub-agent" })), "Background task");
   assert.equal(whatOf(row("j:sub-agent:7f3a/c51", NOW, { kind: "sub-agent" })), "Sub-agent");
   assert.equal(whatOf(row("s:7f3a", NOW)), "");
+});
+
+test("a row is read out as one sentence: what it is, how it stands, where, and since when", () => {
+  assert.equal(saidOf(row("s:1", 1, { title: "Fix the basket's total", state: "waiting", now: "Asks to run npm test", folder: "/home/sara/shop" }), "4 minutes"), "Fix the basket's total, asks to run npm test, shop, 4 minutes");
+  assert.equal(saidOf(row("j:1", 1, { title: "nightly", kind: "schedule", state: "failed", folder: "/a/shop", files: { count: 2, added: 1, removed: 0 } }), "05:06"), "nightly, failed, schedule, shop, 2 files changed, 05:06");
+  assert.deepEqual([lastsLong(0, 4 * 60_000), lastsLong(0, 60_000), lastsLong(0, 2 * 3_600_000), lastsLong(0, 10), lastsLong(0, 2 * DAY)], ["4 minutes", "1 minute", "2 hours", "now", "2 days"]);
+});
+
+test("the newest few are to go on with, whatever their state", () => {
+  assert.deepEqual(newest([row("s:1", 1), row("s:4", 4, { state: "failed" }), row("s:2", 2), row("s:3", 3)], 3).map((r) => r.row), ["s:4", "s:3", "s:2"]);
 });

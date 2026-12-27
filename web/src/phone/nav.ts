@@ -22,6 +22,8 @@ export type Screen =
   | { at: "log"; id: string; run: string };
 
 export type Tab = "work" | "history" | "new";
+/** The three screens of one chat, its tabs. */
+export type Face = "chat" | "changes" | "about";
 
 const plain = ["work", "history", "new", "search", "schedules", "folders"] as const;
 
@@ -121,6 +123,17 @@ export class Nav {
     const hash = hashOf(s);
     this.#put("replaceState", [...this.way().slice(0, -1), hash]);
     this.#show(hash);
+  }
+
+  /** Another face of the chat that is shown: a step from the chat itself, none between the others, and from one of them
+   * to the chat the step back. So Back leads from each to the chat, and from there to where it was opened. */
+  face(at: Face, row: string): void {
+    const now = screenOf(this.#hash);
+    if (now.at === at) return;
+    if (now.at === "chat") return this.open({ at, row });
+    const below = this.way().at(-2);
+    if (at === "chat" && below !== undefined && screenOf(below).at === "chat") return this.#past.go(-1);
+    this.instead({ at, row });
   }
 
   /** A row has another name since: the shown address follows it. Those below are read through the list's names. */
