@@ -514,7 +514,9 @@ pub(crate) async fn account(core: &Arc<Core>) -> Option<Arc<Account>> {
     let (key, ca) = (core.folder.arena(), core.folder.arena_ca());
     let read = tokio::task::spawn_blocking(move || {
         let w: Written = serde_json::from_slice(&std::fs::read(key).ok()?).ok()?;
-        let place = Place { url: w.url, gateway: w.gateway, address: w.address, ca: std::fs::read(ca).ok() };
+        // Written anew as the client reads them: a name before an `@` is not the host.
+        let (url, gateway) = (super::plain(&w.url)?, super::plain(&w.gateway)?);
+        let place = Place { url, gateway, address: w.address, ca: std::fs::read(ca).ok() };
         // What another program wrote there is not asked with a key.
         let https = place.url.starts_with("https://") && place.gateway.starts_with("https://");
         let closed = STANDARD.decode(w.closed).ok().filter(|_| https)?;
