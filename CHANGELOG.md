@@ -15,6 +15,61 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v2.13.1 (2026-12-27)
+
+### :rocket: Epics and highlights
+
+- **The Android app looks like Code Arena.** It has the window's colours, signs and buttons, in light and dark: a title bar
+  with the search, a bar for its places and a status bar that names the computer. A chat has tabs for itself, its changed
+  files and what else belongs to it. Pairing, signing in, questions, the settings and the lock look the same way.
+- **An Arena in your own network, on the phone.** Under **Connection** you give the app an IP address beside your Arena's
+  name, and the certificate it is known by.
+
+### :sparkles: New features & Enhancements
+
+The connection to Arena, in the Android app
+
+- **Connection** is at the sign-in, under Arena's address, and in the app's settings, where you can also change it while you
+  are signed in. There it is tried before it is kept, and nothing of yours is sent for that.
+- It shows the server's name and takes an IP address beside it. The certificate is still checked for the name.
+- Choose a certificate as a file or paste its text: that of the CA that made Arena's, or the server's own when it is
+  self-signed. The app shows whom it is for, who made it, until when it is good and its SHA-256, and it counts only after you
+  said yes, for this Arena alone. A file with a private key in it is refused.
+- What your paired computer knows of the same Arena is still filled in by itself. While you are signed in, another certificate
+  from the computer is only offered.
+- An answer that is under way when you change or take away the certificate ends with the one it began with. The next one
+  goes by the new one.
+- docs/phone.md says how to try all this at home.
+
+Known limit: an Arena that has an IP address and no name cannot be used on the phone. Give it a name, and the IP address under
+Connection.
+
+### :bug: Bugs fixed
+
+Certificates for an Arena, in the Android app
+
+- A certificate that is not marked as a CA does not vouch for others any more. It counts for the server it belongs to and
+  nothing else. **If the app reached your Arena through such a certificate, Arena does not answer there after the update until
+  you trust it anew**: give the right one under Connection in the app's settings, or sign in again.
+- A CA whose time is over does not count any more, and is not offered at the sign-in.
+- When your computer's CA file holds several certificates, the one the app shows is the one that counts. Of several that do
+  not belong together none is taken, and the app asks you at the sign-in instead.
+- When a sign-in was cut off halfway, the certificate it brought could count for the sign-in before it.
+
+The app
+
+- When the app locks over a password you typed at the sign-in, it still forgets it, and now says so.
+- Titles in a script that is read from the right could be cut at their beginning.
+
+Windows
+
+- Scoop's and winget's updates now come by themselves also while phones are on. Once every other Code Arena is closed, what
+  answers phones makes room for the update and comes back after it, also when the update fails. Nothing is updated while work
+  begun from a phone goes on.
+- **From 2.13.0 to this version you still switch phones off once**: `code-arena phone off`, close Code Arena, and
+  `code-arena phone on` after the update.
+- The PET that stays when the window closes still holds such an update back. Quit it from its menu.
+
 ## v2.13.0 (2026-12-27)
 
 ### :rocket: Epics and highlights

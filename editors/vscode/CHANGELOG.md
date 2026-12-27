@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.13.1 (2026-12-27)
+
+- No change of the extension itself. It has Code Arena 2.13.1 inside.
+
 ## 2.13.0 (2026-12-27)
 
 - Code Arena is inside the extension: there is nothing to install beside it. VS Code picks the one for your system and
