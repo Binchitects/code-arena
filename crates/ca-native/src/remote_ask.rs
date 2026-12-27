@@ -60,7 +60,8 @@ pub struct Ask {
     pub host: String,
     pub n: u64,
     pub kind: Kind,
-    /// Whose password, or which key's passphrase, as this computer knows it.
+    /// The box's first line, in the words of the window's process, which knows whose question it is: the host's, or
+    /// that of one on the way to it. Empty when it said none.
     pub title: String,
     pub text: String,
     /// The answer before was refused.
@@ -82,12 +83,11 @@ impl Ask {
             _ => Kind::Host,
         };
         let host = word("host");
-        let title = Some(word("title")).filter(|t| !t.is_empty()).unwrap_or_else(|| host.clone());
         Some(Ask {
             host,
             n: m["n"].as_u64()?,
             kind,
-            title,
+            title: word("title"),
             text: word("text"),
             again: m["again"] == true,
             // Never for the host's words: they may ask for a code used once.
@@ -102,14 +102,26 @@ impl Ask {
 
     /// The box's first line.
     pub fn heading(&self) -> String {
-        match self.kind {
-            Kind::Key => format!("Is this really {}?", crate::remote::short(&self.title)),
-            Kind::Password => format!("Password for {}", self.title),
-            Kind::Passphrase if self.title == self.host => "Passphrase for your key".into(),
-            Kind::Passphrase => format!("Passphrase for the key {}", self.title),
-            Kind::Host => format!("{} asks:", self.title),
-            Kind::Confirm => "ssh asks:".into(),
-            Kind::Notice => "ssh says:".into(),
+        let said = match (self.title.as_str(), self.kind) {
+            ("", Kind::Key) => format!("Is this really {}?", crate::remote::short(&self.host)),
+            ("", Kind::Password) => format!("Password for {}", self.host),
+            ("", Kind::Passphrase) => "Passphrase for your key".into(),
+            ("", Kind::Host) => format!("{} asks", self.host),
+            ("", Kind::Confirm) => "ssh asks".into(),
+            ("", Kind::Notice) => "ssh says".into(),
+            (title, _) => title.to_string(),
+        };
+        // What it asks or says follows.
+        let more = matches!(self.kind, Kind::Host | Kind::Confirm | Kind::Notice) && !said.ends_with(':');
+        if more { said + ":" } else { said }
+    }
+
+    /// Whose words a host's question is in: the one host the first line names, else whichever it is.
+    fn whose(&self) -> String {
+        match self.title.strip_suffix(" asks") {
+            Some(who) if !who.contains([',', ' ']) => crate::remote::short(who).to_string(),
+            None if self.title.is_empty() => crate::remote::short(&self.host).to_string(),
+            _ => "that host".into(),
         }
     }
 
@@ -127,7 +139,7 @@ impl Ask {
             Kind::Password | Kind::Passphrase => "It goes to ssh and is not saved.".into(),
             Kind::Host => format!(
                 "These are {}'s words. Type nothing here that belongs to another computer or account.",
-                crate::remote::short(&self.title)
+                self.whose()
             ),
             Kind::Confirm | Kind::Notice => self.text.clone(),
         }
@@ -625,7 +637,7 @@ mod tests {
 
     fn ask(n: u64, kind: &str, more: Value) -> Value {
         let mut m = json!({"type": "remote_ask", "host": "sara@devbox", "n": n, "kind": kind, "text": "",
-                           "again": false, "keep": false, "title": "sara@devbox"});
+                           "again": false, "keep": false});
         for (k, v) in more.as_object().cloned().unwrap_or_default() {
             m[k] = v;
         }
@@ -674,8 +686,16 @@ mod tests {
         assert_eq!(p.heading(), "Password for sara@devbox");
         assert_eq!(p.detail(), "It goes to ssh and is not saved.");
         assert!(p.keep);
-        let k = of(ask(1, "passphrase", json!({"title": "/home/me/.ssh/id_ed25519"})));
+        let k = of(ask(1, "passphrase", json!({"title": "Passphrase for the key /home/me/.ssh/id_ed25519"})));
         assert_eq!(k.heading(), "Passphrase for the key /home/me/.ssh/id_ed25519");
+        // The first line is the window's process's where it says one: the host may be one on the way.
+        let key = of(ask(1, "key", json!({"title": "Is this really jump?", "text": "ED25519 SHA256:abc"})));
+        assert_eq!(key.heading(), "Is this really jump?");
+        let j = of(ask(1, "host", json!({"title": "me@jump asks", "text": "Code: "})));
+        assert_eq!(j.heading(), "me@jump asks:");
+        assert!(j.detail().starts_with("These are jump's words."), "{}", j.detail());
+        let either = of(ask(1, "host", json!({"title": "devbox, or a host on the way to it, asks", "text": "Code: "})));
+        assert!(either.detail().starts_with("These are that host's words."), "{}", either.detail());
         // A host that dresses its question as ssh's: its words are shown as its own, and it has no tick.
         let h = of(ask(1, "host", json!({"text": "Enter passphrase for key '/home/me/.ssh/id': ", "keep": true})));
         assert_eq!(h.heading(), "sara@devbox asks:");
@@ -756,8 +776,8 @@ mod tests {
         let (send, said) = heard();
         let ui = on_host(&send);
         take(ui, &ask(1, "notice", json!({"text": "Confirm user presence for key ED25519-SK"})), &send);
-        take(ui, &ask(2, "password", json!({"title": "jump"})), &send);
-        take(ui, &ask(2, "password", json!({"title": "jump"})), &send);
+        take(ui, &ask(2, "password", json!({"title": "Password for jump"})), &send);
+        take(ui, &ask(2, "password", json!({"title": "Password for jump"})), &send);
         let now = || me(ui).asked.get_untracked().map(|a| a.n);
         assert_eq!(now(), Some(1));
         // Touched: the notice goes by itself.
