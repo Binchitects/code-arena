@@ -197,11 +197,17 @@ This matters when other people rule the host: its administrators, or somebody wh
 It **cannot** take your Arena key along, reach files on your computer, start a program here, open a page or a port here
 without your click, or read your password for another host.
 
+What it says has an end: a message of more than 256 MB ends the connection, and the window says why.
+
 It **can**, while the window is open:
 
 - see all that happens in the folder there, as whoever rules a computer can;
 - ask models through your computer, at your cost, and read the chats of this host. With Arena's tools ticked: use these
   as the agent could, old chats and memories included. It ends when the window closes;
+- read what a session reads of your Arena account as it begins: your name there, your settings and skills, and your
+  projects with their people, their tasks and the titles of their chats. Not what the chats say;
+- have what you type into **Sign In on devbox**. That box signs the host in to Arena by itself, so your Arena password
+  goes to the host. Use it only on a host that is yours; **Sign In on This Computer** keeps the password here;
 - write what it likes into its own questions. They are in the box that says "sara@devbox asks": a passphrase of
   yours never belongs there.
 
