@@ -986,7 +986,7 @@ async fn up(
     let said_by_ssh = |code: Option<i32>| crate::remote::why_ended(&t, code, &words.last());
     // The host's hello is heard first: ours (which may carry the Arena key) goes only to a host of this version.
     let said = Arc::new(Said::new());
-    let mut lines = BufReader::new(Heard { inner: stdout, said: said.clone() }).lines();
+    let mut lines = BufReader::new(Heard::new(stdout, said.clone())).lines();
     let theirs = match talk.unless_cancelled(async { Ok(their_hello(&mut lines).await) }).await.map_err(Down::of)? {
         Ok(v) => v,
         Err(e) => {
@@ -1189,6 +1189,11 @@ async fn up(
     lock(&link.wire).writer = None;
     writer.abort();
     link.way.ended();
+    if said.much() {
+        broken =
+            Some(format!("{} said too much at once: a line of more than {} MB.", t.label(), MOST_SESSION_LINE >> 20));
+        let _ = child.start_kill();
+    }
     if silent {
         crate::log::line(&format!("{} said nothing for {} s: the link is taken as gone", t.label(), quiet_s(gave)));
         let _ = child.start_kill();
@@ -1270,11 +1275,22 @@ struct Said {
     since: std::time::Instant,
     /// Milliseconds after `since`.
     at: std::sync::atomic::AtomicU64,
+    /// A line of its was longer than any may be.
+    much: AtomicBool,
 }
 
 impl Said {
     fn new() -> Said {
-        Said { since: std::time::Instant::now(), at: std::sync::atomic::AtomicU64::new(0) }
+        Said {
+            since: std::time::Instant::now(),
+            at: std::sync::atomic::AtomicU64::new(0),
+            much: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether the host said a line longer than any may be.
+    fn much(&self) -> bool {
+        self.much.load(Ordering::Relaxed)
     }
 
     fn now(&self) {
@@ -1289,9 +1305,23 @@ impl Said {
 }
 
 /// The host's output, each byte that comes in heard (`Said`): a long line is heard as it comes, not once it ends.
+/// A line has an end too: one longer than `most` is read no further, and the link ends for it (`Said::much`).
 struct Heard<R> {
     inner: R,
     said: Arc<Said>,
+    /// The bytes of the line that is being read.
+    line: usize,
+    most: usize,
+}
+
+/// The longest line a session may say: the largest message there is (a test run's output, a file attached, each
+/// 64 MB before it is written as a message) is well under it.
+const MOST_SESSION_LINE: usize = 256 * 1024 * 1024;
+
+impl<R> Heard<R> {
+    fn new(inner: R, said: Arc<Said>) -> Heard<R> {
+        Heard { inner, said, line: 0, most: MOST_SESSION_LINE }
+    }
 }
 
 impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Heard<R> {
@@ -1302,8 +1332,18 @@ impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Heard<R> {
     ) -> std::task::Poll<std::io::Result<()>> {
         let before = buf.filled().len();
         let read = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
-        if buf.filled().len() > before {
+        let came = &buf.filled()[before..];
+        if !came.is_empty() {
             self.said.now();
+            let line = match came.iter().rposition(|b| *b == b'\n') {
+                Some(end) => came.len() - end - 1,
+                None => self.line + came.len(),
+            };
+            self.line = line;
+            if line > self.most {
+                self.said.much.store(true, Ordering::Relaxed);
+                return std::task::Poll::Ready(Err(std::io::Error::other("a line longer than any may be")));
+            }
         }
         read
     }
@@ -2020,6 +2060,37 @@ mod tests {
     use super::rig::*;
     use super::*;
     use crate::remote::tests::{Host, host, write_program};
+
+    /// A host is not trusted: what it says in a session has an end, as what it says before one has.
+    #[tokio::test]
+    async fn a_line_of_the_host_s_that_never_ends_is_read_no_further() {
+        use tokio::io::AsyncBufReadExt;
+        let heard = |text: &'static [u8], said: &Arc<Said>| {
+            let mut h = Heard::new(text, said.clone());
+            h.most = 1024;
+            BufReader::new(h).lines()
+        };
+        let said = Arc::new(Said::new());
+        let short: &'static [u8] =
+            Box::leak(format!("{}\n{}\n", "a".repeat(900), "b".repeat(1024)).into_bytes().into());
+        let mut lines = heard(short, &said);
+        assert_eq!(lines.next_line().await.expect("read").map(|l| l.len()), Some(900));
+        assert_eq!(lines.next_line().await.expect("read").map(|l| l.len()), Some(1024));
+        assert_eq!(lines.next_line().await.expect("its end"), None);
+        assert!(!said.much());
+        let long: &'static [u8] = Box::leak(format!("{}\n{}", "a".repeat(10), "b".repeat(200_000)).into_bytes().into());
+        let mut lines = heard(long, &said);
+        let mut got = 0;
+        let ended = loop {
+            match lines.next_line().await {
+                Ok(Some(l)) => got = got.max(l.len()),
+                Ok(None) => break false,
+                Err(_) => break true,
+            }
+        };
+        assert!(ended && said.much(), "a line of 200,000 bytes was read whole");
+        assert!(got <= 1024, "{got}");
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_link_that_drops_says_so_and_connects_again_resuming_the_session() {
