@@ -54,8 +54,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // The folder the desk's tests give the stand-in driver they start, which is this same test program.
     ("ca-cli/tests/phone_desk.rs", "std::env::var(\"CODE_ARENA_HOME\")"),
     ("ca-tools/tests/vm_screen.rs", "std::env::var_os(INSIDE)"),
-    // A test that puts a stand-in of a program first on PATH.
+    // Tests that put a stand-in of a program first on PATH.
     ("ca-cli/tests/screenshot.rs", "std::env::var(\"PATH\")"),
+    ("ca-cli/tests/phone_session.rs", "std::env::var(\"PATH\")"),
     // The file that names a real Arena for the engine's test against one, which is run by hand alone.
     ("ca-phone/tests/live_arena.rs", "std::env::var(\"LIVE_ARENA\")"),
     // Whether the safe-run tests must run (the builder with bubblewrap), in a test.

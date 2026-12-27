@@ -154,6 +154,9 @@ impl Asks {
         let w = held.get(&n).filter(|w| w.whole.id(n) == id).ok_or_else(gone)?;
         match w.whole.was_told() {
             Some(told) if told.of == of => {
+                if yes && w.whole.computer_only() {
+                    return Err(crate::ide_phone::question::at_the_computer());
+                }
                 if yes && told.cut {
                     return Err(Refused::new(
                         "too_long",
@@ -2861,6 +2864,24 @@ mod tests {
         assert_eq!(why(asks.answered(&id, true, &of)), "too_long");
         assert_eq!(asks.answered(&id, false, &of), Ok((n, None)));
         assert_eq!(rx.try_recv(), Ok(Answer::No));
+        // A picture of the screen, the turn's or a sub-agent's: a phone's yes leaves it waiting for the computer's.
+        for of_job in [false, true] {
+            let job = JobQuestion { job: "task:1".into(), question: "?".into(), arguments: json!({}), change: vec![] };
+            let from = if of_job { From::Job("task:1".into()) } else { From::Turn };
+            let args = json!({});
+            let whole = Whole::of(&Question::new("screenshot", "the whole screen", "Take it?", &args), from, false);
+            let (n, mut rx) = asks.put(of_job.then_some(job), whole);
+            let id = asks.watch().borrow().clone().expect("it waits");
+            let of = asks.whole(&id).expect("it waits").1.told(n, &place, None).of.clone();
+            assert_eq!(why(asks.answered(&id, true, &of)), "failed");
+            assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Empty), "it waits still");
+            if of_job {
+                assert!(asks.settle_job("task:1", n, Answer::Yes).is_some());
+            } else {
+                assert!(asks.settle(n, Answer::Yes));
+            }
+            assert_eq!(rx.try_recv(), Ok(Answer::Yes), "the computer's own");
+        }
     }
 
     #[test]

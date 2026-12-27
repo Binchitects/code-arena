@@ -258,6 +258,42 @@ fn a_run_that_is_not_allowed_from_a_phone_ends_and_nothing_more_of_it_runs() {
     assert_eq!(model.asked().len(), 2);
 }
 
+/// A run that waits for a picture of the computer's screen has no driver to ask: the phone process holds it itself, and
+/// takes no yes of a phone's to it. The desktop is a display's name and nothing more: none is taken.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_runs_picture_of_the_screen_is_not_allowed_from_a_phone_and_can_be_denied_there() {
+    let call = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "s1", "function": {"name": "screenshot",
+        "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]});
+    let model = model(vec![sse(call), says_words("I could not look.")]);
+    let home = Home::new();
+    let folder = home.trusted("shop");
+    adds_notes(&home, &folder);
+    let mut all = vars(&model);
+    all.push(("WAYLAND_DISPLAY".into(), "stand-in".into()));
+    all.push(("DBUS_SESSION_BUS_ADDRESS".into(), format!("unix:path={folder}/none")));
+    all.extend(["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "WSL_DISTRO_NAME"].map(|k| (k.into(), String::new())));
+    let mut desk = Desk::with(&home, &all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>());
+    let phone = Phone::new("Pixel 8");
+    phone.comes(&mut desk, 1);
+    runs_now(&mut desk);
+    let waits = run_that_is(&mut desk, "waiting");
+    let ask = desk.ask(1, json!({"type": "phone_question", "session": waits["session"], "id": waits["ask"]}));
+    let body: Value = serde_json::from_str(ask["body"].as_str().expect("body")).expect("json");
+    assert_eq!(
+        (&body["tool"], &body["computer_only"], &ask["cut"]),
+        (&json!("screenshot"), &json!(true), &json!(true))
+    );
+    let no_yes = desk.ask(1, phone.yes(&ask));
+    assert_eq!(no_yes["why"], "failed", "{no_yes}");
+    assert!(no_yes["text"].as_str().is_some_and(|t| t.contains("on the computer alone")), "{no_yes}");
+    assert_eq!((records(&home).len(), &notes(&mut desk)["runs"][0]["ask"]), (1, &waits["ask"]), "it waits still");
+    let a = until("it is taken", || Some(desk.ask(1, no(&ask))).filter(|a| a["why"] != "failed"));
+    assert_eq!((&a["type"], &a["answer"]), (&json!("answered"), &json!("no")), "{a}");
+    run_that_is(&mut desk, "failed");
+    assert_eq!(model.asked().len(), 2);
+}
+
 /// A model that does not answer: the run goes on until it is stopped, or the process ends.
 #[test]
 fn a_run_begun_from_a_phone_is_stopped_from_there_and_with_the_process() {

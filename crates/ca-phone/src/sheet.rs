@@ -96,8 +96,10 @@ pub(crate) fn to_page(q: &Question, row: &str) -> Value {
             m[k] = json!(v);
         }
     }
-    if q.words.cut {
-        m["cut"] = json!(true);
+    for (k, is) in [("cut", q.words.cut), ("computer_only", q.words.computer_only)] {
+        if is {
+            m[k] = json!(true);
+        }
     }
     m
 }

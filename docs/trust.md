@@ -190,7 +190,8 @@ it, a hook's "allow" does not spare the question, and Configure Tools cannot let
 - The program that takes it runs outside the sandbox, by its real path and never from the project. The sandbox is given
   nothing by it: a command in there sees your screen no more than before.
 - A `run_code` program cannot call it, and `code-arena mcp serve` does not have it.
-- Whoever answers the session's questions can say yes, a phone you paired among them.
+- The yes is said at the computer. A phone you paired shows that the question waits there and can deny it; it has no
+  Allow for it ([phone.md](phone.md#what-a-phone-may-do-and-what-it-never-may)).
 
 `/screenshot` is your own word: nothing asks then.
 

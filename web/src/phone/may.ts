@@ -65,6 +65,16 @@ export function facesOf(app: App, row: Row | undefined, open: Open | undefined, 
   return told || on === "changes" ? ["chat", "changes", "about"] : ["chat", "about"];
 }
 
+/** The card of a question that waits: whether its sheet can be opened here, and what is said under it. `computerOnly`: a
+ * picture of the computer's screen, which nobody but who sits before it allows. */
+export function askOn(app: App, computerOnly: boolean): { open: boolean; says: string } {
+  if (has(app, "answer") && serves(app, "answer")) {
+    if (!computerOnly) return { open: true, says: "You allow or deny it on the next screen." };
+    return { open: true, says: `It waits on ${pcName(app)}, and only there can it be allowed: its screen may show anything. You can deny it on the next screen.` };
+  }
+  return { open: false, says: app.computer.away ? `${first(pcName(app))} is away: it cannot be answered now.` : `It can be answered on ${pcName(app)}.` };
+}
+
 export type Box = {
   /** The box is there: words can be written and are kept, whether they can go now or not. */
   there: boolean;

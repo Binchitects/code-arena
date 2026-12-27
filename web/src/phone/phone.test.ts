@@ -174,6 +174,13 @@ test("a question that waits for a yes leads to the shell's own sheet, and to not
   assert.ok(!said.some((m) => /answer/.test(m.type)));
 });
 
+test("a picture of the computer's screen waits there: its card says so, and that it can only be denied here", () => {
+  followed();
+  hear({ type: "phone_ask", row: "s:1", id: "turn:8", tool: "screenshot", subject: "the whole screen", title: "Take a picture of your screen and show it to the model?", computer_only: true });
+  hear({ type: "phone_ask", row: "s:1", id: "turn:9", tool: "run_shell", subject: "ls", title: "Run a command?" });
+  assert.deepEqual(items.flatMap((x) => (x.kind === "ask" ? [x.computerOnly === true] : [])).slice(-2), [true, false]);
+});
+
 test("after a fault of the engine the page says again that it is there, follows its chat again and keeps the words", () => {
   followed();
   p.write("s:1", "On its way");

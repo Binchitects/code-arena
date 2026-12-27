@@ -152,6 +152,12 @@ no other. Allow can be pressed a moment after the question came (0.6 seconds) an
 comes under your finger while you press. A question
 longer than 256 KB can only be denied on the phone. There is no Allow on a notice.
 
+**A picture of the computer's screen is allowed at the computer alone.** The screen can show anything, and only who sits
+before it sees what would be taken. When the agent asks for one ([trust.md](trust.md#a-picture-of-your-screen)), the phone
+says that the question waits on the computer. It has no Allow for it, whatever the phone may do; you can deny it there. This
+holds for a sub-agent's and a schedule's question too. The computer takes no such yes from a phone, an older app's
+neither: that app shows the question without Allow and says that it is too long.
+
 A new chat from the phone is always in the mode `ask`, and a new task only reads unless you say that it may change files. A
 session in `yolo` can be read, followed and stopped from a phone and not written in, since there every command would run with
 nobody asked; a message of a phone's that waits when a session goes into `yolo` is held. In `auto-edit` files are changed
@@ -168,6 +174,7 @@ the computer.
 **Never, whatever you allowed:**
 
 - "always" to a question, the mode of a session, permissions and settings;
+- allowing a picture of the computer's screen;
 - trusting a folder or adding one, hooks, extensions;
 - sign-ins, providers, keys, a password for root;
 - a terminal, `!` commands, words that begin with `/`;

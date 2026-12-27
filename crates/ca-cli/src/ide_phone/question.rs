@@ -12,6 +12,7 @@ use ca_phone::wire::texts;
 use serde_json::{Value, json};
 
 use crate::ide_jobs::now_ms;
+use crate::phone::passes::Refused;
 
 /// The most lines of an edit's change that go with a question: the call's own arguments are there whole.
 const CHANGED: usize = 400;
@@ -36,8 +37,20 @@ pub(crate) struct Whole {
     risk: Value,
     timeless: bool,
     background: bool,
+    computer_only: bool,
     asked: u64,
     told: OnceLock<Told>,
+}
+
+/// Whether a call is allowed at the computer alone: a picture of its screen, which can show anything and which only who
+/// sits before it sees. A phone is told that it waits there, and can deny it.
+pub(crate) fn computer_only(tool: &str) -> bool {
+    tool == ca_tools::screen::NAME
+}
+
+/// Why a phone's yes to such a call is not taken: `failed`, whose words every app shows as they come.
+pub(crate) fn at_the_computer() -> Refused {
+    Refused::new("failed", "A picture of the computer's screen is allowed on the computer alone: it still waits there.")
 }
 
 /// The string phones are told, as it was written.
@@ -75,6 +88,7 @@ impl Whole {
             }),
             timeless: q.timeless,
             background: q.background,
+            computer_only: computer_only(q.tool),
             asked: now_ms(),
             told: OnceLock::new(),
         })
@@ -86,6 +100,11 @@ impl Whole {
             From::Turn => format!("turn:{n}"),
             From::Job(job) => format!("job:{job}:{n}"),
         }
+    }
+
+    /// Whether it is allowed at the computer alone.
+    pub fn computer_only(&self) -> bool {
+        self.computer_only
     }
 
     /// The job it is asked by, when it is no turn's.
@@ -147,6 +166,9 @@ impl Whole {
         }
         if self.background {
             v["background"] = json!(true);
+        }
+        if self.computer_only {
+            v["computer_only"] = json!(true);
         }
         v["asked"] = json!(self.asked);
         // What was shortened above is part of what is allowed: it is not whole then, and no yes is taken for it.
@@ -228,6 +250,22 @@ mod tests {
         let v: Value = serde_json::from_str(&job.told(3, &PLACE, Some("Tidy")).body).expect("json");
         assert_eq!((&v["id"], &v["from"], &v["task"]), (&json!("job:sub-agent:2:3"), &json!("job"), &json!("Tidy")));
         assert_eq!(job.job(), Some("sub-agent:2"));
+        assert!(!job.computer_only() && v.get("computer_only").is_none());
+    }
+
+    #[test]
+    fn a_picture_of_the_screen_is_marked_as_the_computers_to_allow_whoever_asks_for_it() {
+        for from in [From::Turn, From::Job("sub-agent:2".into())] {
+            let args = json!({"what": "window"});
+            let q = Whole::of(&Question::new("screenshot", "one window", "Take a picture?", &args), from, true);
+            let told = q.told(1, &PLACE, None);
+            let v: Value = serde_json::from_str(&told.body).expect("json");
+            assert!(q.computer_only() && v["computer_only"] == true && !told.cut, "{v}");
+        }
+        // The page of a browser and a machine's screen are not the person's.
+        for tool in ["browser_screenshot", "vm_screenshot", "run_shell"] {
+            assert!(!computer_only(tool), "{tool}");
+        }
     }
 
     #[test]

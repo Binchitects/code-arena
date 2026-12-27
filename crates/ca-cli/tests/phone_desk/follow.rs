@@ -612,6 +612,17 @@ fn a_yes_is_taken_for_the_very_question_that_was_shown_on_that_line_and_no_other
     desk.lends(1, json!({"type": "lend", "session": "s1", "m": long, "to": 3}));
     let ask = desk.next(3, "phone_ask");
     refused(&mut desk, 3, phone.yes(&ask), "too_long");
+    // Nor a picture of the computer's screen, however well the yes is signed: that is said yes to there. The driver, whose
+    // question it is, hears of a no alone.
+    let mut screen = question("s1", "p4", "the whole screen");
+    let body = json!({"v": 1, "id": "p4", "session": "s1", "tool": "screenshot", "computer_only": true});
+    (screen["body"], screen["cut"]) = (json!(body.to_string()), json!(true));
+    desk.lends(1, json!({"type": "lend", "session": "s1", "m": screen, "to": 3}));
+    let ask = desk.next(3, "phone_ask");
+    refused(&mut desk, 3, phone.yes(&ask), "failed");
+    desk.say(3, &no(&ask));
+    let told = desk.told(1);
+    assert_eq!((&told["m"]["id"], &told["m"]["yes"]), (&json!("p4"), &json!(false)));
     // A phone that may look and no more is not heard.
     desk.may(3, &["look"]);
     refused(&mut desk, 3, no(&ask), "rights");

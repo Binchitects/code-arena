@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use super::list::{self, stood};
 use super::passes::Refused;
+use crate::ide_phone::question as asks;
 use crate::overview;
 use crate::schedules::{self, Outcome, Run, Schedule, When};
 
@@ -387,6 +388,10 @@ pub fn question(paths: &Paths, session: &str, id: &str) -> Result<Value, Refused
     if let Some(title) = title {
         body["chat"] = json!(title);
     }
+    let here = asks::computer_only(tool);
+    if here {
+        body["computer_only"] = json!(true);
+    }
     let cut = body.to_string().len() > BODY;
     if cut {
         body["cut"] = json!(true);
@@ -394,7 +399,8 @@ pub fn question(paths: &Paths, session: &str, id: &str) -> Result<Value, Refused
         // JSON writes a letter with six at most.
         body["subject"] = json!(shape::cut(subject, BODY / 8));
     }
-    Ok(json!({"type": "phone_ask", "session": session, "id": id, "body": body.to_string(), "cut": cut.then_some(true)}))
+    Ok(json!({"type": "phone_ask", "session": session, "id": id, "body": body.to_string(),
+        "cut": (cut || here).then_some(true)}))
 }
 
 /// The arguments of the call that waits, as the run's session keeps them.
@@ -426,6 +432,10 @@ pub fn answer(
             Ok(it) => it,
             Err(e) => return said(Err(e)),
         };
+        let tool = r.calls.first().map_or("", |c| c.split(' ').next().unwrap_or_default());
+        if yes && asks::computer_only(tool) {
+            return said(Err(asks::at_the_computer()));
+        }
         if list::live(&paths, &session) {
             let text = "That run's session is open on the computer: close it there, or answer it there.";
             return said(Err(failed(text)));

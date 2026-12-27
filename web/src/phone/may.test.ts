@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type App, type Open, arenaAnswers, boxOf, facesOf, follows, has, saidToo, stateLine, topWays } from "./may.ts";
+import { type App, type Open, arenaAnswers, askOn, boxOf, facesOf, follows, has, saidToo, stateLine, topWays } from "./may.ts";
 import type { Row } from "./rows.ts";
 
 const app = (more: Partial<App> = {}): App => ({
@@ -19,6 +19,16 @@ test("a chat is followed where the computer serves it, and one of Arena's always
   assert.equal(follows(app(), row({ follow: false, open: "terminal" })), false);
   assert.equal(follows(app({ computer: { known: true, away: true }, can: [] }), row({ way: "arena" })), true);
   assert.equal(follows(app({ computer: { known: true, away: true }, can: [] }), row({ way: "kept" })), false);
+});
+
+test("a question's card says where it is answered, and that a picture of the computer's screen waits there", () => {
+  assert.deepEqual(askOn(app(), false), { open: true, says: "You allow or deny it on the next screen." });
+  const screen = askOn(app(), true);
+  assert.ok(screen.open && /^It waits on SHOP-PC, and only there can it be allowed/.test(screen.says) && !/You allow/.test(screen.says));
+  for (const only of [true, false]) {
+    assert.deepEqual(askOn(app({ rights: ["look"] }), only), { open: false, says: "It can be answered on SHOP-PC." });
+    assert.deepEqual(askOn(app({ computer: { known: true, away: true, name: "SHOP-PC" }, can: [] }), only), { open: false, says: "SHOP-PC is away: it cannot be answered now." });
+  }
 });
 
 test("the box is drawn by what the computer serves and the phone may do", () => {

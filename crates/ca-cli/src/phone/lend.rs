@@ -253,7 +253,8 @@ impl Teller {
         };
         let Told { body, cut, .. } = whole.told(n, &place, title.as_deref());
         let mut v = json!({"type": "phone_ask", "id": id, "body": body});
-        if *cut {
+        // An app that does not know the string's own mark has no Allow for one that is `cut`.
+        if *cut || whole.computer_only() {
             v["cut"] = json!(true);
         }
         Some(v)

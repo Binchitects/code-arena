@@ -29,6 +29,8 @@ pub const CUT: &str = "This question is too long for a phone and is not here who
      the computer alone.";
 pub const NOT_WHOLE: &str = "This question cannot be shown whole here, so it cannot be allowed here. Allow it on the \
      computer, or deny it.";
+pub const COMPUTER_ONLY: &str = "This waits on the computer: its screen may show anything, so only there can a picture of \
+     it be allowed. It can be denied here.";
 pub const HIDDEN: &str = "There are signs in this that nobody sees or that turn the order of what is read. They are \
      written out below the row that has them.";
 pub const WRITTEN_OUT: &str = "The same, with its hidden signs written out";

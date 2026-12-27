@@ -205,7 +205,10 @@ impl Place {
 
     /// A driver over its own pipes, its hello said and heard.
     fn driver(&self, client: &str, more: &[&str]) -> Driver {
-        let mut c = self.command();
+        self.driver_by(self.command(), client, more)
+    }
+
+    fn driver_by(&self, mut c: Command, client: &str, more: &[&str]) -> Driver {
         c.args(["ide", "--stdio", "--client", client, "-C"]).arg(self.folder.path()).args(more);
         let mut child = Kill(
             c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("the program runs"),
@@ -221,7 +224,11 @@ impl Place {
 
     /// An editor's extension on the folder, which has the session's state.
     fn editor(&self) -> Driver {
-        let mut d = self.driver("vscode", &[]);
+        self.editor_by(self.command())
+    }
+
+    fn editor_by(&self, c: Command) -> Driver {
+        let mut d = self.driver_by(c, "vscode", &[]);
         d.say(&json!({"type": "hello"}));
         let state = d.until(|v| v["type"] == "state");
         d.session = state["session"].as_str().expect("a session").to_string();
@@ -1075,6 +1082,69 @@ impl Desk {
 /// Phones on, as a person has them who did not choose that they are answered from login on.
 fn on() -> Value {
     json!({"phone.enabled": true, "phone.atLogin": false, "phone.listen": ["127.0.0.1"]})
+}
+
+/// Whether a picture of the computer's screen may be taken is answered at the computer: a phone that may do everything
+/// is told that it waits there, its yes takes none, and it can deny it. The desktop is a stand-in: a display's name, and
+/// a `grim` of the test's own that gives a file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_picture_of_the_screen_is_allowed_at_the_computer_and_a_phone_can_only_deny_it() {
+    /// 1 × 1 pixels.
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0, 58, 126,
+        155, 85, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 96, 0, 0, 0, 2, 0, 1, 72, 175, 164, 113, 0, 0, 0, 0, 73,
+        69, 78, 68, 174, 66, 96, 130,
+    ];
+    let p = Place::with(&on());
+    let desk = Desk::new(&p);
+    let screen = tempfile::tempdir().expect("a desktop");
+    let at = screen.path().display();
+    std::fs::write(screen.path().join("made.png"), PNG).expect("written");
+    // Written by a process of its own: one this program had open could be held by another that is starting.
+    let grim = format!("#!/bin/sh\necho ran >> '{at}/ran'\ncp '{at}/made.png' \"$1\"\n");
+    let writes = ["-c", "printf %s \"$1\" > \"$2/grim\" && chmod 755 \"$2/grim\"", "sh", &grim];
+    assert!(Command::new("sh").args(writes).arg(screen.path()).status().expect("sh").success());
+    let taken = || std::fs::read_to_string(screen.path().join("ran")).unwrap_or_default().lines().count();
+    let mut c = p.command();
+    for v in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "WSL_DISTRO_NAME", "DISPLAY"] {
+        c.env_remove(v);
+    }
+    c.env("PATH", format!("{at}:{}", std::env::var("PATH").unwrap_or_default()))
+        .env("WAYLAND_DISPLAY", "stand-in")
+        .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={at}/none"))
+        .env("XDG_RUNTIME_DIR", screen.path());
+    let mut editor = p.editor_by(c);
+    let mut line = desk.lent();
+    line.follow();
+    line.phone(&json!({"type": "phone_send", "text": "what is on my screen?", "key": "k1", "when": "now"}));
+    p.asked().calls("screenshot", &json!({}));
+    let ask = line.named("phone_ask");
+    let body: Value = serde_json::from_str(ask["body"].as_str().expect("a body")).expect("json");
+    assert_eq!((&body["tool"], &body["subject"]), (&json!("screenshot"), &json!("the whole screen")));
+    // Said in the string, and by the word an app from before it knows.
+    assert_eq!((&body["computer_only"], &ask["cut"], body.get("cut")), (&json!(true), &json!(true), None));
+    line.until(|v| v["type"] == "lend_session" && v["state"] == "waiting" && v["ask"] == ask["id"]);
+    // As the phone process would pass it on, were it to: the session's own program does not take it either.
+    line.phone(&answer(&ask, true));
+    assert_eq!(line.refused("phone_answer"), "failed");
+    let seen = editor.until(|v| v["type"] == "ask");
+    p.not_asked();
+    assert_eq!(taken(), 0, "it waits still");
+    editor.say(&json!({"type": "answer", "id": seen["id"], "answer": "yes"}));
+    line.told(|m| m["type"] == "answered" && m["id"] == ask["id"] && m["answer"] == "yes" && m["by"].is_null());
+    let asked = p.asked();
+    assert_eq!(taken(), 1, "on the word said at the computer");
+    // Denied on the phone, none is taken.
+    asked.calls("screenshot", &json!({"what": "window"}));
+    let ask = line.named("phone_ask");
+    line.phone(&answer(&ask, false));
+    line.told(|m| m["type"] == "answered" && m["id"] == ask["id"] && m["answer"] == "no" && m["by"] == "Pixel");
+    p.asked().says("Then not.");
+    line.named("turn_end");
+    assert_eq!(taken(), 1);
+    editor.ends();
+    line.over_now();
 }
 
 #[test]

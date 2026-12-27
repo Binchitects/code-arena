@@ -37,12 +37,15 @@ pub(crate) struct Words {
     pub title: String,
     pub rows: Vec<Value>,
     pub warning: Option<String>,
-    /// Why it cannot be allowed on this phone, whatever else is well: it is not here whole, or cannot be read.
+    /// Why it cannot be allowed on this phone, whatever else is well: it is not here whole, cannot be read, or is the
+    /// computer's alone to allow.
     pub never: Option<&'static str>,
     pub tool: String,
     pub subject: Option<String>,
     pub asks: Option<String>,
     pub cut: bool,
+    /// It waits at the computer, where alone it can be allowed.
+    pub computer_only: bool,
 }
 
 /// The string's fields. What it must have it has, or it is not read.
@@ -68,6 +71,8 @@ struct Body {
     background: Option<bool>,
     #[allow(dead_code)]
     asked: i64,
+    #[serde(default)]
+    computer_only: Option<bool>,
     #[serde(default)]
     cut: Option<bool>,
     /// What a later computer says beside it: shown as it came.
@@ -130,10 +135,14 @@ impl Words {
                 subject: None,
                 asks: None,
                 cut,
+                computer_only: false,
             }
             .fits();
         };
-        let cut = cut || b.cut == Some(true);
+        // Around one that is the computer's to allow stands `cut` too, for an app that does not know the word: it is whole
+        // all the same, unless the string itself says it is not.
+        let computer_only = b.computer_only == Some(true);
+        let cut = (cut && !computer_only) || b.cut == Some(true);
         let mut rows = Vec::new();
         // Over the sheet stands only what is read as it is written. Whatever of it has a sign nobody sees is a row,
         // where such signs are written out and warned of: the computer's name, the question's words, the tool's name.
@@ -204,11 +213,16 @@ impl Words {
             }),
             rows,
             warning: (!warning.is_empty()).then(|| warning.join("\n")),
-            never: if cut { Some(words::CUT) } else { strange.then_some(words::NOT_READ) },
+            never: match (computer_only, cut) {
+                (true, _) => Some(words::COMPUTER_ONLY),
+                (_, true) => Some(words::CUT),
+                _ => strange.then_some(words::NOT_READ),
+            },
             subject: subject.map(str::to_string),
             asks: b.title,
             tool: b.tool,
             cut,
+            computer_only,
         }
         .fits()
     }
@@ -381,7 +395,8 @@ mod tests {
         assert_eq!((labelled(edit, "Background work"), labelled(edit, "new")), ("Rewrite the README", "فروشگاه"));
         assert!(texts(edit).contains(&words::BACKGROUND));
         let nevers: Vec<_> = all.iter().map(|q| (q.words.never, q.words.cut)).collect();
-        assert_eq!(nevers, [(None, false), (None, false), (Some(words::CUT), true)]);
+        let screen = (Some(words::COMPUTER_ONLY), false);
+        assert_eq!(nevers, [(None, false), (None, false), (Some(words::CUT), true), screen]);
         for told in examples("phone_ask.jsonl", "engine>page") {
             let q = all.iter().find(|q| told["id"] == q.id.as_str()).unwrap();
             assert_eq!(told, crate::sheet::to_page(q, &crate::list::row_of_session(&q.session)));
@@ -493,6 +508,17 @@ mod tests {
         assert_eq!(words(json!({})).never, None);
         assert_eq!(Words::of(&body(json!({})), "SHOP-PC", "s1", "turn:7", true).never, Some(words::CUT));
         assert_eq!(words(json!({"cut": true})).never, Some(words::CUT));
+        // One that waits at the computer is here whole, whatever the mark for older apps around it says.
+        for (over, marked, cut) in
+            [(json!({}), true, false), (json!({}), false, false), (json!({"cut": true}), true, true)]
+        {
+            let mut screen = json!({"computer_only": true, "tool": "screenshot", "subject": "the whole screen"});
+            screen.as_object_mut().unwrap().extend(over.as_object().unwrap().clone());
+            let w = Words::of(&body(screen), "SHOP-PC", "s1", "turn:7", marked);
+            assert_eq!((w.never, w.computer_only, w.cut), (Some(words::COMPUTER_ONLY), true, cut));
+            assert!(!w.rows.iter().any(|r| r["label"] == words::ALSO), "{:?}", w.rows);
+        }
+        assert_eq!(words(json!({"computer_only": false})).never, None);
         for (session, id) in [("s2", "turn:7"), ("s1", "turn:8")] {
             assert_eq!(Words::of(&body(json!({})), "SHOP-PC", session, id, false).never, Some(words::NOT_READ));
         }
@@ -503,6 +529,7 @@ mod tests {
             json!({"folder": null}),
             json!({"computer": ["a"]}),
             json!({"timeless": "yes"}),
+            json!({"computer_only": "no"}),
         ] {
             let w = words(over.clone());
             assert_eq!(w.never, Some(words::NOT_READ), "{over}");

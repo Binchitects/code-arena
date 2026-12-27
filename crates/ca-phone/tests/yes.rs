@@ -740,6 +740,39 @@ fn a_question_cut_by_its_size_can_only_be_denied() {
     p.ended(&sheet);
 }
 
+/// A picture of the computer's screen is allowed at the computer alone: the phone shows that it waits there, whole and
+/// with no word of its length, has no Allow for it at any time, and can deny it.
+#[test]
+fn a_picture_of_the_computers_screen_waits_there_and_can_only_be_denied_here() {
+    let c = computer();
+    let p = Phone::paired(&c, Takes::WithAnother);
+    let mut body: Value = serde_json::from_str(&body("turn:9", "x")).unwrap();
+    (body["tool"], body["subject"]) = (json!("screenshot"), json!("the whole screen"));
+    (body["arguments"], body["computer_only"]) = (json!({"what": "screen"}), json!(true));
+    let mut m = ask("turn:9", &body.to_string());
+    // As the computer sends it: an app that does not know the word has no Allow by this one.
+    m["cut"] = json!(true);
+    c.say(m);
+    let told = p.shell.page(is("phone_ask"));
+    assert!(told["computer_only"] == true && told.get("cut").is_none(), "{told}");
+    p.opens("turn:9");
+    let mut sheet = p.state("open");
+    // Not at once, and not a moment later either.
+    for _ in 0..2 {
+        let says = sheet["text"].as_str().unwrap();
+        assert!(sheet["allow"] == false && says.contains("only there") && !says.contains("too long"), "{sheet}");
+        p.press(&sheet, "allow");
+        sheet = p.sheet(|m| m["sheet"] != sheet["sheet"]);
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+    }
+    assert_eq!(p.yes_signs(), 0);
+    p.press(&sheet, "deny");
+    let no = c.heard(is("phone_answer"));
+    assert_eq!((&no["answer"], no.get("sign")), (&json!("no"), None));
+    c.say(took(&c));
+    p.ended(&sheet);
+}
+
 /// Without the right to answer, or with a computer that takes no answers, neither goes out; a right taken away while
 /// the fingerprint is asked for counts at once.
 #[test]

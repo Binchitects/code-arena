@@ -10,7 +10,7 @@ import { follows } from "../../follow";
 import { type Item, items, session, setItems } from "../../stream";
 import { lastOfTurn } from "../../thread";
 import { app, earlier, goFace, goInstead, goTo, loadEarlier, open, openQuestion, openRow, readOtherWay, screen } from "../phone";
-import { has, pcName, serves } from "../may";
+import { askOn, has, pcName, serves } from "../may";
 import { stepOf } from "../steps";
 import { clock, moment } from "../when";
 import { BoxView } from "./box";
@@ -143,7 +143,7 @@ function Thread() {
             </div>
           </Show>
           <Show when={asksBeside()}>
-            <Asks title="A question waits for you" open={() => openQuestion(o().row, openRow()!.ask)}><p dir={way(openRow()!.now)}>{openRow()!.now}</p></Asks>
+            <Asks title="A question waits for you" says="You answer it on the next screen." open={() => openQuestion(o().row, openRow()!.ask)}><p dir={way(openRow()!.now)}>{openRow()!.now}</p></Asks>
           </Show>
           <Show when={session.running && o().lost === undefined && !speaks()}>
             <div class="working" role="status"><span class="spinner" aria-hidden="true" /> Working</div>
@@ -292,16 +292,16 @@ function Answer(props: { item: Extract<Item, { kind: "assistant" }>; index: numb
 const ANSWERS: Record<string, string> = { mode: "Settled on the computer", gone: "Not asked any more" };
 
 /** The card of a question. It is only said here: its whole words and the two answers are on the app's own sheet. */
-function Asks(props: { title: string; open?: () => void; children?: JSX.Element; why?: string }) {
+function Asks(props: { title: string; open?: () => void; children?: JSX.Element; says: string }) {
   return (
     <div class="card ask ph-ask" role="group" aria-label="A question waits for you">
       <strong class="ask-title"><Codicon name="question" /> <span dir={way(props.title)}>{props.title}</span></strong>
       {props.children}
-      <Show when={props.open} fallback={<p class="muted">{props.why}</p>}>
+      <Show when={props.open} fallback={<p class="muted">{props.says}</p>}>
         {(open) => (
           <>
             <button type="button" class="primary ph-wide" onClick={() => open()()}>Open the question</button>
-            <p class="muted ph-small">You allow or deny it on the next screen.</p>
+            <p class="muted ph-small">{props.says}</p>
           </>
         )}
       </Show>
@@ -312,13 +312,13 @@ function Asks(props: { title: string; open?: () => void; children?: JSX.Element;
 /** A call that waits for a yes. */
 function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
   const a = () => props.item;
-  const may = () => has(app, "answer") && serves(app, "answer");
+  const card = () => askOn(app, a().computerOnly === true);
   return (
     <Show when={a().answer} fallback={
       <Asks
         title={a().title || "May this be done?"}
-        open={may() ? () => openQuestion(open()!.row, a().id) : undefined}
-        why={app.computer.away ? `${first(pcName(app))} is away: it cannot be answered now.` : `It can be answered on ${pcName(app)}.`}
+        open={card().open ? () => openQuestion(open()!.row, a().id) : undefined}
+        says={card().says}
       >
         <Show when={a().subject}><code class="ask-subject">{a().subject}</code></Show>
       </Asks>

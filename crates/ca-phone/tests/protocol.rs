@@ -224,7 +224,8 @@ fn a_questions_string_holds_the_fields_of_the_list() {
             assert!(change["lines"].as_array().unwrap().iter().all(Value::is_string), "{change}");
         }
         assert_eq!((&body["id"], &body["session"]), (&m["id"], &m["session"]));
-        assert_eq!(body["cut"] == true, m["cut"] == true);
+        // `cut` stands around one that is not whole, and around one the computer alone allows; and around no other.
+        assert_eq!(body["cut"] == true || body["computer_only"] == true, m["cut"] == true);
     }
     let all: BTreeSet<String> = names::BODY_FIELDS.iter().map(|f| f.name.to_string()).collect();
     assert_eq!(seen, all, "each field has an example");

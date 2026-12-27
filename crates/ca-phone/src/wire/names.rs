@@ -767,7 +767,7 @@ pub const COMPUTER_TO_PHONE: &[Message] = &[
     driver(
         "phone_ask",
         Look,
-        "A call waits for a yes. `body` is one string of JSON, whole (The question). `cut`: it was longer than 256 KB and is not whole: it can be denied here and allowed on the computer alone.",
+        "A call waits for a yes. `body` is one string of JSON, whole (The question). `cut`: it was longer than 256 KB and is not whole: it can be denied here and allowed on the computer alone. So can one whose string says `computer_only`, which goes with `cut` for an app that does not know that word.",
         &[
             note(must("id", Text(ID)), "`turn:7`, `job:ID:3`, `run:NAME:ID:1`"),
             must("body", Text(BODY)),
@@ -1226,6 +1226,7 @@ pub const ENGINE_TO_PAGE: &[Message] = &[
             may("subject", Text(LINE)),
             may("title", Text(LINE)),
             note(may("cut", Yes), "it can only be denied here"),
+            note(may("computer_only", Yes), "it waits at the computer: it can only be denied here"),
         ],
     ),
     line(
@@ -1835,6 +1836,7 @@ pub const BODY_FIELDS: &[Field] = &[
     may("timeless", Yes),
     may("background", Yes),
     must("asked", Number),
+    note(may("computer_only", Yes), "a picture of the computer's screen: it is allowed on the computer alone"),
     note(may("cut", Yes), "not whole"),
 ];
 

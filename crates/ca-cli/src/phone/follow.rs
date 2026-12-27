@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use super::list::YOLO;
 use super::passes::Refused;
 use super::phones;
+use crate::ide_phone::question;
 
 /// The most drivers of its own the process has at once.
 pub const MOST: usize = 3;
@@ -585,6 +586,9 @@ impl Follow {
             return Err(if gone { no("gone", "That question is not asked any more.") } else { not_followed() });
         };
         let yes = text("answer") == "yes";
+        if yes && serde_json::from_str::<Value>(&a.body).is_ok_and(|b| b["computer_only"] == true) {
+            return Err(question::at_the_computer());
+        }
         if yes && a.cut {
             return Err(no("too_long", "This question is too long to be shown whole: allow it on the computer."));
         }

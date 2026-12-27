@@ -44,6 +44,8 @@ export type Item =
       kind: "ask";
       id: number;
       answer?: string;
+      /** On a phone: it is allowed on the computer alone (a picture of its screen), and can be denied here. */
+      computerOnly?: true;
       /** The call that waits on it (`waitingCall`): its answer's place in the thread and its own among that answer's
        * calls (none: a sub-agent's, which the thread does not show as waiting). Items and calls are only added. */
       call?: [number, number];
@@ -218,7 +220,7 @@ function waitingCall(list: readonly Item[], q: Asked): [number, number] | undefi
 /** An `ask` message taken into the thread, tied to the call that waits on it. */
 export function askCame(list: Item[], m: Record<string, unknown>): void {
   const q = askOf(m);
-  list.push({ kind: "ask", id: m.id as number, ...q, call: waitingCall(list, q) });
+  list.push({ kind: "ask", id: m.id as number, ...q, ...(m.computer_only === true && { computerOnly: true as const }), call: waitingCall(list, q) });
 }
 
 /** An `answered` message: its question's answer. */

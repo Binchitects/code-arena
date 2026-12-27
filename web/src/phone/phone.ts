@@ -580,7 +580,7 @@ function ofRow(m: Line): void {
     }
     case "phone_ask":
       if (items.some((x) => x.kind === "ask" && (x.id as unknown) === m.id && !x.answer)) return;
-      return onMessage({ type: "ask", id: m.id, tool: m.tool, subject: m.subject, title: m.title });
+      return onMessage({ type: "ask", id: m.id, tool: m.tool, subject: m.subject, title: m.title, computer_only: m.computer_only });
     case "queue":
       takeQueue(m);
       return onMessage(m);
