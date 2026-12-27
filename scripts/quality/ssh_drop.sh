@@ -1,12 +1,14 @@
 #!/bin/sh
 # Checks with a real ssh and sshd that a session on a host goes on when its window's link drops, and is taken up where
-# it is (`remote.keepAfterDrop`). It uses this machine's own sshd, started as you on 127.0.0.1 at a free port, with keys,
-# settings and folders made for this and thrown away after: no root, no container, no network, and neither your own ssh
-# configuration nor Code Arena's is read. The model is a stand-in.
+# it is (`remote.keepAfterDrop`); and that a session there has what a person's own terminal has: the variables their
+# login shell makes, and word of the ports its programs listen on. It uses this machine's own sshd, started as you on
+# 127.0.0.1 at a free port, with keys, settings and folders made for this and thrown away after: no root, no container, no
+# network, and neither your own ssh configuration nor Code Arena's is read. The model is a stand-in.
 #
 #   scripts/quality/ssh_drop.sh [PROGRAM]      the program checked (else target/debug/code-arena)
 #
-#   CASES="cut silence term quit"   which cases to run (all; they run at the same time)
+#   CASES="cut silence term quit"   which cases to run (all; they run at the same time). The others: variables,
+#                                   slow_shell, ports
 #   SILENCE=90                      for how many seconds the link says nothing in the silence case
 #   KEEP=1                          the folder with the logs is kept
 #

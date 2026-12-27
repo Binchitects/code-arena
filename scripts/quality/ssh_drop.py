@@ -225,8 +225,8 @@ class Case:
         f = self.folder / "count"
         return len(f.read_text().splitlines()) if f.exists() else 0
 
-    def link(self, attach=None, resume=None):
-        l = Link(self, attach, resume)
+    def link(self, attach=None, resume=None, shell=None):
+        l = Link(self, attach, resume, shell)
         self.links.append(l)
         return l
 
@@ -282,12 +282,12 @@ class Case:
 class Link:
     """The window's side of a link: ssh, started as the window starts it, and the two hellos said."""
 
-    def __init__(self, case, attach, resume):
+    def __init__(self, case, attach, resume, shell):
         gateway = f"http://127.0.0.1:{case.model.server_address[1]}"
         # All of it is this check's own: HOME too, so that nothing of the person's is read or written.
         env = {"HOME": case.home, "CODE_ARENA_HOME": case.home, "NO_COLOR": 1, "NO_PROXY": "127.0.0.1,localhost",
                "ARENA_URL": "https://arena.example", "ARENA_API_KEY": "sk-test-only", "ARENA_GATEWAY_URL": gateway,
-               "ARENA_MODEL": "qwen", "ARENA_PROJECT": "p-test"}
+               "ARENA_MODEL": "qwen", "ARENA_PROJECT": "p-test"} | ({"SHELL": shell} if shell else {})
         words = ["env", *(f"{k}={v}" for k, v in env.items()), PROGRAM, "ide", "--stdio", "-C", case.folder]
         words += ["--resume", resume] if resume else []
         words += ["--mode", "yolo"]
@@ -399,6 +399,130 @@ def quits(c):
     check(c.count() == 1, f"the command ran {c.count()} times")
 
 
+# The files a new account has, as Debian's are: `.bashrc` is read by a login shell through `.profile`, and by an
+# interactive one alone.
+PROFILE = 'if [ -n "$BASH_VERSION" ] && [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi\n'
+BASHRC = "case $- in *i*) ;; *) return;; esac\n"
+
+
+def tools(c, bashrc):
+    """A home whose `.bashrc` puts a folder with a `cargo` of its own on the PATH, and a folder whose task, language
+    server and dev server are found there alone."""
+    dir = c.home / "tools"
+    dir.mkdir()
+    for name, does in {"cargo": 'echo "cargo for $1" >> "$2"', "a-language-server": "exec cat",
+                       # Its number, and then the server itself: what is stopped later is that process and no other.
+                       "a-dev-server": f"echo $$ > {c.home}/server\nexec {shutil.which('python3')} -m http.server --bind "
+                                       "127.0.0.1 $1"}.items():
+        (dir / name).write_text(f"#!/bin/sh\n{does}\n")
+        (dir / name).chmod(0o755)
+    (c.home / ".profile").write_text(PROFILE)
+    (c.home / ".bashrc").write_text(BASHRC + bashrc)
+    file = c.home / "config/settings.json"
+    server = {"theirs": {"command": ["a-language-server"], "languages": ["plaintext"]}}
+    file.write_text(json.dumps(json.loads(file.read_text()) | {"languageServers": server}))
+    (c.folder / ".vscode").mkdir()
+    task = {"label": "build", "type": "process", "command": "cargo", "args": ["the-task", "found"]}
+    (c.folder / ".vscode/tasks.json").write_text(json.dumps({"version": "2.0.0", "tasks": [task]}))
+
+
+def found(c):
+    f = c.folder / "found"
+    return f.read_text().splitlines() if f.exists() else []
+
+
+def told(l, words):
+    """The window is told `words`."""
+    end = time.monotonic() + 30
+    while words not in l.until("notice")["text"]:
+        check(time.monotonic() < end, f"never told: {words}")
+
+
+def variables(c):
+    """The agent, a task and a language server find what only the person's `.bashrc` puts on the PATH."""
+    # It prints, as people's do, to both; and what it leaves running holds its output open.
+    tools(c, 'echo Welcome; echo oh >&2; sleep 300 &\necho $! > "$HOME/left"\nexport PATH="$HOME/tools:$PATH" '
+             "SEEN='a b'\n")
+    at = time.monotonic()
+    l = c.link(shell="/bin/bash")
+    c.facts.append(f"the hello came after {time.monotonic() - at:.1f} s")
+    l.say({"type": "hello"})
+    session = l.until("state")["session"]
+    l.say({"type": "send", "text": "run: cargo the-agent found; echo \"$SEEN\" >> found", "key": "w-1"})
+    l.until("turn_end")
+    check(found(c) == ["cargo for the-agent", "a b"], f"the agent did not find it: {found(c)}")
+    l.say({"type": "task_run", "label": "build"})
+    waited(lambda: "cargo for the-task" in found(c), "the task finds it")
+    l.say({"type": "lsp_start", "server": "theirs", "client": "w"})
+    state = l.until("lsp_state")
+    check(state["state"] == "running", f"the language server was not found: {state}")
+    drivers = c.drivers()
+    check(len(drivers) == 1, f"one process runs the session: {drivers}")
+    # A window that comes back to it has the shell asked nothing, and the same session.
+    (c.home / ".bashrc").write_text(BASHRC + 'touch "$HOME/asked"; sleep 300\n')
+    key = l.session["key"]
+    c.relay.cut()
+    c.held()
+    at = time.monotonic()
+    l = c.link({"key": key}, session, shell="/bin/bash")
+    c.facts.append(f"taken up again after {time.monotonic() - at:.1f} s")
+    check((l.session or {}).get("attached") is True, f"the session was not taken up as it is: {l.session}")
+    check(not (c.home / "asked").exists(), "the login shell was asked for a session that goes on")
+    left = int((c.home / "left").read_text())
+    check(stat_of(left)[0] not in ("Z", "gone"), "what the person's file left running was ended")
+    os.kill(left, signal.SIGKILL)
+    c.quits(l)
+
+
+def slow_shell(c):
+    """A login shell that hangs costs 5 seconds, and the window says so."""
+    tools(c, 'export PATH="$HOME/tools:$PATH"; sleep 300\n')
+    at = time.monotonic()
+    l = c.link(shell="/bin/bash")
+    took = time.monotonic() - at
+    c.facts.append(f"the hello came after {took:.1f} s")
+    check(5 <= took < 15, f"it took {took:.1f} s")
+    l.say({"type": "hello"})
+    told(l, "/bin/bash took longer than 5 seconds to start on this host")
+    l.say({"type": "send", "text": "run: cargo the-agent found || echo none > found", "key": "w-1"})
+    l.until("turn_end")
+    check(found(c) == ["none"], f"it has the short PATH: {found(c)}")
+    c.quits(l)
+
+
+def ports(c):
+    """A server the agent starts is said to the window and offered, one refused is not, and one from elsewhere is unsaid."""
+    tools(c, 'export PATH="$HOME/tools:$PATH"\n')
+    free = socket.create_server(("127.0.0.1", 0))
+    # Below those the system picks, as a person's are.
+    port = next(p for p in range(20000 + os.getpid() % 5000, 30000) if can_listen(p))
+    l = c.link(shell="/bin/bash")
+    l.say({"type": "hello"})
+    l.until("state")
+    def about(done, what):
+        while True:
+            items = {i["port"]: i for i in l.until("ports")["items"]}
+            check(free.getsockname()[1] not in items, "a program that is not the session's is said")
+            if done(items.get(port)):
+                return
+    l.say({"type": "send", "text": f"run: setsid a-dev-server {port} >/dev/null 2>&1 & sleep 5", "key": "w-1"})
+    about(lambda i: i and i["offer"], "offered")
+    l.say({"type": "ports_never", "port": port})
+    about(lambda i: i and not i["offer"], "refused")
+    os.kill(int((c.home / "server").read_text()), signal.SIGKILL)
+    about(lambda i: i is None, "gone")
+    c.quits(l)
+    free.close()
+
+
+def can_listen(port):
+    try:
+        socket.create_server(("127.0.0.1", port)).close()
+        return True
+    except OSError:
+        return False
+
+
 def sshd_sessions(c, drivers):
     """sshd's own processes above the drivers, but for the one that listens."""
     found = set()
@@ -409,7 +533,8 @@ def sshd_sessions(c, drivers):
     return found
 
 
-CASES = {"cut": cut, "silence": silence, "term": term, "quit": quits}
+CASES = {"cut": cut, "silence": silence, "term": term, "quit": quits, "variables": variables, "slow_shell": slow_shell,
+         "ports": ports}
 
 
 def main():
