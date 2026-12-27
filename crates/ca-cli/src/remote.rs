@@ -1,19 +1,21 @@
 //! SSH hosts, from the window's side: the hosts `~/.ssh/config` names, a host as typed (`user@host[:port]`), and the
-//! system's own `ssh` run for each thing done there. Code Arena has no SSH of its own: the person's OpenSSH, their
-//! `~/.ssh/config`, their agent and their keys are what sign in, and every run is `BatchMode=yes`, so ssh never asks
-//! for a password (Code Arena never types one); a host that needs one says so, and how to set up a key instead.
+//! system's own `ssh`. Code Arena has no SSH of its own: the person's OpenSSH, their `~/.ssh/config`, their agent and
+//! their keys are what sign in.
 //!
-//! - probe: the host's system, its home, and the Code Arena there that matches this one (`~/.code-arena/bin/
-//!   code-arena-VERSION`, then `~/.code-arena/bin/code-arena`, then `code-arena` on its PATH, by `--version`).
-//! - install: the matching static Linux build found on this machine (the release's `code-arena-VERSION-linux-x64-
-//!   static.tar.gz` or `-arm64-static`, checked against the `SHA256SUMS` beside it; see [`build_dirs`]) uploaded
-//!   over ssh to `~/.code-arena/bin/code-arena-VERSION`, its SHA-256 checked there before it is put in place.
-//!   Nothing is ever downloaded on the host.
-//! - start: `code-arena ide --stdio` on the host (`remote_face.rs`), its input and output the link.
+//! - [`line`]: the one ssh of a window. It is signed in once, and over it the host is looked at (its system, its home, the
+//!   Code Arena there that matches this one: `~/.code-arena/bin/code-arena-VERSION`, then `~/.code-arena/bin/code-arena`,
+//!   then `code-arena` on its PATH, by `--version`), a build is put there, folders are listed, and the session
+//!   (`code-arena ide --stdio`, `remote_face.rs`) runs.
+//! - [`ask`]: ssh's questions (a password, a new host's key), asked in the window.
+//! - [`build`]: where a host's build comes from: this computer, or a release it fetches. Nothing is ever downloaded on
+//!   the host.
 //! - forward: `ssh -L` for a port of the host's localhost, at the same port here when it is free. It is open once the
 //!   host's command says so: ssh binds its local forwards before it runs the command (`ExitOnForwardFailure`: or
 //!   ends), so the words prove the port here is ssh's, not another program's that took it first.
 //! - fetch: a file of the host's copied here (`cat`), to be opened here.
+//!
+//! The last two, and a Stop brought to a host once the window has gone, are an ssh of their own with `BatchMode=yes`:
+//! nobody is asked anything there.
 //!
 //! `CODE_ARENA_SSH` names another ssh program (a test's).
 
@@ -21,12 +23,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use serde_json::{Map, Value};
 use tokio::process::Command;
 
 pub mod ask;
-// Nothing is kept there yet.
-#[allow(dead_code)]
+pub mod build;
 pub mod known;
+pub mod line;
 
 /// A host as the person names it: a `~/.ssh/config` name or `[user@]host[:port]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -196,8 +199,6 @@ pub struct Ssh {
 
 /// How long ssh is given to connect and sign in.
 const CONNECT_TIMEOUT: u64 = 20;
-/// How long a probe may take in all.
-const PROBE_WAIT: Duration = Duration::from_secs(60);
 
 /// What a host has.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -217,7 +218,19 @@ pub struct Probe {
     pub others: Vec<String>,
 }
 
-/// The keep-alives a window's session link may miss: 60 s, as long as the window waits while a turn runs.
+/// Whether this computer says it has a display to draw on.
+fn has_display() -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
+}
+
+/// No console of its own flashes up where this program has none (Windows).
+fn no_console(c: &mut Command) {
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let _ = c;
+}
+
+/// The keep-alives a window's line may miss: 60 s, as long as the window waits while a turn runs.
 const SESSION_MISSED: u32 = 12;
 
 impl Ssh {
@@ -226,52 +239,39 @@ impl Ssh {
         Ssh { program: PathBuf::from(env.get("CODE_ARENA_SSH").unwrap_or("ssh")) }
     }
 
-    /// ssh with what every run here has: no terminal, no question asked, a time to connect, and a link that ends
-    /// within 15 s when the host stops answering. Through a connection the person's own ssh shares
-    /// (`ControlMaster`) the keep-alive is that connection's, not this: a window's link also notices a host that
-    /// says nothing by itself (`remote_window`).
-    fn base(&self) -> Command {
-        self.base_missing(3)
+    /// What every ssh here is given: no terminal, a time to connect, and a link that ends after `missed` keep-alives of
+    /// 5 s without an answer. Through a connection the person's own ssh shares (`ControlMaster`) the keep-alive is that
+    /// connection's, not this: a window's link also notices a host that says nothing by itself (`remote_window`).
+    /// A `RemoteCommand` of the person's for the host (their `tmux`) would take the place of ours. No `LC_ALL`: with the
+    /// `SendEnv LANG LC_*` many have it would arrive on the host, and take its UTF-8 away.
+    fn args(&self, missed: u32) -> Vec<String> {
+        let mut args = vec!["-T".to_string()];
+        for o in [
+            format!("ConnectTimeout={CONNECT_TIMEOUT}"),
+            "ServerAliveInterval=5".into(),
+            format!("ServerAliveCountMax={missed}"),
+            "RemoteCommand=none".into(),
+            "ForwardX11=no".into(),
+        ] {
+            args.extend(["-o".to_string(), o]);
+        }
+        args
     }
 
-    /// As [`Ssh::base`], the link ending after `missed` keep-alives of 5 s without an answer.
-    fn base_missing(&self, missed: u32) -> Command {
+    /// An ssh nobody is behind: it asks nothing.
+    fn unasked(&self, missed: u32) -> Command {
         let mut c = Command::new(&self.program);
-        c.args(["-T", "-o", "BatchMode=yes", "-o", &format!("ConnectTimeout={CONNECT_TIMEOUT}")]);
-        c.args(["-o", "ServerAliveInterval=5", "-o", &format!("ServerAliveCountMax={missed}")]);
+        c.args(["-o", "BatchMode=yes"]).args(self.args(missed));
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        no_console(&mut c);
         c
     }
 
     /// A shell script run on the host (in `sh`, whatever the person's login shell is).
     pub fn command(&self, t: &Target, script: &str) -> Command {
-        let mut c = self.base();
+        let mut c = self.unasked(3);
         c.args(t.args()).arg(format!("sh -c {}", quote(script)));
         c
-    }
-
-    /// What the host has (see [`Probe`]), or why it could not be asked.
-    pub async fn probe(&self, t: &Target) -> Result<Probe, Failed> {
-        let v = ca_core::VERSION;
-        let script = format!(
-            "echo \"ca_os=$(uname -s)\"; echo \"ca_arch=$(uname -m)\"; echo \"ca_home=$HOME\"; \
-             for c in \"$HOME/.code-arena/bin/code-arena-{v}\" \"$HOME/.code-arena/bin/code-arena\" \
-             \"$(command -v code-arena 2>/dev/null)\"; do \
-             if [ -n \"$c\" ] && [ -f \"$c\" ] && [ -x \"$c\" ]; then \
-             printf 'ca_found=%s\\t%s\\t%s\\n' \"$c\" \"$(\"$c\" --version 2>/dev/null | head -n 1)\" \
-             \"$(cksum < \"$c\" 2>/dev/null || sha256sum < \"$c\" 2>/dev/null || shasum -a 256 < \"$c\" 2>/dev/null \
-             || ls -lLn \"$c\" 2>/dev/null)\"; fi; done; \
-             echo ca_done=1"
-        );
-        let out = tokio::time::timeout(PROBE_WAIT, self.command(t, &script).output())
-            .await
-            .map_err(|_| Failed::new(Why::Unreachable, format!("{} did not answer within a minute.", t.label())))?
-            .map_err(|e| self.not_started(&e))?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        if !text.lines().any(|l| l.trim() == "ca_done=1") {
-            return Err(why_not(t, out.status.code(), &String::from_utf8_lossy(&out.stderr)));
-        }
-        Ok(probe_of(&text))
     }
 
     /// Why ssh did not start here: this computer's to mend, never tried again by itself.
@@ -284,87 +284,11 @@ impl Ssh {
         Failed::new(Why::NoSsh, text)
     }
 
-    /// The build at `build` put on the host as `~/.code-arena/bin/code-arena-VERSION`, its SHA-256 checked there:
-    /// its path there.
-    pub async fn install(&self, t: &Target, build: &Path) -> Result<String, String> {
-        let file = build.to_path_buf();
-        let sum = tokio::task::spawn_blocking(move || sha256_of(&file))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("{} could not be read: {e}", build.display()))?;
-        if let Some(listed) = listed_sum(build)
-            && listed != sum
-        {
-            return Err(format!(
-                "{} is not the file its SHA256SUMS names (its SHA-256 is {sum}, the list's {listed}): it was not sent.",
-                build.display()
-            ));
-        }
-        let v = ca_core::VERSION;
-        // A release's package is unpacked there (its one program taken out of its folder); a program is put as it is.
-        let put = match package_folder(build) {
-            Some(folder) => format!(
-                "x=\"$d/.code-arena-{v}.x\"; rm -rf \"$x\"; mkdir -p \"$x\"; tar -xzf \"$f\" -C \"$x\" {q}; \
-                 mv -f \"$x\"/{q} \"$d/code-arena-{v}\"; rm -rf \"$x\" \"$f\"; chmod 755 \"$d/code-arena-{v}\"",
-                q = quote(&format!("{folder}/code-arena"))
-            ),
-            None => format!("chmod 755 \"$f\"; mv -f \"$f\" \"$d/code-arena-{v}\""),
-        };
-        let script = format!(
-            "set -e; d=\"$HOME/.code-arena/bin\"; mkdir -p \"$d\"; f=\"$d/.code-arena-{v}.part\"; cat > \"$f\"; \
-             s=$( (sha256sum \"$f\" 2>/dev/null || shasum -a 256 \"$f\") | cut -d ' ' -f 1); \
-             if [ \"$s\" = \"{sum}\" ]; then {put}; \
-             echo \"ca_installed=$d/code-arena-{v}\"; else rm -f \"$f\"; echo \"ca_sum=$s\"; exit 3; fi"
-        );
-        let mut c = self.command(t, &script);
+    /// The host's session started by an ssh of its own that asks nothing (see [`session_words`]).
+    pub fn session(&self, t: &Target, program: &str, folder: Option<&str>, more: &[String]) -> Command {
+        let mut c = self.unasked(SESSION_MISSED);
         c.stdin(Stdio::piped());
-        let mut child = c.spawn().map_err(|e| self.not_started(&e).text)?;
-        let mut stdin = child.stdin.take().ok_or("ssh took no input")?;
-        let mut from = tokio::fs::File::open(build).await.map_err(|e| format!("{}: {e}", build.display()))?;
-        let copied = tokio::io::copy(&mut from, &mut stdin).await;
-        drop(stdin);
-        let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        if let Some(path) = text.lines().find_map(|l| l.trim().strip_prefix("ca_installed=")) {
-            return Ok(path.to_string());
-        }
-        if let Some(there) = text.lines().find_map(|l| l.trim().strip_prefix("ca_sum=")) {
-            return Err(format!(
-                "The copy on {} is not the file sent (its SHA-256 is {there}, this one's {sum}): it was taken away.",
-                t.label()
-            ));
-        }
-        if let Err(e) = copied {
-            return Err(format!("The upload to {} stopped: {e}", t.label()));
-        }
-        Err(why_not(t, out.status.code(), &String::from_utf8_lossy(&out.stderr)).text)
-    }
-
-    /// `code-arena ide --stdio` on the host, its input and output piped here (`folders_only`: the folder picker),
-    /// with `more` of its options (`--resume ID`, `--mode M`, …: each word quoted for the host's shell).
-    pub fn session(
-        &self,
-        t: &Target,
-        program: &str,
-        folder: Option<&str>,
-        more: &[String],
-        folders_only: bool,
-    ) -> Command {
-        let mut line = format!("{} ide --stdio", quote(program));
-        if folders_only {
-            line.push_str(" --folders");
-        }
-        if let Some(f) = folder.filter(|f| !f.is_empty()) {
-            line.push_str(&format!(" -C {}", quote(f)));
-        }
-        for w in more {
-            line.push(' ');
-            line.push_str(&quote(w));
-        }
-        // A session's link is left to the window, which gives a running turn longer than 15 s (`remote_window`).
-        let mut c = self.base_missing(if folders_only { 3 } else { SESSION_MISSED });
-        c.stdin(Stdio::piped());
-        c.args(t.args()).arg(line);
+        c.args(t.args()).arg(session_words(program, folder, more));
         c
     }
 
@@ -399,7 +323,7 @@ impl Ssh {
     /// `ControlMaster` of the person's): the forward would be the master's then, and outlive this ssh.
     async fn forward_at(&self, t: &Target, local: u16, remote_port: u16) -> Result<tokio::process::Child, Failed> {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt};
-        let mut c = self.base();
+        let mut c = self.unasked(3);
         c.stdin(Stdio::piped());
         c.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
         c.args(["-o", "ExitOnForwardFailure=yes", "-L", &format!("127.0.0.1:{local}:localhost:{remote_port}")]);
@@ -496,24 +420,76 @@ impl Ssh {
     }
 }
 
+/// `code-arena ide --stdio` for the host's shell, its input and output the link, with `more` of its options (`--resume
+/// ID`, `--mode M`, …), each word quoted.
+pub fn session_words(program: &str, folder: Option<&str>, more: &[String]) -> String {
+    let mut line = format!("{} ide --stdio", quote(program));
+    if let Some(f) = folder.filter(|f| !f.is_empty()) {
+        line.push_str(&format!(" -C {}", quote(f)));
+    }
+    for w in more {
+        line.push(' ');
+        line.push_str(&quote(w));
+    }
+    line
+}
+
+/// The program on the host that lists its folders, one asked after another.
+pub fn folders_words(program: &str) -> String {
+    format!("{} ide --stdio --folders", quote(program))
+}
+
 /// What kept ssh from doing what it was asked: whether it may mend by itself (a host down, a link gone), or waits
 /// for the person (a key, a host key, ssh itself), whatever words say it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
-    /// The host's key is not known here, or changed.
+    /// The host's key is not known here, and was not taken.
     HostKey,
-    /// The host took no key (ssh never types a password).
+    /// It is another than the one this computer knows.
+    HostKeyChanged,
+    /// The host let nobody in: no key it takes, a wrong password.
     Auth,
+    /// The host's own question (a code) was not answered as it wants.
+    SecondFactor,
+    /// ssh asks something, and nobody was there to answer; or the answer came too late.
+    Asks,
+    /// The person cancelled.
+    Cancelled,
     /// The host's name is not found, it does not answer, or the link to it went.
     Unreachable,
     /// This computer has no ssh to run.
     NoSsh,
     /// The host has no Code Arena of this version to run, and none was put there.
     NoProgram,
+    /// Signed in, and the host has no `sh`.
+    NoShell,
+    /// The host runs Windows.
+    Windows,
+    /// The host said more than it may.
+    Much,
     /// The port here a forward was to listen on was taken first by another program.
     PortTaken,
     /// Anything else ssh or the host said.
     Other,
+}
+
+impl Why {
+    /// As `remote_connect` and `remote_link` say it (`why`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Why::HostKey => "host_key",
+            Why::HostKeyChanged => "host_key_changed",
+            Why::Auth => "sign_in",
+            Why::SecondFactor => "second_factor",
+            Why::Asks => "asks",
+            Why::Cancelled => "cancelled",
+            Why::Unreachable => "unreachable",
+            Why::NoSsh => "no_ssh",
+            Why::NoProgram => "no_program",
+            Why::Windows => "windows",
+            Why::NoShell | Why::Much | Why::PortTaken | Why::Other => "other",
+        }
+    }
 }
 
 /// Why ssh did not do what it was asked: its kind, and the person's words with what to do about it.
@@ -521,17 +497,33 @@ pub enum Why {
 pub struct Failed {
     pub why: Why,
     pub text: String,
+    /// What the window can offer beside the words: `command` (to be copied), or `folder` and `file` (which build is to be
+    /// put where).
+    pub more: Map<String, Value>,
 }
 
 impl Failed {
     pub fn new(why: Why, text: impl Into<String>) -> Failed {
-        Failed { why, text: text.into() }
+        Failed { why, text: text.into(), more: Map::new() }
     }
 
-    /// Whether trying again by itself would only try the same sign-in again (a host's lockout counts each one):
-    /// it waits for the person.
+    fn with(mut self, key: &str, value: impl Into<String>) -> Failed {
+        self.more.insert(key.into(), Value::String(value.into()));
+        self
+    }
+
+    /// Whether trying again by itself would only try the same sign-in again (a host's lockout counts each one), or do
+    /// what the person has to decide: it waits for the person.
     pub fn waits(&self) -> bool {
-        matches!(self.why, Why::HostKey | Why::Auth | Why::NoSsh | Why::NoProgram)
+        !matches!(self.why, Why::Unreachable | Why::PortTaken | Why::Other | Why::NoShell | Why::Much)
+    }
+
+    /// `error`, `why` and what else there is, as the window is told.
+    pub fn said(&self) -> Map<String, Value> {
+        let mut m = self.more.clone();
+        m.insert("error".into(), Value::String(self.text.clone()));
+        m.insert("why".into(), Value::String(self.why.name().into()));
+        m
     }
 }
 
@@ -541,33 +533,92 @@ impl std::fmt::Display for Failed {
     }
 }
 
+/// ssh's own last word of `stderr`: that of a jump host's ssh, when only this one's words about losing it follow.
+fn last_word(stderr: &str) -> &str {
+    let after = ["Connection closed by UNKNOWN", "kex_exchange_identification:", "ssh_exchange_identification:"];
+    let all: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let said = all.iter().rev().find(|l| !after.iter().any(|a| l.starts_with(a)));
+    said.or(all.last()).copied().unwrap_or("")
+}
+
+/// The host's name as `known_hosts` has it, from ssh's "Host key for [box]:2222 has changed …": only when it is a name
+/// and nothing else, as it goes into a command.
+fn changed_name(stderr: &str) -> Option<&str> {
+    let name = |l: &'_ str| -> Option<(usize, usize)> {
+        let at = l.strip_prefix("Host key for ")?.find(" has changed")?;
+        Some(("Host key for ".len(), "Host key for ".len() + at))
+    };
+    let line = stderr.lines().map(str::trim).rfind(|l| name(l).is_some())?;
+    let (from, to) = name(line)?;
+    let of = &line[from..to];
+    let plain = |c: char| c.is_ascii_alphanumeric() || ".-_:[]%".contains(c);
+    (!of.is_empty() && !of.starts_with('-') && of.chars().all(plain)).then_some(of)
+}
+
+/// ssh's words for a host whose key is another now, naming none.
+const CHANGED: &str = "REMOTE HOST IDENTIFICATION HAS CHANGED\nHost key verification failed.";
+
 /// Why ssh did not do what it was asked, in the person's words, with what to do about it. A key or a host key
-/// refused is ssh's own end (255); the same words from a program on the host are only its words.
+/// refused is ssh's own end (255) with ssh's own last word; the same words from a program on the host are only its
+/// words. The kinds are told by ssh's own part of a line, which is in English everywhere; the system's part ("Connection
+/// refused") may be in the person's language, and is only shown.
 pub fn why_not(t: &Target, code: Option<i32>, stderr: &str) -> Failed {
     let (host, typed) = (t.label(), t.typed());
-    let last = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").to_string();
-    let lower = stderr.to_lowercase();
+    let last = last_word(stderr).to_string();
+    let lower = last.to_lowercase();
     let has = |s: &str| lower.contains(s);
     let ssh_s = code == Some(255);
-    if ssh_s && (has("host key verification failed") || has("no ed25519 host key is known") || has("host key for")) {
+    if ssh_s && has("host key verification failed") {
+        if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") || changed_name(stderr).is_some() {
+            let name = changed_name(stderr).map(str::to_string).unwrap_or_else(|| match t.port {
+                Some(p) => format!("[{}]:{p}", t.host),
+                None => t.host.clone(),
+            });
+            let command = format!("ssh-keygen -R {}", quote(&name));
+            return Failed::new(
+                Why::HostKeyChanged,
+                format!(
+                    "The key of {name} is not the one this computer knows. Either it was installed anew, or somebody is \
+                     between you and it. Ask its administrator. If it was installed anew, remove the old key with \
+                     {command}, then Reconnect."
+                ),
+            )
+            .with("command", command);
+        }
         return Failed::new(
             Why::HostKey,
             format!(
-                "{host}'s host key is not known here (or has changed): connect once with ssh {typed} in a terminal \
-                 to check it and accept it, then Reconnect."
+                "{host}'s host key is not known here, and was not taken. Reconnect in a window to be asked, or connect \
+                 once with ssh {typed} in a terminal."
+            ),
+        );
+    }
+    let taken = lower.split_once("permission denied (").and_then(|(_, m)| m.split_once(')')).map(|(m, _)| m);
+    if ssh_s && taken == Some("keyboard-interactive") {
+        return Failed::new(
+            Why::SecondFactor,
+            format!(
+                "{host} has a question of its own (a code, say), and did not get the answer it wants. Reconnect in a \
+                 window to be asked again."
             ),
         );
     }
     if ssh_s && (has("permission denied") || has("too many authentication failures")) {
+        let plain = |c: char| c.is_ascii_lowercase() || ",- ".contains(c);
+        let takes = match taken.filter(|m| !m.is_empty() && m.len() < 100 && m.chars().all(plain)) {
+            Some(m) => format!(" (it takes: {})", m.replace(',', ", ")),
+            None => String::new(),
+        };
         return Failed::new(
             Why::Auth,
             format!(
-                "{host} did not take a key without asking (Code Arena never types a password): add your key to the \
-                 agent (ssh-add), or set one up with ssh-copy-id {typed}, then Reconnect."
+                "{host} did not let you in{takes}. Look at the user's name, then Reconnect. With a key nothing is asked: \
+                 ssh-copy-id {typed} puts yours there, ssh-add gives it to the agent."
             ),
         );
     }
-    if ssh_s && (has("address already in use") || has("cannot listen to port")) {
+    let all = stderr.to_lowercase();
+    if ssh_s && (all.contains("address already in use") || all.contains("cannot listen to port")) {
         return Failed::new(Why::PortTaken, format!("A port here for {host}'s forward was taken: {last}"));
     }
     if ssh_s && (has("could not resolve hostname") || has("name or service not known")) {
@@ -584,6 +635,11 @@ pub fn why_not(t: &Target, code: Option<i32>, stderr: &str) -> Failed {
     };
     // ssh's own end with words it has no kind for (a link reset, a proxy gone): tried again as a link that went.
     Failed::new(if ssh_s { Why::Unreachable } else { Why::Other }, text)
+}
+
+/// A host that runs Windows, which has no `sh` to begin with.
+pub fn windows(t: &Target) -> Failed {
+    Failed::new(Why::Windows, format!("{} runs Windows, which cannot be a host yet.", t.label()))
 }
 
 fn probe_of(text: &str) -> Probe {
@@ -610,115 +666,6 @@ fn probe_of(text: &str) -> Probe {
         }
     }
     p
-}
-
-/// The release's name for a host's static Linux build (`linux-x64-static`), none for another system.
-pub fn static_rid(os: &str, arch: &str) -> Option<&'static str> {
-    if os != "Linux" {
-        return None;
-    }
-    match arch {
-        "x86_64" | "amd64" => Some("linux-x64-static"),
-        "aarch64" | "arm64" => Some("linux-arm64-static"),
-        _ => None,
-    }
-}
-
-fn triple_of(rid: &str) -> &'static str {
-    if rid == "linux-arm64-static" { "aarch64-unknown-linux-musl" } else { "x86_64-unknown-linux-musl" }
-}
-
-/// Where a host's build is looked for on this machine, in order: `CODE_ARENA_REMOTE_BUILDS`, the data folder's
-/// `remote/`, and this program's own folder (where the release's packages put their programs).
-pub fn build_dirs(data: &Path, env: &ca_settings::Env) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(d) = env.get("CODE_ARENA_REMOTE_BUILDS") {
-        dirs.push(PathBuf::from(d));
-    }
-    dirs.push(data.join("remote"));
-    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        dirs.push(d);
-    }
-    dirs
-}
-
-/// The build of this version for a host of `rid` in one of `dirs`: the release's package as it was downloaded
-/// (`code-arena-VERSION-RID.tar.gz`), unpacked (`code-arena-VERSION-RID/code-arena`), or its program alone
-/// (`code-arena-VERSION-RID`); in a build tree, cargo's own musl build beside this one's
-/// (`target/x86_64-unknown-linux-musl/release/code-arena`).
-/// cargo's, whose name says no version, only when it says it is this one (`--version`): a stale build would be
-/// uploaded, refused by the probe, and offered again.
-pub fn local_build(rid: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    let name = format!("code-arena-{}-{rid}", ca_core::VERSION);
-    let triple = triple_of(rid);
-    for d in dirs {
-        let named = [d.join(format!("{name}.tar.gz")), d.join(&name).join("code-arena"), d.join(&name)];
-        if let Some(found) = named.into_iter().find(|p| p.is_file()) {
-            return Some(found);
-        }
-        if let Some(cargo_s) = d.parent().map(|target| target.join(triple).join("release").join("code-arena"))
-            && cargo_s.is_file()
-            && says_this_version(&cargo_s)
-        {
-            return Some(cargo_s);
-        }
-    }
-    None
-}
-
-/// Whether a program says it is this version of Code Arena (`--version`).
-fn says_this_version(program: &Path) -> bool {
-    std::process::Command::new(program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().nth(1) == Some(ca_core::VERSION))
-}
-
-/// The folder a release's package holds its program in (`code-arena-VERSION-RID` of `….tar.gz`), none for a
-/// program.
-fn package_folder(build: &Path) -> Option<String> {
-    let name = build.file_name()?.to_str()?;
-    name.strip_suffix(".tar.gz").map(str::to_string)
-}
-
-/// The SHA-256 the release's `SHA256SUMS` beside `build` lists for it, when there is one.
-fn listed_sum(build: &Path) -> Option<String> {
-    let name = build.file_name()?.to_str()?;
-    let text = std::fs::read_to_string(build.parent()?.join("SHA256SUMS")).ok()?;
-    text.lines().find_map(|l| {
-        let (sum, file) = l.split_once(char::is_whitespace)?;
-        (file.trim().trim_start_matches('*') == name).then(|| sum.to_ascii_lowercase())
-    })
-}
-
-/// What the person is told to put on a host that has no Code Arena of this version and none to upload.
-pub fn what_to_install(t: &Target, p: &Probe, dirs: &[PathBuf]) -> String {
-    let v = ca_core::VERSION;
-    let found = if p.others.is_empty() { String::new() } else { format!(" (it has {})", p.others.join("; ")) };
-    match static_rid(&p.os, &p.arch) {
-        Some(rid) => format!(
-            "{} has no Code Arena {v}{found}, and this computer has no {rid} build of it to upload: put the release's \
-             code-arena-{v}-{rid}.tar.gz (with its SHA256SUMS) in {}, then connect again; or install Code Arena {v} \
-             on {} as ~/.code-arena/bin/code-arena-{v}.",
-            t.label(),
-            dirs.first().map(|d| d.display().to_string()).unwrap_or_default(),
-            t.label()
-        ),
-        None => {
-            let system = match p.os.as_str() {
-                "Darwin" => format!("macOS ({})", p.arch),
-                "" => "a system that did not say what it is".to_string(),
-                os => format!("{os} ({})", p.arch),
-            };
-            format!(
-                "{} runs {system}{found}: install Code Arena {v} there yourself (its package for that system), as \
-                 ~/.code-arena/bin/code-arena-{v} or code-arena on its PATH, then connect again.",
-                t.label()
-            )
-        }
-    }
 }
 
 /// What the forward's command on the host says once it runs.
@@ -824,7 +771,6 @@ pub fn private_folder(prefix: &str) -> std::io::Result<PathBuf> {
 /// its path is longer than a socket's may be (a data folder far down): a port at 127.0.0.1 has to do there, as on
 /// Windows.
 #[cfg(unix)]
-#[allow(dead_code)] // ssh's questions and the way to the window's computer are to have one each.
 pub fn private_socket(data: &Path, what: &str) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let dir = data.join(what);
@@ -839,7 +785,6 @@ pub fn private_socket(data: &Path, what: &str) -> std::io::Result<PathBuf> {
 
 /// macOS takes 104 bytes with the end's own, Linux 108.
 #[cfg(unix)]
-#[allow(dead_code)]
 const MOST_SOCKET_PATH: usize = 100;
 
 /// A file's SHA-256, in hex.
@@ -859,6 +804,7 @@ pub fn sha256_of(path: &Path) -> std::io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+use build::package_folder;
 pub use ca_core::net::local_port;
 
 /// `url` with its host and port made `127.0.0.1:local`.

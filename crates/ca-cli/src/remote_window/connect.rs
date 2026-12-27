@@ -1,74 +1,163 @@
-//! The hosts, asked by any window: which there are, one connected (its program looked for, this computer's build put
-//! there when the person says so), its folders listed, and a new window opened on one.
+//! A host connected to, by one line (`remote::line`): signed in, looked at, this version's build put there when the person
+//! says so, its folder chosen; and the messages of the window that go with it. A window on a host does this for its own
+//! host (`up`); any window does it for another one it was asked to connect to ([`elsewhere`]).
+
+use std::sync::atomic::AtomicBool;
 
 use super::*;
+use crate::remote::ask::Asker;
+use crate::remote::build::{self, Build};
+use crate::remote::known;
+use crate::remote::line::{Heard as Said, Line, is_windows};
+
+/// What the person says to a connect that is under way.
+pub(super) enum Word {
+    /// Yes, put the build there.
+    Install,
+    /// List this folder (`remote_folders`), or make it first (`remote_folder_new`).
+    Folders { m: Value, new: bool },
+    /// The session begins in this folder.
+    Start(String),
+    /// The chooser is closed, or all of it is cancelled.
+    Cancel,
+}
+
+/// The person's side of one connect, for as long as it lasts.
+pub(super) struct Talk {
+    ctx: Arc<Ctx>,
+    host: String,
+    to: mpsc::UnboundedSender<Word>,
+    words: mpsc::UnboundedReceiver<Word>,
+}
+
+impl Talk {
+    /// From now on what is said to `host`'s connect is said to this one.
+    pub(super) fn on(ctx: &Arc<Ctx>, host: &str) -> Talk {
+        let (to, words) = mpsc::unbounded_channel();
+        // One before it hears its end.
+        lock(&ctx.talks).insert(host.to_string(), to.clone());
+        Talk { ctx: ctx.clone(), host: host.to_string(), to, words }
+    }
+
+    async fn next(&mut self) -> Word {
+        self.words.recv().await.unwrap_or(Word::Cancel)
+    }
+
+    fn cancelled(&self) -> Failed {
+        Failed::new(Why::Cancelled, format!("Connecting to {} was cancelled.", self.host))
+    }
+
+    /// `f`, unless the person cancels before it is done (which ends it where it is).
+    pub(super) async fn unless_cancelled<T>(
+        &mut self,
+        f: impl Future<Output = Result<T, Failed>>,
+    ) -> Result<T, Failed> {
+        tokio::pin!(f);
+        loop {
+            tokio::select! {
+                biased;
+                word = self.next() => if let Word::Cancel = word {
+                    return Err(self.cancelled());
+                },
+                got = &mut f => return got,
+            }
+        }
+    }
+}
+
+impl Drop for Talk {
+    fn drop(&mut self) {
+        let mut talks = lock(&self.ctx.talks);
+        if talks.get(&self.host).is_some_and(|t| t.same_channel(&self.to)) {
+            talks.remove(&self.host);
+        }
+    }
+}
+
+impl Ctx {
+    /// `word` said to the connect to `host` that is under way: false when there is none.
+    pub(super) fn tell(&self, host: &str, word: Word) -> bool {
+        lock(&self.talks).get(host).is_some_and(|t| t.send(word).is_ok())
+    }
+
+    pub(super) fn asker(&self, t: &Target, to_ui: &broadcast::Sender<String>) -> Arc<Asker> {
+        let (ssh, data, program) = (self.ssh.clone(), self.data.clone(), self.program.clone());
+        Arc::new(Asker::new(ssh, t.clone(), data, program, to_ui.clone(), self.asks.clone()))
+    }
+}
 
 /// The `remote_*` messages every window has: true when `m` is one of them (answered off the window's way).
-/// `this`: the host this window is on, whose install connects it again.
+/// `this`: the host this window is on.
 pub(super) fn hosts(ctx: &Arc<Ctx>, to_ui: &broadcast::Sender<String>, m: &Value, this: Option<&Arc<Link>>) -> bool {
-    let kind = m["type"].as_str().unwrap_or("").to_string();
+    let kind = m["type"].as_str().unwrap_or("");
     if !kind.starts_with("remote_") {
         return false;
     }
-    let (ctx, to_ui, m, this) = (ctx.clone(), to_ui.clone(), m.clone(), this.cloned());
     let typed = m["host"].as_str().unwrap_or("").to_string();
-    match kind.as_str() {
+    let host = Target::parse(&typed).map(|t| t.label()).unwrap_or_else(|_| typed.clone());
+    let this = this.filter(|l| l.target.label() == host);
+    match kind {
         "remote_hosts" => {
             let hosts = ctx.home.as_deref().map(crate::remote::config_hosts).unwrap_or_default();
-            say(&to_ui, json!({"type": "remote_hosts", "hosts": hosts, "recent": recent(&ctx.data)}));
+            let recent = recent(&ctx.data);
+            let mut folders = Vec::new();
+            for h in &recent {
+                folders.extend(known::of(&ctx.data, h).folders.iter().map(|f| json!({"host": h, "folder": f})));
+            }
+            say(to_ui, json!({"type": "remote_hosts", "hosts": hosts, "recent": recent, "folders": folders}));
         }
         "remote_connect" | "remote_install" => {
-            tokio::spawn(async move {
-                let install = kind == "remote_install";
-                let reply = connect(&ctx, &to_ui, &typed, install).await;
-                if reply["status"] == "ready"
-                    && let Some(link) = this.filter(|l| l.target.label() == reply["host"].as_str().unwrap_or(""))
-                {
-                    if let Ok(mut p) = link.program.lock() {
-                        *p = ctx.ready_of(&link.target.label());
+            let install = kind == "remote_install";
+            match this {
+                Some(link) => {
+                    if install {
+                        link.install.store(true, Ordering::SeqCst);
                     }
-                    link.wake.notify_waiters();
+                    if lock(&link.wire).writer.is_some() {
+                        let home = lock(&link.home).clone().unwrap_or_default();
+                        say(to_ui, json!({"type": "remote_connect", "host": host, "status": "ready", "home": home}));
+                    } else if !(install && ctx.tell(&host, Word::Install)) {
+                        link.wake.notify_waiters();
+                    }
                 }
-                say(&to_ui, reply);
-            });
+                None if install && ctx.tell(&host, Word::Install) => {}
+                None => drop(tokio::spawn(elsewhere(ctx.clone(), to_ui.clone(), typed, install))),
+            }
         }
-        "remote_folders" => folders(&ctx, &to_ui, &typed, &m),
+        "remote_folders" | "remote_folder_new" => {
+            let new = kind == "remote_folder_new";
+            if ctx.tell(&host, Word::Folders { m: m.clone(), new }) || this.is_some_and(|l| !new && asked_there(l, m)) {
+                return true;
+            }
+            say(
+                to_ui,
+                json!({"type": "remote_folders", "host": host, "path": m["path"], "key": m["key"], "entries": [],
+                       "error": format!("{host} is not connected.")}),
+            );
+        }
+        // The folder's chooser closed: that of a window on the host itself stays, as the window has nothing else yet.
         "remote_folders_done" => {
-            if let Ok(t) = Target::parse(&typed)
-                && let Ok(mut p) = ctx.pickers.lock()
-            {
-                p.remove(&t.label());
+            if this.is_none() {
+                ctx.tell(&host, Word::Cancel);
+            }
+        }
+        "remote_cancel" => drop(ctx.tell(&host, Word::Cancel)),
+        "remote_start" => {
+            let folder = m["folder"].as_str().unwrap_or("").to_string();
+            if this.is_some() {
+                ctx.tell(&host, Word::Start(folder));
             }
         }
         "remote_open" => {
-            let folder = m["folder"].as_str().unwrap_or("").to_string();
-            let session = m["session"].as_str().filter(|s| !s.is_empty()).map(|s| format!("--resume={s}"));
-            let reply = match Target::parse(&typed) {
-                Ok(t) => {
-                    if let Ok(mut p) = ctx.pickers.lock() {
-                        p.remove(&t.label());
-                    }
-                    remember(&ctx.data, &t.label());
-                    match std::process::Command::new(&ctx.program)
-                        .args(["ide", "--ssh", &t.label(), "-C", &folder])
-                        .args(session)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn()
-                    {
-                        Ok(mut child) => {
-                            // Waited for once it closes, so no ended window is left behind it.
-                            std::thread::spawn(move || child.wait());
-                            json!({"type": "remote_open", "host": t.label(), "folder": folder})
-                        }
-                        Err(e) => json!({"type": "remote_open", "host": t.label(), "folder": folder,
-                                         "error": format!("A new window could not be opened: {e}")}),
-                    }
-                }
-                Err(e) => json!({"type": "remote_open", "host": typed, "folder": folder, "error": e}),
-            };
-            say(&to_ui, reply);
+            if this.is_none() {
+                ctx.tell(&host, Word::Cancel);
+            }
+            say(to_ui, opened(ctx, &typed, m));
+        }
+        "remote_log" => {
+            if let Some(log) = crate::log::path() {
+                tokio::task::spawn_blocking(move || crate::ide_media::system_open(&log));
+            }
         }
         // This window's own (`remote_reconnect`, `remote_forward`): a local window has no link.
         _ => return false,
@@ -76,241 +165,667 @@ pub(super) fn hosts(ctx: &Arc<Ctx>, to_ui: &broadcast::Sender<String>, m: &Value
     true
 }
 
-/// A host probed, and its build uploaded when `install` (the person said yes): `remote_connect{host, status}`.
-pub(super) async fn connect(ctx: &Ctx, to_ui: &broadcast::Sender<String>, typed: &str, install: bool) -> Value {
-    let step = if install { Step::Install } else { Step::Ask };
-    match reach(ctx, to_ui, typed, step).await {
-        Ok(reply) => reply,
-        Err(f) => {
-            let host = Target::parse(typed).map(|t| t.label()).unwrap_or_else(|_| typed.to_string());
-            json!({"type": "remote_connect", "host": host, "status": "error", "error": f.text})
+/// A window of its own on the host: on a folder of it, or on none yet, which it asks for itself.
+fn opened(ctx: &Ctx, typed: &str, m: &Value) -> Value {
+    let folder = m["folder"].as_str().filter(|f| !f.is_empty());
+    let mut reply = json!({"type": "remote_open", "host": typed, "folder": m["folder"]});
+    let t = match Target::parse(typed) {
+        Ok(t) => t,
+        Err(e) => {
+            reply["error"] = json!(e);
+            return reply;
         }
-    }
-}
-
-/// Where a connect is: asked, the person said to install, or installed and probed again.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Step {
-    Ask,
-    Install,
-    Installed,
-}
-
-/// `remote_connect` once the host is `ready` or offered the build (`install`); why not, by its kind.
-pub(super) async fn reach(
-    ctx: &Ctx,
-    to_ui: &broadcast::Sender<String>,
-    typed: &str,
-    step: Step,
-) -> Result<Value, Failed> {
-    let t = Target::parse(typed).map_err(|e| Failed::new(Why::Other, e))?;
-    let host = t.label();
-    let reply = |status: &str, more: Value| {
-        let mut v = json!({"type": "remote_connect", "host": host, "status": status});
-        if let (Some(o), Value::Object(more)) = (v.as_object_mut(), more) {
-            o.extend(more);
-        }
-        v
     };
-    say(to_ui, reply("probing", json!({})));
-    let mut probe = ctx.ssh.probe(&t).await?;
-    let stale = lock(&ctx.stale)
-        .get(&host)
-        .filter(|s| probe.program.as_deref() == Some(s.path.as_str()))
-        .map(|s| (s.path.clone(), s.mark.clone(), s.protocol, s.after_upload));
-    // Another build put there since it was refused (by hand) is taken as it is: its hello says whether it is this one.
-    if let Some((_, mark, ..)) = &stale
-        && *mark != probe.mark
-    {
-        lock(&ctx.stale).remove(&host);
-    } else if let Some((path, _, protocol, after_upload)) = stale {
-        let v = ca_core::VERSION;
-        if after_upload {
-            return Err(Failed::new(
-                Why::NoProgram,
-                format!(
-                    "The build put on {host} speaks protocol {protocol} and this window protocol {PROTOCOL}: it is \
-                     not this window's build. Install this window's build of Code Arena {v} on {host} yourself, as \
-                     ~/.code-arena/bin/code-arena-{v}.",
-                ),
-            ));
-        }
-        probe.others.push(format!("{path}: Code Arena {v} of protocol {protocol}, another build"));
-        probe.program = None;
+    let label = t.label();
+    reply["host"] = json!(label);
+    if folder.is_some() {
+        remember(&ctx.data, &label);
     }
-    let rid = crate::remote::static_rid(&probe.os, &probe.arch);
-    let build = rid.and_then(|r| crate::remote::local_build(r, &ctx.builds));
+    let mut c = std::process::Command::new(&ctx.program);
+    c.args(["ide", "--ssh", &label]);
+    if let Some(f) = folder {
+        c.args(["-C", f]);
+    }
+    if let Some(s) = m["session"].as_str().filter(|s| !s.is_empty()) {
+        c.arg(format!("--resume={s}"));
+    }
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    match c.spawn() {
+        // Waited for once it closes, so no ended window is left behind it.
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(e) => reply["error"] = json!(format!("A new window could not be opened: {e}")),
+    }
+    reply
+}
+
+/// The key a folder of the host's is asked for with over the session itself, and what the window is told then.
+const ASKED: &str = "remote_folders:";
+
+/// The host's folders asked of the session that runs there, which knows the message.
+fn asked_there(link: &Link, m: &Value) -> bool {
+    let key = format!("{ASKED}{}", m["key"]);
+    let ask = json!({"type": "folders", "path": m["path"], "files": false, "key": key});
+    lock(&link.wire).writer.as_ref().is_some_and(|w| w.send(ask.to_string()).is_ok())
+}
+
+/// Whether a line of the session's is its answer to [`asked_there`].
+pub(super) fn is_answered_there(line: &str) -> bool {
+    begins_as(line, "folders") && line.contains(ASKED)
+}
+
+/// That answer as the window's chooser takes it.
+pub(super) fn answered_there(link: &Link, line: &str) -> Option<Value> {
+    let mut v: Value = serde_json::from_str(line).ok()?;
+    let key = serde_json::from_str(v["key"].as_str()?.strip_prefix(ASKED)?).ok()?;
+    v["key"] = key;
+    Some(listed(v, &link.target.label()))
+}
+
+/// A `folders` of the host's as `remote_folders`: names that are no names of one line left out.
+fn listed(mut v: Value, host: &str) -> Value {
+    v["type"] = json!("remote_folders");
+    v["host"] = json!(host);
+    if let Some(all) = v["entries"].as_array_mut() {
+        all.retain(|e| e["name"].as_str().is_some_and(|n| !n.chars().any(char::is_control)));
+    }
+    v
+}
+
+fn status(to_ui: &broadcast::Sender<String>, host: &str, status: &str, more: Value) {
+    let mut v = json!({"type": "remote_connect", "host": host, "status": status});
+    if let (Some(o), Value::Object(more)) = (v.as_object_mut(), more) {
+        o.extend(more);
+    }
+    say(to_ui, v);
+}
+
+/// Why a connect failed, said (`remote_connect{status: "error"}`).
+pub(super) fn say_failed(to_ui: &broadcast::Sender<String>, host: &str, f: &Failed) {
+    status(to_ui, host, "error", Value::Object(f.said()));
+}
+
+/// A host connected to from a window that is not on it: signed in, looked at, its folders listed until the chooser is
+/// closed. `install`: the person has said yes to the build before.
+pub(super) async fn elsewhere(ctx: Arc<Ctx>, to_ui: broadcast::Sender<String>, typed: String, install: bool) {
+    let t = match Target::parse(&typed) {
+        Ok(t) => t,
+        Err(e) => return say_failed(&to_ui, &typed, &Failed::new(Why::Other, e)),
+    };
+    let (host, asker) = (t.label(), ctx.asker(&t, &to_ui));
+    let mut talk = Talk::on(&ctx, &host);
+    let yes = AtomicBool::new(install);
+    let done = async {
+        let mut line = signed_in(&ctx, &asker, &t, true, &mut talk).await?;
+        let program = ready(&ctx, &to_ui, &t, &mut line, &mut talk, &yes).await?;
+        choose(&ctx, &to_ui, &t, &program, &mut line, &mut talk).await
+    };
+    if let Err(f) = done.await
+        && f.why != Why::Cancelled
+    {
+        say_failed(&to_ui, &host, &f);
+    }
+}
+
+/// The line to a host, signed in. `person`: somebody asked for it, so ssh's questions are shown.
+pub(super) async fn signed_in(
+    ctx: &Arc<Ctx>,
+    asker: &Arc<Asker>,
+    t: &Target,
+    person: bool,
+    talk: &mut Talk,
+) -> Result<Line, Failed> {
+    let begin = || asker.begin(person).map_err(|e| Failed::new(Why::Other, format!("ssh cannot be asked for: {e}")));
+    let run = begin()?;
+    let f = match talk.unless_cancelled(Line::open(&ctx.ssh, t, run)).await {
+        Err(f) if f.why == Why::NoShell => f,
+        done => return done,
+    };
+    // A host with no `sh`: Windows, most likely. What it is is remembered, so it is asked once.
+    let known = known::of(&ctx.data, &t.label()).os;
+    if known.as_deref() == Some(WINDOWS) {
+        return Err(crate::remote::windows(t));
+    }
+    let run = begin()?;
+    if talk.unless_cancelled(is_windows(&ctx.ssh, t, run)).await? {
+        keep(&ctx.data, &t.label(), |k| k.os = Some(WINDOWS.into()));
+        return Err(crate::remote::windows(t));
+    }
+    Err(Failed::new(Why::NoProgram, format!("{} has no sh to start Code Arena with. {}", t.label(), f.text)))
+}
+
+/// A Windows host's system, as it is remembered.
+const WINDOWS: &str = "Windows";
+/// Remembered of a host whose person said yes to a build once: an update of this computer's is sent without a question.
+const SENT: &str = "sent";
+
+/// What is remembered of a host changed, off the way: it waits for a file.
+pub(super) fn keep(data: &Path, host: &str, change: impl FnOnce(&mut known::Known) + Send + 'static) {
+    let (data, host) = (data.to_path_buf(), host.to_string());
+    let work = move || {
+        if let Err(e) = known::change(&data, &host, change) {
+            crate::log::line(&format!("what is known of {host} could not be kept: {e}"));
+        }
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(rt) => drop(rt.spawn_blocking(work)),
+        Err(_) => work(),
+    }
+}
+
+/// The host looked at over its line, and this computer's build put there when it has none of this version and the person
+/// says yes: the program there. `remote_connect` says each step.
+pub(super) async fn ready(
+    ctx: &Arc<Ctx>,
+    to_ui: &broadcast::Sender<String>,
+    t: &Target,
+    line: &mut Line,
+    talk: &mut Talk,
+    yes: &AtomicBool,
+) -> Result<String, Failed> {
+    let host = t.label();
+    let v = ca_core::VERSION;
     let none = |text: String| Failed::new(Why::NoProgram, text);
-    if probe.program.is_none() && step == Step::Install {
-        let Some(build) = build else {
-            return Err(none(crate::remote::what_to_install(&t, &probe, &ctx.builds)));
+    let mut put = false;
+    status(to_ui, &host, "probing", json!({}));
+    loop {
+        let mut probe = talk.unless_cancelled(line.probe()).await?;
+        if ["MINGW", "MSYS", "CYGWIN"].iter().any(|w| probe.os.starts_with(w)) {
+            keep(&ctx.data, &host, |k| k.os = Some(WINDOWS.into()));
+            return Err(crate::remote::windows(t));
+        }
+        let another = passed_over(ctx, &host, &mut probe)?;
+        if let Some(program) = probe.program {
+            lock(&ctx.ready).insert(host.clone(), program.clone());
+            match probe.mark {
+                Some(m) => lock(&ctx.marks).insert(host.clone(), m),
+                None => lock(&ctx.marks).remove(&host),
+            };
+            remember(&ctx.data, &host);
+            let (os, arch) = (probe.os, probe.arch);
+            keep(&ctx.data, &host, move |k| {
+                (k.os, k.arch) = (Some(os), Some(arch));
+                if put {
+                    k.more.insert(SENT.into(), json!(true));
+                }
+            });
+            if put {
+                let _ = talk.unless_cancelled(line.say(OLD_ONES)).await?;
+            }
+            let data = ctx.data.clone();
+            tokio::task::spawn_blocking(move || build::forget_older(&data));
+            status(to_ui, &host, "ready", json!({"home": probe.home}));
+            return Ok(program);
+        }
+        // What was put there does not say it is this version: offered again, it would be put there again.
+        if put {
+            return Err(none(format!(
+                "The build put on {host} does not run there as Code Arena {v} (it found {}): install Code Arena {v} on \
+                 {host} yourself, as ~/.code-arena/bin/code-arena-{v}.",
+                if probe.others.is_empty() { "nothing".to_string() } else { probe.others.join("; ") },
+            )));
+        }
+        let nowhere = |why: &str| build::what_to_install(t, &probe, &ctx.builds, why);
+        let Some(rid) = build::host_rid(&probe.os, &probe.arch) else { return Err(nowhere("")) };
+        let own = crate::ide_update::rid();
+        let source = (ctx.source)();
+        let places = build::Places {
+            data: &ctx.data,
+            dirs: &ctx.builds,
+            source: &source,
+            own: Some((&ctx.program, own.as_str())),
         };
-        say(to_ui, reply("uploading", json!({})));
-        ctx.ssh.install(&t, &build).await.map_err(|e| Failed::new(Why::Other, e))?;
+        let found = talk.unless_cancelled(async { Ok(build::find(&places, rid).await) }).await?;
+        let found = found.map_err(|why| nowhere(&why))?;
+        let before = !another && known::of(&ctx.data, &host).more.get(SENT) == Some(&json!(true));
+        if !yes.swap(false, Ordering::SeqCst) && !before {
+            let (size, from) = match &found {
+                Build::Here(p) => (std::fs::metadata(p).ok().map(|m| m.len()), "here"),
+                Build::There { release, size } => {
+                    (*size, if release.who() == "GitHub" { "github" } else { release.who() })
+                }
+            };
+            status(
+                to_ui,
+                &host,
+                "install",
+                json!({"os": probe.os, "arch": probe.arch, "rid": rid, "size": size, "from": from,
+                       "others": probe.others}),
+            );
+            loop {
+                tokio::select! {
+                    word = talk.next() => match word {
+                        Word::Install => break,
+                        Word::Cancel => return Err(talk.cancelled()),
+                        _ => {}
+                    },
+                    gone = line.idle() => return Err(gone),
+                }
+            }
+            yes.store(false, Ordering::SeqCst);
+        }
+        let build = match found {
+            Build::Here(p) => p,
+            Build::There { release, size } => {
+                let said = |pct: u8| {
+                    let done = size.map_or(0, |s| s / 100 * u64::from(pct));
+                    status(to_ui, &host, "downloading", json!({"done": done, "size": size}));
+                };
+                said(0);
+                let fetched = build::fetch(&release, &ctx.data, rid, said);
+                tokio::select! {
+                    got = talk.unless_cancelled(async { fetched.await.map_err(|e| nowhere(&e)) }) => got?,
+                    gone = line.idle() => return Err(gone),
+                }
+            }
+        };
+        let size = std::fs::metadata(&build).map(|m| m.len()).unwrap_or(0);
+        status(to_ui, &host, "uploading", json!({"done": 0, "size": size}));
+        let of = build.clone();
+        let sum = tokio::task::spawn_blocking(move || build::checked(&of)).await;
+        let sum = sum.map_err(|e| e.to_string()).and_then(|s| s).map_err(none)?;
+        let mut last = std::time::Instant::now();
+        let progress = |done: u64| {
+            if done == size || last.elapsed() > Duration::from_millis(100) {
+                last = std::time::Instant::now();
+                status(to_ui, &host, "uploading", json!({"done": done, "size": size}));
+            }
+        };
+        talk.unless_cancelled(line.put(&build, &sum, progress)).await?;
         // What was put there took the place of the build passed over.
         lock(&ctx.stale).remove(&host);
         lock(&ctx.uploaded).insert(host.clone());
-        return Box::pin(reach(ctx, to_ui, typed, Step::Installed)).await;
+        put = true;
     }
-    let Some(program) = probe.program.clone() else {
-        return match build {
-            // What was put there does not say it is this version: offered again, it would be put there again.
-            Some(_) if step == Step::Installed => Err(none(format!(
-                "The build put on {host} does not run there as Code Arena {} (it found {}): install Code Arena {} \
-                 on {host} yourself, as ~/.code-arena/bin/code-arena-{}.",
-                ca_core::VERSION,
-                if probe.others.is_empty() { "nothing".to_string() } else { probe.others.join("; ") },
-                ca_core::VERSION,
-                ca_core::VERSION,
-            ))),
-            Some(b) => Ok(reply(
-                "install",
-                json!({"os": probe.os, "arch": probe.arch, "rid": rid,
-                       "size": std::fs::metadata(&b).map(|m| m.len()).unwrap_or(0),
-                       "others": probe.others}),
-            )),
-            None => Err(none(crate::remote::what_to_install(&t, &probe, &ctx.builds))),
-        };
-    };
-    if let Ok(mut r) = ctx.ready.lock() {
-        r.insert(host.clone(), program);
-    }
-    match probe.mark {
-        Some(m) => lock(&ctx.marks).insert(host.clone(), m),
-        None => lock(&ctx.marks).remove(&host),
-    };
-    remember(&ctx.data, &host);
-    Ok(reply("ready", json!({"home": probe.home})))
 }
 
-/// The host's folder picker asked to list a folder: its `--folders` driver started the first time, kept for the next.
-fn folders(ctx: &Arc<Ctx>, to_ui: &broadcast::Sender<String>, typed: &str, m: &Value) {
-    let host = Target::parse(typed).map(|t| t.label()).unwrap_or_else(|_| typed.to_string());
-    let failed = |e: String| {
+/// The host's Code Arena of this version that a window was refused by before is passed over: true then. One put in its
+/// place since (by hand) is taken as it is: its hello says whether it is this one.
+fn passed_over(ctx: &Ctx, host: &str, probe: &mut crate::remote::Probe) -> Result<bool, Failed> {
+    let mut stale = lock(&ctx.stale);
+    let Some(s) = stale.get(host).filter(|s| probe.program.as_deref() == Some(s.path.as_str())) else {
+        return Ok(false);
+    };
+    if s.mark != probe.mark {
+        stale.remove(host);
+        return Ok(false);
+    }
+    let (v, protocol) = (ca_core::VERSION, s.protocol);
+    if s.after_upload {
+        return Err(Failed::new(
+            Why::NoProgram,
+            format!(
+                "The build put on {host} speaks protocol {protocol} and this window protocol {PROTOCOL}: it is not this \
+                 window's build. Install this window's build of Code Arena {v} on {host} yourself, as \
+                 ~/.code-arena/bin/code-arena-{v}."
+            ),
+        ));
+    }
+    probe.others.push(format!("{}: Code Arena {v} of protocol {protocol}, another build", s.path));
+    probe.program = None;
+    Ok(true)
+}
+
+/// The host's builds of other versions that nobody runs, put there longer than 30 days ago, taken away. Where it cannot
+/// be told what runs, they stay.
+const OLD_ONES: &str = concat!(
+    "r=$(ls -l /proc/[0-9]*/exe 2>/dev/null); [ -n \"$r\" ] || r=$(ps -axo command= 2>/dev/null); ",
+    "[ -z \"$r\" ] || for f in \"$HOME/.code-arena/bin\"/code-arena-[0-9]*; do ",
+    "case \"$r\" in *\"$f\"*) continue;; esac; ",
+    "[ -f \"$f\" ] && [ -n \"$(find \"$f\" -mtime +30 2>/dev/null)\" ] && rm -f \"$f\"; done"
+);
+
+/// The folder chosen, listed over the line as the window asks: by a program of the host's that runs on it meanwhile.
+pub(super) async fn choose(
+    ctx: &Ctx,
+    to_ui: &broadcast::Sender<String>,
+    t: &Target,
+    program: &str,
+    line: &mut Line,
+    talk: &mut Talk,
+) -> Result<String, Failed> {
+    let host = t.label();
+    let failed = |m: &Value, e: &str| {
         say(
             to_ui,
             json!({"type": "remote_folders", "host": host, "path": m["path"], "key": m["key"], "entries": [],
                    "error": e}),
-        )
+        );
     };
-    let Ok(t) = Target::parse(typed) else { return failed("Not a host.".into()) };
-    let Some(program) = ctx.ready_of(&host) else { return failed(format!("{host} is not connected.")) };
-    let ask = json!({"type": "folders", "path": m["path"], "files": false, "key": m["key"]}).to_string();
-    let Ok(mut pickers) = ctx.pickers.lock() else { return };
-    if let Some(tx) = pickers.get(&host)
-        && tx.send(ask.clone()).is_ok()
-    {
-        return;
-    }
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let _ = tx.send(ask);
-    pickers.insert(host.clone(), tx);
-    drop(pickers);
-    let (ctx, to_ui) = (ctx.clone(), to_ui.clone());
-    tokio::spawn(async move {
-        let mut c = ctx.ssh.session(&t, &program, None, &[], true);
-        let said = match c.spawn() {
-            Ok(child) => picker(&ctx, &t, &program, child, &mut rx, &to_ui).await,
-            Err(e) => Err(e.to_string()),
-        };
-        if let Ok(mut p) = ctx.pickers.lock() {
-            p.remove(&host);
-        }
-        if let Err(e) = said {
-            say(&to_ui, json!({"type": "remote_folders", "host": host, "entries": [], "error": e}));
-        }
-    });
-}
-
-async fn picker(
-    ctx: &Ctx,
-    t: &Target,
-    program: &str,
-    mut child: tokio::process::Child,
-    asks: &mut mpsc::UnboundedReceiver<String>,
-    to_ui: &broadcast::Sender<String>,
-) -> Result<(), String> {
-    let (mut stdin, stdout) = (child.stdin.take().ok_or("no input")?, child.stdout.take().ok_or("no output")?);
-    let mut lines = BufReader::new(stdout).lines();
-    stdin.write_all(format!("{}\n", ctx.our_hello_plain()).as_bytes()).await.map_err(|e| e.to_string())?;
-    let theirs = match their_hello(&mut lines).await {
-        Ok(v) => v,
-        Err(e) => return Err(why(t, &mut child, e).await),
-    };
-    check(&theirs, PROTOCOL, ca_core::VERSION, "window", "host")
-        .map_err(|e| ctx.refused(&t.label(), program, &theirs, e))?;
+    let one_line = |s: &str| !s.chars().any(char::is_control);
+    let mut runs = false;
+    let mut asked = Value::Null;
     loop {
-        tokio::select! {
-            ask = asks.recv() => match ask {
-                Some(a) => stdin.write_all(format!("{a}\n").as_bytes()).await.map_err(|e| e.to_string())?,
-                None => return Ok(()),
-            },
-            line = lines.next_line() => match line {
-                Ok(Some(l)) => {
-                    if let Ok(mut v) = serde_json::from_str::<Value>(&l) {
-                        v["type"] = json!("remote_folders");
-                        v["host"] = json!(t.label());
-                        say(to_ui, v);
+        let word = if runs {
+            tokio::select! {
+                biased;
+                word = talk.next() => word,
+                heard = line.heard() => {
+                    match heard? {
+                        Said::Line(l) if begins_as(&l, "folders") => {
+                            if let Ok(v) = serde_json::from_str::<Value>(&l) {
+                                say(to_ui, listed(v, &host));
+                            }
+                        }
+                        Said::Line(_) => {}
+                        Said::Ended(code) => {
+                            runs = false;
+                            failed(&asked, &format!("The list of {host}'s folders ended (exit code {code})."));
+                        }
+                    }
+                    continue;
+                }
+            }
+        } else {
+            tokio::select! {
+                biased;
+                word = talk.next() => word,
+                gone = line.idle() => return Err(gone),
+            }
+        };
+        match word {
+            Word::Cancel => return Err(talk.cancelled()),
+            Word::Install => {}
+            Word::Folders { m, new } => {
+                let path = m["path"].as_str().unwrap_or("");
+                if !one_line(path) {
+                    failed(&m, "A name with a line break in it cannot be opened.");
+                    continue;
+                }
+                if new {
+                    if std::mem::take(&mut runs) {
+                        talk.unless_cancelled(quit(line)).await?;
+                    }
+                    let made = format!("mkdir {}", crate::remote::quote(path));
+                    let said = talk.unless_cancelled(line.say(&made)).await?;
+                    if said.code != 0 || !path.starts_with('/') {
+                        failed(&m, crate::forge::visible(said.out.trim()).lines().next().unwrap_or("It was not made."));
+                        continue;
                     }
                 }
-                _ => return Err(format!("The link to {} ended.", t.label())),
-            },
+                if !runs {
+                    talk.unless_cancelled(begin(ctx, t, program, line)).await?;
+                    runs = true;
+                }
+                let ask = json!({"type": "folders", "path": path, "files": false, "key": m["key"]});
+                asked = m;
+                line.send(&ask).await?;
+            }
+            Word::Start(folder) => {
+                if !one_line(&folder) || folder.is_empty() {
+                    failed(&json!({"path": folder}), "That is no folder's name.");
+                    continue;
+                }
+                if runs {
+                    talk.unless_cancelled(quit(line)).await?;
+                }
+                return Ok(folder);
+            }
         }
     }
 }
 
-impl Ctx {
-    /// A hello with no key: the folder picker needs none.
-    fn our_hello_plain(&self) -> Value {
-        hello(PROTOCOL, ca_core::VERSION, json!({}))
-    }
-}
-
-/// Why ssh ended before the hello: its last words.
-async fn why(t: &Target, child: &mut tokio::process::Child, e: String) -> String {
-    use tokio::io::AsyncReadExt;
-    let code = match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
-        Ok(Ok(s)) => s.code(),
-        _ => {
-            let _ = child.start_kill();
-            None
+/// The host's program that lists folders started on the line, and the hellos said (ours has no key: it needs none).
+async fn begin(ctx: &Ctx, t: &Target, program: &str, line: &mut Line) -> Result<(), Failed> {
+    line.begin(&crate::remote::folders_words(program)).await?;
+    let host = t.label();
+    let hello_read = async {
+        for _ in 0..crate::remote_face::MOST_BEFORE_HELLO {
+            match line.heard().await? {
+                Said::Line(l) => {
+                    if let Some(v) = is_hello(&l) {
+                        return Ok(v);
+                    }
+                }
+                Said::Ended(_) => break,
+            }
         }
+        Err(Failed::new(Why::Other, format!("The Code Arena on {host} did not list its folders.")))
     };
-    let mut said = String::new();
-    if let Some(mut s) = child.stderr.take() {
-        let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_string(&mut said)).await;
+    let slow = |_| Failed::new(Why::Unreachable, format!("{host} did not answer within a minute."));
+    let theirs = tokio::time::timeout(Duration::from_secs(60), hello_read).await.map_err(slow)??;
+    if let Err(e) = check(&theirs, PROTOCOL, ca_core::VERSION, "window", "host") {
+        return Err(Failed::new(Why::NoProgram, ctx.refused(&host, program, &theirs, e)));
     }
-    if said.trim().is_empty() { format!("{}: {e}", t.label()) } else { crate::remote::why_not(t, code, &said).text }
+    line.send(&hello(PROTOCOL, ca_core::VERSION, json!({}))).await
+}
+
+/// That program ended, so that the line is free again.
+async fn quit(line: &mut Line) -> Result<(), Failed> {
+    line.send(&json!({"type": "quit"})).await?;
+    let ended = async {
+        while let Said::Line(_) = line.heard().await? {}
+        Ok(())
+    };
+    match tokio::time::timeout(Duration::from_secs(20), ended).await {
+        Ok(done) => done,
+        Err(_) => Err(Failed::new(Why::Unreachable, "The list of the host's folders did not end.")),
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::super::rig::*;
     use super::*;
-    use crate::remote::tests::{Host, host, host_without, says_version, write_program};
+    use crate::remote::tests::{Host, host, host_without, question_program, says_version, write_program};
+
+    /// The builds folder with `text` as this version's build for this computer's system.
+    fn builds(h: &Host, text: &str) -> Vec<PathBuf> {
+        let dir = h.dir.path().join("builds");
+        write_program(&dir.join(format!("code-arena-{}-{}", ca_core::VERSION, rid())), text);
+        vec![dir]
+    }
+
+    fn step(status: &'static str) -> impl Fn(&Value) -> bool {
+        move |v| v["type"] == "remote_connect" && v["status"] == status
+    }
+
+    /// A host's Code Arena that lists its folders too (one of them named as no folder can be shown).
+    fn listing() -> String {
+        let list = r#"case "$*" in *--folders*)
+read -r hello
+while read -r line; do echo "$line" >> "$HOME/listed"
+case $line in
+*'"type":"quit"'*) exit 0 ;;
+*'"type":"folders"'*) echo '{"type":"folders","path":"/work","key":"k1","entries":[{"name":"app"},{"name":"a\\u0007b"}]}' ;;
+esac; done; exit 0 ;; esac
+"#;
+        let of = driver(ca_core::VERSION);
+        assert_eq!(of.matches("read -r hello ||").count(), 1);
+        // (Before it counts a run of the session, and after its own hello.)
+        let of = of.replacen("echo \"$*\" >> \"$HOME/runs\"\n", "", 1);
+        of.replacen("read -r hello ||", &format!("{list}echo \"$*\" >> \"$HOME/runs\"\nread -r hello ||"), 1)
+    }
+
+    /// Everything said to the window until `is`.
+    async fn all_until(rx: &mut broadcast::Receiver<String>, is: impl Fn(&Value) -> bool) -> Vec<Value> {
+        let mut all = Vec::new();
+        loop {
+            let v = until(rx, |_| true).await;
+            all.push(v.clone());
+            if is(&v) {
+                return all;
+            }
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_host_without_this_version_is_offered_the_build_and_is_ready_once_it_is_uploaded() {
         let h = host();
-        let builds = h.dir.path().join("builds");
-        let build = builds.join(format!("code-arena-{}-{}", ca_core::VERSION, rid()));
-        write_program(&build, &says_version(ca_core::VERSION));
         let data = h.dir.path().join("data");
-        let ctx = Ctx::for_test(&data, h.ssh.clone(), vec![builds]);
+        let ctx = Arc::new(Ctx::for_test(&data, h.ssh.clone(), builds(&h, &says_version(ca_core::VERSION))));
         let (to_ui, mut rx) = broadcast::channel::<String>(64);
-        let asked = connect(&ctx, &to_ui, "dev@box", false).await;
-        assert_eq!(asked["status"], "install", "{asked}");
-        assert_eq!(asked["rid"], rid());
-        assert!(asked["size"].as_u64().is_some_and(|s| s > 0));
+        let say = |m: Value| assert!(hosts(&ctx, &to_ui, &m, None), "{m}");
+        say(json!({"type": "remote_connect", "host": "dev@box"}));
         assert_eq!(until(&mut rx, |v| v["type"] == "remote_connect").await["status"], "probing");
+        let asked = until(&mut rx, |v| v["type"] == "remote_connect").await;
+        assert_eq!(asked["status"], "install", "{asked}");
+        assert_eq!((&asked["rid"], &asked["from"]), (&json!(rid()), &json!("here")));
+        assert!(asked["size"].as_u64().is_some_and(|s| s > 0));
         // Nothing is put on the host until the person says yes.
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!h.home().join(".code-arena").exists());
-        let done = connect(&ctx, &to_ui, "dev@box", true).await;
+        say(json!({"type": "remote_install", "host": "dev@box"}));
+        assert_eq!(until(&mut rx, step("uploading")).await["host"], "dev@box");
+        let done = until(&mut rx, |v| v["type"] == "remote_connect" && v["status"] != "uploading").await;
         assert_eq!(done["status"], "ready", "{done}");
         assert_eq!(done["home"], h.home().display().to_string());
-        assert_eq!(until(&mut rx, |v| v["status"] == "uploading").await["host"], "dev@box");
         assert!(ctx.ready_of("dev@box").is_some_and(|p| p.ends_with(&format!("code-arena-{}", ca_core::VERSION))));
         assert_eq!(recent(&data), ["dev@box"]);
+        assert_eq!(h.runs().lines().count(), 1, "one sign-in for all of it: {}", h.runs());
+        // Its chooser closed, the line goes; there is nothing to be told.
+        say(json!({"type": "remote_folders_done", "host": "dev@box"}));
+        waited_for(|| lock(&ctx.talks).is_empty(), "the connect ends");
+        assert!(rx.try_recv().is_err());
+        // An update of this computer's is not asked about again on that host.
+        waited_for(|| known::of(&data, "dev@box").more.get(SENT).is_some(), "the yes is remembered");
+        std::fs::remove_dir_all(h.home().join(".code-arena")).expect("gone");
+        say(json!({"type": "remote_connect", "host": "dev@box"}));
+        let all = all_until(&mut rx, |v| step("ready")(v) || step("error")(v)).await;
+        assert!(step("ready")(all.last().expect("one")) && !all.iter().any(step("install")), "{all:?}");
+        say(json!({"type": "remote_cancel", "host": "dev@box"}));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_window_with_no_folder_signs_in_once_and_goes_on_from_the_password_to_its_session() {
+        let h = host();
+        h.asks(&["3|made-up words|dev@box's password: "]);
+        let data = h.dir.path().join("data");
+        let mut ctx = Ctx::for_test(&data, h.ssh.clone(), builds(&h, &listing()));
+        ctx.program = question_program(&h);
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let t = Target::parse("dev@box").expect("t");
+        let start = Start { choose: true, ..Start::default() };
+        let (send, link, task) = remote(Arc::new(ctx), t, None, None, start, to_ui, Guards::default());
+        let say = |m: Value| send.send((0, m)).expect("send");
+        // Before there is a link, and of no question that is open: it waits for no host either.
+        say(json!({"type": "remote_answer", "n": 99, "answer": "made-up early"}));
+        let ask = until(&mut rx, |v| v["type"] == "remote_ask").await;
+        assert_eq!((&ask["kind"], &ask["again"], &ask["host"]), (&json!("password"), &json!(false), &json!("dev@box")));
+        say(json!({"type": "remote_answer", "n": ask["n"], "answer": "made-up wrong", "keep": true}));
+        let ask = until(&mut rx, |v| v["type"] == "remote_ask").await;
+        assert_eq!(ask["again"], true);
+        say(json!({"type": "remote_answer", "n": ask["n"], "answer": "made-up words", "keep": true}));
+        until(&mut rx, step("install")).await;
+        say(json!({"type": "remote_install", "host": "dev@box"}));
+        until(&mut rx, step("ready")).await;
+        say(json!({"type": "remote_folders", "host": "dev@box", "path": "/work", "key": "k1"}));
+        let list = until(&mut rx, |v| v["type"] == "remote_folders").await;
+        assert_eq!((&list["host"], &list["entries"]), (&json!("dev@box"), &json!([{"name": "app"}])));
+        // A name of two lines is nowhere to go, and nothing for the host.
+        for (kind, path) in
+            [("remote_folders", "/a\nb"), ("remote_folder_new", "/a\nb"), ("remote_folder_new", "/work")]
+        {
+            say(json!({"type": kind, "host": "dev@box", "path": path, "key": "k2"}));
+            let e = until(&mut rx, |v| v["type"] == "remote_folders").await;
+            assert!(e["error"].is_string() && e["key"] == "k2", "{e}");
+        }
+        let new = h.home().join("it's new");
+        say(json!({"type": "remote_folder_new", "host": "dev@box", "path": new.display().to_string(), "key": "k1"}));
+        assert!(until(&mut rx, |v| v["type"] == "remote_folders").await["error"].is_null());
+        assert!(new.is_dir());
+        say(json!({"type": "remote_start", "host": "dev@box", "folder": "/work/app"}));
+        until(&mut rx, link_is("up")).await;
+        assert!(waited(&h, "runs", "ide").starts_with("ide --stdio -C /work/app"));
+        assert_eq!(h.runs().lines().count(), 1, "signed in once for all of it: {}", h.runs());
+        // The first run of the driver drops its link: the next signs in by itself with what was kept, and asks nobody.
+        let all = all_until(&mut rx, |v| link_is("up")(v)).await;
+        assert!(all.iter().any(|v| link_is("lost")(v)) && !all.iter().any(|v| v["type"] == "remote_ask"), "{all:?}");
+        assert_eq!(h.runs().lines().count(), 2, "{}", h.runs());
+        say(json!({"type": "remote_answer", "n": 1, "answer": "made-up late"}));
+        say(json!({"type": "remote_unknown", "answer": "made-up other"}));
+        say(json!({"type": "send", "text": "hello there"}));
+        waited(&h, "got", "hello there");
+        waited_for(|| known::of(&data, "dev@box").folders == ["/work/app"], "the folder is remembered");
+        // What was typed is nowhere: not on the host, in no argument, log or file here.
+        for (what, text) in [("got", read(&h, "got")), ("hellos", read(&h, "hellos")), ("runs", h.runs())] {
+            assert!(!text.contains("made-up"), "{what}: {text}");
+        }
+        assert!(lock(&link.wire).waiting.is_empty());
+        let mut files = vec![data.clone()];
+        while let Some(at) = files.pop() {
+            if at.is_dir() {
+                files.extend(std::fs::read_dir(&at).expect("dir").flatten().map(|e| e.path()));
+            } else if let Ok(b) = std::fs::read(&at) {
+                assert!(!String::from_utf8_lossy(&b).contains("made-up"), "{}", at.display());
+            }
+        }
+        say(json!({"type": "quit"}));
+        tokio::time::timeout(Duration::from_secs(30), task).await.expect("the link ends").expect("task");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_made_by_itself_shows_no_question_and_waits_for_the_person() {
+        let h = host();
+        installed(&h, &driver(ca_core::VERSION));
+        h.asks(&["3|made-up words|dev@box's password: "]);
+        let mut ctx = Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]);
+        ctx.program = question_program(&h);
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, _link, task) = remote(Arc::new(ctx), t, None, None, Start::default(), to_ui, Guards::default());
+        let say = |m: Value| send.send((0, m)).expect("send");
+        let ask = until(&mut rx, |v| v["type"] == "remote_ask").await;
+        say(json!({"type": "remote_answer", "n": ask["n"], "answer": "made-up words", "keep": false}));
+        until(&mut rx, link_is("up")).await;
+        // The link drops: the next is made by itself, and nobody is behind it.
+        let all = all_until(&mut rx, |v| link_is("failed")(v)).await;
+        assert!(!all.iter().any(|v| v["type"] == "remote_ask"), "{all:?}");
+        let failed = all.last().expect("one");
+        assert_eq!(failed["why"], "asks", "{failed}");
+        assert!(failed["error"].as_str().is_some_and(|e| e.contains("asks for your password again")), "{failed}");
+        let tried = h.runs().lines().count();
+        assert_eq!(tried, 2);
+        // The person is: asked, and cancelled this time.
+        say(json!({"type": "remote_reconnect"}));
+        until(&mut rx, |v| v["type"] == "remote_ask").await;
+        say(json!({"type": "remote_cancel", "host": "dev@box"}));
+        let failed = until(&mut rx, link_is("failed")).await;
+        assert_eq!(failed["why"], "cancelled", "{failed}");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(h.runs().lines().count(), tried + 1, "it waits for the person");
+        // A window that closes while it is asked ends at once.
+        say(json!({"type": "remote_reconnect"}));
+        until(&mut rx, |v| v["type"] == "remote_ask").await;
+        say(json!({"type": "quit"}));
+        tokio::time::timeout(Duration::from_secs(10), task).await.expect("the link ends").expect("task");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_windows_host_is_said_to_be_one_and_asked_only_once_what_it_is() {
+        let h = host();
+        let log = h.dir.path().join("ssh.log");
+        let program = h.dir.path().join("windows");
+        let script = format!(
+            "#!/bin/sh\nfor last; do :; done\necho \"$last\" >> {}\ncase $last in 'cmd /c ver') echo 'Microsoft Windows \
+             [Version 10.0.1]' ;; *) echo \"'sh' is not a command.\" >&2; exit 1 ;; esac\n",
+            crate::remote::quote(&log.display().to_string())
+        );
+        write_program(&program, &script);
+        let data = h.dir.path().join("data");
+        let ctx = Arc::new(Ctx::for_test(&data, Ssh { program }, vec![]));
+        let (to_ui, mut rx) = broadcast::channel::<String>(64);
+        for runs in [2, 3] {
+            hosts(&ctx, &to_ui, &json!({"type": "remote_connect", "host": "dev@box"}), None);
+            let e = until(&mut rx, step("error")).await;
+            assert_eq!(
+                (&e["why"], &e["error"]),
+                (&json!("windows"), &json!("dev@box runs Windows, which cannot be a host yet."))
+            );
+            assert_eq!(h.runs().lines().count(), runs, "{}", h.runs());
+            waited_for(|| known::of(&data, "dev@box").os.as_deref() == Some(WINDOWS), "it is remembered");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_in_a_window_here_never_goes_on_to_its_driver() {
+        let h = host();
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+        let (to_driver, mut driver) = mpsc::unbounded_channel::<Msg>();
+        let (to_ui, _rx) = broadcast::channel::<String>(16);
+        let send = local(ctx, to_driver, to_ui);
+        send.send((0, json!({"type": "remote_answer", "n": 1, "answer": "made-up words"}))).expect("send");
+        send.send((0, json!({"type": "send", "text": "x"}))).expect("send");
+        assert_eq!(driver.recv().await.expect("one").1["type"], "send");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -332,8 +847,9 @@ mod tests {
         send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
         let asked = until(&mut rx, |v| v["type"] == "remote_connect" && v["status"] == "install").await;
         assert_eq!(asked["host"], "dev@box");
-        // The window waits for the person's answer.
-        until(&mut rx, link_is("failed")).await;
+        // The window waits for the person's answer, on the line it has.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(rx.try_recv().is_err());
         send.send((0, json!({"type": "quit"}))).expect("quit");
         task.abort();
     }
@@ -362,7 +878,6 @@ mod tests {
         send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
         let asked = until(&mut rx, |v| v["type"] == "remote_connect" && v["status"] == "install").await;
         assert!(asked["others"].to_string().contains("of protocol 1, another build"), "{asked}");
-        until(&mut rx, link_is("failed")).await;
         send.send((0, json!({"type": "remote_install", "host": "dev@box"}))).expect("send");
         until(&mut rx, link_is("up")).await;
         waited(&h, "hellos", "remote_hello");
@@ -383,7 +898,6 @@ mod tests {
         until(&mut rx, link_is("failed")).await;
         send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
         until(&mut rx, |v| v["type"] == "remote_connect" && v["status"] == "install").await;
-        until(&mut rx, link_is("failed")).await;
         send.send((0, json!({"type": "remote_install", "host": "dev@box"}))).expect("send");
         // What was put there is refused as well: not offered to put there again.
         let failed = until(&mut rx, link_is("failed")).await;

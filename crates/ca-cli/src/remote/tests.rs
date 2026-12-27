@@ -3,6 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use super::ask::{Asker, Asks};
+use super::build::*;
+use super::line::Line;
 use super::*;
 
 /// A host of the test's: its home, and the ssh that reaches it.
@@ -26,6 +29,26 @@ impl Host {
         self.dir.path().join("deny")
     }
 
+    /// What ssh asks there, as the stand-in reads it (`TRIES|ANSWER|QUESTION`, one a line).
+    pub fn asks(&self, questions: &[&str]) {
+        std::fs::write(self.dir.path().join("asks"), questions.join("\n") + "\n").expect("asks");
+    }
+
+    /// A window's line to it, signed in; no question is answered.
+    pub async fn line(&self) -> Result<Line, Failed> {
+        let data = self.dir.path().join("data");
+        std::fs::create_dir_all(&data).expect("data");
+        let (to_ui, _) = tokio::sync::broadcast::channel(16);
+        let asks = std::sync::Arc::new(Asks::default());
+        let asker = Asker::new(self.ssh.clone(), target(), data, PathBuf::from("/bin/true"), to_ui, asks);
+        Line::open(&self.ssh, &target(), std::sync::Arc::new(asker).begin(true).expect("asker")).await
+    }
+
+    /// What a line of its own finds there.
+    pub async fn probe(&self) -> Result<Probe, Failed> {
+        self.line().await?.probe().await
+    }
+
     /// Each ssh run's arguments, one a line.
     pub fn runs(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("ssh.log")).unwrap_or_default()
@@ -40,11 +63,14 @@ pub fn host() -> Host {
     let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ui/fake-ssh");
     let program = dir.path().join("ssh");
     let script = format!(
-        "#!/bin/sh\nFAKE_SSH_HOME={} FAKE_SSH_LOG={} FAKE_SSH_DOWN={} FAKE_SSH_DENY={} exec {} \"$@\"\n",
+        "#!/bin/sh\nFAKE_SSH_HOME={} FAKE_SSH_LOG={} FAKE_SSH_DOWN={} FAKE_SSH_DENY={} FAKE_SSH_ASKS={} \
+         FAKE_SSH_FAILS={} exec {} \"$@\"\n",
         quote(&home.display().to_string()),
         quote(&dir.path().join("ssh.log").display().to_string()),
         quote(&dir.path().join("down").display().to_string()),
         quote(&dir.path().join("deny").display().to_string()),
+        quote(&dir.path().join("asks").display().to_string()),
+        quote(&dir.path().join("fails").display().to_string()),
         quote(&shim.display().to_string()),
     );
     write_program(&program, &script);
@@ -84,6 +110,27 @@ pub fn write_program(path: &Path, text: &str) {
         .expect("sh");
     c.stdin.take().expect("stdin").write_all(text.as_bytes()).expect("write");
     assert!(c.wait().expect("wait").success(), "{} was not written", path.display());
+}
+
+/// This program as ssh's question program, which a test's own cannot be: the same words to the same place.
+pub fn question_program(h: &Host) -> PathBuf {
+    let at = h.dir.path().join("question");
+    let script = r#"#!/usr/bin/perl
+use strict; use IO::Socket::UNIX; use IO::Socket::INET;
+my ($token, $place) = split / /, $ENV{CODE_ARENA_ASK}, 2;
+my $s = $place =~ /^unix:(.*)/ ? IO::Socket::UNIX->new(Peer => $1)
+  : IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => substr($place, 4));
+$s or exit 1;
+my $q = join " ", @ARGV;
+my $p = $ENV{SSH_ASKPASS_PROMPT} || "ask";
+print $s "$token $p " . length($q) . "\n$q";
+local $/;
+my $a = <$s>;
+exit 1 unless defined $a && $a =~ s/^\+//;
+print "$a\n";
+"#;
+    write_program(&at, script);
+    at
 }
 
 /// A program that says it is Code Arena `version` (and does nothing else).
@@ -129,7 +176,7 @@ fn the_config_s_hosts_are_listed_without_patterns_and_with_those_it_includes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_probe_finds_the_code_arena_of_this_version_and_names_the_others() {
     let h = host();
-    let p = h.ssh.probe(&target()).await.expect("probe");
+    let p = h.probe().await.expect("probe");
     assert_eq!(p.os, "Linux");
     assert!(!p.arch.is_empty());
     assert_eq!(p.home, h.home().display().to_string());
@@ -137,26 +184,27 @@ async fn a_probe_finds_the_code_arena_of_this_version_and_names_the_others() {
     // An older one in ~/.code-arena/bin is named, not used; this version's is.
     let bin = h.home().join(".code-arena/bin");
     write_program(&bin.join("code-arena"), &says_version("0.0.1"));
-    let p = h.ssh.probe(&target()).await.expect("probe");
+    let p = h.probe().await.expect("probe");
     assert_eq!(p.program, None);
     assert_eq!(p.others, [format!("{}: code-arena 0.0.1", bin.join("code-arena").display())]);
     let ours = bin.join(format!("code-arena-{}", ca_core::VERSION));
     write_program(&ours, &says_version(ca_core::VERSION));
-    let p = h.ssh.probe(&target()).await.expect("probe");
+    let p = h.probe().await.expect("probe");
     assert_eq!(p.program.as_deref(), Some(ours.display().to_string().as_str()));
     // Its mark is of what is there: another build put at its path, of the same length, has another.
     let mark = p.mark.clone().expect("a mark");
-    assert_eq!(h.ssh.probe(&target()).await.expect("probe").mark.as_deref(), Some(mark.as_str()));
+    assert_eq!(h.probe().await.expect("probe").mark.as_deref(), Some(mark.as_str()));
     let same_length = says_version(ca_core::VERSION).replace("\"$1\" = --version", "--version = \"$1\"");
     assert_eq!(same_length.len(), says_version(ca_core::VERSION).len());
     assert_ne!(same_length, says_version(ca_core::VERSION));
     write_program(&ours, &same_length);
-    let other = h.ssh.probe(&target()).await.expect("probe");
+    let other = h.probe().await.expect("probe");
     assert_eq!(other.program, p.program);
     assert!(other.mark.is_some() && other.mark != p.mark, "{:?} {:?}", other.mark, p.mark);
-    // Every run asks nothing of the person (BatchMode) and names the host after `--`.
+    // Every run names the host after `--`, and lets no command or display of the person's settings take its place.
     for run in h.runs().lines() {
-        assert!(run.contains("BatchMode=yes") && run.contains("-- dev@box"), "{run}");
+        assert!(run.contains("-o RemoteCommand=none -o ForwardX11=no") && run.contains("-- dev@box"), "{run}");
+        assert!(!run.contains("BatchMode"), "what ssh asks is asked in the window: {run}");
     }
 }
 
@@ -166,24 +214,24 @@ async fn a_host_without_cksum_marks_its_code_arena_by_another_means() {
     // Its SHA-256: another build of the same length has another.
     let h = host_without(&["cksum"]);
     write_program(&ours(&h), &says_version(ca_core::VERSION));
-    let p = h.ssh.probe(&target()).await.expect("probe");
+    let p = h.probe().await.expect("probe");
     let mark = p.mark.clone().expect("a mark");
     assert!(mark.len() >= 64, "{mark}");
     let same_length = says_version(ca_core::VERSION).replace("\"$1\" = --version", "--version = \"$1\"");
     write_program(&ours(&h), &same_length);
-    let other = h.ssh.probe(&target()).await.expect("probe");
+    let other = h.probe().await.expect("probe");
     assert!(other.mark.is_some() && other.mark != p.mark, "{:?} {:?}", other.mark, p.mark);
     // With no sum at all, its size and time: another put there since has another.
     let h = host_without(&["cksum", "sha256sum", "shasum"]);
     write_program(&ours(&h), &says_version(ca_core::VERSION));
     let made = std::process::Command::new("touch").args(["-t", "202001010000"]).arg(ours(&h)).status();
     assert!(made.expect("touch").success());
-    let p = h.ssh.probe(&target()).await.expect("probe");
+    let p = h.probe().await.expect("probe");
     assert_eq!(p.program.as_deref(), Some(ours(&h).display().to_string().as_str()));
     let mark = p.mark.clone().expect("a mark");
-    assert_eq!(h.ssh.probe(&target()).await.expect("probe").mark.as_deref(), Some(mark.as_str()));
+    assert_eq!(h.probe().await.expect("probe").mark.as_deref(), Some(mark.as_str()));
     write_program(&ours(&h), &same_length);
-    let other = h.ssh.probe(&target()).await.expect("probe");
+    let other = h.probe().await.expect("probe");
     assert!(other.mark.is_some() && other.mark != p.mark, "{:?} {:?}", other.mark, p.mark);
 }
 
@@ -191,17 +239,18 @@ async fn a_host_without_cksum_marks_its_code_arena_by_another_means() {
 async fn a_host_that_cannot_be_reached_or_takes_no_key_says_what_to_do() {
     let h = host();
     std::fs::write(h.down(), "").expect("down");
-    let e = h.ssh.probe(&target()).await.expect_err("down");
+    let e = h.probe().await.expect_err("down");
     assert!(e.text.starts_with("dev@box could not be reached: "), "{e}");
     // A host down may come back: tried again by itself.
     assert_eq!((e.why, e.waits()), (Why::Unreachable, false));
     std::fs::remove_file(h.down()).expect("up");
     std::fs::write(h.dir.path().join("deny"), "").expect("deny");
-    let e = h.ssh.probe(&target()).await.expect_err("denied");
-    assert!(e.text.contains("Code Arena never types a password") && e.text.contains("ssh-copy-id dev@box"), "{e}");
+    let e = h.probe().await.expect_err("denied");
+    assert!(e.text.contains("did not let you in") && e.text.contains("ssh-copy-id dev@box"), "{e}");
     // A key refused is not tried again by itself: each try would count against the account.
     assert_eq!((e.why, e.waits()), (Why::Auth, true));
-    let e = Ssh { program: h.dir.path().join("no-ssh") }.probe(&target()).await.expect_err("no ssh");
+    let gone = Host { ssh: Ssh { program: h.dir.path().join("no-ssh") }, dir: h.dir };
+    let e = gone.probe().await.expect_err("no ssh");
     assert!(e.text.contains("is not installed here"), "{e}");
     assert!(e.waits());
 }
@@ -214,6 +263,25 @@ fn a_failure_is_known_by_ssh_s_end_and_not_by_words_alone() {
     let changed = why_not(&t, Some(255), "@@@ WARNING\nHost key verification failed.\n");
     assert_eq!(changed.why, Why::HostKey);
     assert!(changed.waits());
+    // Another key than the one known: the command that takes the old one away is said, for the host ssh names.
+    let another = "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key for [box]:2222 has changed and you have \
+                   requested strict checking.\nHost key verification failed.";
+    let another = why_not(&t, Some(255), another);
+    assert_eq!((another.why, another.waits()), (Why::HostKeyChanged, true));
+    assert_eq!(another.said()["command"], "ssh-keygen -R '[box]:2222'");
+    // Never a word of a name that is none.
+    for name in ["-f/etc/x", "box'; rm -rf ~; '", "a b", "$(x)", ""] {
+        let said = format!("Host key for {name} has changed and you\nHost key verification failed.");
+        let f = why_not(&t, Some(255), &said);
+        let command = f.said().get("command").cloned().unwrap_or("ssh-keygen -R 'box'".into());
+        assert_eq!(command, "ssh-keygen -R 'box'", "{name:?}");
+    }
+    // Only a code was asked for, and it was wrong.
+    let code = why_not(&t, Some(255), "dev@box: Permission denied (keyboard-interactive).");
+    assert_eq!((code.why, code.waits()), (Why::SecondFactor, true));
+    // The words of a jump host's ssh, when this one's only say that it lost it.
+    let jump = "sara@jump: Permission denied (publickey).\nConnection closed by UNKNOWN port 65535";
+    assert_eq!(why_not(&t, Some(255), jump).why, Why::Auth);
     // A program on the host that says the same words is not ssh refusing a key.
     let theirs = why_not(&t, Some(1), "cat: /root/x: Permission denied");
     assert_eq!(theirs.why, Why::Other);
@@ -232,13 +300,13 @@ fn the_advice_names_a_host_with_a_port_as_ssh_takes_it() {
     let said = |host: &str, stderr: &str| why_not(&Target::parse(host).expect("t"), Some(255), stderr).text;
     let key = said("dev@box:2222", refused);
     assert!(
-        key.starts_with("dev@box:2222 did not take a key") && key.contains("ssh-copy-id -p 2222 dev@box,"),
+        key.starts_with("dev@box:2222 did not let you in") && key.contains("ssh-copy-id -p 2222 dev@box puts"),
         "{key}"
     );
     let unknown = said("dev@box:2222", "Host key verification failed.");
     assert!(unknown.contains("with ssh -p 2222 dev@box in a terminal"), "{unknown}");
-    assert!(said("[::1]:2222", refused).contains("ssh-copy-id -p 2222 ::1,"));
-    assert!(said("dev@box", refused).contains("ssh-copy-id dev@box,"));
+    assert!(said("[::1]:2222", refused).contains("ssh-copy-id -p 2222 ::1 puts"));
+    assert!(said("dev@box", refused).contains("ssh-copy-id dev@box puts"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -250,11 +318,15 @@ async fn a_build_is_uploaded_with_its_sum_checked_and_a_package_is_unpacked_ther
     let program = builds.join(format!("code-arena-{v}-linux-x64-static"));
     write_program(&program, &says_version(v));
     assert_eq!(local_build("linux-x64-static", std::slice::from_ref(&builds)), Some(program.clone()));
-    let put = h.ssh.install(&target(), &program).await.expect("installed");
+    let send = async |build: &Path| {
+        let sum = checked(build).map_err(|e| Failed::new(Why::Other, e))?;
+        h.line().await?.put(build, &sum, |_| {}).await
+    };
+    let put = send(&program).await.expect("installed");
     let there = h.home().join(format!(".code-arena/bin/code-arena-{v}"));
     assert_eq!(put, there.display().to_string());
     assert_eq!(std::fs::read(&there).expect("there"), std::fs::read(&program).expect("here"));
-    assert!(h.ssh.probe(&target()).await.expect("probe").program.is_some());
+    assert!(h.probe().await.expect("probe").program.is_some());
     std::fs::remove_file(&there).expect("gone");
 
     // The release's package, as downloaded beside its SHA256SUMS: found first, unpacked on the host.
@@ -275,7 +347,7 @@ async fn a_build_is_uploaded_with_its_sum_checked_and_a_package_is_unpacked_ther
     let sum = sha256_of(&package).expect("sum");
     std::fs::write(builds.join("SHA256SUMS"), format!("{sum}  {name}.tar.gz\n")).expect("sums");
     assert_eq!(local_build("linux-x64-static", std::slice::from_ref(&builds)), Some(package.clone()));
-    h.ssh.install(&target(), &package).await.expect("installed");
+    send(&package).await.expect("installed");
     assert_eq!(std::fs::read(&there).expect("there"), std::fs::read(stage.join("code-arena")).expect("here"));
     let left: Vec<_> = std::fs::read_dir(h.home().join(".code-arena/bin")).expect("bin").flatten().collect();
     assert_eq!(left.len(), 1, "nothing but the program is left: {left:?}");
@@ -283,7 +355,7 @@ async fn a_build_is_uploaded_with_its_sum_checked_and_a_package_is_unpacked_ther
     // A package that is not the one its list names is not sent.
     std::fs::write(builds.join("SHA256SUMS"), format!("{}  {name}.tar.gz\n", "0".repeat(64))).expect("sums");
     let runs = h.runs().lines().count();
-    let e = h.ssh.install(&target(), &package).await.expect_err("refused");
+    let e = send(&package).await.expect_err("refused").text;
     assert!(e.contains("is not the file its SHA256SUMS names"), "{e}");
     assert_eq!(h.runs().lines().count(), runs, "no ssh was run");
 }
@@ -292,13 +364,26 @@ async fn a_build_is_uploaded_with_its_sum_checked_and_a_package_is_unpacked_ther
 fn a_host_with_nothing_to_upload_is_told_what_to_install() {
     let t = target();
     let linux = Probe { os: "Linux".into(), arch: "x86_64".into(), ..Probe::default() };
-    let e = what_to_install(&t, &linux, &[PathBuf::from("/data/remote")]);
-    assert!(e.contains("code-arena-") && e.contains("-linux-x64-static.tar.gz") && e.contains("/data/remote"), "{e}");
+    let dir = tempfile::tempdir().expect("dir");
+    let remote = dir.path().join("remote");
+    let f = what_to_install(&t, &linux, std::slice::from_ref(&remote), "GitHub could not be asked.");
+    let (e, folder) = (f.text.as_str(), remote.display().to_string());
+    assert!(e.contains("code-arena-") && e.contains("-linux-x64-static.tar.gz") && e.contains(&folder), "{e}");
+    assert!(e.contains("GitHub could not be asked."), "{e}");
+    // The window can open that folder: it is there.
+    assert!(remote.is_dir() && f.waits());
+    assert_eq!((&f.said()["folder"], &f.said()["why"]), (&folder.into(), &"no_program".into()));
     let mac = Probe { os: "Darwin".into(), arch: "arm64".into(), ..Probe::default() };
-    let e = what_to_install(&t, &mac, &[]);
-    assert!(e.starts_with("dev@box runs macOS (arm64): install Code Arena"), "{e}");
-    assert_eq!(static_rid("Linux", "aarch64"), Some("linux-arm64-static"));
-    assert_eq!(static_rid("Darwin", "arm64"), None);
+    let e = what_to_install(&t, &mac, std::slice::from_ref(&remote), "").text;
+    assert!(e.contains("macOS arm64") && e.contains("-osx-arm64.tar.gz"), "{e}");
+    let bsd = Probe { os: "FreeBSD".into(), arch: "amd64".into(), ..Probe::default() };
+    let e = what_to_install(&t, &bsd, &[], "").text;
+    assert!(e.starts_with("dev@box runs FreeBSD (amd64), for which there is no build: install Code Arena"), "{e}");
+    assert_eq!(host_rid("Linux", "aarch64"), Some("linux-arm64-static"));
+    assert_eq!(host_rid("Linux", "x86_64"), Some("linux-x64-static"));
+    assert_eq!(host_rid("Darwin", "arm64"), Some("osx-arm64"));
+    assert_eq!(host_rid("Darwin", "x86_64"), Some("osx-x64"));
+    assert_eq!(host_rid("Linux", "riscv64"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -308,18 +393,14 @@ async fn the_session_is_started_with_its_folder_and_session_quoted_for_the_host(
     write_program(&program, "#!/bin/sh\nfor a in \"$@\"; do echo \"[$a]\"; done\n");
     let out = h
         .ssh
-        .session(
-            &target(),
-            &program.display().to_string(),
-            Some("/srv/my app's"),
-            &["--resume".into(), "s-1".into()],
-            false,
-        )
+        .session(&target(), &program.display().to_string(), Some("/srv/my app's"), &["--resume".into(), "s-1".into()])
         .output()
         .await
         .expect("ran");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "[ide]\n[--stdio]\n[-C]\n[/srv/my app's]\n[--resume]\n[s-1]\n");
-    let out = h.ssh.session(&target(), &program.display().to_string(), None, &[], true).output().await.expect("ran");
+    // An ssh of its own asks nothing.
+    assert!(h.runs().contains("BatchMode=yes"), "{}", h.runs());
+    let out = h.ssh.command(&target(), &folders_words(&program.display().to_string())).output().await.expect("ran");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "[ide]\n[--stdio]\n[--folders]\n");
 }
 
@@ -368,7 +449,7 @@ async fn a_port_of_the_host_s_is_forwarded_here_and_its_link_rewritten() {
     assert!(h.runs().contains(&format!("-L 127.0.0.1:{local}:localhost:{port}")), "{}", h.runs());
     // Each forward is an ssh of its own, never one through a connection the person shares (it would outlive it).
     for run in h.runs().lines().filter(|l| l.contains(" -L ")) {
-        assert!(run.contains("-o ControlMaster=no -o ControlPath=none"), "{run}");
+        assert!(run.contains("-o ControlMaster=no -o ControlPath=none") && run.contains("BatchMode=yes"), "{run}");
     }
     drop(other);
 }
