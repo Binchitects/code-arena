@@ -523,7 +523,7 @@ class Android:
         self.shell("cmd", "uimode", "night", "yes")
         self.shows(title)
 
-    def types(self, field: str, text: str, what: str) -> None:
+    def types_long(self, field: str, text: str, what: str) -> None:
         """A long text, piece by piece: of several hundred signs typed at once the phone lost all after the first two
         hundred. Each piece is there before the next one is typed."""
         for end in range(PIECE, len(text) + PIECE, PIECE):
@@ -550,7 +550,7 @@ class Android:
         wait("the field a certificate is pasted into", lambda: self.named("cert_text"))
         self.picture("certificate-paste")
         self.press("cert_text")
-        self.types("cert_text", text, "the certificate in its field")
+        self.types_long("cert_text", text, "the certificate in its field")
         self.keyboard_away()
         self.press("cert_read")
         wait("the certificate to look at", lambda: self.named("cert_yes"))
