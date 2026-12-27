@@ -274,7 +274,7 @@ public final class Main extends Activity {
             View scroll = next == null ? null : next.findViewById(R.id.scroll);
             if (at > 0 && scroll != null) scroll.post(() -> scroll.scrollTo(0, at));
         }
-        bars(next);
+        bars();
         drawn = locked ? null : what;
         // Out of sight it takes no touch and no reader reads it.
         web.setVisibility(next == null ? View.VISIBLE : View.INVISIBLE);
@@ -303,10 +303,13 @@ public final class Main extends Activity {
 
     /** Behind Android's bars is the colour of what they lie against, and their signs are seen on it. */
     @SuppressWarnings("deprecation") // The two colours: from Android 15 on the bars have none, and the frame's is seen.
-    private void bars(View shown) {
-        // A screen with no bar of its own says its colour (Parts.frame).
-        Object ground = shown == null ? null : shown.getTag();
-        int colour = getColor(ground instanceof Integer ? (Integer) ground : R.color.chrome);
+    void bars() {
+        // A screen with no bar of its own says its colour (Parts.frame); of the page's only the first one has none.
+        Object ground = front == null ? null : front.getTag();
+        int alone = front == null && app.isBare() ? R.color.editor : R.color.chrome;
+        int colour = getColor(ground instanceof Integer ? (Integer) ground : alone);
+        // What is seen of the page before it has drawn itself is not white.
+        web.setBackgroundColor(getColor(app.isBare() ? R.color.editor : R.color.panel));
         frame.setBackgroundColor(colour);
         getWindow().setStatusBarColor(colour);
         getWindow().setNavigationBarColor(colour);
@@ -341,7 +344,7 @@ public final class Main extends Activity {
         if ((other & seen) == 0) return;
         if (!app.locked() && app.shown.what() == Shown.What.CAMERA) {
             // It lays itself out, and would be closed and opened again.
-            bars(front);
+            bars();
             return;
         }
         draw(true);

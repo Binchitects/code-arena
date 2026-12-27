@@ -140,19 +140,22 @@ abstract class Parts {
         return Math.max(dp(least), dp((now().screenWidthDp - MOST) / 2f + least));
     }
 
-    /** The name of a screen, and the key that leads out of it: "Close" where something is given up, else "Back". */
+    /**
+     * The name of a screen, and the key that leads out of it: "Close" where something is given up, else "Back". As high
+     * as the page's (.ph-head in phone.css), its line in it, and the key and the name stand where they stand there.
+     */
     final View bar(String name, boolean closes, Runnable out) {
         LinearLayout all = column();
         all.setBackgroundColor(colour(R.color.chrome));
         LinearLayout row = new LinearLayout(screen);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(56));
-        row.setPaddingRelative(dp(4), 0, dp(16), 0);
+        row.setMinimumHeight(dp(56) - dp(1));
+        row.setPaddingRelative(0, 0, dp(12), 0);
         ImageView key = key(row, closes ? Icon.CLOSE : Icon.BACK, closes ? R.string.close : R.string.back, out);
         key.setId(closes ? R.id.bar_close : R.id.bar_back);
-        TextView words = words(row, name, 17, BOLD, R.color.text, 1.3f);
+        TextView words = words(row, name, 17, BOLD, R.color.text, 1.25f);
         words.setMaxLines(2);
-        words.setPaddingRelative(dp(4), dp(8), 0, dp(8));
+        words.setPaddingRelative(0, dp(6), 0, dp(6));
         words.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         all.addView(row);
         divider(all, 0);

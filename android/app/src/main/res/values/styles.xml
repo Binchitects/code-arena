@@ -13,7 +13,7 @@
     <!-- A question over a screen (Main.asks): its box is drawn by us, and Android darkens what is behind it. -->
     <style name="Over" parent="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
         <item name="android:windowBackground">@android:color/transparent</item>
-        <item name="android:windowMinWidthMinor">92%</item>
+        <item name="android:windowMinWidthMinor">85%</item>
         <item name="android:windowMinWidthMajor">60%</item>
     </style>
 </resources>

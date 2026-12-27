@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -61,6 +62,9 @@ public final class App extends Application implements Engine.Calls {
 
     JSONObject pairing = new JSONObject();
     JSONObject settings = new JSONObject();
+
+    /** Nothing is set up yet: the page is its first screen, which stands for itself and has no bar (Main.bars). */
+    private boolean bare;
 
     final SignIn signin = new SignIn();
 
@@ -117,8 +121,9 @@ public final class App extends Application implements Engine.Calls {
         // How long the app was away nobody knows after a start. On a phone that holds nothing yet there is nothing to
         // guard.
         File folder = getNoBackupFilesDir();
-        boolean guards = new File(folder, "paired.json").exists() || new File(folder, "arena.wrapped").exists();
-        away = new Away(guards && keys.locks());
+        boolean holds = new File(folder, "paired.json").exists() || new File(folder, "arena.wrapped").exists();
+        bare = !holds;
+        away = new Away(holds && keys.locks());
         try {
             Engine.start(setup(), this);
             runs = true;
@@ -191,6 +196,10 @@ public final class App extends Application implements Engine.Calls {
     /** Whether the person looks at the app. */
     boolean isFront() {
         return front;
+    }
+
+    boolean isBare() {
+        return bare;
     }
 
     private void tellFront() {
@@ -823,6 +832,10 @@ public final class App extends Application implements Engine.Calls {
                 break;
             case "show_settings":
                 settings = m;
+                // Said whenever a computer or Arena comes or goes, too.
+                JSONArray computers = m.optJSONArray("computers");
+                bare = m.isNull("arena") && (computers == null || computers.length() == 0);
+                if (screen != null) screen.bars();
                 if (shown.what() == Shown.What.SETTINGS || shown.what() == Shown.What.ABOUT) draw();
                 if (shown.isIn(Shown.What.CONNECTION) && !connection.isChanged()) {
                     fills(connection, arenaNow());
