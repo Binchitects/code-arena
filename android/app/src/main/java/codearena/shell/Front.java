@@ -108,6 +108,9 @@ final class Front extends Parts {
         LinearLayout caps = caps(second);
         Drawable gear = new Icon(screen, Icon.GEAR, dp(16), colour(R.color.text));
         cap(caps, "").setCompoundDrawablesRelativeWithIntrinsicBounds(gear, null, null, null);
+        LinearLayout.LayoutParams then = new LinearLayout.LayoutParams(dp(16), dp(16));
+        then.setMarginEnd(dp(8));
+        icon(caps, Icon.NEXT, 16, R.color.muted).setLayoutParams(then);
         cap(caps, say(R.string.pair_phones));
         LinearLayout third = step(in, 3, R.string.pair_step_3, true);
         cap(caps(third), say(R.string.pair_add));
@@ -194,6 +197,8 @@ final class Front extends Parts {
         Corners corners = new Corners(screen, dp(268), dp(5), dp(12), colour(R.color.accent));
         all.addView(layers(new Scan(screen, app::scanned), corners), rest());
         Foot foot = foot(false);
+        foot.line.setTextSize(14);
+        foot.line.setLineHeight(Math.round(foot.line.getTextSize() * 1.45f));
         foot.says(say(R.string.camera_how));
         button(foot.buttons, R.string.camera_paste, Look.SECOND, v -> app.back());
         all.addView(foot.all);

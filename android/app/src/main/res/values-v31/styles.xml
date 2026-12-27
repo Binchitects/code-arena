@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12 and later draw the start screen themselves: our mark on our ground. -->
+    <style name="Page" parent="Ground">
+        <item name="android:windowSplashScreenBackground">@color/editor</item>
+    </style>
+</resources>

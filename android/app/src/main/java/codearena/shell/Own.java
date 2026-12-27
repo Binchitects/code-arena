@@ -73,7 +73,8 @@ final class Own extends Parts {
 
         apart(in);
         String version = screen.getString(R.string.version, App.word(m, "version"));
-        Row about = row(in, Icon.INFO, say(R.string.about_open), version, R.color.text, () -> app.go(Shown.What.ABOUT));
+        String has = app.newer.isEmpty() ? version : screen.getString(R.string.newer, app.newer);
+        Row about = row(in, Icon.INFO, say(R.string.about_open), has, R.color.text, () -> app.go(Shown.What.ABOUT));
         about.all.setId(R.id.open_about);
         leads(about, Icon.NEXT);
 
@@ -327,7 +328,19 @@ final class Own extends Parts {
         list.setSelector(new ColorDrawable(0));
         list.setPaddingRelative(sides(16), dp(8), sides(16), dp(24));
         list.setClipToPadding(false);
-        list.setAdapter(new ArrayAdapter<>(screen, R.layout.words, read().split("\n\n+")));
+        list.setScrollBarSize(dp(4));
+        String[] parts = read().split("\n\n+");
+        list.setAdapter(
+                new ArrayAdapter<String>(screen, R.layout.words, parts) {
+                    /** Whose a licence is stands out from its text: the first of all, and after each line of stars. */
+                    @Override
+                    public View getView(int at, View was, ViewGroup under) {
+                        TextView view = (TextView) super.getView(at, was, under);
+                        boolean whose = at == 0 || parts[at - 1].equals("* * *");
+                        view.setTextColor(colour(whose ? R.color.text : R.color.muted));
+                        return view;
+                    }
+                });
         all.addView(list, rest());
         return all;
     }
