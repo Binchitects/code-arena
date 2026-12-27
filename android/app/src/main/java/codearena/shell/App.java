@@ -466,7 +466,6 @@ public final class App extends Application implements Engine.Calls {
             }
         }
     }
-    }
 
     private void certificate(JSONObject m) {
         if (signin.passes("ca")) return;

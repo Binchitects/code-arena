@@ -30,6 +30,72 @@ fn java() -> Vec<(String, String)> {
     files
 }
 
+/// The brackets of a Java file that are code: what stands in its strings, its signs and its comments is left out, and
+/// each has the number of its line.
+fn brackets(text: &str) -> Vec<(usize, char)> {
+    let (mut all, mut line, mut signs) = (Vec::new(), 1, text.chars().peekable());
+    while let Some(c) = signs.next() {
+        match c {
+            '\n' => line += 1,
+            '"' | '\'' => {
+                while let Some(s) = signs.next().filter(|s| *s != c) {
+                    assert!(s != '\n', "line {line}: a string ends in its own line");
+                    if s == '\\' {
+                        signs.next();
+                    }
+                }
+            }
+            '/' if signs.peek() == Some(&'/') => while signs.next_if(|s| *s != '\n').is_some() {},
+            '/' if signs.next_if_eq(&'*').is_some() => {
+                let mut before = ' ';
+                for s in signs.by_ref() {
+                    line += usize::from(s == '\n');
+                    if (before, s) == ('*', '/') {
+                        break;
+                    }
+                    before = s;
+                }
+            }
+            '(' | ')' | '[' | ']' | '{' | '}' => all.push((line, c)),
+            _ => {}
+        }
+    }
+    all
+}
+
+/// Every bracket of the shell's Java, its tests' too, is closed by its own kind, and a file's class by the file's last
+/// one: a bracket too many or too few would be found only where Java is compiled.
+#[test]
+fn every_bracket_of_the_java_is_closed_and_the_class_by_the_last_one() {
+    let sets = main_folder().join("..");
+    let mut files = 0;
+    for folder in ["main/java/codearena/shell", "test/java/codearena/shell"] {
+        for file in std::fs::read_dir(sets.join(folder)).unwrap().map(|f| f.unwrap().path()) {
+            let (name, text) = (file.display(), std::fs::read_to_string(&file).unwrap());
+            let (mut open, mut classes) = (Vec::new(), 0);
+            for (line, c) in brackets(&text) {
+                match c {
+                    '(' | '[' | '{' => {
+                        classes += usize::from(open.is_empty() && c == '{');
+                        open.push((line, c));
+                    }
+                    _ => {
+                        let begun = open.pop().unwrap_or_else(|| panic!("{name}:{line}: {c} closes nothing"));
+                        assert!(
+                            ["()", "[]", "{}"].contains(&format!("{}{c}", begun.1).as_str()),
+                            "{name}:{line}: {begun:?}"
+                        );
+                    }
+                }
+            }
+            assert!(open.is_empty(), "{name}: not closed: {open:?}");
+            assert_eq!(classes, 1, "{name}: its class is closed before its end");
+            files += 1;
+        }
+    }
+    assert!(files > 40, "{files}");
+}
+
 /// The words of `text` between `before` and the next quotation mark.
 fn quoted<'a>(text: &'a str, before: &str) -> Vec<&'a str> {
     text.split(before).skip(1).filter_map(|t| t.split('"').next()).collect()
