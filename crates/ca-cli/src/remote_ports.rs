@@ -271,7 +271,7 @@ use listed::{Seen, look};
 /// A Windows host says nothing of its ports.
 #[cfg(not(unix))]
 #[derive(Default)]
-struct Seen;
+struct Seen {}
 #[cfg(not(unix))]
 fn look(_: &mut Seen, _: u32) -> Vec<Open> {
     Vec::new()
@@ -404,7 +404,7 @@ mod listed {
 
     /// Nothing is kept from one look to the next.
     #[derive(Default)]
-    pub struct Seen;
+    pub struct Seen {}
 
     fn said(program: &str, args: &[&str]) -> String {
         // The PATH ssh gives may be without `/usr/sbin`, where macOS has lsof.
@@ -667,8 +667,8 @@ mod tests {
             return eprintln!("skipped: no lsof here");
         }
         let Some((child, port)) = a_server("") else { return };
-        let found = listed::look(&mut listed::Seen, std::process::id());
-        let others = listed::look(&mut listed::Seen, child.id() + 1_000_000);
+        let found = listed::look(&mut listed::Seen {}, std::process::id());
+        let others = listed::look(&mut listed::Seen {}, child.id() + 1_000_000);
         end(child);
         let it = found.iter().find(|o| o.port == port).unwrap_or_else(|| panic!("{found:?}"));
         assert!(it.by_hand && it.program.to_lowercase().starts_with("python"), "{it:?}");

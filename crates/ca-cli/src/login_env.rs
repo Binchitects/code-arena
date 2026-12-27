@@ -19,8 +19,10 @@ use ca_settings::env::LOGIN_ENV;
 /// The first argument of this program when the login shell runs it to say its variables; the second is the mark.
 const CHILD: &str = "__login-env";
 /// The variable's value while the person's files run.
+#[cfg(unix)]
 const ASKING: &str = "asking";
 /// What is said at most.
+#[cfg(unix)]
 const MOST_SAID: usize = 8 << 20;
 
 /// How long the shell may take.
@@ -44,14 +46,15 @@ pub enum How {
 /// How this process came by its variables; none where nothing was asked.
 static HERE: std::sync::OnceLock<How> = std::sync::OnceLock::new();
 
-/// The variable that everything this driver starts has, when it was started anew.
+/// The variable that everything this driver starts has, when it was started anew. Only Linux says it of another process.
+#[cfg(target_os = "linux")]
 pub fn mark() -> Option<String> {
     (HERE.get() == Some(&How::Asked)).then(|| format!("{LOGIN_ENV}={}", of_process(std::process::id())))
 }
 
 /// The variable's value in the driver that is process `pid`. It has an end: what has it is looked for by how its
 /// variables begin (`ca_pty::contain::started_with`), and 12 is not to be found in 123.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(unix)]
 fn of_process(pid: u32) -> String {
     format!("{pid}.")
 }
