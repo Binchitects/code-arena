@@ -112,6 +112,9 @@ Core Intel
 
 The pages inside
 
+- **On the phone**, the app's icon, its start screen and its notices carry Code Arena's mark, the bars around the app take its
+  colours by day and by night, and a chat's About tab shows how full its context is.
+
 - **In the browser**, Settings, Skills, Memory, Hooks, Plugins, Providers and Accounts, MCP Servers and Permissions look like the
   window's Settings: the sections in a list at the left, the page beside it, and the window's own fields, lists and buttons. In a
   narrow page the sections are a row at the top. The views for the account, tasks, goal, loops, sessions, context, metrics,
