@@ -19,7 +19,7 @@
 use std::cell::RefCell;
 
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
-use floem::style::{CursorStyle, TextOverflow};
+use floem::style::CursorStyle;
 use floem::views::{Decorators, container, h_stack, label};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
@@ -49,6 +49,9 @@ pub struct Link {
     pub retry_in: u64,
     /// Whether it was up once: the banner is for a link that dropped, not one still being made at the start.
     pub was_up: bool,
+    /// Whether a try failed since the window began or the link was last up: the reason is there to be read, so
+    /// nothing is drawn over it.
+    pub tried: bool,
     /// Work goes on there while the link is down, for so many minutes at most from the drop (0: nothing does).
     pub keeps_min: u64,
 }
@@ -245,9 +248,51 @@ fn left_there(host: &str, item: &Value) -> Option<(String, Value)> {
     Some((format!("A task you started on {host} may still run{at}."), open))
 }
 
+/// Whether the window has a reason to show why it is not on its host (followed): its shape drawn over everything
+/// (`banners`) gives way to it.
+pub fn says_why(ui: Ui) -> bool {
+    me(ui).link.with(|l| l.tried)
+}
+
+/// What the window says while its session has not spoken yet (followed).
+pub fn starting_text(ui: Ui) -> String {
+    let me = me(ui);
+    match me.host.get() {
+        Some(h) if me.link.with(|l| l.state != "up") => format!("Connecting to {h}…"),
+        _ => "Starting the session…".into(),
+    }
+}
+
+impl Link {
+    /// The link as `m` (`remote_link`) says it, after this one.
+    fn next(&self, m: &Value) -> Link {
+        let state = m["state"].as_str().unwrap_or("").to_string();
+        let was_up = self.was_up || state == "up";
+        let tried = state != "up" && (self.tried || matches!(state.as_str(), "lost" | "failed"));
+        // One never up yet keeps its reason while it is tried again: the words are not taken away as they are read.
+        let kept = if state == "connecting" && !was_up { self.error.as_str() } else { "" };
+        Link {
+            error: m["error"].as_str().unwrap_or(kept).to_string(),
+            retry_in: m["retry_in"].as_u64().unwrap_or(0),
+            was_up,
+            tried,
+            keeps_min: m["keeps_min"].as_u64().unwrap_or(0),
+            state,
+        }
+    }
+}
+
+/// The most characters of a reason the banner says.
+const MOST_WHY: usize = 400;
+
 /// The words of the banner of a window whose link is down; none while it is up, or still being made at the start.
 pub fn banner_text(host: &str, l: &Link) -> Option<String> {
-    let why = if l.error.is_empty() { String::new() } else { format!(" {}", l.error.trim_end_matches('.')) + "." };
+    let why = match l.error.trim_end_matches('.') {
+        "" => String::new(),
+        // A host's own words may be of any length: the banner is a few lines.
+        e if e.chars().count() > MOST_WHY => format!(" {}…", e.chars().take(MOST_WHY).collect::<String>()),
+        e => format!(" {e}."),
+    };
     if l.keeps_min > 0 {
         let on = format!("The task goes on there, for up to {}.", minutes_words(l.keeps_min));
         return match l.state.as_str() {
@@ -260,6 +305,12 @@ pub fn banner_text(host: &str, l: &Link) -> Option<String> {
         };
     }
     match l.state.as_str() {
+        // No link dropped: there was none.
+        "lost" if !l.was_up && l.retry_in > 0 => {
+            Some(format!("Not connected to {host}.{why} Trying again in {} s.", l.retry_in))
+        }
+        "lost" if !l.was_up => Some(format!("Not connected to {host}.{why} Trying again.")),
+        "connecting" if !l.was_up && l.tried => Some(format!("Connecting to {host} again...{why}")),
         "lost" if l.retry_in > 0 => {
             Some(format!("The link to {host} dropped.{why} Connecting again in {} s.", l.retry_in))
         }
@@ -545,13 +596,9 @@ fn link_banner(ui: Ui, send: Send) -> AnyView {
         h_stack((
             icon("debug-disconnect", 16.0)
                 .style(move |s| s.flex_shrink(0.0_f32).margin_right(6.0).color(t.get().notify_warning)),
-            label(move || text().unwrap_or_default()).style(|s| {
-                s.flex_grow(1.0_f32)
-                    .flex_basis(0.0)
-                    .min_width(0.0)
-                    .font_size(12.0)
-                    .text_overflow(TextOverflow::Ellipsis)
-            }),
+            // Whole, on as many lines as it takes: what to do about it is at its end.
+            label(move || text().unwrap_or_default())
+                .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).margin_right(8.0).font_size(12.0)),
             again.style(move |s| {
                 s.flex_shrink(0.0_f32).apply_if(me.link.with(|l| l.state == "connecting"), |s| s.hide())
             }),
@@ -559,7 +606,7 @@ fn link_banner(ui: Ui, send: Send) -> AnyView {
         .style(move |s| {
             let c = t.get();
             s.width_full()
-                .height(crate::widgets::look::H_LG)
+                .min_height(crate::widgets::look::H_LG)
                 .padding_horiz(8.0)
                 .items_center()
                 .background(c.banner_bg)
@@ -605,15 +652,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 HOST.with(|h| *h.borrow_mut() = host.clone());
                 me.host.set(host);
             }
-            let state = m["state"].as_str().unwrap_or("").to_string();
-            let was_up = me.link.with_untracked(|l| l.was_up || l.state == "up") || state == "up";
-            let link = Link {
-                state,
-                error: m["error"].as_str().unwrap_or("").to_string(),
-                retry_in: m["retry_in"].as_u64().unwrap_or(0),
-                was_up,
-                keeps_min: m["keeps_min"].as_u64().unwrap_or(0),
-            };
+            let link = me.link.with_untracked(|l| l.next(m));
             if me.link.with_untracked(|l| *l != link) {
                 me.link.set(link);
             }
@@ -708,6 +747,7 @@ mod tests {
             error: error.into(),
             retry_in,
             was_up,
+            tried: false,
             keeps_min: 0,
         };
         assert_eq!(
@@ -724,10 +764,39 @@ mod tests {
             Some("Connecting to dev@box again...")
         );
         assert_eq!(banner_text("b", &l("failed", "No key.", 0, false)).as_deref(), Some("Not connected to b. No key."));
+        let long = banner_text("b", &l("failed", &"\u{e9}".repeat(9000), 0, false)).expect("a banner");
+        assert!(long.ends_with('…') && long.chars().count() < 450, "{long}");
         assert_eq!(item_text(Some("b"), &l("up", "", 0, true)), "SSH: b");
         assert_eq!(item_text(Some("b"), &l("connecting", "", 0, false)), "Opening Remote: SSH: b");
         assert_eq!(item_text(Some("b"), &l("lost", "", 1, true)), "SSH: b (disconnected)");
         assert_eq!(item_text(None, &l("", "", 0, false)), "");
+    }
+
+    #[test]
+    fn a_first_link_that_fails_shows_its_reason_until_one_is_up() {
+        let mut l = Link::default();
+        let mut says = |m: Value| {
+            l = l.next(&m);
+            (l.tried, banner_text("box", &l))
+        };
+        // The first try: the window's shape, with its words, and no banner.
+        assert_eq!(says(json!({"state": "connecting"})), (false, None));
+        let (tried, banner) = says(json!({"state": "lost", "error": "On box: no space left", "retry_in": 2}));
+        assert!(tried);
+        assert_eq!(banner.as_deref(), Some("Not connected to box. On box: no space left. Trying again in 2 s."));
+        // Tried again, the reason stays: neither the banner nor what is behind it goes and comes.
+        let (tried, banner) = says(json!({"state": "connecting"}));
+        assert!(tried);
+        assert_eq!(banner.as_deref(), Some("Connecting to box again... On box: no space left."));
+        let (tried, banner) = says(json!({"state": "failed", "error": "No key."}));
+        assert!(tried);
+        assert_eq!(banner.as_deref(), Some("Not connected to box. No key."));
+        assert_eq!(says(json!({"state": "up"})), (false, None));
+        // One that was up and dropped says so.
+        let (tried, banner) = says(json!({"state": "lost", "error": "The link dropped.", "retry_in": 0}));
+        assert!(tried);
+        assert_eq!(banner.as_deref(), Some("The link to box dropped. The link dropped. Connecting again."));
+        assert_eq!(says(json!({"state": "connecting"})).1.as_deref(), Some("Connecting to box again..."));
     }
 
     #[test]
@@ -737,6 +806,7 @@ mod tests {
             error: "The link dropped.".into(),
             retry_in,
             was_up: true,
+            tried: true,
             keeps_min,
         };
         let says = |l: Link| banner_text("box", &l).expect("a banner");

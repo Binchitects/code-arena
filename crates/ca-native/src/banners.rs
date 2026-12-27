@@ -319,7 +319,7 @@ fn legacy_banner(ui: Ui, send: Send) -> impl IntoView {
 
 /// The window's shape, drawn plain until the session's first `state`: the activity bar, the side bar with a few
 /// rows, the editor, the status bar (under the title bar, which stays usable; the banners' row is drawn over by it
-/// only while it shows).
+/// while it shows, so it gives way to any that has something to say: [`shape_only`]).
 fn skeleton(ui: Ui) -> impl IntoView {
     let t = ui.colors;
     let bar = move |w: f64| {
@@ -334,7 +334,7 @@ fn skeleton(ui: Ui) -> impl IntoView {
     let side = v_stack((bar(150.0), bar(110.0), bar(170.0), bar(90.0), bar(130.0)))
         .style(move |s| s.width(260.0).height_full().padding(16.0).background(t.get().side_bg));
     let activity = empty().style(move |s| s.width(48.0).height_full().background(t.get().activity_bg));
-    let editor = container(label(|| "Starting the session…".to_string()))
+    let editor = container(label(move || crate::remote::starting_text(ui)))
         .style(move |s| s.flex_grow(1.0_f32).height_full().items_center().justify_center().color(t.get().desc));
     let body = h_stack((activity, side, editor)).style(|s| s.flex_grow(1.0_f32).width_full());
     let status = empty().style(move |s| s.height(22.0).width_full().background(t.get().status_bg));
@@ -345,9 +345,17 @@ fn skeleton(ui: Ui) -> impl IntoView {
             .inset_right(0.0)
             .inset_bottom(0.0)
             .background(t.get().editor_bg)
-            // Gone once the session has spoken, or once it has stopped (its banner is then the window's word).
-            .apply_if(ui.loaded.get() || ui.state::<Banners>().stopped.get(), |s| s.hide())
+            .apply_if(
+                !shape_only(ui.loaded.get(), ui.state::<Banners>().stopped.get(), crate::remote::says_why(ui)),
+                |s| s.hide(),
+            )
     })
+}
+
+/// Whether the window shows its shape alone: until the session has spoken (`loaded`), has stopped, or the host it is
+/// on could not be reached (`says_why`). The banner of the last two is then the window's word, and is under the shape.
+fn shape_only(loaded: bool, stopped: bool, says_why: bool) -> bool {
+    !loaded && !stopped && !says_why
 }
 
 fn opening_cover(ui: Ui) -> impl IntoView {
@@ -373,6 +381,28 @@ mod tests {
     use floem::reactive::SignalTrack;
 
     use super::*;
+
+    #[test]
+    fn why_a_host_is_not_reached_is_not_under_the_window_s_shape() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let link = |m: Value| {
+            crate::remote::take(ui, &m, &send);
+            shape_only(ui.loaded.get_untracked(), false, crate::remote::says_why(ui))
+        };
+        assert!(shape_only(false, false, crate::remote::says_why(ui)), "a local window's start");
+        assert_eq!(crate::remote::starting_text(ui), "Starting the session…");
+        assert!(link(json!({"type": "remote_link", "host": "dev@box", "state": "connecting"})));
+        assert_eq!(crate::remote::starting_text(ui), "Connecting to dev@box…");
+        for state in ["lost", "connecting", "failed", "connecting"] {
+            let m = json!({"type": "remote_link", "host": "dev@box", "state": state, "error": "No key."});
+            assert!(!link(m), "drawn over the reason: {state}");
+        }
+        // Up, and the session not heard yet: its shape again.
+        assert!(link(json!({"type": "remote_link", "host": "dev@box", "state": "up"})));
+        assert_eq!(crate::remote::starting_text(ui), "Starting the session…");
+        assert!(!shape_only(true, false, false) && !shape_only(false, true, false));
+    }
 
     #[test]
     fn the_banners_follow_what_the_session_says() {

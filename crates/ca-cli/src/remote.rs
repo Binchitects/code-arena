@@ -79,6 +79,13 @@ impl Target {
         s
     }
 
+    /// The host as a person types it after `ssh` or `ssh-copy-id`: `-p 2222 user@host` (a label's `host:2222` is a
+    /// name to both).
+    pub fn typed(&self) -> String {
+        let args = self.args();
+        args.iter().filter(|a| *a != "--").cloned().collect::<Vec<_>>().join(" ")
+    }
+
     /// ssh's destination and port: `-p PORT`, then `--` and `user@host` (never read as an option).
     fn args(&self) -> Vec<String> {
         let mut a = Vec::new();
@@ -532,7 +539,7 @@ impl std::fmt::Display for Failed {
 /// Why ssh did not do what it was asked, in the person's words, with what to do about it. A key or a host key
 /// refused is ssh's own end (255); the same words from a program on the host are only its words.
 pub fn why_not(t: &Target, code: Option<i32>, stderr: &str) -> Failed {
-    let host = t.label();
+    let (host, typed) = (t.label(), t.typed());
     let last = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").to_string();
     let lower = stderr.to_lowercase();
     let has = |s: &str| lower.contains(s);
@@ -541,7 +548,7 @@ pub fn why_not(t: &Target, code: Option<i32>, stderr: &str) -> Failed {
         return Failed::new(
             Why::HostKey,
             format!(
-                "{host}'s host key is not known here (or has changed): connect once with ssh {host} in a terminal \
+                "{host}'s host key is not known here (or has changed): connect once with ssh {typed} in a terminal \
                  to check it and accept it, then Reconnect."
             ),
         );
@@ -551,7 +558,7 @@ pub fn why_not(t: &Target, code: Option<i32>, stderr: &str) -> Failed {
             Why::Auth,
             format!(
                 "{host} did not take a key without asking (Code Arena never types a password): add your key to the \
-                 agent (ssh-add), or set one up with ssh-copy-id {host}, then Reconnect."
+                 agent (ssh-add), or set one up with ssh-copy-id {typed}, then Reconnect."
             ),
         );
     }

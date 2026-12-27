@@ -16,7 +16,8 @@
 //! - `remote_link{host, state, folder?, error?, retry_in?}` is said to it: `connecting`, `up`, `lost` (it is
 //!   connected again by itself, `retry_in` seconds later: a host that cannot be reached, a link that dropped) or
 //!   `failed` (it waits for the person, `remote_reconnect`: a key or a host key refused, no Code Arena there, one of
-//!   another version, ssh missing here; trying again by itself would only sign in again). A Code Arena there of
+//!   another version, ssh missing here, or a program there that ended the same way three times; trying again by itself
+//!   would only sign in again). A Code Arena there of
 //!   this version that speaks another protocol (another build of it) is passed over by the next probe, which offers
 //!   this computer's build (`install`) to take its place, until another is put at its path (by hand: the probe's
 //!   mark of it, its `cksum`, is another), which is taken as it is. The link after one that dropped
@@ -763,6 +764,7 @@ const GIT_READS: &[&str] = &["git_status", "git_log", "git_show", "git_branches"
 /// The link kept up: connected, its lines passed to the window, and connected again when it drops, until `quit`.
 async fn keep_up(ctx: Arc<Ctx>, link: Arc<Link>, to_ui: broadcast::Sender<String>) {
     let mut delay = 1u64;
+    let mut ends = Ends::default();
     loop {
         if link.quitting.load(Ordering::SeqCst) {
             return;
@@ -773,6 +775,7 @@ async fn keep_up(ctx: Arc<Ctx>, link: Arc<Link>, to_ui: broadcast::Sender<String
         if matches!(down, Ok(()) | Err(Down::Dropped(_))) {
             delay = 1;
         }
+        let down = ends.counted(down);
         // Heard from now on, before `quitting` is looked at: a quit or a Reconnect after this wakes the wait below,
         // and one before it (while the link was being made) is not kept for it.
         let woken = link.wake.notified();
@@ -792,9 +795,10 @@ async fn keep_up(ctx: Arc<Ctx>, link: Arc<Link>, to_ui: broadcast::Sender<String
                 give_back(&link, &to_ui, &unknown(&link), |_| false);
                 link.tell(&to_ui, "failed", json!({"error": e}));
                 woken.await;
+                delay = 1;
                 link.by_itself.store(false, Ordering::SeqCst);
             }
-            Err(Down::Retry(e)) => {
+            Err(Down::Retry(e) | Down::Ended(e)) => {
                 link.tell(&to_ui, "lost", json!({"error": e, "retry_in": delay}));
                 let asked = tokio::time::timeout(Duration::from_secs(delay), woken).await.is_ok();
                 link.by_itself.store(!asked, Ordering::SeqCst);
@@ -810,10 +814,49 @@ async fn keep_up(ctx: Arc<Ctx>, link: Arc<Link>, to_ui: broadcast::Sender<String
     }
 }
 
+/// The times a host's program may end the same way before it waits for the person: started again for ever it would
+/// only sign in again and again (a session store that cannot be opened, say).
+const MOST_ENDS: u32 = 3;
+
+/// How the host's program ended the last times, one after another.
+#[derive(Default)]
+struct Ends {
+    how: String,
+    times: u32,
+}
+
+impl Ends {
+    /// `down` as it was, or waiting for the person when it is the last of [`MOST_ENDS`] ends that are the same but
+    /// for their numbers (a process's, a time). A host that cannot be reached in between changes nothing; a link that
+    /// was up a while, or a wait for the person, begins the count anew.
+    fn counted(&mut self, down: Result<(), Down>) -> Result<(), Down> {
+        let Err(Down::Ended(e)) = &down else {
+            if !matches!(down, Err(Down::Retry(_))) {
+                *self = Ends::default();
+            }
+            return down;
+        };
+        let how: String = e.chars().filter(|c| !c.is_ascii_digit()).collect();
+        if how != self.how {
+            *self = Ends { how, times: 0 };
+        }
+        self.times += 1;
+        if self.times < MOST_ENDS {
+            return down;
+        }
+        let text =
+            format!("{}. It ended so {MOST_ENDS} times: it is not started again by itself.", e.trim_end_matches('.'));
+        *self = Ends::default();
+        Err(Down::Wait(text))
+    }
+}
+
 /// Why a link is not up: to be tried again by itself (after a wait, or at once for one that was up a while and
 /// dropped, for the reason said), or only when the person asks.
 enum Down {
     Retry(String),
+    /// The host was reached and its program ended, or said what is no answer: tried again a few times ([`Ends`]).
+    Ended(String),
     Dropped(String),
     Wait(String),
 }
@@ -821,7 +864,11 @@ enum Down {
 impl Down {
     /// As its kind says: what would only try the same sign-in again waits for the person.
     fn of(f: Failed) -> Down {
-        if f.waits() { Down::Wait(f.text) } else { Down::Retry(f.text) }
+        match f.why {
+            _ if f.waits() => Down::Wait(f.text),
+            Why::Other => Down::Ended(f.text),
+            _ => Down::Retry(f.text),
+        }
     }
 }
 
@@ -2116,6 +2163,77 @@ mod tests {
         assert_eq!(until(&mut rx, link_is("lost")).await["retry_in"], 2);
         send.send((0, json!({"type": "quit"}))).expect("quit");
         tokio::time::timeout(Duration::from_secs(30), task).await.expect("the link ends").expect("task");
+    }
+
+    /// A host's Code Arena that ends before (`hello`: after) its hello, with the words of `$HOME/words` and a number
+    /// that is another each time.
+    fn ending(hello: bool) -> String {
+        let v = ca_core::VERSION;
+        let said = format!(r#"echo '{{"type":"remote_hello","protocol":{PROTOCOL},"version":"{v}","home":"/h"}}'"#);
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'code-arena {v}'; exit 0; }}\n\
+             echo run >> \"$HOME/runs\"\n{}\necho \"$(cat \"$HOME/words\") ($$)\" >&2\nexit 1\n",
+            if hello { format!("{said}\nread -r hello") } else { String::new() }
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_program_that_ends_the_same_way_three_times_waits_for_the_person() {
+        for hello in [false, true] {
+            let h = host();
+            installed(&h, &ending(hello));
+            let words = |w: &str| std::fs::write(h.home().join("words"), w).expect("words");
+            words("the session store: unable to open database file");
+            let runs = || read(&h, "runs").lines().count();
+            let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+            let (to_ui, mut rx) = broadcast::channel::<String>(256);
+            let t = Target::parse("dev@box").expect("t");
+            let (send, _link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
+            // Why, from the first time on.
+            let lost = until(&mut rx, |v| link_is("lost")(v) || link_is("failed")(v)).await;
+            assert_eq!(lost["state"], "lost", "{lost}");
+            let has = |v: &Value, w: &str| v["error"].as_str().is_some_and(|e| e.contains(w));
+            assert!(has(&lost, "unable to open database file"), "{lost}");
+            let failed = until(&mut rx, link_is("failed")).await;
+            assert!(has(&failed, "unable to open database file"), "{failed}");
+            assert!(has(&failed, "3 times: it is not started again by itself."), "{failed}");
+            assert_eq!(runs(), 3);
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!(runs(), 3, "it signed in again by itself");
+            // Asked by the person: counted anew, and one that ends another way is another end.
+            words("no space left");
+            send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
+            until(&mut rx, |v| link_is("lost")(v) && has(v, "no space left")).await;
+            words("the session store: unable to open database file");
+            loop {
+                // (Its Reconnect: the waits between are not waited out.)
+                send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
+                if until(&mut rx, |v| link_is("lost")(v) || link_is("failed")(v)).await["state"] == "failed" {
+                    break;
+                }
+            }
+            assert_eq!(runs(), 7);
+            send.send((0, json!({"type": "quit"}))).expect("quit");
+            let _ = tokio::time::timeout(Duration::from_secs(30), task).await;
+        }
+    }
+
+    #[test]
+    fn a_host_that_cannot_be_reached_is_tried_for_ever_and_starts_no_count_anew() {
+        let mut ends = Ends::default();
+        let ended = |e: &str| Err(Down::Ended(e.into()));
+        for _ in 0..50 {
+            assert!(matches!(ends.counted(Err(Down::Retry("refused".into()))), Err(Down::Retry(_))));
+        }
+        assert!(matches!(ends.counted(ended("killed 12")), Err(Down::Ended(_))));
+        assert!(matches!(ends.counted(ended("killed 13")), Err(Down::Ended(_))));
+        assert!(matches!(ends.counted(Err(Down::Retry("refused".into()))), Err(Down::Retry(_))));
+        assert!(matches!(ends.counted(ended("killed 14")), Err(Down::Wait(e)) if e.starts_with("killed 14. It ended")));
+        // A link that was up a while: what happened before it is over.
+        assert!(matches!(ends.counted(ended("killed 1")), Err(Down::Ended(_))));
+        assert!(matches!(ends.counted(ended("killed 2")), Err(Down::Ended(_))));
+        assert!(ends.counted(Ok(())).is_ok());
+        assert!(matches!(ends.counted(ended("killed 3")), Err(Down::Ended(_))));
     }
 
     #[tokio::test(flavor = "multi_thread")]

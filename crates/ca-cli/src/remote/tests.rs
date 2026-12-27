@@ -226,6 +226,21 @@ fn a_failure_is_known_by_ssh_s_end_and_not_by_words_alone() {
     assert_eq!((gone.why, gone.waits()), (Why::Unreachable, false));
 }
 
+#[test]
+fn the_advice_names_a_host_with_a_port_as_ssh_takes_it() {
+    let refused = "Permission denied (publickey,password).";
+    let said = |host: &str, stderr: &str| why_not(&Target::parse(host).expect("t"), Some(255), stderr).text;
+    let key = said("dev@box:2222", refused);
+    assert!(
+        key.starts_with("dev@box:2222 did not take a key") && key.contains("ssh-copy-id -p 2222 dev@box,"),
+        "{key}"
+    );
+    let unknown = said("dev@box:2222", "Host key verification failed.");
+    assert!(unknown.contains("with ssh -p 2222 dev@box in a terminal"), "{unknown}");
+    assert!(said("[::1]:2222", refused).contains("ssh-copy-id -p 2222 ::1,"));
+    assert!(said("dev@box", refused).contains("ssh-copy-id dev@box,"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_build_is_uploaded_with_its_sum_checked_and_a_package_is_unpacked_there() {
     let h = host();
