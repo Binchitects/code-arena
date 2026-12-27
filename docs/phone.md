@@ -199,14 +199,17 @@ and in the app's settings, where it can be changed while you are signed in.
   server's own when it is self-signed. PEM or DER, 64 KB at most. Of a whole chain the CA on
   top is taken; a file with several that do not belong together is refused. The app shows whom it is for, who made it,
   until when it is good and its SHA-256, and it counts only once you have pressed **Use it**. It counts for this Arena
-  alone. One that is expired is refused. So is a file with a private key in it, and nothing of it is kept: that key belongs on
-  the server and nowhere else.
+  alone. One that is expired is refused, and one whose time ends later counts for nothing from then on. A certificate that
+  is not marked as a CA counts as the server's own and vouches for no other. A file with a private key in it is refused,
+  and nothing of it is kept: that key belongs on the server and nowhere else.
 
 In the settings **Save and try it** connects to both names and sends nothing. What does not work stays as it was, unless you
 press **Keep it all the same**, for an Arena that is off just now.
 
 If the phone is paired with a computer that uses the same Arena, the app takes both from there by itself, and says so. What you
-set yourself stays, and the computer's certificate can be had back with one press.
+set yourself stays, and the computer's certificate can be had back with one press. Of a computer's file the one certificate
+that is shown counts, as of your own. Once you are signed in, a certificate the computer names later is offered, and counts
+when you take it.
 
 If you gave no certificate and nobody on the phone knows who made Arena's, the app shows the SHA-256 of its CA, or of the
 server's own when it is self-signed, and waits. Nothing was sent until then, not your name either. Trust it only when the number
