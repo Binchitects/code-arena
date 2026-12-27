@@ -757,9 +757,33 @@ pub fn ask(data: &Path, session: &str, theirs: &Value) -> Answer {
     }
 }
 
+/// All that comes, each part on its way as it comes. Not `std::io::copy`: on Linux that has the kernel move it from the
+/// socket to the pipe (`splice`), and who reads the pipe was seen to hear of a part only with the next (Linux 7.0): what
+/// the session said came every five seconds, with its `alive`.
+fn passed(from: &mut impl BufRead, to: &mut impl Write) -> std::io::Result<()> {
+    loop {
+        let n = match from.fill_buf() {
+            Ok([]) => return Ok(()),
+            Ok(part) => {
+                to.write_all(part)?;
+                to.flush()?;
+                part.len()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => 0,
+            Err(e) => return Err(e),
+        };
+        from.consume(n);
+    }
+}
+
 /// The window's link carried to and from the held driver until either ends. What was read of the window's after its
 /// hello is in `input` still, and goes first.
-pub fn carry(c: Carried, key: &str, mut input: impl Read + Send + 'static, mut out: impl Write) -> std::io::Result<()> {
+pub fn carry(
+    c: Carried,
+    key: &str,
+    mut input: impl BufRead + Send + 'static,
+    mut out: impl Write,
+) -> std::io::Result<()> {
     let Carried { link, input: mut from, said } = c;
     link.set_read_timeout(None)?;
     link.set_write_timeout(None)?;
@@ -770,11 +794,11 @@ pub fn carry(c: Carried, key: &str, mut input: impl Read + Send + 'static, mut o
     )?;
     let mut to = link.try_clone()?;
     std::thread::spawn(move || {
-        let _ = std::io::copy(&mut input, &mut to);
+        let _ = passed(&mut input, &mut to);
         // The window's end is the driver's to hear, which may still say its last word.
         let _ = to.shutdown(std::net::Shutdown::Write);
     });
-    let _ = std::io::copy(&mut from, &mut out);
+    let _ = passed(&mut from, &mut out);
     out.flush()
 }
 

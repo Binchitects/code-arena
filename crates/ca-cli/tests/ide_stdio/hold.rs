@@ -925,6 +925,23 @@ async fn each_link_brings_the_arena_key_its_session_uses_and_one_that_brings_non
     l.quit();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_taken_up_answers_at_once_and_not_with_the_next_sign_that_it_is_there() {
+    let p = Place::new().await;
+    let (mut l, session, key) = p.first("yolo");
+    l.cut();
+    p.held();
+    let (mut l, _, _) = p.taken_up(&session, &key);
+    let began = Instant::now();
+    for _ in 0..40 {
+        l.say(json!({"type": "state"}));
+        l.until("state");
+    }
+    // `alive` is said every five seconds: two answers that waited for one take longer than this, and now and then one did.
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    l.quit();
+}
+
 /// What a library, a hook or the driver itself prints once its link is gone goes to the driver's log: a write to the
 /// dead pipe would end the thread that prints.
 #[cfg(target_os = "linux")]
