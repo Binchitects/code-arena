@@ -226,7 +226,7 @@ impl Area for Here {
         let rest = rest.trim();
         let out = ctx.sh.out.clone();
         match name {
-            "/assistant" if rest.is_empty() => say(&out, &crate::projects::assistant("", ctx.p).await),
+            "/assistant" if rest.is_empty() => say(&out, &crate::projects::assistant("", ctx.app, ctx.p).await),
             "/assistant" => {
                 let said = match chosen_assistant(ctx, rest).await {
                     Ok(id) => set_assistant(ctx, id.as_deref()).await,
@@ -359,11 +359,8 @@ async fn set_assistant(ctx: &mut Ctx<'_>, id: Option<&str>) -> Result<String, St
         Some(id) => {
             let list = sync.arena().assistants().await.map_err(|e| format!("Arena did not list them: {e}"))?;
             let chosen = list.iter().find(|a| a.id == id).ok_or("That assistant is not among yours any more.")?;
-            let said = crate::projects::work_as(ctx.p, &sync, chosen);
+            let said = crate::projects::work_as(ctx.app, ctx.p, chosen);
             working.set(&session, Some(chosen));
-            if let Ok(store) = ctx.p.store.lock() {
-                let _ = store.set_model(&ctx.p.session, &ctx.p.agent.model, ctx.p.agent.policy.mode().name());
-            }
             said
         }
     };

@@ -1807,10 +1807,19 @@ impl Agent {
         true
     }
 
+    /// Messages as the session's model is sent them: without the pictures, when its list says that it does not see
+    /// (they were shown to the model before it, and are to one after it that does).
+    fn as_shown<'a>(&self, messages: &'a [Message]) -> std::borrow::Cow<'a, [Message]> {
+        match self.gateway.sees_pictures(&self.model) {
+            Some(false) => crate::pictures::unseen(messages),
+            _ => messages.into(),
+        }
+    }
+
     fn request(&self, tools: Vec<ToolDef>, tool_choice: Option<&str>) -> Request {
         let mut messages = Vec::with_capacity(self.history.len() + 1);
         messages.push(Message::system(self.system.clone()));
-        messages.extend(self.history.iter().cloned());
+        messages.extend(self.as_shown(&self.history).iter().cloned());
         Request {
             model: self.model.clone(),
             messages,
@@ -1878,22 +1887,22 @@ impl Agent {
 
     /// About how many tokens the next request holds.
     pub fn context_used(&self) -> u64 {
-        self.window.tokens(context::request_chars(&self.system, &self.history, &self.defs()))
+        self.window.tokens(context::request_chars(&self.system, &self.as_shown(&self.history), &self.defs()))
     }
 
     /// What fills the next request, by kind, as text (for a tokenizer).
     pub fn context_texts(&self) -> [String; 6] {
-        context::kinds_text(&self.system, &self.history, &self.notes, &self.defs())
+        context::kinds_text(&self.system, &self.as_shown(&self.history), &self.notes, &self.defs())
     }
 
     /// What fills the next request, piece by piece.
     pub fn context_pieces(&self) -> Vec<context::Piece> {
-        context::pieces(&self.system, &self.history, &self.notes, &self.defs())
+        context::pieces(&self.system, &self.as_shown(&self.history), &self.notes, &self.defs())
     }
 
     /// What fills the next request, by kind.
     pub fn context_breakdown(&self) -> context::Breakdown {
-        context::breakdown(&self.system, &self.history, &self.notes, &self.defs())
+        context::breakdown(&self.system, &self.as_shown(&self.history), &self.notes, &self.defs())
     }
 
     /// Results the model has used (two answers or more have followed them) go to it condensed from now on: their
@@ -2043,7 +2052,7 @@ impl Agent {
         let mut request = self.request(self.defs(), Some("none"));
         request.what = Some("summary");
         request.messages.truncate(1);
-        request.messages.extend(prefix.iter().cloned());
+        request.messages.extend(self.as_shown(prefix).iter().cloned());
         request.messages.push(Message::user(ask));
         match self.gateway.router.resolve(&mut request) {
             Some(level) if level != Thinking::Off => request.thinking = level,

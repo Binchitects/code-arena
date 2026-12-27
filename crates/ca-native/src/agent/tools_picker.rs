@@ -46,6 +46,8 @@ pub struct Group {
     /// Its calls ask the person first.
     pub ask_first: bool,
     pub functions: Vec<String>,
+    /// How many of them the model in force is told by name only, and loads when it needs them.
+    pub listed: usize,
     /// Its tools are the model's; false: they join with the next message.
     pub loaded: bool,
 }
@@ -65,6 +67,7 @@ impl Group {
                 .flatten()
                 .filter_map(|f| f.as_str().map(str::to_string))
                 .collect(),
+            listed: v["listed"].as_u64().unwrap_or(0) as usize,
             loaded: v["loaded"].as_bool().unwrap_or(true),
         })
     }
@@ -128,6 +131,8 @@ pub struct Tools {
     about: RwSignal<Option<String>>,
     /// Groups switched while a turn runs: the switch waits for its end.
     waiting: RwSignal<BTreeSet<String>>,
+    /// The model the groups were said for, and its window: another is told more tools or fewer.
+    seen: RwSignal<(String, u64)>,
 }
 
 impl crate::ext::State for Tools {
@@ -139,6 +144,7 @@ impl crate::ext::State for Tools {
             back: ui.scope.create_rw_signal(None),
             about: ui.scope.create_rw_signal(None),
             waiting: ui.scope.create_rw_signal(BTreeSet::new()),
+            seen: ui.scope.create_rw_signal((String::new(), 0)),
         }
     }
 }
@@ -175,7 +181,11 @@ pub fn register(_ui: Ui, _send: &Send) {
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let st = ui.state::<Tools>();
     match m["type"].as_str().unwrap_or("") {
-        "state" | "turn_end" => ask(send),
+        "state" | "turn_end" => {
+            super::pickers::moved_on(m, st.seen);
+            ask(send);
+        }
+        "status" if super::pickers::moved_on(m, st.seen) => ask(send),
         "tools" => {
             let groups: Vec<Group> = m["groups"].as_array().into_iter().flatten().filter_map(Group::of).collect();
             if st.groups.with_untracked(|was| *was != groups) {
@@ -308,6 +318,14 @@ pub fn about_lines(g: &Group, waiting: bool) -> Vec<String> {
     }
     if g.locked {
         out.push("Always on.".into());
+    }
+    if g.on && g.listed > 0 {
+        let of = g.functions.len();
+        out.push(if g.listed >= of {
+            "Listed by name for this model: it loads what it needs.".into()
+        } else {
+            format!("Sent whole to this model: {} of {of}; it loads the others when it needs them.", of - g.listed)
+        });
     }
     if !g.loaded {
         out.push("Its tools join with the next message.".into());
@@ -536,6 +554,48 @@ mod tests {
 
     fn group(v: Value) -> Group {
         Group::of(&v).expect("a group")
+    }
+
+    #[test]
+    fn another_model_or_window_asks_for_the_tools_again_and_they_say_whether_they_are_sent_whole() {
+        let ui = Ui::new();
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let send: Send = {
+            let sent = sent.clone();
+            std::rc::Rc::new(move |m: Value| sent.borrow_mut().push(m["type"].as_str().unwrap_or("").to_string()))
+        };
+        let asked = |kind: &str| {
+            let n = sent.borrow().iter().filter(|m| *m == kind).count();
+            sent.borrow_mut().clear();
+            n
+        };
+        let said = |kind: &str, model: &str, size: u64| {
+            json!({"type": kind, "model": model, "mode": "ask", "thinking": "default",
+                "model_info": [{"id": "large", "tools": true}, {"id": "none", "tools": false}],
+                "context": {"used": 9, "size": size, "compact_at": 80, "model": model}})
+        };
+        ui.state::<crate::tools_dialog::ToolsDialog>().open.set(true);
+        ui.take(&said("state", "large", 1_000_000), &send);
+        assert_eq!(asked("tools"), 1);
+        ui.take(&said("status", "large", 1_000_000), &send);
+        assert_eq!(asked("tools"), 0, "nothing of the model changed");
+        ui.take(&said("status", "large", 20_000), &send);
+        assert_eq!(sent.borrow().iter().filter(|m| *m == "tool_settings").count(), 1, "the dialog open too");
+        assert_eq!(asked("tools"), 1, "the same model served with a small window");
+        assert_eq!(crate::mcp::no_tools(ui), None);
+        ui.take(&said("status", "none", 20_000), &send);
+        assert_eq!(asked("tools"), 1);
+        assert!(crate::mcp::no_tools(ui).expect("said").starts_with("none calls no tools"));
+        // The model chosen meanwhile is said without a window: its tools are asked for when it is in force.
+        ui.take(&json!({"type": "status", "model": "large", "mode": "ask", "running": true}), &send);
+        assert_eq!(asked("tools"), 0);
+
+        let g = group(json!({"id": "a", "functions": ["x", "y"], "listed": 2}));
+        assert!(about_lines(&g, false).contains(&"Listed by name for this model: it loads what it needs.".to_string()));
+        let g = group(json!({"id": "a", "functions": ["x", "y"], "listed": 1}));
+        assert!(about_lines(&g, false).iter().any(|l| l.starts_with("Sent whole to this model: 1 of 2")));
+        let g = group(json!({"id": "a", "functions": ["x", "y"]}));
+        assert!(!about_lines(&g, false).iter().any(|l| l.contains("model")));
     }
 
     #[test]

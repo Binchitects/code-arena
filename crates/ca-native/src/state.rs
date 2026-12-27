@@ -806,9 +806,14 @@ impl Ui {
                 send(json!({"type": "ls", "path": ""}));
             }
             "status" => {
-                self.model.set(s("model"));
+                // Said while a turn runs, the model and the thinking are those chosen for the next one (the pickers
+                // show them): the ones in force are still what the window shown is of.
+                let next = crate::agent::pickers::of_the_next_turn(*self, m);
+                if !next {
+                    self.model.set(s("model"));
+                }
                 self.mode.set(s("mode"));
-                if m["thinking"].is_string() {
+                if m["thinking"].is_string() && !next {
                     self.thinking.set(s("thinking"));
                 }
                 self.running.set(m["running"] == true);

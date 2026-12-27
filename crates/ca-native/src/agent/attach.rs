@@ -370,7 +370,7 @@ fn chips(ui: Ui) -> impl IntoView {
     )
     .style(|s| s.flex_row().flex_wrap(FlexWrap::Wrap).gap(8.0));
     let blind = create_memo(move |_| {
-        let model = ui.model.get();
+        let model = super::pickers::next_reader(ui);
         let pictures = me.uploads.with(|u| u.iter().any(|u| u.image && u.error.is_none()));
         (pictures && !super::pickers::sees(ui, &model, me.only_pictures.get())).then_some(model)
     });

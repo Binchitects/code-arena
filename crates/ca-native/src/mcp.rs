@@ -307,6 +307,25 @@ fn context7(ui: Ui, send: Send) -> AnyView {
     .into_any()
 }
 
+/// What is said over the tools and the servers while the model in force calls none (none: it does). Tracked.
+pub fn no_tools(ui: Ui) -> Option<String> {
+    (!crate::agent::pickers::calls_tools(ui))
+        .then(|| format!("{} calls no tools: none of these is used while it is the model.", ui.model.get()))
+}
+
+/// That line, hidden while the model calls tools.
+pub fn no_tools_note(ui: Ui) -> impl IntoView {
+    let t = ui.colors;
+    let said = create_memo(move |_| no_tools(ui));
+    label(move || said.get().unwrap_or_default()).style(move |s| {
+        s.font_size(12.0)
+            .line_height(1.4)
+            .color(t.get().warning)
+            .text_overflow(TextOverflow::Wrap)
+            .apply_if(said.with(Option::is_none), |s| s.hide())
+    })
+}
+
 /// The dialog's box, for the servers as they are now.
 fn dialog(ui: Ui, send: Send, all: Vec<Server>) -> AnyView {
     let t = ui.colors;
@@ -333,6 +352,7 @@ fn dialog(ui: Ui, send: Send, all: Vec<Server>) -> AnyView {
         label(|| "MCP servers").style(|s| s.font_size(15.0).font_weight(*crate::widgets::SEMIBOLD)),
         label(move || format!("{on} of {total} connected"))
             .style(move |s| s.color(t.get().desc).apply_if(total == 0, |s| s.hide())),
+        no_tools_note(ui),
         list,
         context7(ui, send.clone()),
         label(|| NOTE)

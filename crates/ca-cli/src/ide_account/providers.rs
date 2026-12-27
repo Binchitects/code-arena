@@ -280,6 +280,18 @@ async fn remove(ctx: &mut Ctx<'_>, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The person's providers as their file has them now, for the session's gateway: written by hand, or by another Code
+/// Arena. The Arena signed in to stays: that is a sign-in's to change.
+pub fn read_again(ctx: &mut Ctx<'_>) {
+    let Ok(c) = Connection::load(&ctx.app.paths.credentials_file(), ctx.app.settings.env()) else { return };
+    let was = crate::session::Account::of(&ctx.app.connection);
+    let allowed = crate::session::Account::kept(&ctx.app.paths.data, &was).providers;
+    ctx.app.connection.providers = c.providers;
+    if allowed != Some(false) && ctx.p.agent.gateway.providers().next().is_some() || ctx.sh.arena.is_none() {
+        ctx.p.agent.gateway.set_providers(ctx.app.providers());
+    }
+}
+
 /// The providers read again, the session's gateway given them (unless Arena's admins keep them out, `allowed`), its
 /// models asked again, kept for the account they now make and taken into the session (`ide_banners::took`), and the
 /// faces told: `settings_changed` as it changed, and `providers`.

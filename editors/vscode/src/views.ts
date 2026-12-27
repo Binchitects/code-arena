@@ -163,6 +163,7 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
     mark("tools", ["tools", "servers", "plugins", "hooks"]);
     if (u.changed.has("toolinfo")) emitters.tools.fire(undefined);
     if (u.changed.has("mode")) emitters.tools.fire(undefined);
+    toolTree.message = model.noTools;
     // A line that says a list is stale: asked again once, however many arrive together.
     for (const a of u.ask) later(`ask:${a}`, 150, () => ask(a));
   };

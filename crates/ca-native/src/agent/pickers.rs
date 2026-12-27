@@ -200,6 +200,43 @@ pub fn calls_tools(ui: Ui) -> bool {
     ui.state::<Pickers>().infos.with(|all| all.iter().find(|m| m.id == model).is_none_or(|m| m.tools))
 }
 
+/// Whether a message of the session says another model than `seen` last held, or the same with another window: what
+/// the session says of its tools is another list then. `seen` takes it.
+pub fn moved_on(m: &Value, seen: RwSignal<(String, u64)>) -> bool {
+    let (Some(model), Some(size)) = (m["model"].as_str(), m["context"]["size"].as_u64()) else { return false };
+    let was = seen.get_untracked();
+    if was.0 == model && was.1 == size {
+        return false;
+    }
+    seen.set((model.to_string(), size));
+    !was.0.is_empty()
+}
+
+/// Whether a model thinks, as the session describes it (one it did not describe does). Tracked.
+pub fn model_thinks(ui: Ui, model: &str) -> bool {
+    ui.state::<Pickers>().infos.with(|i| thinks(i, model))
+}
+
+/// Whether a `status` is said while a turn runs: it leaves the window out, and its model and thinking are those chosen
+/// last, which the next turn takes.
+pub fn of_the_next_turn(ui: Ui, m: &Value) -> bool {
+    m["running"] == true && m["context"].is_null() && !ui.model.with_untracked(String::is_empty)
+}
+
+/// The model a message sent now goes to: the one chosen, but the one that answers while Enter joins its turn.
+pub fn next_reader(ui: Ui) -> String {
+    let joins = ui.running.get() && {
+        let bar = ui.state::<super::queue_bar::Bar>();
+        bar.knows.get() && !bar.enter_queues.get()
+    };
+    if joins { ui.model.get() } else { current(ui, Picker::Model) }
+}
+
+/// The models asked again: they are looked at, and their server may say something else of them by now.
+fn look(send: &Send) {
+    send(json!({"type": "models"}));
+}
+
 /// How a row's name is drawn: the mode that lets everything run in red, the read-only one in the accent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tone {
@@ -540,7 +577,10 @@ fn quick_rows(ui: Ui, which: Picker) -> Vec<Opt> {
 pub fn quick(ui: Ui, send: &Send, which: Picker) {
     let (title, placeholder) = match which {
         Picker::Mode => ("Agent Mode", "Select how much runs without asking"),
-        Picker::Model => ("Agent Model", "Select the agent's model"),
+        Picker::Model => {
+            look(send);
+            ("Agent Model", "Select the agent's model")
+        }
         Picker::Thinking => ("Thinking", "Select how much the model thinks"),
     };
     let items: Vec<crate::widgets::quick::Item> = quick_rows(ui, which)
@@ -798,6 +838,14 @@ fn row_view(ui: Ui, pick: Rc<dyn Fn(Picker, Opt)>, n: usize, which: Picker, o: O
 pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, back: ViewId) -> impl IntoView {
     let t = ui.colors;
     let me = ui.state::<Pickers>();
+    let asks = send.clone();
+    create_effect(move |was: Option<bool>| {
+        let open = ui.picker.get() == Some(Picker::Model);
+        if open && was == Some(false) {
+            look(&asks);
+        }
+        open
+    });
     let close = move || {
         me.more.set(false);
         me.query.set(String::new());
@@ -1097,7 +1145,18 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             set_if_new(me.infos, infos);
         }
         "status" => {
-            let left = me.pending.with_untracked(|p| settled(p, m));
+            let mut left = me.pending.with_untracked(|p| settled(p, m));
+            if of_the_next_turn(ui, m) {
+                // Chosen on another face: shown here too.
+                for (which, key, now) in
+                    [(Picker::Model, "model", ui.model), (Picker::Thinking, "thinking", ui.thinking)]
+                {
+                    if let Some(v) = m[key].as_str().filter(|v| now.with_untracked(|n| n != v)) {
+                        left.retain(|(w, _)| *w != which);
+                        left.push((which, v.to_string()));
+                    }
+                }
+            }
             set_if_new(me.pending, left);
             if let Some(on) = m["team"].as_bool() {
                 set_if_new(me.team, on);
@@ -1174,6 +1233,32 @@ mod tests {
         let said: Vec<(&str, bool, &str)> =
             rows[..2].iter().map(|o| (o.name.as_str(), o.enabled, o.detail.as_str())).collect();
         assert_eq!(said, [("other", true, ""), ("cold", false, "Not loaded now")]);
+    }
+
+    #[test]
+    fn a_message_sent_now_is_read_by_the_model_it_goes_to() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let state = |running: bool, way: &str| {
+            json!({"type": "state", "model": "sees", "mode": "ask", "thinking": "default", "while_working": way,
+                "model_info": [{"id": "sees", "vision": true}, {"id": "blind", "vision": false}], "running": running})
+        };
+        ui.take(&state(true, "queue"), &send);
+        choose(ui, &send, Picker::Model, "blind");
+        assert_eq!(next_reader(ui), "blind", "a queued message begins a turn of the next model");
+        assert!(!sees(ui, &next_reader(ui), true));
+        ui.take(&state(true, "steer"), &send);
+        assert_eq!(next_reader(ui), "sees", "one that joins the turn is read by the model that answers");
+        ui.take(&json!({"type": "step_end", "context": {"used": 1, "size": 9, "model": "sees"}}), &send);
+        ui.take(&json!({"type": "status", "model": "blind", "mode": "plan", "running": true}), &send);
+        assert_eq!(next_reader(ui), "sees", "though the next model is said by now");
+        assert_eq!(ui.model.get_untracked(), "sees", "whose window is still shown");
+        assert_eq!(current(ui, Picker::Model), "blind", "the pick shows what was chosen, here or on another face");
+        // The turn is over and the other model in force: pictures attached before are said not to be seen.
+        ui.take(&json!({"type": "status", "model": "blind", "mode": "ask", "running": false}), &send);
+        assert_eq!(next_reader(ui), "blind");
+        ui.take(&json!({"type": "status", "model": "sees", "mode": "ask", "running": false}), &send);
+        assert!(sees(ui, &next_reader(ui), true));
     }
 
     #[test]
