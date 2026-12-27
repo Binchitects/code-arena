@@ -272,6 +272,10 @@ fn content(ui: Ui, send: Send, w: Window, d: Option<Detail>, width: f64) -> AnyV
         .style(|s| s.font_size(12.0).line_height(1.4).text_overflow(TextOverflow::Wrap))
         .into_any(),
     ];
+    if let Some(whose) = ring::whose(&w) {
+        rows.push(note(t, move || whose.clone()).into_any());
+    }
+    rows.push(ring::next_line(ui, &w));
     if let Some(over) = ring::over_line(&w) {
         rows.push(note(t, move || over.clone()).style(move |s| s.color(t.get().warning)).into_any());
     }
@@ -361,11 +365,12 @@ fn item(ui: Ui, send: Send) -> AnyView {
     let tip = move || {
         let w = st.window.get();
         let when = if w.at > 0 {
-            format!("compacts at {}%", w.at)
+            format!("compacts at {}%", w.compacts_at())
         } else {
             "compacts only when a request would not fit".into()
         };
-        format!("Context: {} of {} tokens ({}%), {when}", short(w.used), short(w.size), w.percent())
+        let of = if w.model.is_empty() { String::new() } else { format!(" of {}", w.model) };
+        format!("Context{of}: {} of {} tokens ({}%), {when}", short(w.used), short(w.size), w.percent())
     };
     let inner = h_stack((
         icon("dashboard", 14.0),
@@ -437,6 +442,48 @@ fn field(ui: Ui, send: Send, name: &'static str, hint: &'static str, value: RwSi
     .style(|s| s.gap(4.0).flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0))
 }
 
+/// Where the session compacts now, for the model it has: "at 80% (the default)", or in tokens where a large window
+/// is let grow to so many only.
+fn now_line(w: &Window) -> String {
+    let who = ring::who(&w.source);
+    match (w.at, w.compacts_at()) {
+        (0, _) => format!("only when a request would not fit ({who})"),
+        (set, at) if at + 1 < set => {
+            format!(
+                "at {} tokens, {at}% of this window ({set}% is {who}, more than a chat is let grow to)",
+                short(w.limit)
+            )
+        }
+        (set, _) => format!("at {set}% ({who})"),
+    }
+}
+
+/// What a setting that depends on the model comes to now, for the settings editor's row (none: it is none of
+/// those, or no session said yet). Tracked: it moves with the model.
+pub fn in_force(ui: Ui, key: &str) -> Option<String> {
+    let window = |f: fn(&Window) -> Option<String>| ui.state::<Context>().window.with(f);
+    match key {
+        "agent.context" => window(ring::whose).map(|s| format!("Now: {s}")),
+        "agent.compactAt" => window(|w| (w.size > 0).then(|| format!("Now: {}.", now_line(w)))),
+        "agent.compactTarget" => window(|w| {
+            (w.size > 0 && w.target > 0)
+                .then(|| format!("Now: {}%, {} tokens.", w.target, short(w.size * w.target / 100)))
+        }),
+        "agent.model" => Some(ui.model.get()).filter(|m| !m.is_empty()).map(|m| format!("This chat's model is {m}.")),
+        "agent.thinking" => {
+            let (model, now) = (ui.model.get(), ui.thinking.get());
+            (!model.is_empty() && !now.is_empty()).then(|| {
+                if crate::agent::pickers::model_thinks(ui, &model) {
+                    format!("This chat thinks with {now} now ({model}).")
+                } else {
+                    format!("{model} does not think: this counts for the models that do.")
+                }
+            })
+        }
+        _ => None,
+    }
+}
+
 /// The compaction settings' box.
 fn settings_box(ui: Ui, send: Send) -> AnyView {
     let t = ui.colors;
@@ -446,10 +493,10 @@ fn settings_box(ui: Ui, send: Send) -> AnyView {
     let detail = create_memo(move |_| (ctx.window.get(), ctx.detail.get()));
     let description = move || {
         let w = now.get();
-        let when = if w.at > 0 { format!("at {}%", w.at) } else { "only when a request would not fit".into() };
+        let whose = ring::whose(&w).map(|s| format!(" {s}")).unwrap_or_default();
         format!(
-            "When the conversation reaches the threshold, its older part is summarized and the recent part kept whole; and always before a request would not fit. Now: {when} ({}).",
-            ring::who(&w.source)
+            "When the conversation reaches the threshold, its older part is summarized and the recent part kept whole; and always before a request would not fit. Now: {}.{whose}",
+            now_line(&w)
         )
     };
     let parts = dyn_container(
@@ -613,6 +660,39 @@ mod tests {
             Err("What is kept is from 5% to 70% (10 points under the threshold).".into()),
             "the account said nothing: 80%"
         );
+    }
+
+    #[test]
+    fn the_settings_say_what_they_come_to_for_the_model_there_is_and_follow_another() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        assert_eq!(in_force(ui, "agent.context"), None, "no session said yet");
+        let take = |model: &str, size: u64, tokens: u64, thinking: &str| {
+            ui.take(
+                &json!({"type": "status", "model": model, "mode": "ask", "thinking": thinking,
+                    "context": {"used": 900, "size": size, "compact_at": 80, "model": model, "from": "gateway"},
+                    "compact": {"at": 80, "target": 25, "source": "default", "reserve": 4096, "tokens": tokens}}),
+                &send,
+            );
+        };
+        ui.take(
+            &json!({"type": "state", "model": "large", "mode": "ask", "thinking": "high",
+                "model_info": [{"id": "large", "thinking": true}, {"id": "small", "thinking": false}]}),
+            &send,
+        );
+        take("large", 1_000_000, 200_000, "high");
+        let said = |k: &str| in_force(ui, k).expect("said");
+        assert_eq!(said("agent.context"), "Now: large has a window of 1M tokens, as its server says.");
+        assert!(said("agent.compactAt").starts_with("Now: at 200K tokens, 20% of this window"));
+        assert_eq!(said("agent.compactTarget"), "Now: 25%, 250K tokens.");
+        assert_eq!(said("agent.thinking"), "This chat thinks with high now (large).");
+        take("small", 100_000, 80_000, "default");
+        assert_eq!(said("agent.context"), "Now: small has a window of 100K tokens, as its server says.");
+        assert_eq!(said("agent.compactAt"), "Now: at 80% (the default).");
+        assert_eq!(said("agent.compactTarget"), "Now: 25%, 25K tokens.");
+        assert_eq!(said("agent.model"), "This chat's model is small.");
+        assert!(said("agent.thinking").starts_with("small does not think"));
+        assert_eq!(in_force(ui, "editor.fontSize"), None);
     }
 
     #[test]

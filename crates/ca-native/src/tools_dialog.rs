@@ -354,6 +354,8 @@ pub struct ToolsDialog {
     serial: RwSignal<u64>,
     /// The tools whose change waits for an answer.
     saving: RwSignal<BTreeSet<String>>,
+    /// The model the tools were said for, and its window.
+    seen: RwSignal<(String, u64)>,
 }
 
 impl crate::ext::State for ToolsDialog {
@@ -368,6 +370,7 @@ impl crate::ext::State for ToolsDialog {
             form: ui.scope.create_rw_signal(None),
             serial: ui.scope.create_rw_signal(0),
             saving: ui.scope.create_rw_signal(BTreeSet::new()),
+            seen: ui.scope.create_rw_signal((String::new(), 0)),
         }
     }
 }
@@ -461,7 +464,12 @@ pub fn register(_ui: Ui, _send: &Send) {
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let st = ui.state::<ToolsDialog>();
     match m["type"].as_str().unwrap_or("") {
-        "state" | "turn_end" if st.open.get_untracked() => ask(send),
+        kind @ ("state" | "turn_end" | "status") => {
+            let other = crate::agent::pickers::moved_on(m, st.seen);
+            if st.open.get_untracked() && (other || kind != "status") {
+                ask(send);
+            }
+        }
         "tool_settings" => {
             let tools: Vec<Entry> = m["tools"].as_array().into_iter().flatten().filter_map(Entry::of).collect();
             if st.tools.with_untracked(|was| was.as_ref() != Some(&tools)) {
@@ -913,6 +921,7 @@ fn dialog(ui: Ui, send: Send) -> AnyView {
         label(|| "Configure Tools").style(|s| s.font_size(15.0).font_weight(*crate::widgets::SEMIBOLD)),
         label(|| "Which tools the agent may call, how each asks you first, and what the model is told of it.")
             .style(move |s| s.font_size(12.0).color(t.get().desc).text_overflow(TextOverflow::Wrap)),
+        crate::mcp::no_tools_note(ui),
         h_stack((find, level)).style(|s| s.gap(16.0).items_center().width_full()),
         list(ui, send),
         foot,
