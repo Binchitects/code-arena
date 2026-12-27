@@ -76,3 +76,36 @@ if ! there deep-middle; then
     -extfile deep-middle.ext -out deep-middle.pem 2>/dev/null
   rm deep-middle.csr deep-middle.ext deep-middle.key deep-ca.key
 fi
+# What a server's own certificate may be made out to in other ways: a number alone, every name under one, and a name
+# that stands only where nobody reads it any more.
+# shellcheck disable=SC2086
+{
+  own own-ip CA:FALSE IP:127.0.0.1 $long
+  own own-wild CA:FALSE "DNS:*.arena.invalid" $long
+}
+if ! there own-common; then
+  key own-common.key
+  # shellcheck disable=SC2086
+  set -- $long
+  openssl req -x509 -new -key own-common.key -sha256 -not_before "$1" -not_after "$2" -subj "/CN=arena.invalid" \
+    -addext "basicConstraints=critical,CA:FALSE" -out own-common.pem
+fi
+rm -f own-ip.key own-wild.key own-common.key
+# A certificate made with the key of Arena's own, which is no CA: whoever took that key off the server would make it.
+if ! there by-arena; then
+  key by-arena.key
+  openssl req -new -key by-arena.key -subj "/CN=Code Arena tests: made with a server's key" -out by-arena.csr
+  printf 'subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\n' "$both" >by-arena.ext
+  openssl x509 -req -in by-arena.csr -CA arena.pem -CAkey arena.key -set_serial 3 -sha256 -days "$days" \
+    -extfile by-arena.ext -out by-arena.pem 2>/dev/null
+  rm by-arena.csr by-arena.ext
+fi
+# A CA whose time is over, and a certificate of its making that is good by its own dates.
+if ! there old-ca-arena; then
+  key old-ca.key
+  openssl req -x509 -new -key old-ca.key -sha256 -not_before 20200101000000Z -not_after 20210101000000Z \
+    -subj "/CN=Code Arena tests: a CA whose time is over" -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" -out old-ca.pem
+  cert old-ca-arena old-ca "$both"
+  rm old-ca.key
+fi

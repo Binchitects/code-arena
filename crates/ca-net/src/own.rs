@@ -460,6 +460,63 @@ mod tests {
         assert_eq!(read(&twice), None);
     }
 
+    /// A number is no name, a star stands for one part of a name and never for none, and the name a certificate gives
+    /// itself is nobody's: what a server is called by is among its other names alone.
+    #[test]
+    fn a_name_is_held_against_the_names_of_a_server_and_nothing_else() {
+        let name = |n: &'static str| ServerName::try_from(n).unwrap();
+        let now = UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_798_000_000));
+        let holds = |file: &str, n: &'static str| super::holds(&cert(file), &name(n), now).is_ok();
+        // Made out to an IP address: good for that address, and for no name that is reached at it.
+        assert!(holds("own-ip.pem", "127.0.0.1"));
+        assert!(!holds("own-ip.pem", "arena.invalid") && !holds("own-ip.pem", "127.0.0.2"));
+        assert!(!holds("own.pem", "127.0.0.1"));
+        assert!(holds("own-wild.pem", "gateway.arena.invalid"));
+        for not in ["arena.invalid", "a.gateway.arena.invalid", "arena.invalid.elsewhere.invalid", "invalid"] {
+            assert!(!holds("own-wild.pem", not), "{not}");
+        }
+        // Called arena.invalid, and for no server.
+        let common = read(&cert("own-common.pem")).unwrap();
+        assert_eq!((common.name().as_deref(), common.named), (Some("arena.invalid"), false));
+        assert!(!holds("own-common.pem", "arena.invalid") && !holds("own-bare.pem", "arena.invalid"));
+        // Capitals are the same name; a name that only begins or ends like it is another.
+        assert!(holds("own.pem", "ARENA.invalid"));
+        for not in ["xarena.invalid", "arena.invalid.x", "x.arena.invalid", "arena.invalid.evil.example"] {
+            assert!(!holds("own.pem", not), "{not}");
+        }
+    }
+
+    /// Lengths that reach beyond the end, wrap round or are written longer than need be, and parts within parts
+    /// without end: each is none, at once.
+    #[test]
+    fn a_hostile_shape_is_none_and_costs_nothing() {
+        let began = std::time::Instant::now();
+        let nested: Vec<u8> = [SEQUENCE, 0x83, 0xff, 0xff, 0xff].repeat(13_000);
+        let endless: Vec<u8> = [SEQUENCE, 0x80].repeat(32_000);
+        let wide: Vec<u8> = [SEQUENCE, 0x88, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff].repeat(6_000);
+        for der in [&nested, &endless, &wide, &vec![SEQUENCE; 64_000], &vec![0xff; 64_000], &vec![0; 64_000]] {
+            assert_eq!(read(der), None);
+            assert!(!is_closed_key(der));
+        }
+        // A whole one with the length of its outermost part made larger, or smaller, by one.
+        let whole = cert("own.pem").to_vec();
+        for by in [1u8, 0xff] {
+            let mut other = whole.clone();
+            other[3] = other[3].wrapping_add(by);
+            assert_eq!(read(&other), None);
+        }
+        // Every part of it cut out in turn, and every part said twice.
+        for at in 0..whole.len() {
+            for len in [1, 2, 4, 16] {
+                let end = (at + len).min(whole.len());
+                let cut = [&whole[..at], &whole[end..]].concat();
+                let twice = [&whole[..end], &whole[at..]].concat();
+                let _ = (read(&cut), read(&twice));
+            }
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+    }
+
     #[test]
     fn it_holds_for_its_names_in_its_time() {
         let name = |n: &'static str| ServerName::try_from(n).unwrap();
