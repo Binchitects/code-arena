@@ -464,7 +464,7 @@ struct Copies {
 #[derive(Default)]
 pub struct Guards {
     /// The data folder whose `ide.instance` this window holds, and its guard.
-    main: Mutex<Option<(PathBuf, crate::instance::Guard)>>,
+    main: Mutex<Option<Box<(PathBuf, crate::instance::Guard)>>>,
     keys: Mutex<Option<crate::instance::Keys>>,
     /// The window has no folder yet: the data folder and what a later launch says, for its guard once it has one.
     later: Mutex<Option<Box<(PathBuf, crate::instance::Heard)>>>,
@@ -493,7 +493,7 @@ impl Guards {
     /// The host's folder is `keys[0]` now (and the others too, `~` while it is the host's home).
     fn moved(&self, keys: &[PathBuf]) {
         if let (Ok(m), Some(first)) = (self.main.lock(), keys.first())
-            && let Some((data, _)) = m.as_ref()
+            && let Some((data, _)) = m.as_deref()
         {
             crate::instance::moved(data, first);
         }
@@ -512,6 +512,7 @@ impl Guards {
         if let Ok(mut k) = self.keys.lock() {
             k.take();
         }
+        lock(&self.later).take();
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -1339,7 +1340,7 @@ pub fn guard(data: &Path, key: &Path, new: bool, heard: crate::instance::Heard) 
     let h = heard.clone();
     let (main, pet) = match claim(data, key, new, move |v| h(v)) {
         Claim::Shown => return Guarded::Shown,
-        Claim::Held(g) => (Some((data.to_path_buf(), g)), true),
+        Claim::Held(g) => (Some(Box::new((data.to_path_buf(), g))), true),
         Claim::Elsewhere => (None, false),
     };
     Guarded::Run { guards: Guards { main: Mutex::new(main), keys: Mutex::new(keys), later: Mutex::default() }, pet }
@@ -1354,7 +1355,7 @@ fn guard_later(data: &Path, t: &Target, heard: crate::instance::Heard) -> Guarde
     let none = PathBuf::from(format!("ssh://{}/?{}", t.label(), std::process::id()));
     let h = heard.clone();
     let (main, pet) = match claim(data, &none, false, move |v| h(v)) {
-        Claim::Held(g) => (Some((data.to_path_buf(), g)), true),
+        Claim::Held(g) => (Some(Box::new((data.to_path_buf(), g))), true),
         Claim::Shown | Claim::Elsewhere => (None, false),
     };
     let later = Mutex::new(Some(Box::new((data.to_path_buf(), heard))));
@@ -3162,6 +3163,31 @@ done
         guards.let_go();
         assert!(matches!(guard(data.path(), &claim_key(&t, Some("/srv/b")), true, none), Guarded::Run { .. }));
         drop(local);
+    }
+
+    #[test]
+    fn two_windows_may_choose_a_folder_at_once_and_the_second_on_the_same_one_raises_the_first() {
+        use crate::instance::{Heard, Verb};
+        let data = tempfile::tempdir().expect("data");
+        let t = Target::parse("dev@box").expect("t");
+        let (tx, shown) = std::sync::mpsc::channel();
+        let heard: Heard = Arc::new(move |v| tx.send(v).unwrap_or(()));
+        let none: Heard = Arc::new(|_| {});
+        let run = |heard: Heard| match guard_later(data.path(), &t, heard) {
+            Guarded::Run { guards, .. } => guards,
+            Guarded::Shown => panic!("one that has no folder yet is nobody's"),
+        };
+        let (first, second) = (run(heard), run(none));
+        assert!(first.keys_held().is_empty() && second.keys_held().is_empty());
+        let app = claim_key(&t, Some("/srv/app"));
+        assert!(first.chosen(&app));
+        assert_eq!(first.keys_held(), std::slice::from_ref(&app));
+        assert!(!second.chosen(&app), "the first has it");
+        assert_eq!(shown.recv_timeout(Duration::from_secs(2)), Ok(Verb::Show));
+        // The person chooses another then.
+        assert!(second.chosen(&claim_key(&t, Some("/srv/b"))));
+        assert_eq!(second.keys_held(), [claim_key(&t, Some("/srv/b"))]);
+        assert_eq!(first.keys_held(), [app]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

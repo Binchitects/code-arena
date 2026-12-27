@@ -791,6 +791,30 @@ esac; done; exit 0 ;; esac
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_s_older_builds_go_when_nobody_runs_them_and_nothing_else_there_does() {
+        let h = host();
+        let bin = h.home().join(".code-arena/bin");
+        let runs = bin.join("code-arena-1.2.0");
+        for name in ["code-arena", "code-arena-1.0.0", "code-arena-1.1.0", "code-arena-notes", "mine"] {
+            write_program(&bin.join(name), "#!/bin/sh\n");
+        }
+        std::fs::copy("/bin/sleep", &runs).expect("copy");
+        let old = ["code-arena", "code-arena-1.0.0", "code-arena-1.2.0", "code-arena-notes", "mine"];
+        for name in old {
+            let made = std::process::Command::new("touch").args(["-t", "202001010000"]).arg(bin.join(name)).status();
+            assert!(made.expect("touch").success());
+        }
+        let mut one = std::process::Command::new(&runs).arg("60").spawn().expect("it runs");
+        h.line().await.expect("signed in").say(OLD_ONES).await.expect("said");
+        let _ = one.kill();
+        let _ = one.wait();
+        let mut left: Vec<String> =
+            std::fs::read_dir(&bin).expect("bin").flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+        left.sort();
+        assert_eq!(left, ["code-arena", "code-arena-1.1.0", "code-arena-1.2.0", "code-arena-notes", "mine"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_windows_host_is_said_to_be_one_and_asked_only_once_what_it_is() {
         let h = host();
         let log = h.dir.path().join("ssh.log");

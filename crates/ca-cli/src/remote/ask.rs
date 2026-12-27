@@ -555,15 +555,18 @@ impl Run {
     /// ssh as it is started for these questions: `ssh`'s program and `args`, asked through this program.
     pub fn command(&self, args: impl IntoIterator<Item = String>) -> tokio::process::Command {
         let asker = &self.inner.asker;
-        let mut at = self.at.clone();
-        let mut c = tokio::process::Command::new(&asker.ssh.program);
+        let straight = || (tokio::process::Command::new(&asker.ssh.program), self.at.clone());
         // An ssh that would find a terminal is started away from it.
         #[cfg(unix)]
-        if self.alone() {
-            c = tokio::process::Command::new(&asker.program);
+        let (mut c, at) = if self.alone() {
+            let mut c = tokio::process::Command::new(&asker.program);
             c.arg(&asker.ssh.program);
-            at.insert_str(0, ALONE);
-        }
+            (c, format!("{ALONE}{}", self.at))
+        } else {
+            straight()
+        };
+        #[cfg(not(unix))]
+        let (mut c, at) = straight();
         c.args(args).env("SSH_ASKPASS", &asker.program).env("SSH_ASKPASS_REQUIRE", "force").env(ASK, at);
         if !super::has_display() {
             // What an ssh before 8.4 goes by. It is used for nothing else (`ForwardX11=no`).
