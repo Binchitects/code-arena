@@ -223,7 +223,12 @@ pub fn next_reader(ui: Ui) -> String {
         let bar = ui.state::<super::queue_bar::Bar>();
         bar.knows.get() && !bar.enter_queues.get()
     };
-    if joins { ui.model.get() } else { current(ui, Picker::Model) }
+    if !joins {
+        return current(ui, Picker::Model);
+    }
+    // Whose window is shown is who answers; `ui.model` may be the next one's by now (a mode changed meanwhile says it).
+    let answers = ui.state::<super::ring::Context>().window.with(|w| w.model.clone());
+    if answers.is_empty() { ui.model.get() } else { answers }
 }
 
 /// The models asked again: they are looked at, and their server may say something else of them by now.
@@ -1232,6 +1237,9 @@ mod tests {
         assert!(!sees(ui, &next_reader(ui), true));
         ui.take(&state(true, "steer"), &send);
         assert_eq!(next_reader(ui), "sees", "one that joins the turn is read by the model that answers");
+        ui.take(&json!({"type": "step_end", "context": {"used": 1, "size": 9, "model": "sees"}}), &send);
+        ui.take(&json!({"type": "status", "model": "blind", "mode": "plan", "running": true}), &send);
+        assert_eq!(next_reader(ui), "sees", "though the next model is said by now");
         // The turn is over and the other model in force: pictures attached before are said not to be seen.
         ui.take(&json!({"type": "status", "model": "blind", "mode": "ask", "running": false}), &send);
         assert_eq!(next_reader(ui), "blind");
