@@ -121,6 +121,8 @@ final class Front extends Parts {
         in.removeView(code);
         LinearLayout row = new LinearLayout(screen);
         row.setGravity(Gravity.BOTTOM);
+        // Else the button is moved up to the field's line of text, and its upper edge is cut off.
+        row.setBaselineAligned(false);
         in.addView(row);
         over(row, 6);
         row.addView(code, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
