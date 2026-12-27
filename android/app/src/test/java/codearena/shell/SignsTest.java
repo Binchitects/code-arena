@@ -31,6 +31,20 @@ public class SignsTest {
     }
 
     @Test
+    public void aLongNumberStandsInFourLinesAndIsReadInPairs() {
+        String hex = "9f3a075eb1c84420" + "6d12f9830a7be531" + "58cc901fa42e67d3" + "0b76e849953dc21d";
+        String lines = Signs.lines(hex);
+        assertEquals(4, lines.split("\n").length);
+        assertEquals("9F:3A:07:5E:B1:C8:44:20", lines.split("\n")[0]);
+        assertEquals("0B:76:E8:49:95:3D:C2:1D", lines.split("\n")[3]);
+        assertEquals(Signs.number(hex), lines.replace('\n', ':'));
+        assertEquals("9F:3A:07 \u2026 C2:1D", Signs.brief(hex));
+        assertEquals("9F:3A", Signs.brief("9f3a"));
+        assertEquals("9 F, 3 A", Signs.aloud("9f3a"));
+        assertEquals("", Signs.lines(""));
+    }
+
+    @Test
     public void theEndIsSeenWhenItWasInSight() {
         assertTrue("all of it fits", Signs.atEnd(0, 500, 400, 0));
         assertFalse(Signs.atEnd(0, 500, 1200, 8));

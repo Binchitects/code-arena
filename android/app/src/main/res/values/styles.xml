@@ -1,7 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- What the app does not draw itself takes its colours from here: the caret's handles, the choice of a text. -->
     <style name="Page" parent="@android:style/Theme.DeviceDefault.DayNight">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/chrome</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:textColorPrimary">@color/text</item>
+        <item name="android:textColorHighlight">@color/button2_pressed</item>
+    </style>
+
+    <!-- A question over a screen (Main.asks): its box is drawn by us, and Android darkens what is behind it. -->
+    <style name="Over" parent="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowMinWidthMinor">92%</item>
+        <item name="android:windowMinWidthMajor">60%</item>
     </style>
 </resources>

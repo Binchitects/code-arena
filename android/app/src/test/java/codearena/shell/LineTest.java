@@ -71,26 +71,49 @@ public class LineTest {
     public void whatSigningInSaysIsWhatTheProtocolShows() throws IOException {
         String url = field("shell_signin", "url");
         String address = field("shell_signin", "address");
-        isAnExample("shell_signin", Line.signin(url, address, "sara", Line.dollars("10")));
+        isAnExample("shell_signin", Line.signin(url, address, null, "sara", Line.dollars("10")));
         isAnExample("shell_signin_code", Line.of("shell_signin_code").bytes());
         isAnExample("shell_signin_end", Line.of("shell_signin_end").bytes());
-        isAnExample("shell_key", Line.key(url, address));
+        isAnExample("shell_signin_form", Line.of("shell_signin_form").bytes());
+        isAnExample("shell_key", Line.key(url, address, null));
         String sha256 = field("shell_ca", "sha256");
         isAnExample("shell_ca", Line.of("shell_ca").put("sha256", sha256).put("trust", true).bytes());
-        // An Arena whose name the phone finds by itself has no network address.
-        assertEquals("{\"type\":\"shell_key\",\"url\":\"llm.example\"}", text(Line.key("llm.example", "")));
+        // An Arena whose name the phone finds by itself has no IP address.
+        assertEquals("{\"type\":\"shell_key\",\"url\":\"llm.example\"}", text(Line.key("llm.example", null, null)));
+    }
+
+    /** A certificate's own bytes go beside the line too: a private key may be among them by mistake. */
+    @Test
+    public void whatConnectionSaysIsWhatTheProtocolShows() throws IOException {
+        String home = "https://arena.invalid";
+        String sha256 = field("shell_cert_use", "sha256");
+        String address = field("shell_connection", "address");
+        isAnExample("shell_signin", Line.signin(home, address, sha256, "sara", Line.dollars("10")));
+        isAnExample("shell_key", Line.key(home, "", "none"));
+        isAnExample("shell_place", Line.place(field("shell_place", "url")));
+        isAnExample("shell_cert", Line.cert(""));
+        isAnExample("shell_cert", Line.cert(home));
+        isAnExample("shell_cert_use", Line.certUse(sha256, true));
+        isAnExample("shell_cert_use", Line.certUse(sha256, false));
+        isAnExample("shell_cert_none", Line.of("shell_cert_none").bytes());
+        isAnExample("shell_connection", Line.connection(address, sha256, false));
+        isAnExample("shell_connection", Line.connection(null, "none", true));
+        isAnExample("shell_connection", Line.connection("", null, false));
+        isAnExample("shell_connection", Line.connection(null, "theirs", false));
     }
 
     @Test
     public void aFieldLongerThanTheEngineTakesIsNotSaid() {
         String longer = new String(new char[513]).replace('\0', 'a');
         BigDecimal ten = BigDecimal.TEN;
-        assertNotNull(Line.signin(longer.substring(1), "", "sara", ten));
-        assertNull(Line.signin(longer, "", "sara", ten));
-        assertNull(Line.signin("llm.example", longer.substring(0, 65), "sara", ten));
-        assertNull(Line.signin("llm.example", "", longer, ten));
-        assertNull(Line.key(longer, ""));
-        assertNull(Line.key("llm.example", longer.substring(0, 65)));
+        assertNotNull(Line.signin(longer.substring(1), null, null, "sara", ten));
+        assertNull(Line.signin(longer, null, null, "sara", ten));
+        assertNull(Line.signin("llm.example", longer.substring(0, 65), null, "sara", ten));
+        assertNull(Line.signin("llm.example", null, null, longer, ten));
+        assertNull(Line.key(longer, null, null));
+        assertNull(Line.key("llm.example", longer.substring(0, 65), null));
+        assertNull(Line.place(longer));
+        assertEquals("without the address", "{\"type\":\"shell_cert\"}", text(Line.cert(longer)));
     }
 
     @Test

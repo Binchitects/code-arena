@@ -64,6 +64,22 @@ public final class App extends Application implements Engine.Calls {
 
     final SignIn signin = new SignIn();
 
+    /** The way to the Arena that is signed in to, while it is changed in the settings; whether it is tried now. */
+    Way connection = new Way();
+
+    boolean trying;
+
+    /** What came of the last try (show_connection), or null. */
+    JSONObject tried;
+
+    /** The certificate that is looked at; and the engine's words about one the person says yes or no to, else null. */
+    Cert looked;
+
+    JSONObject looks;
+
+    /** The camera could not be used: said where the code is pasted. */
+    boolean noCamera;
+
     /** What is being taken off this phone ("computer", "arena", "everything"), or nothing: empty. */
     String forgets = "";
 
@@ -202,15 +218,25 @@ public final class App extends Application implements Engine.Calls {
 
     /** Another of the shell's screens. */
     void go(Shown.What to) {
-        if (to != Shown.What.ARENA) leavesSignIn();
+        notUsed();
+        if (to != Shown.What.ARENA || !shown.isIn(to)) leaves();
         leavesDigits();
+        if (to != Shown.What.FORM) noCamera = false;
         shown.go(to);
         draw();
     }
 
     /** Back, one step; whether it was the shell's own. */
     boolean back() {
-        leavesSignIn();
+        noCamera = false;
+        if (shown.isForCert()) {
+            notUsed();
+            way().refused = "";
+            shown.back();
+            draw();
+            return true;
+        }
+        leaves();
         leavesDigits();
         long closed = shown.back();
         if (closed > 0) say(Line.of("shell_sheet").put("sheet", closed).put("press", "close").bytes());
@@ -224,13 +250,22 @@ public final class App extends Application implements Engine.Calls {
     }
 
     /**
-     * The screen of a sign-in is left: what goes on there is given up. First a certificate that is looked at is not
-     * trusted, as nobody said yes to it.
+     * The screen of a sign-in, or of the way to Arena, is left: what goes on there is given up, and so is a certificate
+     * that was chosen there. First one that is looked at is not trusted, as nobody said yes to it.
      */
-    private void leavesSignIn() {
-        if (shown.what() != Shown.What.ARENA) return;
+    private void leaves() {
+        notUsed();
+        if (shown.isIn(Shown.What.CONNECTION)) {
+            connection.leaves();
+            trying = false;
+            tried = null;
+            say(Line.of("shell_signin_end").bytes());
+        }
+        if (!shown.isIn(Shown.What.ARENA)) return;
         if (signin.step == SignIn.Step.CA) say(trust(false));
-        if (signin.leaves()) say(Line.of("shell_signin_end").bytes());
+        boolean went = signin.leaves();
+        boolean chose = signin.way.leaves();
+        if (went || chose) say(Line.of("shell_signin_end").bytes());
     }
 
     /** A link or another app's words opened the app: what only stands there makes room, what somebody is at does not. */
@@ -259,14 +294,17 @@ public final class App extends Application implements Engine.Calls {
         say(line);
     }
 
+    /** The camera is wanted; may: the person allows it. */
+    void camera(boolean may) {
+        noCamera = !may;
+        go(may ? Shown.What.CAMERA : Shown.What.FORM);
+    }
+
     /** What the camera found: the text of a code, whosever it is, or null when there is no camera to be had. */
     void scanned(String text) {
+        noCamera = text == null;
         go(Shown.What.FORM);
-        if (text == null) {
-            tell(getString(R.string.no_camera));
-        } else {
-            code(text);
-        }
+        if (text != null) code(text);
     }
 
     private void draw() {
@@ -339,10 +377,11 @@ public final class App extends Application implements Engine.Calls {
 
     // ---- signing in to Arena ----
 
-    /** The sign-in from the settings; the page's way there is show_screen. */
+    /** The sign-in from the settings, where the engine is asked for the form's words; the page's way is show_screen. */
     void arena() {
         signin.opens();
         go(Shown.What.ARENA);
+        say(Line.of("shell_signin_form").bytes());
     }
 
     /** secret: the password, or the key. */
@@ -354,8 +393,8 @@ public final class App extends Application implements Engine.Calls {
         BigDecimal dollars = Line.dollars(signin.budget);
         byte[] line =
                 signin.pasted
-                        ? Line.key(signin.url, signin.address)
-                        : dollars == null ? null : Line.signin(signin.url, signin.address, signin.user, dollars);
+                        ? Line.key(signin.url, signin.way.saidAddress(), signin.way.saidCert())
+                        : dollars == null ? null : signinLine(dollars);
         if (line == null) {
             boolean limit = !signin.pasted && dollars == null;
             signin.refuses(getString(limit ? R.string.no_limit : R.string.too_long));
@@ -364,6 +403,11 @@ public final class App extends Application implements Engine.Calls {
         }
         say(line, secret);
         draw();
+    }
+
+    private byte[] signinLine(BigDecimal dollars) {
+        Way way = signin.way;
+        return Line.signin(signin.url, way.saidAddress(), way.saidCert(), signin.user, dollars);
     }
 
     void signInCode(byte[] code) {
@@ -389,7 +433,11 @@ public final class App extends Application implements Engine.Calls {
         String state = word(m, "state");
         String text = word(m, "text");
         if (signin.passes(state)) return;
-        boolean other = signin.heard(state, word(m, "url"), word(m, "address"), text);
+        if (state.equals("ready") && text.isEmpty()) {
+            signin.knows(word(m, "url"), word(m, "address"), cert(m), word(m, "from"), word(m, "offer"));
+            if (signin.way.open && shown.isIn(Shown.What.ARENA)) asks(signin.url);
+        }
+        boolean other = signin.heard(state, text);
         if (shown.what() == Shown.What.ARENA) {
             if (other) {
                 draw();
@@ -407,13 +455,184 @@ public final class App extends Application implements Engine.Calls {
 
     private void certificate(JSONObject m) {
         if (signin.passes("ca")) return;
-        signin.looks(word(m, "sha256"), word(m, "name"), word(m, "text"));
+        signin.looks(word(m, "sha256"), word(m, "name"), !word(m, "kind").equals("own"), word(m, "text"));
         if (shown.what() == Shown.What.ARENA) {
             draw();
         } else {
             // Nobody looks: nobody can have compared it.
             trusts(false);
         }
+    }
+
+    // ---- "Connection": the IP address and the certificate, at the sign-in and in the settings ----
+
+    /** The way that is changed now, or null. */
+    Way way() {
+        if (shown.isIn(Shown.What.ARENA)) return signin.way;
+        return shown.isIn(Shown.What.CONNECTION) ? connection : null;
+    }
+
+    /** The Arena that is signed in to, as the settings show it; without a word when there is none. */
+    JSONObject arenaNow() {
+        JSONObject arena = settings.optJSONObject("arena");
+        return arena == null ? new JSONObject() : arena;
+    }
+
+    /** From the settings. Signed out there is nothing to change yet: the sign-in opens with it in sight. */
+    void connection() {
+        if (settings.optJSONObject("arena") == null) {
+            signin.way.open = true;
+            arena();
+            return;
+        }
+        connection = new Way();
+        fills(connection, arenaNow());
+        go(Shown.What.CONNECTION);
+    }
+
+    static void fills(Way way, JSONObject m) {
+        way.knows(word(m, "address"), cert(m), word(m, "from"), word(m, "offer"));
+    }
+
+    /** The certificate in a line of the engine's, or null. */
+    private static Cert cert(JSONObject m) {
+        JSONObject cert = m.optJSONObject("cert");
+        return cert == null ? null : certOf(cert);
+    }
+
+    private static Cert certOf(JSONObject m) {
+        return new Cert(word(m, "sha256"), word(m, "name"), m.optLong("until"), word(m, "kind"), word(m, "der"));
+    }
+
+    /** The engine is asked for the names of that address, unless it was already. */
+    void asks(String url) {
+        Way way = way();
+        if (way != null && way.asks(url)) say(Line.place(url));
+    }
+
+    private void names(JSONObject m) {
+        Way way = way();
+        if (way == null) return;
+        String gateway = word(m, "gateway");
+        String why = word(m, "text");
+        if (way.names(word(m, "url"), word(m, "name"), gateway, word(m, "cert"), why, word(m, "number"))) connects();
+    }
+
+    /** What stands under "Connection" is another now. */
+    private void connects() {
+        if (screen != null) screen.connect();
+    }
+
+    void pastes() {
+        if (way() != null) way().refused = "";
+        if (shown.cert(Shown.What.PASTE)) draw();
+    }
+
+    /** What a file holds, or what was pasted: the engine reads it. A private key may be in it: it is overwritten. */
+    void read(byte[] bytes) {
+        if (way() == null) {
+            Arrays.fill(bytes, (byte) 0);
+            return;
+        }
+        boolean signsIn = shown.isIn(Shown.What.ARENA);
+        say(Line.cert(signsIn ? signin.url : word(arenaNow(), "url")), bytes);
+    }
+
+    /** A file that could not be read. */
+    void unread() {
+        refuses(getString(R.string.cert_unread));
+    }
+
+    private void refuses(String why) {
+        Way way = way();
+        if (way == null) return;
+        way.refused = why;
+        if (shown.what() == Shown.What.PASTE) {
+            draw();
+        } else {
+            connects();
+        }
+    }
+
+    /** The engine's show_cert: what was read is shown before it counts for anything. */
+    private void looks(JSONObject m) {
+        if (word(m, "state").equals("refused")) {
+            refuses(word(m, "text"));
+            return;
+        }
+        if (!shown.cert(Shown.What.CERT)) {
+            // Nobody waits for it any more.
+            say(Line.certUse(word(m, "sha256"), false));
+            return;
+        }
+        way().refused = "";
+        looks = m;
+        looked = certOf(m);
+        draw();
+    }
+
+    /** What stands in the one that is there already. */
+    void facts(Cert cert) {
+        looks = null;
+        looked = cert;
+        if (shown.cert(Shown.What.CERT)) draw();
+    }
+
+    /** The person looked at it and says yes. */
+    void uses() {
+        Way way = way();
+        if (way == null || looks == null) return;
+        say(Line.certUse(looked.sha256, true));
+        looks = null;
+        way.uses(looked);
+        // Held against Arena's names: a warning stands beside it from now on.
+        way.again();
+        asks(shown.isIn(Shown.What.ARENA) ? signin.url : word(arenaNow(), "url"));
+        shown.back();
+        draw();
+    }
+
+    private void notUsed() {
+        if (looks != null) say(Line.certUse(looked.sha256, false));
+        looks = null;
+    }
+
+    /** That one is over: another file. */
+    void another() {
+        back();
+        if (screen != null) screen.picks();
+    }
+
+    void takesCertAway() {
+        Way way = way();
+        if (way == null) return;
+        say(Line.of("shell_cert_none").bytes());
+        way.takesAway();
+        connects();
+    }
+
+    void usesTheirs() {
+        Way way = way();
+        if (way == null) return;
+        way.usesTheirs();
+        connects();
+    }
+
+    /** The way that stands there now is tried and kept; anyway: kept without a try. */
+    void tries(boolean anyway) {
+        if (!runs || trying) return;
+        trying = true;
+        tried = null;
+        say(Line.connection(connection.saidAddress(), connection.saidCert(), anyway));
+        draw();
+    }
+
+    private void connected(JSONObject m) {
+        if (!trying) return;
+        trying = false;
+        tried = m;
+        if (word(m, "state").equals("ok")) connection.counts();
+        if (shown.what() == Shown.What.CONNECTION) draw();
     }
 
     // ---- the settings ----
@@ -428,7 +647,10 @@ public final class App extends Application implements Engine.Calls {
      */
     void forget(String what, String id) {
         if (!runs || !forgets.isEmpty()) return;
-        if (!what.equals("computer")) signin.ends();
+        if (!what.equals("computer")) {
+            signin.ends();
+            signin.way.leaves();
+        }
         forgets = what;
         say(Line.forget(what, id));
         draw();
@@ -586,6 +808,15 @@ public final class App extends Application implements Engine.Calls {
             case "show_ca":
                 certificate(m);
                 break;
+            case "show_place":
+                names(m);
+                break;
+            case "show_cert":
+                looks(m);
+                break;
+            case "show_connection":
+                connected(m);
+                break;
             case "show_notice":
                 // Its words are the engine's, and stay here: the notice has its own (Notices).
                 notice(!m.isNull("text"));
@@ -593,12 +824,17 @@ public final class App extends Application implements Engine.Calls {
             case "show_settings":
                 settings = m;
                 if (shown.what() == Shown.What.SETTINGS || shown.what() == Shown.What.ABOUT) draw();
+                if (shown.isIn(Shown.What.CONNECTION) && !connection.isChanged()) {
+                    fills(connection, arenaNow());
+                    connects();
+                }
                 break;
             case "show_forgotten":
                 forgotten(word(m, "what"));
                 break;
             case "show_newer":
                 newer = word(m, "version");
+                if (shown.what() == Shown.What.ABOUT) draw();
                 if (front) toast(getString(R.string.newer, newer));
                 break;
             case "show_fault":
@@ -626,7 +862,8 @@ public final class App extends Application implements Engine.Calls {
                 go(Shown.What.FORM);
                 break;
             case "arena":
-                arena();
+                signin.opens();
+                go(Shown.What.ARENA);
                 break;
             case "settings":
                 go(Shown.What.SETTINGS);
@@ -647,7 +884,7 @@ public final class App extends Application implements Engine.Calls {
         boolean question = !word(m, "kind").equals("pair");
         // One the person closed does not come back, and no sign-in and no pairing makes room for it.
         if (shown.isClosed(m.optLong("sheet"))) return;
-        leavesSignIn();
+        leaves();
         if (question) leavesDigits();
         // Title, rows and warning are what is asked, and what the person read. An answer on its way changes the state
         // and the line under the buttons at most.
@@ -666,6 +903,10 @@ public final class App extends Application implements Engine.Calls {
     private void fault(JSONObject m) {
         shown.anew();
         signin.ends();
+        signin.way.leaves();
+        connection.leaves();
+        looks = null;
+        trying = false;
         forgets = "";
         watched = false;
         main.postDelayed(letGo, LINGERS);

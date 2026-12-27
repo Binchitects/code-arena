@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The window's colours, by day: link is for words, accent for what is filled or drawn, never the other way round. -->
+<resources>
+    <color name="chrome">#E9EDF3</color>
+    <color name="panel">#F5F7FA</color>
+    <color name="editor">#FFFFFF</color>
+    <color name="raised">#FFFFFF</color>
+    <color name="input">#FFFFFF</color>
+    <color name="code">#EEF1F6</color>
+    <color name="button2">#E6EAF1</color>
+    <color name="button2_pressed">#D8DEE8</color>
+    <color name="line">#DBE0E8</color>
+    <color name="edge">#CCD3DD</color>
+    <color name="text">#12161D</color>
+    <color name="muted">#565E69</color>
+    <color name="link">#0859AC</color>
+    <color name="accent">#2474CF</color>
+    <color name="accent_pressed">#1F63B0</color>
+    <color name="on_accent">#FCFCFC</color>
+    <color name="row_pressed">#E2E3E6</color>
+    <color name="ok">#007100</color>
+    <color name="warn">#855F00</color>
+    <color name="danger">#A1260D</color>
+    <color name="ask_edge">#D9B868</color>
+</resources>

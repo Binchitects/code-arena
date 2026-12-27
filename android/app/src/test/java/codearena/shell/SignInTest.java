@@ -8,17 +8,34 @@ import org.junit.Test;
 
 public class SignInTest {
     private final SignIn signin = new SignIn();
+    private final Cert shop = new Cert("9f9f", "Shop CA", 1, "ca", "");
 
     @Test
     public void theComputersWordsFillWhatIsEmptyAndNothingElse() {
-        assertFalse("the picture stays", signin.heard("ready", "https://llm.example", "192.168.1.20", ""));
+        assertFalse("the picture stays", signin.heard("ready", ""));
+        signin.knows("https://llm.example", "192.168.1.20", shop, "SHOP-PC", "");
         assertEquals("https://llm.example", signin.url);
-        assertEquals("192.168.1.20", signin.address);
+        assertEquals("192.168.1.20", signin.way.address);
+        assertEquals("SHOP-PC", signin.way.from());
         SignIn typed = new SignIn();
-        typed.url = "other.example";
-        typed.heard("ready", "https://llm.example", "192.168.1.20", "");
+        typed.types("other.example");
+        typed.knows("https://llm.example", "192.168.1.20", shop, "SHOP-PC", "");
         assertEquals("other.example", typed.url);
-        assertEquals("another Arena's address is not this one's", "", typed.address);
+        assertEquals("another Arena's way is not this one's", "", typed.way.line());
+        typed.types("https://llm.example");
+        assertEquals("192.168.1.20 \u00b7 Shop CA", typed.way.line());
+    }
+
+    /** Signed out, nobody knows a way any more; what the person typed is theirs. */
+    @Test
+    public void aWayNobodyKnowsAnyMoreIsGone() {
+        signin.knows("https://llm.example", "192.168.1.20", shop, "SHOP-PC", "");
+        signin.knows("", "", null, "", "");
+        assertEquals("https://llm.example", signin.url);
+        assertEquals("", signin.way.line());
+        signin.way.types("10.0.0.7");
+        signin.knows("", "", null, "", "");
+        assertEquals("10.0.0.7", signin.way.address);
     }
 
     @Test
@@ -26,15 +43,15 @@ public class SignInTest {
         signin.user = "sara";
         signin.begins();
         assertEquals(SignIn.Step.WORKING, signin.step);
-        assertFalse(signin.heard("working", "", "", ""));
-        assertTrue(signin.heard("code", "", "", "Give the code."));
+        assertFalse(signin.heard("working", ""));
+        assertTrue(signin.heard("code", "Give the code."));
         assertEquals(SignIn.Step.CODE, signin.step);
         // The form's words from the computer come late: the code stays asked for.
-        assertFalse(signin.heard("ready", "https://llm.example", "", ""));
+        assertFalse(signin.heard("ready", ""));
         assertEquals(SignIn.Step.CODE, signin.step);
         assertEquals("Give the code.", signin.text);
-        assertTrue(signin.heard("working", "", "", ""));
-        assertTrue(signin.heard("done", "", "", ""));
+        assertTrue(signin.heard("working", ""));
+        assertTrue(signin.heard("done", ""));
         assertEquals(SignIn.Step.DONE, signin.step);
         signin.opens();
         assertEquals("the next one", SignIn.Step.FORM, signin.step);
@@ -45,7 +62,7 @@ public class SignInTest {
     public void whatFailedSaysWhyAndKeepsWhatWasTyped() {
         signin.url = "llm.example";
         signin.begins();
-        assertTrue(signin.heard("failed", "", "", "The user name or the password is not right."));
+        assertTrue(signin.heard("failed", "The user name or the password is not right."));
         assertEquals(SignIn.Step.FORM, signin.step);
         assertEquals("The user name or the password is not right.", signin.text);
         assertEquals("llm.example", signin.url);
@@ -57,7 +74,7 @@ public class SignInTest {
         assertFalse("nothing went on", signin.leaves());
         signin.user = "sara";
         signin.begins();
-        signin.looks("9f9f", "Shop CA", "Nobody on this phone knows this CA.");
+        signin.looks("9f9f", "Shop CA", true, "Nobody on this phone knows this CA.");
         assertEquals("9f9f", signin.sha256);
         assertTrue(signin.leaves());
         assertFalse("once", signin.leaves());
@@ -81,11 +98,11 @@ public class SignInTest {
     @Test
     public void signedOutTheFormIsThereAgain() {
         signin.ends();
-        signin.heard("working", "", "", "");
+        signin.heard("working", "");
         assertEquals(SignIn.Step.WORKING, signin.step);
-        assertTrue(signin.heard("ready", "", "", "Signed out."));
+        assertTrue(signin.heard("ready", "Signed out."));
         assertEquals(SignIn.Step.FORM, signin.step);
         assertEquals("Signed out.", signin.text);
-        assertFalse(signin.heard("something new", "", "", ""));
+        assertFalse(signin.heard("something new", ""));
     }
 }

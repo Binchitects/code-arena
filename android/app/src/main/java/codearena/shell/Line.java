@@ -16,10 +16,10 @@ final class Line {
     private static final int LINK = 512;
     private static final int NAME = 64;
 
-    /** Of Arena's address, of a user's name, of the network address, and of words shared into the app. */
+    /** Of Arena's address, of a user's name, of the IP address, and of words shared into the app. */
     private static final int SHORT = 512;
 
-    private static final int NETWORK = 64;
+    private static final int NUMBER = 64;
     private static final int WORDS = 64 * 1024;
 
     /** Where Android keeps the system's certificates: the first from Android 14 on, the second before it. */
@@ -116,17 +116,49 @@ final class Line {
         return of("shell_link").put("url", url).bytes();
     }
 
-    /** Signing in with a password, which goes beside the line; null when a field is longer than the engine takes. */
-    static byte[] signin(String url, String address, String user, BigDecimal budget) {
-        if (size(url) > SHORT || size(address) > NETWORK || size(user) > SHORT) return null;
-        return of("shell_signin").put("url", url).some("address", address).put("user", user).put("budget", budget)
-                .bytes();
+    /**
+     * Signing in with a password, which goes beside the line; null when a field is longer than the engine takes. address
+     * and cert, the way there: null for one that is as it was.
+     */
+    static byte[] signin(String url, String address, String cert, String user, BigDecimal budget) {
+        if (isLong(url, address) || size(user) > SHORT) return null;
+        return of("shell_signin").put("url", url).way(address, cert).put("user", user).put("budget", budget).bytes();
     }
 
     /** Signing in with a key, which goes beside the line; null as with signin. */
-    static byte[] key(String url, String address) {
-        if (size(url) > SHORT || size(address) > NETWORK) return null;
-        return of("shell_key").put("url", url).some("address", address).bytes();
+    static byte[] key(String url, String address, String cert) {
+        if (isLong(url, address)) return null;
+        return of("shell_key").put("url", url).way(address, cert).bytes();
+    }
+
+    /** Another way to the Arena that is signed in to; anyway: without trying it. */
+    static byte[] connection(String address, String cert, boolean anyway) {
+        Line line = of("shell_connection").way(address, cert == null ? "keep" : cert);
+        return anyway ? line.put("anyway", true).bytes() : line.bytes();
+    }
+
+    /** Arena's address as it stands there, asked for its names; null for one that is too long to be one. */
+    static byte[] place(String url) {
+        return isLong(url, null) ? null : of("shell_place").put("url", url).bytes();
+    }
+
+    /** A certificate, whose bytes go beside the line, for the Arena with that address. */
+    static byte[] cert(String url) {
+        return isLong(url, null) ? of("shell_cert").bytes() : of("shell_cert").some("url", url).bytes();
+    }
+
+    static byte[] certUse(String sha256, boolean yes) {
+        return of("shell_cert_use").put("sha256", sha256).put("use", yes ? "yes" : "no").bytes();
+    }
+
+    private static boolean isLong(String url, String address) {
+        return size(url) > SHORT || (address != null && size(address) > NUMBER);
+    }
+
+    private Line way(String address, String cert) {
+        if (address != null) put("address", address);
+        if (cert != null) put("cert", cert);
+        return this;
     }
 
     /** What the person typed as dollars a month, in whichever digits; null: that is no such number. */

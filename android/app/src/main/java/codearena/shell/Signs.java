@@ -56,6 +56,27 @@ final class Signs {
         return all.toString();
     }
 
+    /** The same in four lines of eight pairs, as it is compared with the one on another screen. */
+    static String lines(String hex) {
+        StringBuilder all = new StringBuilder();
+        for (int i = 0; i < hex.length(); i += 16) {
+            if (i > 0) all.append('\n');
+            all.append(number(hex.substring(i, Math.min(i + 16, hex.length()))));
+        }
+        return all.toString();
+    }
+
+    /** Its beginning and its end: enough to know one that was looked at before, and never to say yes by. */
+    static String brief(String hex) {
+        if (hex.length() < 12) return number(hex);
+        return number(hex.substring(0, 6)) + " \u2026 " + number(hex.substring(hex.length() - 4));
+    }
+
+    /** For a reader of the screen: pair by pair, each sign of it by itself. */
+    static String aloud(String hex) {
+        return number(hex).replaceAll("(?<=[0-9A-F])(?=[0-9A-F])", " ").replace(":", ", ");
+    }
+
     /** Whether the end of what is that high was in sight in a room of that height, scrolled to at. */
     static boolean atEnd(int at, int room, int high, int slack) {
         return high > 0 && room > 0 && at + room + slack >= high;

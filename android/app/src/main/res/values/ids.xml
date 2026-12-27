@@ -18,4 +18,16 @@
     <item name="arena_go" type="id" />
     <item name="ca_number" type="id" />
     <item name="ca_yes" type="id" />
+    <item name="connection" type="id" />
+    <item name="connection_go" type="id" />
+    <item name="cert_text" type="id" />
+    <item name="cert_file" type="id" />
+    <item name="cert_paste" type="id" />
+    <item name="cert_read" type="id" />
+    <item name="cert_yes" type="id" />
+    <item name="bar_back" type="id" />
+    <item name="bar_close" type="id" />
+    <item name="open_about" type="id" />
+    <item name="open_licences" type="id" />
+    <item name="scroll" type="id" />
 </resources>
