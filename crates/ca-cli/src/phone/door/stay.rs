@@ -217,7 +217,8 @@ async fn stay(paths: ca_core::Paths, desk: Arc<dyn Desk>, mut program: Program) 
                 }
                 Some((Verb::Room, line)) => {
                     let on = crate::phone::on(&settings(&paths));
-                    let room = !on || !house.desk().works();
+                    // What a phone asked this moment may begin work: it is not taken for none.
+                    let room = !on || !(house.desk().works() || house.desk().asked());
                     answer(&line, &json!({"ok": true, "version": ca_core::VERSION, "room": room}));
                     if room {
                         break (End::Over, if on { "newer" } else { "off" });
