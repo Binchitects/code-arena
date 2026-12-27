@@ -157,11 +157,13 @@ pub fn start(p: &mut Prepared, app: &crate::app::App) {
     }
 }
 
-/// The project a session of this folder is to be in: its own, else the folder's last, else `arena.project` (by its id).
+/// The project a session of this folder is to be in: its own, else the folder's last, else `arena.project` (by its id),
+/// else on a host that of the window's computer.
 pub fn kept_or_set(app: &crate::app::App, session: &str, folder: &str) -> Option<Chosen> {
     remembered(&app.paths.data, session, folder).or_else(|| {
-        let id = app.settings.string(&ca_settings::schema::ARENA_PROJECT)?.trim().to_string();
-        (!id.is_empty()).then(|| Chosen { name: id.clone(), id })
+        let set = app.settings.string(&ca_settings::schema::ARENA_PROJECT).map(|id| id.trim().to_string());
+        let id = set.filter(|id| !id.is_empty()).or_else(crate::remote_face::given_project)?;
+        Some(Chosen { name: id.clone(), id })
     })
 }
 
@@ -242,6 +244,7 @@ pub async fn hold_alone(app: &crate::app::App, gateway: &ca_llm::Gateway, folder
 /// Whether a session on `model` is on Arena's models (not one of the person's own providers').
 pub fn on_arenas_models(gateway: &ca_llm::Gateway, model: &str) -> bool {
     gateway.has_arena()
+        && !crate::remote_way::there::providers_alone()
         && !gateway.providers().any(|pr| model.strip_prefix(pr.name.as_str()).is_some_and(|m| m.starts_with(':')))
 }
 

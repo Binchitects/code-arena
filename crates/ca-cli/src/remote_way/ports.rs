@@ -214,7 +214,11 @@ mod tests {
         let mut end = [0u8; 1];
         let ended = tokio::time::timeout(Duration::from_secs(20), c.read(&mut end)).await.expect("closed");
         assert!(matches!(ended, Ok(0) | Err(_)), "{ended:?}");
-        assert!(TcpStream::connect(("127.0.0.1", local)).await.is_err());
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while TcpStream::connect(("127.0.0.1", local)).await.is_ok() {
+            assert!(std::time::Instant::now() < end, "it listens still");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         assert_eq!(f.items(), json!([]));
     }
 

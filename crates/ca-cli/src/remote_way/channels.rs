@@ -221,6 +221,11 @@ impl Channels {
         self.lock().up
     }
 
+    /// The number of the present link, or of the last.
+    pub fn link(&self) -> u64 {
+        self.lock().link
+    }
+
     /// Opens a channel for `what`.
     pub fn open(self: &Arc<Self>, what: &Value) -> Result<Channel, Shut> {
         let mut s = self.lock();
@@ -249,14 +254,17 @@ impl Channels {
     }
 
     /// A word of the line's own (channel 0), said before any data.
-    pub fn say(&self, mut word: Value) {
+    pub fn say(&self, word: Value) {
         let mut s = self.lock();
         if !s.up {
             return;
         }
-        word["ch"] = json!(0);
-        word["type"] = json!("way");
-        s.words.push_back(word.to_string());
+        // What it is stands first: the other end looks at a line's start alone.
+        let mut line = json!({"type": "way", "ch": 0});
+        if let (Some(l), Value::Object(w)) = (line.as_object_mut(), word) {
+            l.extend(w);
+        }
+        s.words.push_back(line.to_string());
         drop(s);
         self.more.notify_waiters();
     }
@@ -652,9 +660,10 @@ impl Watch {
         loop {
             let mut room = std::pin::pin!(self.room.notified());
             room.as_mut().enable();
-            let s = self.of.all.lock();
-            let there = s.up && s.link == self.of.link && s.open.get(&self.of.ch).is_some_and(|c| !c.said);
-            drop(s);
+            let there = {
+                let s = self.of.all.lock();
+                s.up && s.link == self.of.link && s.open.get(&self.of.ch).is_some_and(|c| !c.said)
+            };
             if !there {
                 return;
             }

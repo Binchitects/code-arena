@@ -24,7 +24,7 @@
 //!   taken, or there is nothing left to stop (false); null: the driver did not answer, and is to be asked again.
 //!
 //! Between the relay and the held driver, on its socket (`drivers/PID.sock` of the data folder, its owner's alone), one
-//! line each: `hold_hello{protocol, version, session, key, arena?, stop?, only?, end?}` or, from `code-arena sessions
+//! line each: `hold_hello{protocol, version, session, key, arena?, ca?, way?, door?, project?, stop?, only?, end?}` or, from `code-arena sessions
 //! --stop`, `hold_stop{session}`; answered by `hold_welcome{took, keeps_min}` and then the session's own lines, by
 //! `hold_done`, or by `hold_refused{why}`: `key` (`other`: not the key either, and the session's own window is linked),
 //! `version`, `session`, `ending`, `linked` (to `hold_stop`: its window is there to stop it).
@@ -78,7 +78,8 @@ impl Work {
 
 impl Area for Here {
     /// Both are the holder's own (a face that sends one changes nothing): `hold_look` has the driver say what it works
-    /// on, `hold_key` has the session taken up with the Arena key the new link brought, or without the one before.
+    /// on, `hold_key` has the session taken up with the Arena key the new link brought, or without the one before; or the
+    /// way the window says to ask from now on (`remote_way`).
     const MESSAGES: &'static [(&'static str, Rule)] = &[("hold_look", Rule::Turn), ("hold_key", Rule::Latest)];
 
     fn start(sh: &Shared) {
@@ -106,10 +107,13 @@ impl Area for Here {
         if kind(m) != "hold_key" {
             return false;
         }
+        let said = crate::remote_way::there::current().is_some_and(|t| t.way_changed());
         #[cfg(unix)]
-        if host::current().is_some_and(|h| h.key_changed()) {
+        if host::current().is_some_and(|h| h.key_changed()) || said {
             crate::ide_account::key_changed(ctx).await;
         }
+        #[cfg(not(unix))]
+        let _ = said;
         let _ = ctx;
         true
     }
