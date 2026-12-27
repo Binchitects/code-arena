@@ -293,13 +293,13 @@ The window always says why. **Show Log** has ssh's whole answer. What you may se
 |---|---|---|
 | ... is not a host this computer can find | The name is wrong, or known only inside a VPN | Look at the spelling; switch the VPN on |
 | ... could not be reached | No answer at that address and port | Is the host on? Is it another port (`sara@devbox:2222`)? A firewall? |
-| devbox's key is not the one this computer knows | The host was installed anew, **or somebody is between you and it** | Ask whoever looks after it. Only if it was installed anew: the command shown removes the old key, then **Reconnect** |
-| Permission denied | The user name, the password or the key is not one the host takes | Try `ssh sara@devbox` in a terminal. If that fails too, it is between you and the host |
+| The key of devbox is not the one this computer knows | The host was installed anew, **or somebody is between you and it** | Ask whoever looks after it. Only if it was installed anew: the command shown removes the old key, then **Reconnect** |
+| ... did not let you in | The user name, the password or the key is not one the host takes | Try `ssh sara@devbox` in a terminal. If that fails too, it is between you and the host |
 | This computer's ssh ... cannot ask through a window | ssh is older than 8.4 | Update it, or use [a key held by ssh-add](#a-key-so-that-nothing-is-asked) |
 | devbox stopped waiting for the answer | A question was open too long | **Reconnect** |
 | Permission denied, with `mkdir` or a path | Your home folder there cannot be written, or is full | Ask the host's administrator |
 | The program was put there but may not run in that folder | The home folder forbids programs (`noexec`) | Ask for a folder where programs may run |
-| ended the same way 3 times | Code Arena there starts and ends at once; its last words are shown | Mend what they name, then **Reconnect** |
+| ... It ended so 3 times | Code Arena there starts and ends at once; its last words are shown | Mend what they name, then **Reconnect** |
 | Another window took this session up | The session is open in another window | **Reconnect** takes it back here |
 | Not signed in to an Arena, on your computer or on this host | Nobody can ask a model | The button at the top signs in on your computer; the host needs nothing |
 | Your computer, which asks the models for this host, could not ask the gateway | *Your* computer has no way to Arena | Your network or VPN; then send the message again |

@@ -77,14 +77,19 @@ all of this is there only when both hellos have `"holds":true`.
 
 A window on a host may carry more than the session on its one connection: the host's models asked through the window's
 computer, the host's ports opened there, its files read. The protocol number is the same. An editor's client never says
-these fields, and the driver never says them to it. No side says them yet: the names are kept for this.
+these fields, and the driver never says them to it.
 
 - The driver's hello: `"way":true` (it takes `way` lines), `"own_login":BOOL` (it is signed in to Arena by itself).
 - The window's hello: `"way":true`; `"door":{...}` (what the driver may ask through the window's computer: Arena's address
   and those of its gateway and tools, and the person's own providers by name, never a key); `"project"` (the Arena project,
   for a folder that has none); and beside a lent `arena`, `"ca"` (the certificate Arena is known by).
-- `{"type":"way","ch":N,...}` with `open`, `data` (base64), `took`, `end` or `error`: a piece of channel N. Such a line goes
-  only when both hellos said `way`, and is no message of the session's.
+- `{"type":"way","ch":N,...}` with `open`, `head`, `data` (base64), `took`, `end` or `error`: a piece of channel N. The
+  window's numbers are odd and the host's even. Channel 0 is the line's own: `took:N` (N bytes have arrived), `hello{...}`
+  (the window's fields said anew after a new choice) and `login:BOOL` (the person signed in or out on the host). Such a line
+  goes only when both hellos said `way`, and is no message of the session's.
+- The driver's `ports{"items":[{"port":N,"program":NAME,"offer":BOOL}]}`: what programs of the session listen on at the
+  host's localhost; `offer`: the window may ask once whether to open it. `ports_never{"port":N}` from the window: not
+  offered in this folder again.
 
 `--folders` (with `--stdio`): no session; only `folders{path,files,key}` and `recent_folders{key}` are answered.
 
@@ -164,6 +169,8 @@ person reads them (the first character of a file is line 1, column 1; the editor
 
 ## Attached files, pictures and mentions
 
+- `no_model_text` in `state` and `status`: why the session has no model, in words for the person; null while it has one. A
+  `send` without a model is answered `refused{of:"send", key, reason}`.
 - `state.attach{arena, most_bytes, pictures?}`: with `arena: true` any file may be attached (Arena reads it). With
   `pictures: true` (only without Arena) pictures alone may be: PNG, JPEG, GIF and WebP, known by their first bytes. With
   neither, nothing is attached. `most_bytes` is the most one file may hold.

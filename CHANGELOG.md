@@ -19,6 +19,9 @@ Sections used:
 
 ### :rocket: Epics and highlights
 
+- **Work on another computer over SSH, with nothing set up there.** Type `sara@devbox`, answer what ssh asks in the window,
+  choose a folder. The host needs no Code Arena, no internet and no sign-in to Arena: your models are asked through your
+  computer, and your key stays with you.
 - **The model sees your screen, when you let it.** Say "take a screenshot and tell me what you see", or type
   `/screenshot`.
 - **The model sees the pictures its tools make**: a file it reads, a page it opened, a virtual machine's screen, what an
@@ -60,6 +63,39 @@ Pictures and the model
   oldest of these are no longer sent: each is named, and the model can read its file again. Pictures you attached stay.
 - The model menu shows "Sees images" or "Cannot see images" once Code Arena has found out.
 
+Another computer, over SSH
+
+- What ssh asks is asked in the window: whether a new host is the right one, a password, the passphrase of a key, and what
+  the host itself wants to know, a code for example. What the host says is marked as the host's words. What you type goes
+  to ssh and is not saved; with a tick, a password or passphrase is used again if the connection drops, until the window
+  closes.
+- You sign in once for each window. Before, opening a folder signed in four times, and six when Code Arena had to be sent.
+- A window on a host opens at once and shows how far it is: connecting, signing in, Code Arena there, the folder. When
+  something fails it says why and what to do, and Connect to SSH Host shows it beside a host you have used.
+- The build of Code Arena for the host is downloaded to your computer when it is not here yet, checked, and sent once you
+  say yes. A later version is sent without a new question. Builds for macOS hosts are included; no Mac was tried as a host
+  yet.
+- The folder is chosen in the window, and a new one can be made there. `code-arena ide --ssh HOST` without a folder asks for
+  one too; before, it opened the host's home folder.
+- **Model for This Host...** in the status bar says how a host's models are asked: through your computer, with Arena's tools
+  too, with your key lent to the host, with the host's own login, or not at all. A change counts at once. A host that has a
+  login goes on using it, and `remote.sendKey` keeps its meaning.
+- When the connection drops in the middle of an answer, the question is asked again as soon as it is back. While models are
+  asked through your computer the task on the host waits for it; commands there go on.
+- A web server you start on a host is noticed, with its port and program, and opened or forwarded with a click. This works
+  on hosts that forbid port forwarding too, and without another sign-in. A port you refuse is not offered again in that
+  folder.
+- A window on a host looks like your other windows: this computer's theme, fonts, zoom, accessibility settings, PET and
+  keys. The Settings view marks what is kept on this computer.
+- The agent, tasks and language servers on a host find the programs your terminal there finds: Code Arena takes over what
+  `~/.bashrc`, `~/.zshrc` or `~/.profile` set. A login shell that takes longer than 5 seconds is left, and the window says so.
+- With no model on a host, the banner has the buttons to sign in on your computer or on the host.
+- A key you lend to a host takes along the certificate your Arena is known by, and your Arena project is used for a host's
+  folder that has none.
+- [docs/ssh.md](docs/ssh.md) is about all of this, for somebody who has never done it. It is in the Help menu.
+
+Known limit: a host that runs Windows is recognised and cannot be used yet.
+
 ### :bug: Bugs fixed
 
 - One picture that is too large or broken no longer counts against the next one, and no longer takes the pictures the
@@ -68,11 +104,18 @@ Pictures and the model
   session's own model looks at it, or the question is asked with the picture's name.
 - A server that refuses the thinking level is no longer taken for one that refuses pictures when its words speak of
   images: the nearest level is sent, and the pictures stay in the question.
-- A window on an SSH host says why it is not connected: an unknown host key, a password it cannot ask for, no build of Code
-  Arena there. Before, it showed the grey shape of a window and nothing else. The whole reason is shown, with
+- A window on an SSH host that could not connect showed the grey shape of a window and nothing else. It says why, with
   **Reconnect**, and the commands it names have the host's port.
 - When Code Arena on an SSH host ends the same way three times, the window waits for you. Before, it signed in to the host
   again and again.
+- A host whose key has changed is said to be one, with the command that removes the old key.
+- After a dropped connection to a host, the session could answer up to five seconds late.
+- "The gateway lists no model for your key" was also said when no gateway had answered. Now the words say what is wrong, and
+  on a host which of the two computers could not ask.
+- A message sent while there was no model was lost. Its words go back into the box; where that cannot be done, the notice has
+  them. When the gateway could not be asked before, it is asked once more first.
+- An address in a chat or a page is opened only when it is a web or mail address. Before, one that was a path could open a
+  file or a program of this computer's.
 
 ## v2.13.0 (2026-12-27)
 

@@ -21,6 +21,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [checks.md](checks.md) | What counts as a check at a turn's end, which tests a change reaches, coverage of the changed lines, flaky tests, the last passing state |
 | [undo.md](undo.md) | `/rewind`, `/plan undo` and **Agent changes**: what goes back, after a restart too, and what does not |
 | [reliability.md](reliability.md) | What survives a power cut, a kill, a full disk or an outage, backup and restore, and what does not |
+| [ssh.md](ssh.md) | Working on another computer over SSH: what to type, what you are asked, who asks the model, what goes over the line and what never does, ports, when something stops |
 | [worktrees.md](worktrees.md) | Sub-agents that change files at the same time, each in a git worktree of its own: asking for it, how the changes come back, what is kept |
 | [best.md](best.md) | `/best N TASK`: a task tried two to four times, each in a git worktree; you pick one or none |
 | [upgrades.md](upgrades.md) | `/upgrade`: which dependencies are out of date or have an advisory, where the code uses them, and upgrading them one at a time with the check after each |
