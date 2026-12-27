@@ -21,6 +21,12 @@ NO_TEXT = {".rs", ".py", ".toml", ".json", ".html"}
 # Not a Rust package: what else is in the app. Each: its name, its licence, whose it is.
 ZXING = ("ZXing 3.5.4 (com.google.zxing:core)", "Apache-2.0", "Copyright the ZXing authors")
 RUST = ("The Rust standard library", "MIT OR Apache-2.0", "Copyright the Rust project's contributors")
+# The font alone is in the app; what is said of it stands beside it for the window too (crates/ca-native/assets/NOTICE).
+CODICONS = (
+    "Codicons\n\nThe signs of this app are drawn with the font codicon.ttf (https://github.com/microsoft/vscode-codicons), "
+    "unchanged.\nCopyright (c) Microsoft Corporation. Licensed under the Creative Commons Attribution 4.0 International "
+    "licence:\nhttps://creativecommons.org/licenses/by/4.0/"
+)
 SQLITE = "SQLite\n\nThe authors of SQLite gave it to everybody: it is in the public domain and has no licence."
 
 
@@ -102,7 +108,7 @@ def write(metadata: dict, ours: str, solid: str, solid_version: str) -> str:
     parts = [f"Code Arena\n\n{lines(ours)}"]
     for names, text in sorted(groups.values(), key=lambda group: group[0][0].lower()):
         parts.append(f"{', '.join(names)}\n\n{lines(text)}")
-    parts.append(SQLITE)
+    parts += [CODICONS, SQLITE]
     return "\n\n* * *\n\n".join(parts) + "\n"
 
 
@@ -147,6 +153,7 @@ def tried() -> None:
         assert parts[0] == "Code Arena\n\nours", parts[0]
         assert parts[1].startswith("a 1.0.0, b 1.0.0\n\nCopyright a"), "the same words are there once"
         assert "bare 1.0.0, bare's author" in text and ZXING[0] in text and "solid-js 1.9.20" in text and "SQLite" in text
+        assert "codicon.ttf" in text and "creativecommons.org/licenses/by/4.0" in text
         for not_in_it in ("the macro's", "the build script's", "nobody's need"):
             assert not_in_it not in text, not_in_it
         metadata["packages"][3]["license"] = None

@@ -46,7 +46,7 @@ jobs:
           if [ "$PUSHED_TO_MAIN" = true ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             # The crates are those scripts/phone-tree.sh finds in the app's library.
             git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -qE \
-              '^(android/|web/|scripts/(android-[a-z]+\.(sh|py)|phone-tree\.sh)$|crates/ca-(phone|phone-jni|arena|core|llm|net|settings)/|crates/ca-cli/tests/fixtures/phone(_qr)?/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/android\.yml$)' ||
+              '^(android/|web/|scripts/(android-[a-z]+\.(sh|py)|phone-tree\.sh)$|crates/ca-(phone|phone-jni|arena|core|llm|net|settings)/|crates/ca-cli/tests/fixtures/phone(_qr)?/|crates/ca-native/assets/codicon\.ttf$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/android\.yml$)' ||
               build=false
           fi
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
@@ -125,6 +125,7 @@ jobs:
           libraries=$(unzip -Z1 "$apk" | grep '\.so$' | sort | tr '\n' ' ')
           [ "$libraries" = "lib/arm64-v8a/libca_phone_jni.so lib/x86_64/libca_phone_jni.so " ] || { echo "::error::libraries in the APK: $libraries"; exit 1; }
           unzip -Z1 "$apk" | grep -qx 'assets/page/phone.html'
+          unzip -Z1 "$apk" | grep -qx 'assets/codicon.ttf'
           cp "$apk" "$RUNNER_TEMP/code-arena-android-debug.apk"
           ls -l "$RUNNER_TEMP/code-arena-android-debug.apk"
       # Kept before the release's way is tried below: a signing that fails must not take the try-out app with it.

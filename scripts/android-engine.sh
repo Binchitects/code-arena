@@ -2,7 +2,8 @@
 # Builds the Android app's engine (crates/ca-phone-jni) with the NDK and puts it where the Android plugin takes it from:
 #   android/app/src/main/jniLibs/arm64-v8a/      every build
 #   android/app/src/debug/jniLibs/x86_64/        try-out builds alone, for the emulator
-# and beside it the licences of what the app is made of, for its About: android/app/src/main/assets/licences.txt.
+# and beside it the licences of what the app is made of, for its About, and the font its signs are drawn with:
+#   android/app/src/main/assets/licences.txt and codicon.ttf
 # Usage: scripts/android-engine.sh [arm64|x86_64]...   (both without a word)
 # Wants python3, web/node_modules (npm ci), the NDK below under $ANDROID_HOME/ndk (or CODE_ARENA_NDK, its folder) and Rust's own library for the targets:
 #   rustup target add aarch64-linux-android x86_64-linux-android
@@ -35,6 +36,8 @@ lib=libca_phone_jni.so
 mkdir -p "$target_dir"
 cargo metadata --locked --format-version 1 --filter-platform aarch64-linux-android > "$target_dir/android-metadata.json"
 python3 scripts/android-licences.py "$target_dir/android-metadata.json" android/app/src/main/assets/licences.txt
+# The window's own signs (crates/ca-native/assets/NOTICE).
+cp crates/ca-native/assets/codicon.ttf android/app/src/main/assets/codicon.ttf
 
 for abi in "$@"; do
   case "$abi" in

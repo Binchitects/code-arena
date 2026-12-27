@@ -45,10 +45,11 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
 
-// The library, the licences and the page are made before Gradle runs: without them the app would be built and could not start.
+// The library, the licences, the signs and the page are made before Gradle runs: without them the app would be built and could not start.
 def made = [
     (file('src/main/jniLibs/arm64-v8a/libca_phone_jni.so')): 'run scripts/android-engine.sh first',
     (file('src/main/assets/licences.txt'))                 : 'run scripts/android-engine.sh first',
+    (file('src/main/assets/codicon.ttf'))                  : 'run scripts/android-engine.sh first',
     (file('src/main/assets/page/phone.html'))              : 'build the page first: cd web && npx vite build --mode android',
 ]
 tasks.matching { it.name == 'preBuild' }.configureEach {
