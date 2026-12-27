@@ -188,21 +188,55 @@ and spends your credit, and it could also read and change your memories and skil
 models alone, but Arena has no key that can do less. That is why it has a limit of money. On the phone it is kept only
 encrypted by the phone's keystore. The computer never gives the phone its own key.
 
-**The connection to Arena** is https only, and no redirect is followed. A private Arena's name is often known to its own
-computer alone; then give the number of that computer as its network address. The certificate is still checked for Arena's
-name, for `DOMAIN` and for `gateway.DOMAIN`, so another machine at that address is refused.
+**The connection to Arena** is https only, and no redirect is followed. Arena has two names: `DOMAIN`, which you type, and
+`gateway.DOMAIN` beside it. Its certificate has to be good for both. An Arena in your own network often has names that no
+phone can find, and a certificate that no phone knows. For both there is **Connection**: in the sign-in under Arena's address,
+and in the app's settings, where it can be changed while you are signed in.
 
-If nobody on the phone knows who made Arena's certificate, the app shows the SHA-256 of its CA and waits. Nothing was sent
-until then, not your name either. Trust it only when the number is the same as that of your Arena's CA file, on the machine
-where you have it:
+- **IP address**: of the computer Arena runs on, such as `192.168.1.20`. Both names are then looked for there. The
+  certificate is still checked for the names, so another machine at that address is refused.
+- **Certificate**: from a file, or its text pasted: that of the CA (certificate authority) that made Arena's, or the
+  server's own when it is self-signed. PEM or DER, a chain too, 64 KB at most. The app shows whom it is for, who made it,
+  until when it is good and its SHA-256, and it counts only once you have pressed **Use it**. It counts for this Arena
+  alone. One that is expired is refused. So is a file with a private key in it, and nothing of it is kept: that key belongs on
+  the server and nowhere else.
 
-    openssl x509 -in CA-FILE -outform DER | openssl dgst -sha256
+In the settings **Save and try it** connects to both names and sends nothing. What does not work stays as it was, unless you
+press **Keep it all the same**, for an Arena that is off just now.
+
+If the phone is paired with a computer that uses the same Arena, the app takes both from there by itself, and says so. What you
+set yourself stays, and the computer's certificate can be had back with one press.
+
+If you gave no certificate and nobody on the phone knows who made Arena's, the app shows the SHA-256 of its CA, or of the
+server's own when it is self-signed, and waits. Nothing was sent until then, not your name either. Trust it only when the number
+is the same as that of the file on the machine where you have it:
+
+    openssl x509 -in FILE -noout -fingerprint -sha256
 
 A computer whose Code Arena uses this Arena already says it too: `code-arena phone status` prints the SHA-256 of the CA it
 trusts for it, as the app shows it. It prints none where that is the system's own.
 
-An Arena that does not send its CA along cannot be compared so, and is refused: pair a computer that uses this Arena first,
-which brings the certificate.
+An Arena that does not send its CA along cannot be compared so, and is refused: give the CA's file under Connection, or pair a
+computer that uses this Arena first, which brings it.
+
+### Trying it in your own network
+
+With an Arena on a computer beside you, say at `192.168.1.20`, that you call `arena.home`:
+
+1. Make a certificate for its two names, and give it with its key to the server that answers for Arena:
+
+       openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout arena.key -out arena.crt \
+         -subj "/CN=arena.home" -addext "subjectAltName=DNS:arena.home,DNS:gateway.arena.home"
+
+2. Bring `arena.crt` to the phone, or its text. **Never `arena.key`.**
+3. In the app: **Sign in to Arena**, `arena.home` as its address, and under **Connection** the IP address `192.168.1.20` and the
+   certificate.
+4. Compare the SHA-256 it shows with what the command above says of `arena.crt`, and press **Use it**.
+
+The phone has to be in the same network. No name has to be known to your router, and nothing is changed in Android's settings.
+
+An Arena cannot be used by its number alone: `192.168.1.20` in the place of its name is not taken, as there is no `gateway.` of a
+number. The app then offers to move the number to the IP address, and you give the name.
 
 The app takes the certificates that came with Android, from the system's own folder. **One you switched off in Android's
 settings is still trusted by the app**, and one you added there by hand is not.
@@ -248,6 +282,7 @@ place, your contacts or the microphone.
 - The last list, the last 10 turns of the 30 newest sessions and those of each session you opened, so that they can be read
   without a network. 100 MB at most; what was not looked at for longest goes first.
 - What you wrote and did not send, and answers of Arena's that are not in Arena yet.
+- Arena's address, and the IP address and the certificate you gave for it. A certificate is no secret.
 - Arena's key, encrypted, and the two keys of the pairing, which cannot be read out of the phone's keystore.
 
 The app's settings have a switch for the copies. Off, they go at once and none is written any more. What you wrote and nobody
