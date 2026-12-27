@@ -92,6 +92,10 @@ async fn answers_models(server: &MockServer, with: ResponseTemplate) {
     Mock::given(path("/v1/models")).respond_with(with).mount(server).await;
 }
 
+fn kind(v: &Value) -> &str {
+    v["type"].as_str().unwrap_or("")
+}
+
 fn no_model(v: &Value, begins: &str) -> bool {
     v["type"] == "status" && v["no_model_text"].as_str().is_some_and(|t| t.starts_with(begins))
 }
@@ -104,12 +108,17 @@ async fn a_message_with_nobody_to_say_the_models_asks_again_and_then_goes_back_i
     ide.say(json!({"type": "state"})).await;
     ide.until(|v| v["no_model"] == true && no_model(v, "The gateway could not be asked for its models")).await;
     ide.say(json!({"type": "send", "text": "look at this", "key": "k-1"})).await;
-    // It waits while they are asked for again; still nobody says them: its words are given back, by its key.
-    let (_, _) = ide.until(|v| v["type"] == "queued" && v["text"] == "look at this").await;
-    let (refused, said) = ide.until(|v| v["type"] == "refused").await;
-    assert_eq!((&refused["of"], &refused["key"]), (&json!("send"), &json!("k-1")), "{refused}");
+    // It waits while they are asked for again; still nobody says them: its words are given back, by its key. A face
+    // forgets the words of a message once it was in the queue, or `took`: it is told neither.
+    let (refused, said) = ide.until(|v| ["refused", "queued", "queue", "took"].contains(&kind(v))).await;
+    assert_eq!((kind(&refused), &refused["of"], &refused["key"]), ("refused", &json!("send"), &json!("k-1")));
+    assert!(said.contains("Your message waits for that.") && !said.contains("look at this"), "{said}");
     assert!(said.contains("The gateway could not be asked for its models"), "{said}");
     assert!(!said.contains("lists no model"), "{said}");
+    // The browser's page gives no key: it cannot find the words again, and the notice has them.
+    ide.say(json!({"type": "send", "text": "look at that"})).await;
+    let (_, said) = ide.until(|v| kind(v) == "refused").await;
+    assert!(said.contains("Not sent: look at that"), "{said}");
     // The network is back: sent again, it is answered by the model there is now.
     let list = json!({"data": [{"id": "qwen"}]});
     answers_models(&server, ResponseTemplate::new(200).set_body_json(list)).await;
@@ -130,7 +139,19 @@ async fn a_gateway_that_lists_none_is_said_to_and_the_words_are_given_back() {
     ide.say(json!({"type": "state"})).await;
     ide.until(|v| no_model(v, "The gateway lists no model for your key")).await;
     ide.say(json!({"type": "send", "text": "hello", "key": "k-1"})).await;
-    let (got, said) = ide.until(|v| ["refused", "took", "user"].contains(&v["type"].as_str().unwrap_or(""))).await;
+    let (got, said) = ide.until(|v| ["refused", "took", "user"].contains(&kind(v))).await;
     assert_eq!((&got["type"], &got["of"], &got["key"]), (&json!("refused"), &json!("send"), &json!("k-1")));
     assert!(said.contains("The gateway lists no model for your key"), "{said}");
+}
+
+#[tokio::test]
+async fn a_message_that_was_in_the_queue_for_the_first_answer_is_refused_with_its_words() {
+    let server = MockServer::start().await;
+    answers_models(&server, ResponseTemplate::new(502).set_delay(Duration::from_secs(2))).await;
+    let mut ide = ide(&server.uri()).await;
+    ide.until(|v| kind(v) == "state").await;
+    ide.say(json!({"type": "send", "text": "look at this", "key": "k-1"})).await;
+    ide.until(|v| kind(v) == "queued" && v["text"] == "look at this").await;
+    let (_, said) = ide.until(|v| kind(v) == "refused").await;
+    assert!(said.contains("Not sent: look at this"), "{said}");
 }

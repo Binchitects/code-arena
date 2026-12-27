@@ -5,7 +5,7 @@
 //! fields in `state` and `tasks`, its part around a turn).
 //!
 //! - `state` gains `no_model` (the session has no model to ask: the editor, the terminal, git and the tasks work,
-//!   a message goes back into the box, with a notice that says what to do), `signed_out` (no Arena and no provider of
+//!   a message is `refused` by its key, so that its words go back into the box, with a notice that says what to do), `signed_out` (no Arena and no provider of
 //!   one's own), `no_model_text` (why there is none, in words for the person; null while there is one) and
 //!   `broadcasts`, as below. `status` has the first three too.
 //! - `broadcasts` [T] → `broadcasts{items: [{id, level, text}]}`, the newest first (`level`: `info`, `warning`,
@@ -233,19 +233,6 @@ pub fn give_back(ctx: &mut Ctx<'_>) {
     }
 }
 
-/// The message waits for the models, and is sent once they are there.
-fn wait(ctx: &Ctx<'_>, sent: &mut Sent) {
-    // As a message that waits for a turn's end: numbered, so that the person may change it or take it back.
-    let mut kept = sent.msg.clone();
-    kept["late"] = json!(true);
-    crate::ide_chat::queue::wait(ctx.sh, sent, true);
-    kept["queued"] = sent.fields["id"].clone();
-    lock(&ctx.sh.kept.of::<Kept>().held).push((ctx.p.session.clone(), kept));
-    send(&ctx.sh.out, sent.with_fields(json!({"type": "queued", "text": sent.shown, "later": true})));
-    // Told as queued, not as taken: it is when its turn begins.
-    (sent.done, sent.took) = (true, true);
-}
-
 /// The messages that waited, sent now that they need not: those of a session since left are not.
 fn release(ctx: &mut Ctx<'_>) {
     give_back(ctx);
@@ -368,6 +355,14 @@ fn no_model_text(why: NoModel, host: Option<Host>) -> String {
              code-arena config set model NAME."
         ),
     }
+}
+
+/// Why a message is not sent, with its words where the face it came from cannot give them back: it finds them by the
+/// message's key, and lets them go once the message was in the queue.
+fn refusal(why: &str, m: &Value) -> String {
+    let words = m["text"].as_str().unwrap_or("").trim();
+    let found = m["key"].is_string() && !m["queued"].is_u64();
+    if found || words.is_empty() { why.into() } else { format!("{why}\n\nNot sent: {words}") }
 }
 
 /// `no_model`, why, and `signed_out`, for a session whose model is `model`.
@@ -514,19 +509,34 @@ impl Area for Here {
             return;
         }
         if must_wait(ctx) {
-            wait(ctx, sent);
+            // As a message that waits for a turn's end: numbered, so that the person may change it or take it back.
+            let mut kept = sent.msg.clone();
+            kept["late"] = json!(true);
+            crate::ide_chat::queue::wait(ctx.sh, sent, true);
+            kept["queued"] = sent.fields["id"].clone();
+            lock(&ctx.sh.kept.of::<Kept>().held).push((ctx.p.session.clone(), kept));
+            send(&ctx.sh.out, sent.with_fields(json!({"type": "queued", "text": sent.shown, "later": true})));
+            // Told as queued, not as taken: it is when its turn begins.
+            (sent.done, sent.took) = (true, true);
         } else if modelless(&ctx.p.agent.model, ctx.sh.edition) {
             let why = why_none(ctx.sh);
-            // They could not be asked for: once more, the message waiting for it as above. Its own second
-            // coming, once that is over, asks no more.
+            // They could not be asked for: once more, and the message waits for it. Its own second coming, once that
+            // is over, asks no more.
             if why == NoModel::Silent && sent.msg["late"] != true {
                 ask_account(ctx.app, ctx.drv);
                 if must_wait(ctx) {
-                    return wait(ctx, sent);
+                    // Not in the queue: a message that leaves it is forgotten by the box it came from, and this one
+                    // may have to go back there.
+                    let mut kept = sent.msg.clone();
+                    kept["late"] = json!(true);
+                    lock(&ctx.sh.kept.of::<Kept>().held).push((ctx.p.session.clone(), kept));
+                    ctx.sh.say("The gateway is asked for its models once more. Your message waits for that.");
+                    (sent.done, sent.took) = (true, true);
+                    return;
                 }
             }
             // Its words go back into the box, where the person has them once there is a model.
-            crate::ide_ext::refuse(&ctx.sh.out, &sent.msg, &no_model_text(why, on_host()));
+            crate::ide_ext::refuse(&ctx.sh.out, &sent.msg, &refusal(&no_model_text(why, on_host()), &sent.msg));
             crate::screen::back(ctx.sh, &sent.msg);
             (sent.done, sent.took) = (true, true);
         }
