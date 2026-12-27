@@ -172,6 +172,8 @@ declare module "vscode" {
   export interface TreeView<T> extends Disposable {
     description?: string;
     title?: string;
+    /** Words over the tree; none: undefined. */
+    message?: string;
   }
   export interface QuickPickItem {
     label: string;
