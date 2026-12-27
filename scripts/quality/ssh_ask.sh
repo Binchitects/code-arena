@@ -6,6 +6,11 @@
 #   HOST_IMAGE=ID scripts/quality/ssh_ask.sh [TESTS]     the image: linuxserver's openssh-server, or one made as it is
 #                                                       (USER_NAME, USER_PASSWORD, PUBLIC_KEY; sshd at port 2222)
 #
+#   HOST_IMAGE=this-computer    no container: this computer is the host, with a user (sara), a password and an sshd made
+#                    for it. Only as root or with sudo, and only where THROWN_AWAY=yes says that the computer is one that
+#                    is thrown away after (a runner of GitHub's)
+#   HOST_PROGRAM=P   the program for the host, one that runs there (the image is Alpine: a build for
+#                    x86_64-unknown-linux-musl). Without it the cases that need it are not run
 #   TESTS            the tests' program of ca-cli (else the newest that cargo built in target/debug)
 #   CASES="a b"      which cases to run (all of ssh_ask_cases/*.py)
 #   ENGINE=podman    what runs the container (else docker)
@@ -18,10 +23,16 @@ here=$(cd "$(dirname "$0")" && pwd)
 engine=${ENGINE:-docker}
 cannot() { echo "ssh_ask: $1: not checked" >&2; exit 77; }
 [ -n "${HOST_IMAGE:-}" ] || cannot "HOST_IMAGE names no image"
-for tool in ssh ssh-keygen python3 "$engine"; do
+if [ "$HOST_IMAGE" = this-computer ]; then
+  [ "${THROWN_AWAY:-}" = yes ] || cannot "a user is made on this computer only where THROWN_AWAY=yes says it is thrown away"
+  PATH=$PATH:/usr/sbin:/sbin
+  engine=sshd
+fi
+for tool in ssh ssh-keygen ssh-keyscan python3 "$engine"; do
   command -v "$tool" >/dev/null || cannot "there is no $tool here"
 done
-"$engine" image inspect "$HOST_IMAGE" >/dev/null 2>&1 || cannot "there is no image $HOST_IMAGE here"
+[ "$HOST_IMAGE" = this-computer ] || "$engine" image inspect "$HOST_IMAGE" >/dev/null 2>&1 ||
+  cannot "there is no image $HOST_IMAGE here"
 tests=${1:-}
 if [ -z "$tests" ]; then
   # The IDE's own program has the name too: only a tests' program can say its tests.

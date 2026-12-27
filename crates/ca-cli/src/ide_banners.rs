@@ -5,8 +5,9 @@
 //! fields in `state` and `tasks`, its part around a turn).
 //!
 //! - `state` gains `no_model` (the session has no model to ask: the editor, the terminal, git and the tasks work,
-//!   a message gets a notice instead of an answer), `signed_out` (no Arena and no provider of one's own) and
-//!   `broadcasts`, as below.
+//!   a message is `refused` by its key, so that its words go back into the box, with a notice that says what to do), `signed_out` (no Arena and no provider of
+//!   one's own), `no_model_text` (why there is none, in words for the person; null while there is one) and
+//!   `broadcasts`, as below. `status` has the first three too.
 //! - `broadcasts` [T] → `broadcasts{items: [{id, level, text}]}`, the newest first (`level`: `info`, `warning`,
 //!   `critical`). It is also said by itself once a minute when Arena's list changed (asked of Arena by
 //!   `ca_arena::broadcasts`, managed edition only). A `key` the request carries is said again.
@@ -46,6 +47,8 @@ struct Kept {
     account: Mutex<Option<crate::session::Told>>,
     /// The models are not listed yet (the compaction point may still be asked after them).
     listing: AtomicBool,
+    /// They were asked for and nobody said them (no connection, a key refused): which are there is not known.
+    silent: AtomicBool,
     /// The messages that wait for the models, or for Arena's word on the person's providers, each with the session
     /// it was sent in. The faces show them as `queued`.
     held: Mutex<Vec<(String, Value)>>,
@@ -93,6 +96,7 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
         let configuring = arena.clone().filter(|_| !theirs);
         let listed = async {
             let told = crate::session::ask_account(of.clone(), arena, gateway, false, providers, false, allows).await;
+            kept2.silent.store(told.listed.is_none(), Ordering::Release);
             kept2.listing.store(false, Ordering::Release);
             put(told);
         };
@@ -150,6 +154,9 @@ fn took(ctx: &mut Ctx<'_>, told: crate::session::Told) {
         return;
     }
     let fresh = told.listed.is_some();
+    if fresh {
+        ctx.sh.kept.of::<Kept>().silent.store(false, Ordering::Release);
+    }
     // Held off while Arena had not said, they are still the person's: a no is said.
     let had = ctx.p.agent.gateway.providers().next().is_some() || unsaid(ctx.app);
     let account = told.keep(&ctx.app.paths.data);
@@ -206,7 +213,7 @@ pub fn hinders(
     if asking(app, p, sh) {
         Some(Hinders::Asking)
     } else if modelless(&p.agent.model, sh.edition) {
-        Some(Hinders::Never(no_model_text(signed_out(sh)).to_string()))
+        Some(Hinders::Never(no_model_text(why_none(sh), on_host())))
     } else {
         None
     }
@@ -267,13 +274,103 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The words in place of an answer when the session has no model.
-pub fn no_model_text(signed_out: bool) -> &'static str {
-    if signed_out {
-        "Not signed in to an Arena: the editor, terminal, git and tasks work, the agent has no model. Sign in with code-arena login --url https://YOUR-ARENA, or give a provider of your own with code-arena login --provider NAME, and open the IDE again."
+/// Why a session has no model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoModel {
+    /// Neither an Arena nor a provider is there to ask.
+    SignedOut,
+    /// They are being asked for.
+    Asking,
+    /// They could not be asked for.
+    Silent,
+    /// The gateway answered with none.
+    Listed,
+}
+
+/// Who asks the models in a window on another computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Host {
+    /// This computer, the host, itself.
+    Itself,
+    /// The window's computer, for it.
+    Through,
+    /// Nobody: the person wants no models there.
+    Shut,
+}
+
+fn why_none(sh: &Shared) -> NoModel {
+    let kept = sh.kept.of::<Kept>();
+    if signed_out(sh) {
+        NoModel::SignedOut
+    } else if kept.listing.load(Ordering::Acquire) {
+        NoModel::Asking
+    } else if kept.silent.load(Ordering::Acquire) {
+        NoModel::Silent
     } else {
-        "The gateway lists no model for your key: the editor, terminal, git and tasks work, the agent has no model. Ask your Arena's admin for a model, or set one with code-arena config set model NAME."
+        NoModel::Listed
     }
+}
+
+/// None: the session is on the person's own computer.
+fn on_host() -> Option<Host> {
+    use crate::remote_way::{To, Way, way_to};
+    let host = crate::remote_face::serving() && !crate::remote_face::editor() && !crate::remote_face::quiet();
+    (host && !crate::remote_face::phone()).then(|| match way_to(To::Gateway) {
+        Way::Straight => Host::Itself,
+        Way::Door(_) => Host::Through,
+        Way::Shut => Host::Shut,
+    })
+}
+
+/// The words in place of an answer when the session has no model. On a host they say which of the two computers it is
+/// about, and name what the window has for it, not a command to type.
+fn no_model_text(why: NoModel, host: Option<Host>) -> String {
+    const WORKS: &str = "the editor, terminal, git and tasks work, the agent has no model.";
+    const OTHER_WAY: &str = "Model for This Host... in the status bar says who asks the models.";
+    match (why, host) {
+        (_, Some(Host::Shut)) => format!("You chose no models for this host: {WORKS} {OTHER_WAY}"),
+        (NoModel::Asking, _) => format!("The models are being asked for: {WORKS}"),
+        (NoModel::SignedOut, None) => format!(
+            "Not signed in to an Arena: {WORKS} Sign in with code-arena login --url https://YOUR-ARENA, or give a \
+             provider of your own with code-arena login --provider NAME, and open the IDE again."
+        ),
+        (NoModel::SignedOut, Some(_)) => format!(
+            "Not signed in to an Arena, on your computer or on this host: {WORKS} Sign in with the button at the top of \
+             this window. Signed in on your computer, the host needs no sign-in of its own."
+        ),
+        (NoModel::Silent, None) => format!(
+            "The gateway could not be asked for its models: {WORKS} Look at your network or VPN, and whether your key \
+             still holds, then send a message: they are asked for again first."
+        ),
+        (NoModel::Silent, Some(Host::Through)) => format!(
+            "Your computer, which asks the models for this host, could not ask the gateway: {WORKS} Look at its network \
+             or VPN, then send a message: it asks again first. {OTHER_WAY}"
+        ),
+        (NoModel::Silent, Some(_)) => format!(
+            "This host could not ask the gateway for its models: {WORKS} It is the host that could not, not your \
+             computer. {OTHER_WAY}"
+        ),
+        (NoModel::Listed, _) => format!(
+            "The gateway lists no model for your key: {WORKS} Ask your Arena's admin for a model, or set one with \
+             code-arena config set model NAME."
+        ),
+    }
+}
+
+/// Why a message is not sent, with its words where the face it came from cannot give them back: it finds them by the
+/// message's key, and lets them go once the message was in the queue.
+fn refusal(why: &str, m: &Value) -> String {
+    let words = m["text"].as_str().unwrap_or("").trim();
+    let found = m["key"].is_string() && !m["queued"].is_u64();
+    if found || words.is_empty() { why.into() } else { format!("{why}\n\nNot sent: {words}") }
+}
+
+/// `no_model`, why, and `signed_out`, for a session whose model is `model`.
+fn say_of(sh: &Shared, model: &str, v: &mut Value) {
+    let none = modelless(model, sh.edition);
+    v["no_model"] = json!(none);
+    v["no_model_text"] = json!(none.then(|| no_model_text(why_none(sh), on_host())));
+    v["signed_out"] = json!(signed_out(sh));
 }
 
 /// The `broadcasts` message for this list (and the key of the request it answers).
@@ -386,6 +483,10 @@ impl Area for Here {
                 took(ctx, account);
             }
             release(ctx);
+            // Why there is none is another thing once they were asked for.
+            if modelless(&ctx.p.agent.model, ctx.sh.edition) {
+                send(&ctx.sh.out, crate::ide::status(ctx.p, ctx.sh));
+            }
             return true;
         }
         if kind(m) != "_arena_settings" {
@@ -418,23 +519,39 @@ impl Area for Here {
             // Told as queued, not as taken: it is when its turn begins.
             (sent.done, sent.took) = (true, true);
         } else if modelless(&ctx.p.agent.model, ctx.sh.edition) {
-            ctx.sh.say(no_model_text(signed_out(ctx.sh)));
-            sent.done = true;
+            let why = why_none(ctx.sh);
+            // They could not be asked for: once more, and the message waits for it. Its own second coming, once that
+            // is over, asks no more.
+            if why == NoModel::Silent && sent.msg["late"] != true {
+                ask_account(ctx.app, ctx.drv);
+                if must_wait(ctx) {
+                    // Not in the queue: a message that leaves it is forgotten by the box it came from, and this one
+                    // may have to go back there.
+                    let mut kept = sent.msg.clone();
+                    kept["late"] = json!(true);
+                    lock(&ctx.sh.kept.of::<Kept>().held).push((ctx.p.session.clone(), kept));
+                    ctx.sh.say("The gateway is asked for its models once more. Your message waits for that.");
+                    (sent.done, sent.took) = (true, true);
+                    return;
+                }
+            }
+            // Its words go back into the box, where the person has them once there is a model.
+            crate::ide_ext::refuse(&ctx.sh.out, &sent.msg, &refusal(&no_model_text(why, on_host()), &sent.msg));
+            crate::screen::back(ctx.sh, &sent.msg);
+            (sent.done, sent.took) = (true, true);
         }
     }
 
     fn state(sh: &Shared, p: Option<&crate::session::Prepared>, v: &mut Value) {
         let model = p.map_or(sh.was.model.as_str(), |p| p.agent.model.as_str());
-        v["no_model"] = json!(modelless(model, sh.edition));
-        v["signed_out"] = json!(signed_out(sh));
+        say_of(sh, model, v);
         v["broadcasts"] = json!(*lock(&sh.kept.of::<Kept>().list));
     }
 
     /// As `state` says them: a model chosen once the gateway listed its models clears the banner.
     fn status(sh: &Shared, p: Option<&crate::session::Prepared>, v: &mut Value) {
         let model = p.map_or(sh.was.model.as_str(), |p| p.agent.model.as_str());
-        v["no_model"] = json!(modelless(model, sh.edition));
-        v["signed_out"] = json!(signed_out(sh));
+        say_of(sh, model, v);
     }
 }
 
@@ -480,7 +597,31 @@ mod tests {
         assert_eq!(rule("broadcast_dismiss"), Some(Rule::Turn));
         assert_eq!(rule("_arena_settings"), Some(Rule::Latest));
         assert_eq!(rule("_account"), Some(Rule::Latest));
-        assert!(no_model_text(true).starts_with("Not signed in to an Arena: the editor, terminal, git and tasks work"));
-        assert!(no_model_text(false).contains("the agent has no model"));
+        let here = |why| no_model_text(why, None);
+        assert!(
+            here(NoModel::SignedOut).starts_with("Not signed in to an Arena: the editor, terminal, git and tasks work")
+        );
+        assert!(here(NoModel::Listed).contains("the agent has no model"));
+    }
+
+    #[test]
+    fn why_there_is_no_model_is_said_of_the_computer_it_is_about() {
+        let all = [NoModel::SignedOut, NoModel::Asking, NoModel::Silent, NoModel::Listed];
+        let hosts = [None, Some(Host::Itself), Some(Host::Through), Some(Host::Shut)];
+        for why in all {
+            for host in hosts {
+                let said = no_model_text(why, host);
+                assert!(said.contains("the agent has no model."), "{said}");
+                assert!(!said.contains("  "), "{said}");
+                // Only a gateway that answered can be said to list none.
+                let lists = why == NoModel::Listed && host != Some(Host::Shut);
+                assert_eq!(said.starts_with("The gateway lists no model"), lists, "{said}");
+                // In a window on a host the person has buttons, and no terminal of theirs to type a login in.
+                assert!(host.is_none() || !said.contains("code-arena login"), "{said}");
+            }
+        }
+        let silent = |h| no_model_text(NoModel::Silent, Some(h));
+        assert!(silent(Host::Itself).contains("the host that could not, not your computer"));
+        assert!(silent(Host::Through).starts_with("Your computer, which asks the models"));
     }
 }

@@ -1355,7 +1355,9 @@ fn code_only(id: &str) -> Option<&'static str> {
         "github.copilot" => "Copilot runs code: Code Arena's own completions and agent do this work.",
         "github.copilot-chat" => "Copilot runs code: Code Arena's own chat and agent do this work.",
         "ms-azuretools.vscode-docker" => "Docker's extension runs code: not supported here. Use the terminal.",
-        "ms-vscode-remote.remote-ssh" => "Remote development is not supported here: run code-arena on that machine.",
+        "ms-vscode-remote.remote-ssh" => {
+            "Built in: Connect to SSH Host... in the window's File menu opens a folder on another computer."
+        }
         "ms-vscode-remote.remote-containers" => {
             "Remote development is not supported here: run code-arena in the container."
         }

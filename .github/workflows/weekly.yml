@@ -1,6 +1,7 @@
 name: Weekly
 
-# What the tests only have stand-ins for: a real SSH server, the macOS sandbox under attack, and each system's own timer.
+# What the tests only have stand-ins for: a real SSH server, one that asks, a Mac as the host, Windows' own ssh, the macOS
+# sandbox under attack, and each system's own timer.
 # It runs once a week and when somebody starts it, never on a push, and no release waits for it: what it finds is mended
 # in the next one. It installs no outside tool, only the program's own toolchain. The tests of
 # crates/ca-cli/tests/real_tools.rs run with what a runner has already, and say which tool it has not.
@@ -80,6 +81,112 @@ jobs:
             exit 1
           fi
           exit "$code"
+
+  # A host as people have them: it asks for a password, a key it has not seen, and has its own way of starting a shell.
+  # The runner is the host: a user and an sshd are made on it, and it is thrown away after.
+  ssh-asks:
+    name: A host that asks, with Ubuntu's own sshd
+    needs: program
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain (rust-toolchain.toml)
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          rustup default "$toolchain"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: weekly-ssh-asks
+      - run: cargo test --locked -p ca-cli --bin code-arena --no-default-features --no-run
+      - uses: actions/download-artifact@v8
+        with:
+          name: program-ubuntu-24.04
+          path: program
+      - name: scripts/quality/ssh_ask.sh
+        shell: bash
+        env:
+          HOST_IMAGE: this-computer
+          THROWN_AWAY: "yes"
+        run: |
+          chmod +x program/code-arena
+          code=0
+          HOST_PROGRAM="$PWD/program/code-arena" sh scripts/quality/ssh_ask.sh || code=$?
+          if [ "$code" = 77 ]; then
+            echo "::error::This runner cannot be a host: nothing was shown."
+            exit 1
+          fi
+          exit "$code"
+
+  mac-host:
+    name: A Mac as the host (${{ matrix.os }})
+    needs: program
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: program-${{ matrix.os }}
+          path: program
+      - name: scripts/quality/ssh_drop.sh, with the Mac's own sshd
+        run: |
+          chmod +x program/code-arena
+          ssh -V
+          sh scripts/quality/ssh_drop.sh "$PWD/program/code-arena"
+
+  # Whether the ssh that Windows brings asks through a program: one in a folder with a space in its name, as ours is in
+  # C:\Program Files. Its first question, the host's key, comes before any sign-in, so any SSH server answers for it.
+  windows-ssh:
+    name: Windows' own ssh asks through a program
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: The question, told to a program
+        shell: pwsh
+        run: |
+          $ssh = "$env:SystemRoot\System32\OpenSSH\ssh.exe"
+          if (-not (Test-Path $ssh)) { Write-Output "::error::This runner has no ssh of Windows' own."; exit 1 }
+          & $ssh -V
+          $dir = Join-Path $env:RUNNER_TEMP "a folder with spaces"
+          New-Item -ItemType Directory $dir | Out-Null
+          @'
+          fn main() {
+              let me = std::env::current_exe().expect("a path");
+              let asked = std::env::args().nth(1).unwrap_or_default();
+              std::fs::write(me.with_extension("asked"), asked).expect("written");
+              println!("no");
+          }
+          '@ | Set-Content "$env:RUNNER_TEMP\ask.rs"
+          rustc "$env:RUNNER_TEMP\ask.rs" -o "$dir\ask.exe"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          function Asked([string] $how) {
+            Remove-Item "$dir\ask.asked" -ErrorAction SilentlyContinue
+            # A console of its own and no input: as the window starts it.
+            $p = Start-Process $ssh -WindowStyle Hidden -PassThru -ArgumentList @("-F", "none", "-T",
+              "-o", "StrictHostKeyChecking=ask", "-o", "UserKnownHostsFile=NUL", "-o", "GlobalKnownHostsFile=NUL",
+              "-o", "ConnectTimeout=20", "git@github.com", "exit")
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); Write-Output "${how}: ssh did not end" }
+            $said = Get-Content "$dir\ask.asked" -Raw -ErrorAction SilentlyContinue
+            Write-Output "${how}: $(if ($said) { "asked: $said" } else { 'the program was not called' })"
+            $script:last = [bool]$said
+          }
+          $env:SSH_ASKPASS = "$dir\ask.exe"
+          $env:DISPLAY = "ca:0"
+          $env:SSH_ASKPASS_REQUIRE = "force"
+          Asked "with SSH_ASKPASS_REQUIRE=force"
+          $forced = $last
+          Remove-Item Env:SSH_ASKPASS_REQUIRE
+          # What an ssh before 8.4 sees. It is said, and no failure: that runner's ssh is newer.
+          Asked "with DISPLAY alone"
+          if (-not $forced) { Write-Output "::error::Windows' ssh cannot ask through a window."; exit 1 }
 
   mac-sandbox:
     name: The macOS sandbox, attacked (${{ matrix.os }})

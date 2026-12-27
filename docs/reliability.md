@@ -215,6 +215,8 @@ notices set, and at `schedule due`, marked "(sent late)". After a day it is drop
 
 ### Remote window (SSH)
 
+How to work on a host at all is in [ssh.md](ssh.md).
+
 When the connection of a window to its host drops, the session goes on there: its turn, the commands it runs, its
 background commands, a question that waits for you, and the terminals with their shells. The window connects again and
 takes it up where it is. Nothing is run a second time.
@@ -226,8 +228,12 @@ takes it up where it is. Nothing is run a second time.
 - **A question** counts as a running turn and is shown again. Nothing is approved by itself. The two kinds that end
   after 5 minutes without an answer (a command you had allowed before text from outside came, and a host a command wants
   to reach) end so here too: the call is shown as not run.
-- **It costs meanwhile.** The model goes on working, and using tokens, with nobody at the window, for up to that time.
-- **The window** says that the task goes on there and for how long at most. Stop, pressed while the connection is down,
+- **The model waits where your computer asks it for the host**, which is how it comes
+  ([ssh.md](ssh.md#who-asks-the-model)): there is no way to it while the line is down. Commands that run go on, and what
+  the turn asks of the model waits, for `agent.outageWait` at most, and is asked once the window is back.
+- **Where the host asks it itself**, with a sign-in of its own or a key you lent it, the turn works on, **and it costs
+  meanwhile**: the model uses tokens with nobody at the window, for up to that time.
+- **The window** says what goes on there and for how long at most. Stop, pressed while the connection is down,
   is sent once it is back, and ends the turn it was pressed in, never a later one. Closing the window then asks whether
   the task is let go on or stopped. The Stop is brought to the host as soon as it answers, by a process that works on
   after the window has gone, or at the next start of Code Arena here.
@@ -261,11 +267,15 @@ What it does not do:
   that waits.
 - With the sandbox off, a program the agent runs on the host as you is not kept from reading that process's memory, and so
   the key that takes the session up.
+- A session taken up again has the variables it began with: what you changed in `~/.bashrc` since is there once the
+  window is closed and the folder opened again.
 
 `scripts/quality/ssh_drop.sh` checks this with a real ssh and sshd on one Linux machine: a connection cut during a
-command, one that is silent for 90 seconds, sshd's own process ended, and a window that closes. No connection between two
-computers was tried, and no login service that ends a login's processes. On a macOS host nothing of it was tried: the
-tests of a session that goes on run on Linux alone, and only small parts of it are tested on macOS.
+command, one that is silent for 90 seconds, sshd's own process ended, and a window that closes; and that the agent, a
+task and a language server there find what the login shell's files add, also after the session was taken up again. The
+host has a key of its own in these checks: a model that waits for the window was not a part of them. No connection
+between two computers was tried, and no login service that ends a login's processes. On a macOS host nothing of it was
+tried: the tests of a session that goes on run on Linux alone, and only small parts of it are tested on macOS.
 
 ## Not covered
 
