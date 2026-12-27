@@ -747,6 +747,27 @@ const CHOICES: [(&str, &str, &str); 5] = [
     ("none", "None", "The editor, the terminal and git, with no agent."),
 ];
 
+/// What was to be opened: the address, or the port alone, which has no address or an empty one.
+fn forwarded_what(m: &Value) -> String {
+    let port = || format!("Port {}", m["port"].as_u64().unwrap_or(0));
+    m["url"].as_str().filter(|u| !u.is_empty()).map_or_else(port, str::to_string)
+}
+
+/// Why it is not open here; and where, when it is forwarded and no program here opened it, to be opened by hand.
+fn not_opened(m: &Value, what: &str, e: &str) -> String {
+    let at = m["local"].as_str().map(|at| format!(" It is forwarded to {at}.")).unwrap_or_default();
+    format!("{what} could not be opened here: {}.{at}", e.trim_end_matches('.'))
+}
+
+/// The person signed in on this computer from this window: the host is asked for through it from now on, or in the
+/// way chosen before when that is this computer's too. The window's process then tells the session there.
+pub fn signed_in_here(ui: Ui, send: &Send) {
+    let Some(host) = host_now() else { return };
+    let chosen = me(ui).models.with_untracked(|m| m.as_ref().map(|m| m.choice.clone()).unwrap_or_default());
+    let choice = if matches!(chosen.as_str(), "here_tools" | "lend") { chosen.as_str() } else { "here" };
+    send(json!({"type": "remote_model", "host": host, "choice": choice}));
+}
+
 /// Model for This Host…: the five choices, the one in force lit.
 fn model_pick(ui: Ui, send: &Send) {
     let me = me(ui);
@@ -1060,12 +1081,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
         }
         "remote_forward" => {
-            let port = || format!("Port {}", m["port"].as_u64().unwrap_or(0));
-            let what = m["url"].as_str().map_or_else(port, str::to_string);
+            let what = forwarded_what(m);
             if let Some(e) = m["error"].as_str() {
-                // Forwarded, and no program here opened it: where it is said, to be opened by hand.
-                let at = m["local"].as_str().map(|at| format!(" It is forwarded to {at}.")).unwrap_or_default();
-                toast::error(ui, &format!("{what} could not be opened here: {}.{at}", e.trim_end_matches('.')));
+                toast::error(ui, &not_opened(m, &what, e));
             } else if let Some(at) = m["local"].as_str() {
                 ui.message.set(format!("{what} is open here at {at}"));
             }
@@ -1392,6 +1410,32 @@ mod tests {
         assert_eq!(tip("here", 0), "Models: asked through this computer");
         assert_eq!(tip("own", 0), "Models: box's own login");
         assert_eq!(tip("anything", 0), "");
+    }
+
+    #[test]
+    fn a_sign_in_here_has_the_host_asked_for_through_this_computer() {
+        let (ui, send, said) = window_on("dev@box");
+        let model = |choice: &str| json!({"type": "remote_model", "host": "dev@box", "choice": choice, "uses": "none"});
+        for (chosen, then) in [("", "here"), ("own", "here"), ("none", "here"), ("here_tools", "here_tools")] {
+            take(ui, &model(chosen), &send);
+            said.borrow_mut().clear();
+            signed_in_here(ui, &send);
+            assert_eq!(
+                said.borrow().as_slice(),
+                [json!({"type": "remote_model", "host": "dev@box", "choice": then})],
+                "{chosen}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_port_that_is_not_opened_is_named() {
+        let says = |m: Value| not_opened(&m, &forwarded_what(&m), "taken.");
+        assert_eq!(says(json!({"url": "", "port": 5173})), "Port 5173 could not be opened here: taken.");
+        assert_eq!(
+            says(json!({"url": "http://localhost:80/", "local": "http://localhost:4000/"})),
+            "http://localhost:80/ could not be opened here: taken. It is forwarded to http://localhost:4000/."
+        );
     }
 
     #[test]

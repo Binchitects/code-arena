@@ -464,6 +464,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 "ok" => {
                     me.signing_in.set(None);
                     let on = if kind == "remote_sign_in" { " on this computer" } else { "" };
+                    if kind == "remote_sign_in" {
+                        crate::remote::signed_in_here(ui, send);
+                    }
                     let arena = host_of(m["url"].as_str().unwrap_or(""));
                     toast::info(ui, &format!("Signed in to {arena} as {user}{on}."));
                 }
