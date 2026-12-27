@@ -67,11 +67,13 @@ pub fn nearest(level: &str, levels: &[&str]) -> Option<String> {
         .map(|l| l.to_string())
 }
 
+/// How a chat template's refusal of a level begins.
+pub(crate) const REFUSED: &str = "Unexpected reasoning effort";
+
 /// The levels a model's chat template says it takes, where `said` is its refusal of the one sent ("Unexpected
 /// reasoning effort medium. Supported efforts are xhigh, high, low and off."): empty where it names none, None where
 /// it is another failure.
 pub fn refused_effort(said: &str) -> Option<Vec<String>> {
-    const REFUSED: &str = "Unexpected reasoning effort";
     // The template's own source is quoted before the sentence itself: the last one is the sentence.
     let rest = &said[said.rfind(REFUSED)? + REFUSED.len()..];
     let Some((_, listed)) = rest.split_once("Supported efforts are ") else { return Some(vec![]) };

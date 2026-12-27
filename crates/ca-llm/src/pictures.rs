@@ -229,22 +229,22 @@ pub(crate) fn listed_sight(m: &Value) -> Option<bool> {
 /// roles must alternate) name no picture: the gateway, which knows whether the request held the message of a step's
 /// pictures, says it before them ([`after_results`]).
 pub(crate) fn refused(words: &str) -> bool {
-    let low = words.to_ascii_lowercase();
-    !low.contains("safeguard")
-        && ([
-            "image",
-            "picture",
-            "multimodal",
-            "multi-modal",
-            "modalit",
-            "mmproj",
-            "must be a string",
-            "expected a string",
-            "valid string",
-        ]
-        .iter()
-        .any(|w| low.contains(w))
-            || takes_none(words))
+    if words.to_ascii_lowercase().contains("safeguard") {
+        return false;
+    }
+    let low = its_own(words).to_ascii_lowercase();
+    let about = [
+        "image",
+        "picture",
+        "multimodal",
+        "multi-modal",
+        "modalit",
+        "mmproj",
+        "must be a string",
+        "expected a string",
+        "valid string",
+    ];
+    words.starts_with(RESULTS_REFUSED) || about.iter().any(|w| low.contains(w)) || takes_none(words)
 }
 
 fn re(p: &str) -> Regex {
@@ -285,18 +285,25 @@ static ONE_PICTURE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
+/// The words of a refusal itself. A chat template's quotes lines of its own source before its sentence, and those of one
+/// that refuses the thinking level may speak of pictures and of roles that must alternate: they are not why. Where the
+/// level's refusal is itself among the quoted lines, the sentence comes after it.
+fn its_own(words: &str) -> &str {
+    words.rfind(crate::thinking::REFUSED).map_or(words, |at| &words[at..])
+}
+
 /// Whether a refusal says that the model, or its server, takes no picture at all. Of what may be said of one picture
 /// (too large, a broken file) it is not: in doubt, no.
 pub(crate) fn takes_none(words: &str) -> bool {
-    let low = words.to_ascii_lowercase();
-    !low.contains("safeguard") && NONE_TAKEN.is_match(&low) && !ONE_PICTURE.is_match(&low)
+    let low = its_own(words).to_ascii_lowercase();
+    !words.to_ascii_lowercase().contains("safeguard") && NONE_TAKEN.is_match(&low) && !ONE_PICTURE.is_match(&low)
 }
 
 /// Whether a refusal is a chat template's that takes no message between a tool's result and the model's answer, where
 /// the pictures of a step's results go (`held`: the request held that message): Mistral's and Gemma's say that the roles
 /// must alternate.
 pub(crate) fn after_results(words: &str, held: bool) -> bool {
-    held && words.to_ascii_lowercase().contains("must alternate")
+    held && its_own(words).to_ascii_lowercase().contains("must alternate")
 }
 
 /// Whether a refusal's words are of one picture, or of how many: another may be taken.
@@ -354,6 +361,15 @@ mod tests {
         let strict =
             "After the optional system message, conversation roles must alternate user/assistant/user/assistant/...";
         assert!(!refused(strict) && after_results(strict, true) && !after_results(strict, false));
+        // Lines of the template's own source that a refusal quotes before its sentence are not why it refused.
+        let source = "in source: raise_exception('System message cannot contain images') raise_exception('Conversation \
+                      roles must alternate') raise_exception('Unexpected reasoning effort ' ~ level) Error: ";
+        let level = format!("{source}Unexpected reasoning effort medium. Supported efforts are high, low and off.");
+        assert!(!refused(&level) && !takes_none(&level) && !after_results(&level, true), "{level}");
+        let roles = format!("{source}Conversation roles must alternate user/assistant");
+        assert!(!refused(&roles) && after_results(&roles, true) && refused(&format!("{RESULTS_REFUSED}: {roles}")));
+        let none = format!("{source}image input is not supported by this model");
+        assert!(refused(&none) && takes_none(&none) && !after_results(&none, true), "{none}");
         assert!(
             refused(&format!("{RESULTS_REFUSED}: {strict}")) && !takes_none(&format!("{RESULTS_REFUSED}: {strict}"))
         );

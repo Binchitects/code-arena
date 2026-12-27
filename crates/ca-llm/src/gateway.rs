@@ -2247,6 +2247,44 @@ mod tests {
         assert_eq!(g.sees_pictures("m"), Sight::ListedNot);
     }
 
+    /// A template that refuses the thinking level quotes its own lines, which may speak of pictures and of the roles: the
+    /// level is what is changed, and the pictures go on being sent.
+    #[tokio::test]
+    async fn a_thinking_level_refused_in_a_request_with_pictures_costs_none_of_them() {
+        let source = "While executing CallExpression at line 100, column 24 in source:\n{%- if item.type == 'image' %}{{ \
+                      raise_exception('System message cannot contain images: image input is not supported') }}\n\
+                      {{ raise_exception('Conversation roles must alternate user/assistant') }}\n{{- \
+                      raise_exception('Unexpected reasoning effort ' ~ reason...\nError: Jinja Exception: Unexpected \
+                      reasoning effort medium. Supported efforts are xhigh, high, low and off.";
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(move |r: &wiremock::Request| {
+                let body: Value = r.body_json().expect("json");
+                if effort_of(&body) == Some("low") { fine() } else { refusal(500, source) }
+            })
+            .mount(&server)
+            .await;
+        // The person's own picture, and those a step's tools made.
+        let mut shown = Message::tool("c1", "x.png");
+        shown.images = with_picture("m").messages[0].images.clone();
+        for more in [vec![], vec![Message::assistant(""), shown]] {
+            let (mut g, slept) = unwaiting(&server.uri());
+            g.goes_on();
+            let mut request = with_picture("m");
+            request.thinking = Thinking::Level("medium".into());
+            request.messages.extend(more);
+            let mut sink = Collect::default();
+            assert_eq!(g.complete(&request, &mut sink).await.expect("answered").message.content, "ok");
+            assert!(slept.lock().expect("slept").is_empty());
+            assert_eq!(sink.notices.len(), 1, "{:?}", sink.notices);
+            assert!(sink.notices[0].contains("low is sent instead"), "{:?}", sink.notices);
+            assert_eq!((g.sees_pictures("m"), g.takes_tool_pictures("m")), (Sight::Sees, true));
+        }
+        let all = server.received_requests().await.expect("kept");
+        let held = |r: &wiremock::Request| r.body_json::<Value>().is_ok_and(|b| has_pictures(&b));
+        assert!(all.len() == 4 && all.iter().all(held), "{}", all.len());
+    }
+
     #[tokio::test]
     async fn a_model_that_takes_no_pictures_is_asked_once_and_from_then_on_given_their_names() {
         // A server's own 500, and the statuses a gateway may hand it on under.
