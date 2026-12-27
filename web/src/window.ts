@@ -34,6 +34,10 @@ export function answering(c: Context | undefined, chosen: string | undefined, ru
   return running && c?.model && chosen && c.model !== chosen ? c.model : undefined;
 }
 
+/** The model that reads what is sent now: the one that answers, where the message joins its turn; else the one chosen. */
+export const readerOf = (c: Context | undefined, chosen: string | undefined, running: boolean, joins: boolean): string | undefined =>
+  (joins ? answering(c, chosen, running) : undefined) ?? chosen;
+
 /** The model as it is shown: the one chosen, and while the other still answers, both. */
 export function modelLine(c: Context | undefined, chosen: string | undefined, running: boolean): string {
   const now = answering(c, chosen, running);

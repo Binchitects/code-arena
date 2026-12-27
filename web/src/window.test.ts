@@ -9,7 +9,7 @@ Object.assign(globalThis, {
   window: { addEventListener: (_k: string, f: typeof fire) => void (fire = f) },
 });
 const s = await import("./stream.ts");
-const { answering, compactsAt, modelLine, percent, ringTip, windowLine } = await import("./window.ts");
+const { answering, compactsAt, modelLine, percent, readerOf, ringTip, windowLine } = await import("./window.ts");
 s.connect();
 fire({ data: { t: "status", state: "ready", text: "" } });
 
@@ -53,6 +53,9 @@ test("a step says the window of the model that answers, whichever is chosen mean
   assert.deepEqual([s.session.context?.used, s.session.context?.size], [40_000, 1_000_000]);
   assert.equal(answering(s.session.context, s.session.model, true), "large");
   assert.equal(modelLine(s.session.context, s.session.model, true), "large, then small");
+  // A picture sent into the turn is read by the one that answers; one queued, by the next.
+  assert.equal(readerOf(s.session.context, s.session.model, true, true), "large");
+  assert.equal(readerOf(s.session.context, s.session.model, true, false), "small");
   s.onMessage(status("small", 256_000, 200_000));
   assert.equal(modelLine(s.session.context, s.session.model, false), "small");
   assert.equal(answering(s.session.context, s.session.model, false), undefined);

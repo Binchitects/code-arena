@@ -68,6 +68,9 @@ export function way(other: boolean, words: string, page?: string): { when?: "now
   return { when, key };
 }
 
+/** Whether a message sent now joins the running turn, unless the other key is pressed. */
+export const joins = () => whenOf({ knows: knows(), running: session.running, queues: queues(), any: false }, false) === "now";
+
 /** How a message refused gives its words back to the box. */
 export const onGivenBack = (f: typeof giveBack) => void (giveBack = f);
 
