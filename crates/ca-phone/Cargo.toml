@@ -19,14 +19,14 @@ ca-core.workspace = true
 ca-llm.workspace = true
 ca-net.workspace = true
 ca-settings.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 chrono.workspace = true
 ring = "0.17"
 rusqlite.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 url.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net"] }
