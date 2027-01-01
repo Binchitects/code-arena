@@ -136,6 +136,8 @@ pub struct ChatSync {
     scope: ChatScope,
     /// While it says why for the session's model, no chat is made (nothing is sent to one there is not).
     held: Mutex<Option<Held>>,
+    /// The account the key signs in as (Arena's `userName`), asked once.
+    account: Mutex<Option<String>>,
     /// The project the chat is to be in: one made is put in it before anything is sent to it, one there already
     /// before more is.
     project_on_make: Mutex<Option<String>>,
@@ -197,6 +199,7 @@ impl ChatSync {
             io: tokio::sync::Mutex::new(()),
             scope: Arc::new(std::sync::RwLock::new(None)),
             held: Mutex::new(None),
+            account: Mutex::new(None),
             project_on_make: Mutex::new(None),
             placed: Mutex::new(None),
             first_read: std::sync::atomic::AtomicBool::new(true),
@@ -576,8 +579,12 @@ impl ChatSync {
             Ok(made) => {
                 self.reached();
                 self.scoped(made.scope_id.as_deref());
+                self.note_account().await;
                 if let Ok(s) = self.store.lock() {
                     let _ = s.link_chat(&self.session, &made.id);
+                    if let Some(a) = self.account.lock().ok().and_then(|a| a.clone()) {
+                        let _ = s.set_chat_account(&self.session, &a);
+                    }
                 }
                 // Put in its project at once (a draft may go to it before the first send); a send asks again.
                 let _ = self.place(&made.id).await;
@@ -608,6 +615,10 @@ impl ChatSync {
     /// Sends what Arena lacks, a batch at a time, then the last summary it lacks.
     pub async fn push(&self) -> Pushed {
         let _one = self.io.lock().await;
+        // Nothing goes to Arena while the session is held (not even this question).
+        if self.held_now().is_none() {
+            self.note_account().await;
+        }
         if self.state.lock().map(|s| s.behind.is_some()).unwrap_or(false) {
             return Pushed::Behind;
         }
@@ -817,16 +828,39 @@ impl ChatSync {
         }
     }
 
-    /// The chat was deleted on the web: this session is kept here only.
+    /// Which account the key signs in as, asked once (asked again next time when Arena did not answer).
+    async fn note_account(&self) {
+        if self.account.lock().map(|a| a.is_some()).unwrap_or(true) {
+            return;
+        }
+        if let Ok(me) = self.arena.me().await
+            && let Ok(mut a) = self.account.lock()
+        {
+            *a = Some(me.user_name);
+        }
+    }
+
+    /// What is said when the session's chat is not found: another account's (made by a key of another person) or
+    /// deleted on the web.
+    fn gone_words(&self, made_by: Option<&str>, now: Option<&str>) -> String {
+        match (made_by, now) {
+            (Some(was), Some(is)) if was != is => format!(
+                "This session's chat belongs to the Arena account `{was}`, and you are signed in as `{is}`: it is not deleted. \
+                 Sign in with that account's key to see it. This session is kept here only (/sync on makes a new chat under `{is}`)."
+            ),
+            _ => "The chat was deleted in Arena: this session is kept here only (/sync on makes a new one).".into(),
+        }
+    }
+
+    /// The chat was deleted on the web, or is another account's: this session is kept here only.
     fn gone(&self) -> Pushed {
+        let now = self.account.lock().ok().and_then(|a| a.clone());
+        let made_by = self.store.lock().ok().and_then(|s| s.chat_account(&self.session).ok().flatten());
         if let Ok(s) = self.store.lock() {
             let _ = s.forget_chat(&self.session);
             let _ = s.set_chat_off(&self.session, true);
         }
-        (self.notice)(
-            true,
-            "The chat was deleted in Arena: this session is kept here only (/sync on makes a new one).".into(),
-        );
+        (self.notice)(true, self.gone_words(made_by.as_deref(), now.as_deref()));
         Pushed::Off
     }
 }

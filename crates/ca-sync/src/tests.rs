@@ -1499,3 +1499,45 @@ async fn a_chat_on_a_providers_model_is_made_and_sent_like_any_other() {
     assert_eq!(seen[0]["messages"][1]["model"], json!("anthropic:claude-sonnet-5-6"));
     assert!(said.lock().expect("said").is_empty(), "{:?}", said.lock().expect("said"));
 }
+
+/// A chat is its account's alone: one made with another account's key is "not found" to this key, and the session says
+/// whose it is instead of that it was deleted.
+#[tokio::test]
+async fn a_chat_of_another_account_is_said_to_be_theirs_and_not_deleted() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"userName": "admin"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"status": "gone", "error": "not yours or deleted"})),
+        )
+        .mount(&server)
+        .await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    {
+        let s = store.lock().expect("store");
+        s.link_chat(&id, "chat-1").expect("link");
+        s.set_chat_account(&id, "test").expect("account");
+    }
+    let (sync, said) = sync(&server, &store, &id);
+    assert_eq!(sync.push().await, Pushed::Off);
+    let said = said.lock().expect("said")[0].clone();
+    assert!(said.contains("`test`") && said.contains("`admin`") && !said.contains("deleted in Arena"), "{said}");
+    // A chat made here is marked with the account that made it.
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (server, _) = arena().await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"userName": "admin"})))
+        .mount(&server)
+        .await;
+    let (sync, _) = self::sync(&server, &store, &id);
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(store.lock().expect("store").chat_account(&id).expect("account").as_deref(), Some("admin"));
+}

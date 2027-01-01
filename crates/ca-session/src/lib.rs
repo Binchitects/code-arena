@@ -178,6 +178,9 @@ const ADDED: &[(&str, &str, &str)] = &[
     // The process the session is open in (what `Store::hold` was given), so another session of the folder does not
     // offer its plan as one left.
     ("sessions", "held", "TEXT"),
+    // The Arena account whose key made the session's chat (its `userName`): a chat is its account's alone, so one that
+    // is not found later may be another account's, not deleted.
+    ("sessions", "chat_account", "TEXT"),
     // The session whose plan this one was offered and set aside (dismissed, or carried on): not offered again.
     ("sessions", "plan_left_off", "TEXT"),
     // The rating Arena has of that answer, as it was last sent (none: none there): a rating that differs is sent.
@@ -1386,6 +1389,21 @@ impl Store {
     /// The session is kept with this chat from now on.
     pub fn link_chat(&self, id: &str, chat: &str) -> Result<()> {
         self.exec("UPDATE sessions SET chat = ?2, chat_off = 0 WHERE id = ?1", params![id, chat])?;
+        Ok(())
+    }
+
+    /// The account the session's chat was made by (none: not known).
+    pub fn chat_account(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row("SELECT chat_account FROM sessions WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten())
+    }
+
+    /// The account the session's chat is of.
+    pub fn set_chat_account(&self, id: &str, account: &str) -> Result<()> {
+        self.exec("UPDATE sessions SET chat_account = ?2 WHERE id = ?1", params![id, account])?;
         Ok(())
     }
 
