@@ -1,18 +1,18 @@
 {
-    "version": "2.14.0",
+    "version": "2.15.0",
     "description": "Farzan Arena's coding agent, for the terminal and an IDE.",
     "homepage": "https://github.com/Binchitects/code-arena",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Binchitects/code-arena/releases/download/v2.14.0/code-arena-2.14.0-win-x64.zip",
-            "hash": "1b0e55e6f200baad17ff4433c4589f2c94598a86f9a6034b84149188385f29f8",
-            "extract_dir": "code-arena-2.14.0-win-x64"
+            "url": "https://github.com/Binchitects/code-arena/releases/download/v2.15.0/code-arena-2.15.0-win-x64.zip",
+            "hash": "0c5f718542684453ee82b4d1a4b36cd63774ff19454bebcbf2fea99742d9df78",
+            "extract_dir": "code-arena-2.15.0-win-x64"
         },
         "arm64": {
-            "url": "https://github.com/Binchitects/code-arena/releases/download/v2.14.0/code-arena-2.14.0-win-arm64.zip",
-            "hash": "cd2841a78026da9679be0f45e8212ae4fed960fb75b03601860dd14a0eb5dc5c",
-            "extract_dir": "code-arena-2.14.0-win-arm64"
+            "url": "https://github.com/Binchitects/code-arena/releases/download/v2.15.0/code-arena-2.15.0-win-arm64.zip",
+            "hash": "18a3c683c210da3a748e0b6bb9e6c19e13e3a067df45d3531bdd25ca8336a6a2",
+            "extract_dir": "code-arena-2.15.0-win-arm64"
         }
     },
     "bin": "code-arena.exe",
