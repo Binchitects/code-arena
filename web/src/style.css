@@ -3169,3 +3169,59 @@ img {
 .media-modal img {
   cursor: inherit;
 }
+
+/* What the viewer opens from the chat and from an editor tab. */
+.md-figure {
+  margin: 8px 0;
+}
+
+.md-figure img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+
+.md-figure-note {
+  margin: 6px 0;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.md-media {
+  cursor: zoom-in;
+}
+
+.media-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.media-chip {
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.media-chip:hover {
+  background: rgb(127 127 127 / 0.15);
+}
+
+.media-modal.media-tab {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 1;
+  min-height: 0;
+  background: var(--bg, transparent);
+}
