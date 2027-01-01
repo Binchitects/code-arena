@@ -2752,6 +2752,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         (servers, notes, connecting)
     };
     let (account, block, (servers, server_notes, connecting)) = tokio::join!(asked, remember, joining);
+    // The company's approved memory, as labelled context; the gateway names the items a request used (X-Arena-Memory).
+    let company = crate::company::for_session(app, memory.arena(), &memory.project_key).await;
     if app.edition() == ca_settings::Edition::Managed
         && account.providers == Some(false)
         && gateway.providers().next().is_some()
@@ -2779,6 +2781,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let session = if session.is_empty() { store.create(&folder, &model, mode.name())? } else { session };
     // A provider's prompt cache is keyed by the session (the sub-agents' requests, through its gateway, too).
     gateway.session = Some(session.clone());
+    gateway.memory_ids = company.ids.clone();
     store.set_model(&session, &model, mode.name())?;
     // The calls the session keeps, the model's summary of them too: a new call is given an id none of them has.
     let call_ids = store.call_ids(&session).unwrap_or_default();
@@ -2862,6 +2865,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         make: {
             let project_memory = app.settings.bool(&schema::PROJECT_MEMORY) && !crate::bench::on();
             let (memory, listed_chars) = (memory.clone(), app.settings.integer(&schema::SKILLS_LIST_CHARS));
+            let company_text = company.text.clone();
             Box::new(move |model, window| {
                 let mut read = instructions::fitted(read.clone(), window);
                 let rules = rules.fitted(window);
@@ -2874,6 +2878,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                 let mut remembered = block.clone();
                 if project_memory {
                     remembered.push_str(&memory.project_prompt());
+                }
+                if !company_text.is_empty() {
+                    remembered.push_str("\n");
+                    remembered.push_str(&company_text);
                 }
                 let env = Environment { model: model.to_string(), ..env.clone() };
                 Start {

@@ -545,6 +545,16 @@ pub async fn doctor_to(
         Ok(n) => say(format!("  MCP       {n} of Arena's tools")),
         Err(e) => say(format!("  MCP       {}", ui.yellow(&e))),
     }
+    {
+        let project = ca_memory::keys::project_key(&ca_memory::project::root(folder));
+        let said =
+            tokio::time::timeout(std::time::Duration::from_secs(10), crate::company::doctor(app, &arena, &project))
+                .await;
+        match said {
+            Ok(lines) => lines.into_iter().for_each(&mut *say),
+            Err(_) => say("  company   Arena did not answer in time".into()),
+        }
+    }
     // The IDE's Check for Updates asks the same, and says the same; GitHub is not asked here, only named.
     let current = ca_core::VERSION;
     match tokio::time::timeout(std::time::Duration::from_secs(10), arena.builds()).await {

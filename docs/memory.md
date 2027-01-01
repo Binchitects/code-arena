@@ -12,6 +12,8 @@ What Code Arena remembers between sessions, where it is kept, how it comes back,
 
 Signed in to Arena, its memory is the session's. Without Arena (out of reach, not signed in) the files on this machine are. An Arena that denies you `feature.memory` gives nothing remembered or recalled. The project's `.remember/` follows the setting `memory.project`.
 
+The company's shared memory (what people and agents choose to share, approved by admins) is described in [company-memory.md](company-memory.md).
+
 ## Scopes
 
 - **person**: for every project.

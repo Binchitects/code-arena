@@ -18,6 +18,7 @@ mod chat;
 mod chat_backlog;
 mod checklist;
 mod commit;
+mod company;
 mod conflicts;
 mod core_intel;
 mod cost;
@@ -325,6 +326,13 @@ enum Command {
     /// What Code Arena sees: its folders, the Arena and what that Arena has, feature by feature, and a check of the
     /// folder's skills, sub-agents, commands and instruction files.
     Doctor,
+    /// What is remembered, with where each memory shared with the company stands: share ID… [--tag TAG]… (never without
+    /// memory.company.share, the project's opt-in and the company's policy; a secret is never sent), shared (yours,
+    /// private | proposed | approved | rejected), unshare ID. See docs/company-memory.md.
+    Memory {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Trust this folder (or FOLDER): its language servers and the project's own tools may start in the terminal's chat,
     /// -p, an editor and the window (see docs/trust.md). Without a terminal it needs --yes.
     Trust(ide_trust::Args),
@@ -967,6 +975,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Logout { provider: None }) => account::logout(&app).await.map(|()| 0),
         Some(Command::Models) => account::models(&app).await.map(|()| 0),
         Some(Command::Doctor) => account::doctor(&app, cli_common.cwd.as_deref()).await.map(|()| 0),
+        Some(Command::Memory { args }) => company::command(&app, cli_common.cwd.as_deref(), &args).await,
         Some(Command::Trust(args)) => {
             let cwd = cli_common.cwd.clone().map_or_else(std::env::current_dir, Ok)?;
             let typed = std::io::IsTerminal::is_terminal(&std::io::stdin());
