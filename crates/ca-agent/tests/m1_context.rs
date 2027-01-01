@@ -201,3 +201,21 @@ async fn a_large_results_view_is_within_the_result_budget() {
         assert!(!errors || view.contains("error: in the middle"), "{view}");
     }
 }
+
+/// A skill the session loaded is said again in the summary note of a compaction, so its instructions are followed
+/// after the messages that held them were summarized away.
+#[tokio::test]
+async fn a_loaded_skills_instructions_survive_a_compaction_in_the_next_request() {
+    let (_s, mut a, _d, seen) = small(vec![ended("## Goal\n- a parser", "stop")], 7_500).await;
+    let record = ca_agent::skill_record::SkillRecord::default();
+    record.record("gate-fix", "Always run the gate before any commit. SKILL-BODY-MARK-91", 1);
+    a.skill_record = Some(record);
+    two_turns(&mut a);
+    a.compact(&mut Quiet, true).await.expect("compaction").expect("a summary");
+    let note = &a.history[0].content;
+    assert!(note.contains("Skills in use") && note.contains("SKILL-BODY-MARK-91"), "{note}");
+    // The next request the model gets carries it.
+    let body = json!(a.history.iter().map(|m| m.content.clone()).collect::<Vec<_>>()).to_string();
+    assert!(body.contains("SKILL-BODY-MARK-91"));
+    assert!(seen.lock().expect("lock").len() == 1);
+}
