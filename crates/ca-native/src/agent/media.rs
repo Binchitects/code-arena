@@ -1,7 +1,9 @@
-//! Pictures, sounds and videos a tool made, under its card in the thread: a picture by a small copy that opens a
-//! viewer over the whole window (fitted, zoomed with + − 0 or Ctrl+wheel, the call's other pictures by the arrows,
-//! saved elsewhere in the project with Save As), a sound or a video by a card that opens the system's player; and,
-//! while a tool that draws or films runs, a line that says so.
+//! Pictures, sounds, videos and other files a tool made, under its card in the thread: a picture by a small copy, a
+//! sound, a video, a PDF or a 3D file by a card; every one opens the same viewer over the whole window. A picture
+//! is shown there (fitted, zoomed with + − 0 or Ctrl+wheel); a sound, a video, a PDF or a 3D model is NOT played or
+//! drawn inline (the window has no decoder for them): the viewer gives its name, kind and size and the buttons
+//! Open in system player, Save As and Copy path. The call's other files are by the arrows, Esc closes. While a tool
+//! that draws or films runs, a line says so.
 //!
 //! What a tool made is kept under `.code-arena/media/`, and its call names those files (`Tool::media`). A file is
 //! asked for only once its card is drawn, and once: what came is kept by its path. What every part has
@@ -83,6 +85,72 @@ pub fn zoom_step(now: f64, up: bool) -> f64 {
 /// The picture `by` places from `at` among `n`, round from the last to the first.
 pub fn next(at: usize, n: usize, by: isize) -> usize {
     if n == 0 { 0 } else { (at as isize + by).rem_euclid(n as isize) as usize }
+}
+
+/// What the viewer shows a file as, by its name's ending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A raster picture or an SVG: drawn in the viewer.
+    Picture,
+    /// A sound: not played here.
+    Sound,
+    /// A video: not played here.
+    Video,
+    /// A PDF: not drawn here.
+    Document,
+    /// A 3D file (`.stl .obj .glb .gltf`): not drawn here.
+    Model,
+    /// Any other file a tool made.
+    Other,
+}
+
+impl Kind {
+    pub fn of(path: &str) -> Kind {
+        match files::media_of(path) {
+            Some(Media::Picture | Media::Svg) => return Kind::Picture,
+            Some(Media::Sound) => return Kind::Sound,
+            Some(Media::Video) => return Kind::Video,
+            None => {}
+        }
+        let ext = name_of(path).rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        match ext.as_str() {
+            "pdf" => Kind::Document,
+            "stl" | "obj" | "glb" | "gltf" => Kind::Model,
+            _ => Kind::Other,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Kind::Picture => "Picture",
+            Kind::Sound => "Sound",
+            Kind::Video => "Video",
+            Kind::Document => "PDF document",
+            Kind::Model => "3D model",
+            Kind::Other => "File",
+        }
+    }
+
+    fn glyph(self) -> &'static str {
+        match self {
+            Kind::Picture => "file-media",
+            Kind::Sound => "unmute",
+            Kind::Video => "device-camera-video",
+            Kind::Document | Kind::Model | Kind::Other => "file",
+        }
+    }
+
+    /// What the viewer says it does not do with the file.
+    fn note(self) -> &'static str {
+        match self {
+            Kind::Picture => "",
+            Kind::Sound => "Not played in this window (it has no audio decoder). Open it in the system player.",
+            Kind::Video => "Not played in this window (it has no video decoder). Open it in the system player.",
+            Kind::Document => "Not drawn in this window. Open it in the system's PDF viewer.",
+            Kind::Model => "Not drawn in this window (there is no 3D viewer). Open it in a program that reads it.",
+            Kind::Other => "Not shown in this window. Open it with the system's program for it.",
+        }
+    }
 }
 
 /// A file's name, the last part of its path.
@@ -269,27 +337,18 @@ fn made(ui: Ui, send: Send, all: Vec<String>) -> impl IntoView {
     for p in &all {
         st.ask(&send, p);
     }
-    let pictures: Vec<String> =
-        all.iter().filter(|p| matches!(files::media_of(p), Some(Media::Picture | Media::Svg))).cloned().collect();
+    let every = all.clone();
     h_stack_from_iter(all.into_iter().map(move |path| {
-        let send = send.clone();
-        let pictures = pictures.clone();
-        match files::media_of(&path) {
-            Some(Media::Picture | Media::Svg) => thumb(ui, path, pictures).into_any(),
-            kind => {
-                let glyph = match kind {
-                    Some(Media::Sound) => "unmute",
-                    Some(Media::Video) => "device-camera-video",
-                    _ => "file",
-                };
-                player(ui, send, path, glyph).into_any()
-            }
+        let every = every.clone();
+        match Kind::of(&path) {
+            Kind::Picture => thumb(ui, path, every).into_any(),
+            kind => player(ui, path, kind, every).into_any(),
         }
     }))
     .style(|s| s.gap(6.0).flex_wrap(FlexWrap::Wrap).width_full().min_width(0.0))
 }
 
-/// A picture's small copy: a click opens it in the viewer, among the call's other pictures.
+/// A picture's small copy: a click opens it in the viewer, among the call's other files.
 fn thumb(ui: Ui, path: String, pictures: Vec<String>) -> impl IntoView {
     let t = ui.colors;
     let st = ui.state::<State>();
@@ -329,8 +388,11 @@ fn thumb(ui: Ui, path: String, pictures: Vec<String>) -> impl IntoView {
     })
 }
 
-/// A sound's, a video's or another file's card: its name and size; a click opens it in the system's player.
-fn player(ui: Ui, send: Send, path: String, glyph: &'static str) -> impl IntoView {
+/// A sound's, a video's or another file's card: its name and size; a click opens it in the viewer, among the call's
+/// other files.
+fn player(ui: Ui, path: String, kind: Kind, all: Vec<String>) -> impl IntoView {
+    let glyph = kind.glyph();
+    let at = all.iter().position(|p| *p == path).unwrap_or(0);
     let t = ui.colors;
     let st = ui.state::<State>();
     let key = path.clone();
@@ -347,9 +409,9 @@ fn player(ui: Ui, send: Send, path: String, glyph: &'static str) -> impl IntoVie
             label(move || size.get()).style(|s| s.font_size(11.0)),
         ))
         .style(|s| s.min_width(0.0).flex_shrink(1.0_f32)),
-        icon("link-external", 14.0),
+        icon("chevron-right", 14.0),
     ));
-    control(t, file, move || send(json!({"type": "media_open", "path": path}))).style(move |s| {
+    control(t, file, move || st.open(all.clone(), at)).style(move |s| {
         let c = t.get();
         s.gap(8.0)
             .items_center()
@@ -364,6 +426,41 @@ fn player(ui: Ui, send: Send, path: String, glyph: &'static str) -> impl IntoVie
     })
 }
 
+/// The viewer's body for a file it does not draw: its name, kind and size, what it does not do, and the buttons.
+/// (No duration: reading it would need a decoder per format; the window has none.)
+fn info(ui: Ui, send: Send, path: String, save: impl Fn() + Clone + 'static) -> impl IntoView {
+    let t = ui.colors;
+    let st = ui.state::<State>();
+    let kind = Kind::of(&path);
+    let key = path.clone();
+    let size = create_memo(move |_| match st.got(&key) {
+        Some(Got::Size(n)) => files::bytes(n),
+        Some(Got::Cannot(e)) => e,
+        _ => String::new(),
+    });
+    let name = name_of(&path).to_string();
+    let open_path = path.clone();
+    v_stack((
+        icon(kind.glyph(), 48.0),
+        label(move || name.clone()).style(move |s| s.font_size(16.0).color(t.get().fg)),
+        label(move || format!("{}  {}", kind.word(), size.get())).style(|s| s.font_size(12.0)),
+        label(move || kind.note()).style(|s| s.font_size(12.0).max_width(420.0).text_overflow(TextOverflow::Wrap)),
+        h_stack((
+            crate::widgets::button(t, "Open in system player", true, move || {
+                send(json!({"type": "media_open", "path": open_path}));
+            }),
+            crate::widgets::button(t, "Save as", false, save),
+            crate::widgets::button(t, "Copy path", false, move || {
+                if floem::Clipboard::set_contents(path.clone()).is_err() {
+                    crate::widgets::toast::error(ui, "The path could not be copied.");
+                }
+            }),
+        ))
+        .style(|s| s.gap(8.0).margin_top(8.0)),
+    ))
+    .style(move |s| s.gap(8.0).items_center().color(t.get().desc))
+}
+
 /// The viewer over the whole window: the picture fitted or zoomed, its bar above it, the arrows beside it.
 fn viewer(ui: Ui, send: Send) -> AnyView {
     let t = ui.colors;
@@ -376,6 +473,7 @@ fn viewer(ui: Ui, send: Send) -> AnyView {
             _ => None,
         })
     });
+    let kind = create_memo(move |_| shown.get().map_or(Kind::Picture, |p| Kind::of(&p)));
     let count = create_memo(move |_| st.viewing.with(|v| v.as_ref().map_or((0, 0), |v| (v.at + 1, v.all.len()))));
     // The zoom the picture is drawn at: its own when zoomed, else what fits the window.
     let scale = move || {
@@ -405,7 +503,7 @@ fn viewer(ui: Ui, send: Send) -> AnyView {
         let send = save_send.clone();
         let mut ask = quick::input("Save As")
             .value(name_of(&path))
-            .prompt("Where in the project to save the picture")
+            .prompt("Where in the project to save the file")
             .validate(|v| v.trim().is_empty().then(|| "A path is needed.".into()));
         if let Some(id) = save_layer.get() {
             ask = ask.back(id);
@@ -415,6 +513,13 @@ fn viewer(ui: Ui, send: Send) -> AnyView {
                 send(json!({"type": "media_save", "path": path, "to": to}));
             }
         });
+    };
+    let copy_path = move || {
+        if let Some(path) = shown.get_untracked()
+            && floem::Clipboard::set_contents(path).is_err()
+        {
+            crate::widgets::toast::error(ui, "The path could not be copied.");
+        }
     };
     let bar = h_stack((
         label(move || shown.get().map(|p| name_of(&p).to_string()).unwrap_or_default())
@@ -431,12 +536,18 @@ fn viewer(ui: Ui, send: Send) -> AnyView {
         })
         .style(|s| s.font_size(12.0)),
         empty().style(|s| s.flex_grow(1.0_f32)),
-        label(move || if st.zoom.get().is_some() { format!("{:.0}%", scale() * 100.0) } else { "Whole Image".into() })
+        h_stack((
+            label(
+                move || if st.zoom.get().is_some() { format!("{:.0}%", scale() * 100.0) } else { "Whole Image".into() },
+            )
             .style(|s| s.font_size(12.0).min_width(80.0)),
-        action(t, "zoom-out", move || zoom(Some(false))),
-        action(t, "zoom-in", move || zoom(Some(true))),
-        action(t, "screen-full", move || zoom(None)),
+            action(t, "zoom-out", move || zoom(Some(false))),
+            action(t, "zoom-in", move || zoom(Some(true))),
+            action(t, "screen-full", move || zoom(None)),
+        ))
+        .style(move |s| s.gap(10.0).items_center().apply_if(kind.get() != Kind::Picture, |s| s.hide())),
         action(t, "save-as", save.clone()),
+        action(t, "copy", copy_path),
         {
             let send = send.clone();
             action(t, "link-external", move || {
@@ -461,10 +572,16 @@ fn viewer(ui: Ui, send: Send) -> AnyView {
             .border_bottom(1.0)
             .border_color(c.widget_border)
     });
-    let picture_key = create_memo(move |_| (picture.get().map(|p| Rc::as_ptr(&p) as usize), st.zoom.get()));
+    let picture_key =
+        create_memo(move |_| (shown.get(), picture.get().map(|p| Rc::as_ptr(&p) as usize), st.zoom.get()));
+    let info_send = send.clone();
+    let info_save = save.clone();
     let body = dyn_container(
         move || picture_key.get(),
-        move |(_, z)| match (picture.get_untracked(), z) {
+        move |(_, _, z)| match (picture.get_untracked(), z) {
+            (None, _) if kind.get_untracked() != Kind::Picture => {
+                info(ui, info_send.clone(), shown.get_untracked().unwrap_or_default(), info_save.clone()).into_any()
+            }
             (None, _) => match shown.get_untracked().and_then(|p| st.got(&p)) {
                 Some(Got::Cannot(e)) => label(move || e.clone()).into_any(),
                 _ => icon("loading", 16.0).into_any(),
@@ -576,6 +693,41 @@ mod tests {
         assert_eq!(zoom_step(0.33, false), 0.3);
         assert_eq!((zoom_step(20.0, true), zoom_step(0.1, false)), (20.0, 0.1), "kept within the steps");
         assert_eq!((next(0, 3, -1), next(2, 3, 1), next(1, 3, 1), next(0, 0, 1)), (2, 0, 2, 0));
+    }
+
+    #[test]
+    fn a_file_is_shown_by_its_kind() {
+        for (path, kind) in [
+            ("a.png", Kind::Picture),
+            ("b.SVG", Kind::Picture),
+            ("c.wav", Kind::Sound),
+            ("d.mp4", Kind::Video),
+            ("e.PDF", Kind::Document),
+            ("f.stl", Kind::Model),
+            ("g.obj", Kind::Model),
+            ("h.glb", Kind::Model),
+            (".code-arena/media/i.gltf", Kind::Model),
+            ("j.zip", Kind::Other),
+            ("noext", Kind::Other),
+        ] {
+            assert_eq!(Kind::of(path), kind, "{path}");
+        }
+        assert!(Kind::Sound.note().contains("Not played") && Kind::Model.note().contains("Not drawn"));
+    }
+
+    #[test]
+    fn the_viewer_steps_among_every_kind_of_file_of_a_message() {
+        let ui = Ui::new();
+        let st = ui.state::<State>();
+        let all: Vec<String> = ["a.png", "b.wav", "c.pdf"].map(String::from).to_vec();
+        st.open(all, 0);
+        st.go(1);
+        assert_eq!(st.shown().as_deref(), Some("b.wav"));
+        st.go(1);
+        st.go(1);
+        assert_eq!(st.shown().as_deref(), Some("a.png"), "round");
+        st.go(-1);
+        assert_eq!(st.shown().as_deref(), Some("c.pdf"));
     }
 
     #[test]
