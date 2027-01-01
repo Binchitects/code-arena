@@ -37,8 +37,6 @@ impl Default for Window {
 
 /// How far earlier results are cleared when nobody says: to this percent of the threshold.
 pub const CLEAR_AT: u64 = 85;
-/// The threshold is never above this many tokens, whatever the window (no setting).
-pub const MOST_THRESHOLD: u64 = 200_000;
 /// A compaction keeps at most this share of the room above the prefix (percent), and its summary this share.
 const KEPT_OF_ROOM: u64 = 45;
 const SUMMARY_OF_ROOM: u64 = 20;
@@ -110,13 +108,13 @@ impl Window {
         self.clear_at < CLEAR_AT && used * 100 > self.threshold() * self.clear_at
     }
 
-    /// Where it compacts, in tokens: never above [`MOST_THRESHOLD`], whatever the window.
+    /// Where it compacts, in tokens: the share set of the active model's own window (80% of 200K is 160K, of 1M
+    /// 800K), within what a request may hold. No fixed ceiling.
     pub fn threshold(&self) -> u64 {
-        let at = match self.compact_at {
+        match self.compact_at {
             Some(p) => (self.size * p / 100).min(self.limit()),
             None => self.limit(),
-        };
-        at.min(MOST_THRESHOLD)
+        }
     }
 
     /// The room the conversation has above the fixed prefix (the instructions and the tools' definitions), in
@@ -1169,11 +1167,16 @@ mod tests {
     }
 
     #[test]
-    fn the_threshold_has_a_ceiling_and_the_engines_window_still_wins() {
-        let big = Window::new(Some(1_000_000), Some(32_768), Some(95), 25);
-        assert_eq!(big.threshold(), MOST_THRESHOLD);
+    fn the_threshold_follows_the_window_and_the_engines_window_still_wins() {
+        // 80% of the model's own window: no fixed ceiling, whatever the size.
+        assert_eq!(Window::new(Some(200_000), Some(32_768), Some(80), 25).threshold(), 160_000);
+        assert_eq!(Window::new(Some(1_000_000), Some(32_768), Some(80), 25).threshold(), 800_000);
+        assert_eq!(Window::new(Some(1_000_000), Some(32_768), Some(95), 25).threshold(), 950_000);
+        // Off: as far as a request may go.
         let off = Window::new(Some(1_000_000), Some(32_768), None, 25);
-        assert_eq!(off.threshold(), MOST_THRESHOLD);
+        assert_eq!(off.threshold(), off.limit());
+        // Nothing said: the 32,768 fallback, said so by `window_from`.
+        assert_eq!(Window::new(None, None, Some(80), 25).threshold(), 26_214);
         // The window an engine said it holds (engine-windows.json, or its refusal) is the size from then on, and
         // every size follows from it.
         let mut w = Window::new(Some(131_072), Some(32_768), Some(80), 25);

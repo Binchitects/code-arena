@@ -3693,6 +3693,42 @@ mod tests {
         assert_eq!(window_for(&app, &gateway, "dash:qwen3-max", &listed, None).0.size, 262_144);
     }
 
+    /// 80% of the active model's own window: 160K of 200K, 800K of 1M, read again when the model changes, and the
+    /// 32,768 fallback (said as `unsaid`) where nothing says the window.
+    #[test]
+    fn compaction_is_eighty_percent_of_the_active_models_own_window() {
+        let dir = tempfile::tempdir().expect("temp");
+        let app = App {
+            paths: ca_core::Paths::resolve(Some(dir.path().to_path_buf()), None, None),
+            settings: ca_settings::Settings::defaults(ca_settings::Env::default()),
+            connection: ca_settings::Connection::default(),
+            ui: crate::ui::Ui::new(false, true),
+            home: None,
+        };
+        let gateway = ca_llm::Gateway::standalone(vec![], None).expect("gateway");
+        let info = |id: &str, context: Option<u64>| ca_llm::ModelInfo {
+            id: id.into(),
+            context,
+            max_output: Some(32_768),
+            ..Default::default()
+        };
+        let listed = vec![info("small", Some(200_000)), info("big", Some(1_000_000)), info("mystery", None)];
+        let at = |m: &str| {
+            let (w, _, from) = window_for(&app, &gateway, m, &listed, None);
+            (w.threshold(), from)
+        };
+        assert_eq!(at("small"), (160_000, "gateway"));
+        assert_eq!(at("big"), (800_000, "gateway"));
+        assert_eq!(at("mystery"), (26_214, "unsaid"));
+        // A model switch in a session reads the new model's window, not the first one's.
+        let (mut window, ..) = window_for(&app, &gateway, "small", &listed, None);
+        assert_eq!(window.threshold(), 160_000);
+        window = window_for(&app, &gateway, "big", &listed, None).0;
+        assert_eq!(window.threshold(), 800_000);
+        window = window_for(&app, &gateway, "small", &listed, None).0;
+        assert_eq!(window.threshold(), 160_000);
+    }
+
     #[test]
     fn an_apps_session_is_taken_up_only_by_its_own_chat_and_not_past_a_rewind() {
         let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));

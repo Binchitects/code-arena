@@ -15,6 +15,15 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :bug: Bugs fixed
+
+- A chat compacts at 80% of the active model's own context window: 160,000 tokens of a 200,000 window, 800,000 of a
+  1,000,000 one. Before, a fixed ceiling of 200,000 tokens held a large window back. The window is read again from the
+  list of models whenever the session's model changes. Where nothing says a model's window, 32,768 is taken, and the ring
+  and the Context view say so (`unsaid`).
+
 ## v2.14.0 (2026-12-28)
 
 ### :rocket: Epics and highlights
