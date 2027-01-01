@@ -577,6 +577,7 @@ dependencies = [
  "ca-tools",
  "ca-workspace",
  "chrono",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
