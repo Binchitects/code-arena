@@ -155,6 +155,7 @@ mod stream_json;
 mod telemetry;
 mod test_strength;
 mod tests_cli;
+mod tidy_cli;
 mod trackers;
 mod ui;
 mod undo_store;
@@ -348,17 +349,15 @@ enum Command {
     /// What Code Arena sees: its folders, the Arena and what that Arena has, feature by feature, and a check of the
     /// folder's skills, sub-agents, commands and instruction files.
     Doctor,
-    /// Turn a skill off or on for this project (`skill off NAME`) or for every project (`--user`); `skill list` says
-    /// which are off. An off skill is not in the model's note, its `skill` tool or `/NAME`.
+    /// Turn a skill off or on for this project (`skill off NAME`) or for every project (`skill off NAME --user`); `skill
+    /// list` says which are off. `skill compact|merge [--apply]` makes skills smaller (a preview, and a backup before
+    /// it changes anything) and `skill undo ID` puts them back.
     Skill {
-        /// off, on or list.
-        action: String,
-        name: Option<String>,
-        /// For every project, in your settings folder.
-        #[arg(long)]
-        user: bool,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
-    /// What is remembered, with where each memory shared with the company stands: share ID… [--tag TAG]… (never without
+    /// `memory compact|undo` makes the memory files smaller (a preview, a backup before it changes anything). What is
+    /// remembered, with where each memory shared with the company stands: share ID… [--tag TAG]… (never without
     /// memory.company.share, the project's opt-in and the company's policy; a secret is never sent), shared (yours,
     /// private | proposed | approved | rejected), unshare ID. See docs/company-memory.md.
     Memory {
@@ -1047,10 +1046,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Logout { provider: None }) => account::logout(&app).await.map(|()| 0),
         Some(Command::Models) => account::models(&app).await.map(|()| 0),
         Some(Command::Doctor) => account::doctor(&app, cli_common.cwd.as_deref()).await.map(|()| 0),
-        Some(Command::Skill { action, name, user }) => {
-            account::skill_switch(&app, cli_common.cwd.as_deref(), &action, name.as_deref(), user).map(|()| 0)
-        }
-        Some(Command::Memory { args }) => company::command(&app, cli_common.cwd.as_deref(), &args).await,
+        Some(Command::Skill { args }) => tidy_cli::skill_words(&app, cli_common.cwd.as_deref(), &args).await,
+        Some(Command::Memory { args }) => tidy_cli::memory_words(&app, cli_common.cwd.as_deref(), &args).await,
         Some(Command::Trust(args)) => {
             let cwd = cli_common.cwd.clone().map_or_else(std::env::current_dir, Ok)?;
             let typed = std::io::IsTerminal::is_terminal(&std::io::stdin());

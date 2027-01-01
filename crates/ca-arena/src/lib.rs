@@ -10,6 +10,7 @@ pub mod capabilities;
 pub mod chats;
 pub mod checklists;
 mod client;
+pub mod compact;
 pub mod company_memory;
 pub mod downloads;
 pub mod laya;

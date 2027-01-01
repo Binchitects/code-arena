@@ -12,6 +12,7 @@ pub mod local;
 mod manage;
 pub mod project;
 pub mod share;
+pub mod tidy;
 mod tools;
 pub mod typed;
 

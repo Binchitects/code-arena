@@ -11,6 +11,7 @@ pub mod net;
 pub mod paths;
 pub mod season;
 pub mod secret;
+pub mod tidy;
 
 pub use paths::Paths;
 pub use secret::Secret;

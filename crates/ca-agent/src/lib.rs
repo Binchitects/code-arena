@@ -39,6 +39,7 @@ mod second_model;
 mod shown;
 pub mod skill_expand;
 pub mod skill_record;
+pub mod skill_tidy;
 pub mod skill_transfer;
 pub mod steps;
 pub mod sweep;

@@ -80,6 +80,39 @@ Each recalled section whose file has front matter carries `(type, age)`; a file 
 
 The editor's Memory view has the messages `memory`, `memory_remember` and `memory_forget`, and, additive, `memory_search{q}` (the `memory` reply with `q` and only the items that bear on it, each with its number in the whole list) and `memory_update{id, text}` (a notice, then `memory`). Items carry an optional `id` (and `updated`, when it is known).
 
+## Compacting memory
+
+`code-arena memory compact` makes the memory files on this machine smaller: the person's `memory.md` (and
+`~/.code-arena/memory.md`) and this project's file in the data folder. It is a **preview unless you say `--apply`**:
+without it the plan is printed and nothing is changed, not even a backup.
+
+```
+code-arena memory compact                    # the plan: numbered changes, their reasons and the tokens saved
+code-arena memory compact --apply            # makes them, after a backup
+code-arena memory compact --scope project --only 1,3 --apply
+code-arena memory undo memory-1798761600     # puts every file back, byte for byte
+```
+
+| Change | What it is |
+|---|---|
+| `drop` | A line with the same words as another of the same scope (case, spacing and punctuation do not count). The first stays. |
+| `merge` | Lines that say nearly the same (`--near`, default 0.75 of their words): the longest, with each sentence of the others it lacks. |
+| `summarise` | A line over 400 characters. It has no text until `--summarise` asks a model to shorten it (the model you chose, asked only for these lines); a summary that is not shorter is left out. |
+
+The person's lines and the project's are never merged with each other. Company and Arena's own memories are not in
+the files and are left alone here (see `--server`).
+
+**Provenance.** A merged or summarised line has its sources (their ids, their words, the day, the backup) in
+`<data>/memory/provenance.json`, keyed by the new line's id. **Backups** are in `<data>/tidy-backups/ID/`: a copy of
+every file the change may write (and a note of those that were not there), made before the first write. If the backup
+cannot be made nothing is written. `--apply` after the files changed since the plan skips the change whose lines are
+gone, and says so.
+
+`--server` asks Arena to do it for its own memories: `POST /api/code-arena/memories/compact/preview|apply|undo`
+(`--scope all|tag:NAME|project:NAME|ids:A,B`, `--mode merge|shrink|both`, `--max-items N`). Arena plans and keeps its
+own backup (`code-arena memory undo ID --server`). An Arena that does not have these routes yet answers with a 404:
+Code Arena then says so and exits 3, with nothing changed.
+
 ## Settings
 
 | Setting | Default | Meaning |
@@ -100,4 +133,4 @@ The shares use 3.5 characters a token. Where the window is not known the setting
 
 ## Not yet
 
-The automatic capture appends facts and does not merge or supersede earlier ones yet.
+The automatic capture appends facts and does not merge or supersede earlier ones yet; `memory compact` is how they are merged afterwards. The bullets of `.remember/` are not compacted by it yet.
