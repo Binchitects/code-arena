@@ -159,13 +159,13 @@ async fn say(page: &mut Page, m: Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_window_attaches_pictures_without_arena_and_says_that_other_files_need_it() {
+async fn the_window_attaches_pictures_without_arena_and_says_that_other_binary_files_need_it() {
     let (_server, seen, home) = provider().await;
     let project = tempfile::tempdir().expect("project");
     // Known by its bytes: its name says something else.
     let shot = project.path().join("shot.dat");
     std::fs::write(&shot, PNG).expect("write");
-    std::fs::write(project.path().join("notes.png"), "words").expect("write");
+    std::fs::write(project.path().join("notes.png"), b"\x00\x01not a picture").expect("write");
     let (_child, mut page) = window(code_arena(home.path()), project.path()).await;
 
     say(&mut page, json!({"type": "state"})).await;
@@ -179,7 +179,7 @@ async fn the_window_attaches_pictures_without_arena_and_says_that_other_files_ne
     let notes = from(&project.path().join("notes.png"));
     say(&mut page, json!({"type": "attach", "key": "b", "name": "notes.png", "from": notes})).await;
     let no = until(&mut page, |v| v["type"] == "attached_file" && v["key"] == "b").await;
-    assert!(no["error"].as_str().is_some_and(|e| e.contains("without Arena: sign in")), "{no}");
+    assert!(no["error"].as_str().is_some_and(|e| e.contains("and text files are attached: sign in")), "{no}");
     let data = base64::engine::general_purpose::STANDARD.encode(PNG);
     say(&mut page, json!({"type": "attach", "key": "c", "name": "pasted.png", "data": data})).await;
     let pasted = until(&mut page, |v| v["type"] == "attached_file" && v["key"] == "c").await;
@@ -265,6 +265,38 @@ async fn the_window_attaches_pictures_without_arena_and_says_that_other_files_ne
     let sent = asked("m")["messages"].as_array().and_then(|m| m.last().cloned()).expect("a question").to_string();
     assert!(sent.contains("PIECE @kept.txt") && sent.contains("see @kept.txt"), "{sent}");
     assert!(!sent.contains("the secret line"), "{sent}");
+}
+
+/// Without Arena a text file is attached too (a paste, a drop or a path): the model reads its words after the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_attaches_a_text_file_without_arena_and_the_model_reads_its_words() {
+    let (_server, seen, home) = provider().await;
+    let project = tempfile::tempdir().expect("project");
+    let notes = project.path().join("notes.md");
+    std::fs::write(&notes, "# Plan\nthe blue door opens at nine").expect("write");
+    std::fs::write(project.path().join("big.txt"), "x".repeat(300_000)).expect("write");
+    let (_child, mut page) = window(code_arena(home.path()), project.path()).await;
+
+    say(&mut page, json!({"type": "attach", "key": "a", "name": "notes.md", "from": notes.to_string_lossy()})).await;
+    let kept = until(&mut page, |v| v["type"] == "attached_file" && v["key"] == "a").await;
+    assert_eq!((kept["kind"].as_str(), kept["content_type"].as_str()), (Some("text"), Some("text/markdown")), "{kept}");
+    let data = base64::engine::general_purpose::STANDARD.encode("pasted words: green key");
+    say(&mut page, json!({"type": "attach", "key": "b", "name": "pasted.txt", "data": data})).await;
+    let pasted = until(&mut page, |v| v["type"] == "attached_file" && v["key"] == "b").await;
+    assert_eq!(pasted["kind"], "text", "{pasted}");
+    let big = project.path().join("big.txt");
+    say(&mut page, json!({"type": "attach", "key": "c", "name": "big.txt", "from": big.to_string_lossy()})).await;
+    let no = until(&mut page, |v| v["type"] == "attached_file" && v["key"] == "c").await;
+    assert!(no["error"].as_str().is_some_and(|e| e.contains("text file may hold")), "{no}");
+
+    say(&mut page, json!({"type": "send", "text": "What do they say?", "attachments": [kept["id"], pasted["id"]]}))
+        .await;
+    let user = until(&mut page, |v| v["type"] == "user").await;
+    assert_eq!(user["attachments"][1]["name"], "pasted.txt", "{user}");
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    let body = seen.lock().expect("seen")[0].to_string();
+    assert!(body.contains("the blue door opens at nine") && body.contains("pasted words: green key"), "{body}");
+    assert!(body.contains("kind=\\\"text\\\""), "{body}");
 }
 
 /// Signed in to Arena, whose gateway says of the model that it sees no images though its engine takes them.

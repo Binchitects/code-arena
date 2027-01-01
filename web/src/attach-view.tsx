@@ -88,6 +88,8 @@ async function add(file: File): Promise<void> {
   const key = newKey();
   const change = (now: Partial<Upload>): void => void setUploads(uploads().map((u) => (u.key === key ? { ...u, ...now } : u)));
   setUploads([...uploads(), { key, name: file.name || "picture.png", size: file.size, thumb: "", pct: 0 }]);
+  // Any other file goes as it is (its size held to one line of the page to its session); the session reads it or says it cannot.
+  if (!isPicture(file)) return void (await addFile(file, key, change));
   try {
     const picture = await createImageBitmap(file);
     const k = Math.min(1, 128 / Math.max(picture.width, picture.height));
@@ -110,13 +112,27 @@ async function add(file: File): Promise<void> {
 
 const isPicture = (f: File) => ACCEPT.split(",").includes(f.type);
 
+/** A file that is no picture, sent as it is: a paste or a drop of a document or of text. */
+async function addFile(file: File, key: string, change: (now: Partial<Upload>) => void): Promise<void> {
+  try {
+    const most = limits().most;
+    if (most && file.size > most) return change({ error: `Larger than ${sizeText(most)}.` });
+    if (file.size > MOST_SENT) return change({ error: `Larger than ${sizeText(MOST_SENT)}: a file pasted or dropped here goes in one piece.` });
+    const data = base64(new Uint8Array(await file.arrayBuffer()));
+    change({ size: file.size });
+    if (!uploads().some((u) => u.key === key)) return;
+    if (!send({ type: "attach", key, name: file.name || "pasted.txt", data, mime: file.type })) change({ error: "Not connected: add it again." });
+  } catch {
+    change({ error: "It could not be read." });
+  }
+}
+
 /** Files brought to the box; false when none of them is for it. */
 function addAll(files: Iterable<File>): boolean {
   const all = [...files];
-  const pictures = all.filter(isPicture);
-  setNote(pictures.length < all.length ? "Only pictures can be attached here." : "");
-  for (const f of pictures) void add(f);
-  return pictures.length > 0;
+  setNote("");
+  for (const f of all) void add(f);
+  return all.length > 0;
 }
 
 /** Whether something is attached that a message would take. */
@@ -152,12 +168,12 @@ export function picturesInto(form: () => HTMLFormElement) {
         "paste",
         (e: ClipboardEvent) => {
           const d = e.clipboardData;
-          // Words copied with a picture of them (a word processor's, a sheet's) are pasted as words.
-          if (!picturesOffered() || !d || d.getData("text/plain")) return;
-          if ([...d.files].some(isPicture)) {
-            e.preventDefault();
-            addAll(d.files);
-          }
+          if (!picturesOffered() || !d || !d.files.length) return;
+          // Words copied with a picture of them (a word processor's, a sheet's) are pasted as words; a file copied in a
+          // file manager comes with its name as words, and is a file.
+          if (d.getData("text/plain") && [...d.files].every(isPicture)) return;
+          e.preventDefault();
+          addAll(d.files);
         },
       ],
       [
@@ -242,7 +258,6 @@ export function PictureButton(props: { disabled: boolean }) {
         <input
           ref={input}
           type="file"
-          accept={ACCEPT}
           multiple
           hidden
           onChange={() => {
@@ -250,7 +265,7 @@ export function PictureButton(props: { disabled: boolean }) {
             input.value = "";
           }}
         />
-        <button type="button" class="quiet" title="Attach pictures (or paste or drop them here)" aria-label="Attach pictures" disabled={props.disabled} onClick={() => input.click()}>
+        <button type="button" class="quiet" title="Attach files (or paste or drop them here)" aria-label="Attach files" disabled={props.disabled} onClick={() => input.click()}>
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M12.8 7.4 7.9 12.3a3 3 0 0 1-4.2-4.2l5.3-5.3a2 2 0 0 1 2.8 2.8l-5.2 5.2a1 1 0 0 1-1.4-1.4l4.6-4.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
           </svg>

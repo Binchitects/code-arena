@@ -5,9 +5,10 @@
 //! refused pictures (it is named then: `Gateway::sees_pictures`). The session keeps that, and the request's details
 //! keep the files for its bubble.
 //!
-//! Without Arena (the person's own key, a local model) pictures alone may be attached: PNG, JPEG, GIF and WebP, known by
-//! their first bytes. The driver keeps them itself under the same messages, and they go as the message's images
-//! ([`ca_agent::pictures`]).
+//! Without Arena (the person's own key, a local model) pictures (PNG, JPEG, GIF and WebP, known by their first bytes)
+//! and text files (UTF-8, up to 240 KB, cut to [`MOST_CHARS`] characters as the message carries them) may be attached.
+//! The driver keeps them itself under the same messages: pictures go as the message's images ([`ca_agent::pictures`]),
+//! a text file's words after the message between `<upload>` tags. A document (PDF, Word) needs Arena to be read.
 //!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver.
 //!
@@ -165,7 +166,9 @@ impl Area for Here {
         if !sees.sent() && !sent.meanwhile && !names.is_empty() {
             crate::ide_ext::say(&sh.out, &ca_agent::mention_extras::blind(model, &names.join(", ")));
         }
-        sent.attached = if sh.arena.is_none() {
+        // Without Arena the driver keeps pictures itself (their own budget); a text file among them is read as Arena's
+        // reading of a document is.
+        sent.attached = if sh.arena.is_none() && kept.iter().all(|k| k.up.kind == "image") {
             let pictures: Vec<Picture> = kept.iter().map(as_picture).collect();
             let attached = pictures::attached(&pictures, sees, &[]);
             if !sent.meanwhile
@@ -208,11 +211,56 @@ fn as_picture(k: &Kept) -> Picture {
     }
 }
 
-/// What a file is kept as without Arena: a picture, or the words of why it is not taken.
+/// The most bytes of a text file kept without Arena: what [`MOST_CHARS`] characters may take.
+const MOST_TEXT_BYTES: usize = MOST_CHARS * 4;
+
+/// The first bytes of the file at `from`, for a text file without Arena; at most one more than it may hold, so that
+/// a larger one is told as larger.
+fn read_some(from: &str, name: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let failed = |e: std::io::Error| format!("{name} could not be read: {e}");
+    let mut bytes = Vec::new();
+    std::fs::File::open(from)
+        .map_err(failed)?
+        .take(MOST_TEXT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    Ok(bytes)
+}
+
+/// The words of a file that is text: valid UTF-8 (a byte-order mark left off) with no NUL in it.
+fn text_of(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    (!text.contains('\0')).then(|| text.trim_start_matches('\u{feff}').to_string())
+}
+
+/// What a file is kept as without Arena: a picture, a text file (its words go after the message, as Arena's reading
+/// of a document does), or the words of why it is not taken.
 fn kept_here(name: &str, bytes: &[u8]) -> Result<Kept, String> {
-    let p = Picture::of(name, bytes)?.ok_or(
-        "Only pictures (png, jpeg, gif, webp) are attached without Arena: sign in to it to attach other files.",
-    )?;
+    let Some(p) = Picture::of(name, bytes)? else {
+        if bytes.len() > MOST_TEXT_BYTES {
+            return Err(format!(
+                "{name} is {}: without Arena a text file may hold {}. Sign in to Arena to attach larger files.",
+                size_text(bytes.len() as u64),
+                size_text(MOST_TEXT_BYTES as u64)
+            ));
+        }
+        let text = text_of(bytes).ok_or(
+            "Without Arena only pictures (png, jpeg, gif, webp) and text files are attached: sign in to it to attach other files.",
+        )?;
+        let up = Uploaded {
+            id: format!(
+                "txt-{:016x}",
+                ca_tools::code_index::fnv(bytes) ^ ca_tools::code_index::fnv(name.as_bytes()).rotate_left(1)
+            ),
+            file_name: name.to_string(),
+            size: bytes.len() as u64,
+            kind: "text".into(),
+            content_type: mime_of(name).to_string(),
+            truncated: text.chars().count() > MOST_CHARS,
+        };
+        return Ok(Kept { up, thumb: String::new(), text: Some(text), picture: None });
+    };
     let up = Uploaded {
         id: p.id,
         file_name: p.name,
@@ -361,7 +409,7 @@ async fn upload(sh: Shared, m: Value) {
                 // Only its first bytes are read where it is no picture, or one too large.
                 (Some(from), _) => match Picture::read(std::path::Path::new(from), &n)? {
                     Some(_) => std::fs::read(from).map_err(|e| format!("{n} could not be read: {e}"))?,
-                    None if std::path::Path::new(from).is_file() => vec![],
+                    None if std::path::Path::new(from).is_file() => read_some(from, &n)?,
                     None => return Err(format!("{n} could not be read: there is no such file.")),
                 },
                 (None, Some(data)) => base64::engine::general_purpose::STANDARD

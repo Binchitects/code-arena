@@ -15,6 +15,15 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Paste or drop any file in the chat.** The web chat's box now takes any file, not only pictures: copy a file or text
+  file and paste it (Ctrl+V), drop it, or choose it with the paperclip. Without Arena the session reads pictures and text
+  files (UTF-8, up to 240 KB, cut to 60,000 characters); a PDF or an Office file needs Arena. A file pasted or dropped in
+  the web box goes in one piece, so it may hold at most 740 KB; the native window reads from the path and is not held to that.
+
 ## v2.16.0 (2027-01-01)
 
 ### :sparkles: New features & Enhancements

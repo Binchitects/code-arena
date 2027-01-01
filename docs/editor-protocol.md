@@ -173,7 +173,7 @@ person reads them (the first character of a file is line 1, column 1; the editor
 - `no_model_text` in `state` and `status`: why the session has no model, in words for the person; null while it has one. A
   `send` without a model is answered `refused{of:"send", key, reason}`.
 - `state.attach{arena, most_bytes, pictures?}`: with `arena: true` any file may be attached (Arena reads it). With
-  `pictures: true` (only without Arena) pictures alone may be: PNG, JPEG, GIF and WebP, known by their first bytes. With
+  `pictures: true` (only without Arena) pictures (PNG, JPEG, GIF and WebP, known by their first bytes) and text files (UTF-8, up to 240 KB) may be; a document needs Arena to be read. With
   neither, nothing is attached. `most_bytes` is the most one file may hold.
 - `attach{key, name, from? | data?}` gives a file by its path or its bytes in base64. It is answered with
   `attached_file{key, id, name, size, kind, cut, content_type, thumb?}`, or `{key, error}` with words to show. The `id`s
