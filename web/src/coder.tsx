@@ -20,6 +20,8 @@ import { current, setPickerOpen } from "./theme-store";
 import { base, monacoColors, monacoRules, terminalColors } from "./themes";
 import { type Symbol as OutlineSymbol, outline } from "./outline";
 import { layoutKey } from "./mode";
+import { kindOf } from "./media";
+import { MediaTab } from "./media-modal";
 import { filesOpenWith } from "./markdown-view";
 import { listen, send, session, setDetail, workbenchMode } from "./stream";
 
@@ -54,7 +56,7 @@ const [symbols, setSymbols] = createSignal<OutlineSymbol[]>([]);
 const [cursorLine, setCursorLine] = createSignal(1);
 
 type Entry = { name: string; dir: boolean; link: boolean };
-type Tab = { path: string; dirty: boolean; error?: string; diff?: boolean; onDisk?: "changed" | "gone" };
+type Tab = { path: string; dirty: boolean; error?: string; diff?: boolean; media?: boolean; onDisk?: "changed" | "gone" };
 type Hit = { path: string; line: number; text: string };
 type Change = { path: string; before: string | null; after: string | null };
 
@@ -182,9 +184,21 @@ function setDirty(path: string, dirty: boolean) {
   setTabs((t) => t.path === path, "dirty", dirty);
 }
 
+/** Files that are pictures or models and also text: shown by the viewer, with a way to edit them as text. */
+const TEXT = /\.(?:svg|obj|gltf|ply|stl)$/i;
+
+/** A file the viewer showed, read into the editor as text instead. */
+function asText(path: string) {
+  setTabs((t) => t.path === path, "media", false);
+  send({ type: "open", path });
+}
+
 function openFile(path: string, line?: number) {
-  if (!tabs.some((t) => t.path === path)) setTabs(produce((l) => void l.push({ path, dirty: false })));
+  // A picture, clip, sound, PDF or 3D file is shown by the media viewer in its tab, not read as text into the editor.
+  const media = kindOf(path) !== "other";
+  if (!tabs.some((t) => t.path === path)) setTabs(produce((l) => void l.push({ path, dirty: false, ...(media && { media }) })));
   setActive(path);
+  if (media) return;
   if (line) goTo.set(path, line);
   if (!models.has(path)) send({ type: "open", path });
   else showModel(path);
@@ -551,7 +565,10 @@ function Editor() {
       <Show when={!tabs.length}>
         <EmptyEditor open={openQuick} />
       </Show>
-      <div class="monaco" ref={host} classList={{ hidden: !tabs.length || !!current()?.error || !!current()?.diff }} />
+      <Show when={current()?.media}>
+        <MediaTab path={active()} onText={TEXT.test(active()) ? () => asText(active()) : undefined} />
+      </Show>
+      <div class="monaco" ref={host} classList={{ hidden: !tabs.length || !!current()?.error || !!current()?.diff || !!current()?.media }} />
       <div class="monaco" ref={diffHost} classList={{ hidden: !current()?.diff }} />
     </div>
   );

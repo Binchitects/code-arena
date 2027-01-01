@@ -3,6 +3,7 @@
 import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
 import { MediaModal } from "./media-modal";
+import { MediaChips } from "./media-views";
 import { type Command, type FileChange, type Several, aloneCalls, commandWords, comparable, commands, groups, lineOf, liveLine, noLines, pinned, severalWords, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
 import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./answer";
 import { type Change, asks, choices, mark, more, moreLines, riskLine, said, shownArguments, waits } from "./ask";
@@ -530,6 +531,7 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
                   <Show when={t.by}><div class="muted">Decided by: {t.by}</div></Show>
                   <Show when={t.text}>
                     <pre class="result">{t.text}{t.cut ? "\n…" : ""}</pre>
+                    <MediaChips text={t.text} />
                   </Show>
                 </li>
               )}
@@ -1214,7 +1216,12 @@ function Commands() {
                       <span class="muted">{commandWords(c())}</span>
                     </button>
                     <Show when={openRow() === key && (c().job ? (jobOutput[String(c().job?.id)] ?? c().text) : c().text)}>
-                      {(text) => <pre class="result">{text()}</pre>}
+                      {(text) => (
+                        <>
+                          <pre class="result">{text()}</pre>
+                          <MediaChips text={text()} />
+                        </>
+                      )}
                     </Show>
                   </li>
                 );

@@ -5,6 +5,8 @@ import { type Accessor, type JSX, Index, Show, createContext, createMemo, create
 import { Dynamic } from "solid-js/web";
 import { type Block, type Definitions, type Group, type Inline, DEEPEST_QUOTE, Stream, definitions, grouped, inline, plainText, sameDefinitions, targetOf, wayOf } from "./markdown";
 import { toHost } from "./host";
+import { kindOf } from "./media";
+import { DiagramBlock, SvgBlock, openRef } from "./media-views";
 import { ask, session, vscode, workbenchMode } from "./stream";
 
 /** Opens a file in the page's own editor, once Coding mode has loaded (the editor's build asks its host). */
@@ -51,7 +53,29 @@ function Leads(props: { to: string; children: JSX.Element }) {
     const [t, open] = [target(), openFile()];
     return t && "file" in t && open ? () => open(t.file, t.line) : undefined;
   };
-  return byKind(() => (web() ? "web" : file() ? "file" : "words"), {
+  // A picture, clip, sound, PDF or 3D file of the project's (or data written into the answer) opens in the viewer, in
+  // any mode: the driver reads it, the page has no editor to show it in.
+  const media = () => {
+    const t = target();
+    if (/^data:(?:image|video|audio)\/|^data:application\/pdf[;,]/i.test(props.to.trim())) return () => openRef({ how: "data", ref: props.to.trim(), name: "media", kind: kindOf("", /^data:([^;,]+)/i.exec(props.to.trim())?.[1]) });
+    if (t && "file" in t && kindOf(t.file) !== "other") return () => openRef({ how: "path", ref: t.file, name: t.file, kind: kindOf(t.file) });
+    return undefined;
+  };
+  return byKind(() => (media() ? "media" : web() ? "web" : file() ? "file" : "words"), {
+    media: () => (
+      <a
+        class="md-file md-media"
+        role="link"
+        tabindex="0"
+        title={`View ${props.to.startsWith("data:") ? "the picture" : props.to}`}
+        onClick={() => media()?.()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") media()?.();
+        }}
+      >
+        {props.children}
+      </a>
+    ),
     web: () => (
       <a href={web()} target="_blank" rel="noopener noreferrer" title={props.to}>
         {props.children}
@@ -151,6 +175,8 @@ function One(props: { block: Block; deep: number }) {
           <Show when={name()}>
             <div class="md-code-name">{name()}</div>
           </Show>
+          <Show when={b("code").lang === "mermaid"}><DiagramBlock text={b("code").text} /></Show>
+          <SvgBlock lang={b("code").lang} text={b("code").text} />
           <pre class="code"><Words text={b("code").text} /></pre>
         </div>
       );
