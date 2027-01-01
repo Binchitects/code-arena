@@ -15,7 +15,7 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v2.16.1 (2027-01-01)
 
 ### :sparkles: New features & Enhancements
 
