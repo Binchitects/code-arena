@@ -247,7 +247,7 @@ async fn a_model_chosen_brings_its_own_window_levels_and_tools_and_the_one_befor
     let (_child, mut page) = ide(home.path(), folder.path(), &server.uri()).await;
     let page = &mut page;
     let first = listed(page).await;
-    assert_eq!(window(&first), json!(["large", "large", 1_000_000, 64_000, 200_000]), "{first}");
+    assert_eq!(window(&first), json!(["large", "large", 1_000_000, 64_000, 800_000]), "{first}");
     say(page, json!({"type": "thinking", "level": "high"})).await;
     until(page, |v| v["type"] == "status" && v["thinking"] == "high").await;
     say(page, json!({"type": "send", "text": "one"})).await;
@@ -255,7 +255,7 @@ async fn a_model_chosen_brings_its_own_window_levels_and_tools_and_the_one_befor
 
     // From 1M to 256K: the window, the room for its answer, where it compacts, and a level it has not.
     let now = choose(page, "small").await;
-    assert_eq!(window(&now), json!(["small", "small", 256_000, 8_000, 200_000]), "{now}");
+    assert_eq!(window(&now), json!(["small", "small", 256_000, 8_000, 204_800]), "{now}");
     assert_eq!(now["thinking"], "default", "{now}");
     say(page, json!({"type": "context"})).await;
     let detail = until(page, |v| v["type"] == "context_detail").await;
@@ -269,7 +269,7 @@ async fn a_model_chosen_brings_its_own_window_levels_and_tools_and_the_one_befor
 
     // And back: the window, and a request that begins as the first did, to the byte.
     let now = choose(page, "large").await;
-    assert_eq!(window(&now), json!(["large", "large", 1_000_000, 64_000, 200_000]), "{now}");
+    assert_eq!(window(&now), json!(["large", "large", 1_000_000, 64_000, 800_000]), "{now}");
     say(page, json!({"type": "thinking", "level": "high"})).await;
     say(page, json!({"type": "send", "text": "two"})).await;
     let mut seen = vec![];
@@ -349,7 +349,7 @@ async fn while_a_turn_runs_the_model_chosen_is_shown_and_the_window_is_still_the
     assert_eq!(now["model"], "small", "{now}");
     assert!(now.get("context").is_none(), "{now}");
     // Where the chat compacts is the answering one's still, in tokens too.
-    assert_eq!((&now["compact"]["tokens"], &now["compact"]["reserve"]), (&json!(200_000), &json!(64_000)), "{now}");
+    assert_eq!((&now["compact"]["tokens"], &now["compact"]["reserve"]), (&json!(800_000), &json!(64_000)), "{now}");
     arena.holds(false);
     let mut seen = vec![];
     until_seen(page, &mut seen, |v| v["type"] == "turn_end").await;
@@ -357,7 +357,7 @@ async fn while_a_turn_runs_the_model_chosen_is_shown_and_the_window_is_still_the
     assert_eq!((&step["context"]["size"], &step["context"]["model"]), (&json!(1_000_000), &json!("large")), "{step}");
     // After it, the model and its window in one word.
     let now = until(page, |v| v["type"] == "status" && v["model"] == "small").await;
-    assert_eq!(window(&now), json!(["small", "small", 256_000, 8_000, 200_000]), "{now}");
+    assert_eq!(window(&now), json!(["small", "small", 256_000, 8_000, 204_800]), "{now}");
 }
 
 #[tokio::test]
@@ -376,11 +376,11 @@ async fn an_answer_asked_of_another_model_is_in_that_ones_window_and_the_session
     until_seen(page, &mut seen, |v| v["type"] == "turn_end").await;
     let began = seen.iter().position(|v| v["type"] == "turn_start").expect("begins");
     let said = seen[..began].iter().rfind(|v| v["type"] == "status").expect("whose answer it is");
-    assert_eq!(window(said), json!(["small", "small", 256_000, 8_000, 200_000]), "{said}");
+    assert_eq!(window(said), json!(["small", "small", 256_000, 8_000, 204_800]), "{said}");
     let step = seen.iter().find(|v| v["type"] == "step_end").expect("a step");
     assert_eq!((&step["context"]["size"], &step["context"]["model"]), (&json!(256_000), &json!("small")), "{step}");
     let now = until(page, |v| v["type"] == "status" && v["model"] == "large").await;
-    assert_eq!(window(&now), json!(["large", "large", 1_000_000, 64_000, 200_000]), "{now}");
+    assert_eq!(window(&now), json!(["large", "large", 1_000_000, 64_000, 800_000]), "{now}");
     assert_eq!(now["thinking"], "high", "as it was: {now}");
 }
 
@@ -591,7 +591,7 @@ async fn a_message_that_waited_for_the_turn_is_answered_by_the_model_chosen_mean
     let began = seen.iter().rposition(|v| v["type"] == "turn_start").expect("the second begins");
     let told = seen[ended..began].iter().rfind(|v| v["type"] == "status" && v["model"] == "small");
     let told = told.unwrap_or_else(|| panic!("no word of the new model before its answer: {:#?}", &seen[ended..began]));
-    assert_eq!(window(told), json!(["small", "small", 256_000, 8_000, 200_000]), "{told}");
+    assert_eq!(window(told), json!(["small", "small", 256_000, 8_000, 204_800]), "{told}");
 }
 
 /// What its server says of the model that answers, changed while it answers: the turn goes on as it began, and the
@@ -641,7 +641,7 @@ async fn a_chat_opened_again_is_the_model_it_was_left_with_and_in_that_ones_wind
     let page = &mut page;
     let is = |v: &Value| matches!(v["type"].as_str(), Some("state" | "status")) && v["context"]["size"] == 256_000;
     let now = until(page, is).await;
-    assert_eq!(window(&now), json!(["small", "small", 256_000, 8_000, 200_000]), "{now}");
+    assert_eq!(window(&now), json!(["small", "small", 256_000, 8_000, 204_800]), "{now}");
     say(page, json!({"type": "send", "text": "two"})).await;
     let mut seen = vec![];
     until_seen(page, &mut seen, |v| v["type"] == "turn_end").await;
@@ -670,7 +670,7 @@ async fn a_model_nobody_chose_that_is_no_longer_listed_gives_way_with_the_next_o
     let is = |v: &Value| matches!(v["type"].as_str(), Some("state" | "status")) && v["model"] == "small";
     let now = until_seen(page, &mut seen, is).await;
     assert_eq!(seen[0]["model"], "large", "as it was kept: {}", seen[0]);
-    assert_eq!(window(&now), json!(["small", "small", 256_000, 8_000, 200_000]), "{now}");
+    assert_eq!(window(&now), json!(["small", "small", 256_000, 8_000, 204_800]), "{now}");
     assert_eq!(now["thinking"], "default", "a level it has not: {now}");
     say(page, json!({"type": "send", "text": "one"})).await;
     until(page, |v| v["type"] == "turn_end").await;
