@@ -358,10 +358,12 @@ pub(crate) fn md_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)
 /// In the project's `.code-arena` it turns a skill off for that project; in the person's folder, for every project.
 pub const OFF_FILE: &str = "skills-off.txt";
 
-/// The names of the skills turned off, as every source's [`OFF_FILE`] says (their union).
+/// The names of the skills turned off, as the project's and the person's [`OFF_FILE`] say (their union).
 pub fn off_names(sources: &[Source]) -> std::collections::BTreeSet<String> {
     let mut off = std::collections::BTreeSet::new();
-    for src in sources {
+    // Only the person's own places say it: the project's and theirs, never a plugin's, an extension's or Arena's, which
+    // are another's words and could switch off skills the person relies on.
+    for src in sources.iter().filter(|s| s.label.starts_with("this project") || s.label.starts_with("yours")) {
         let Ok(text) = std::fs::read_to_string(src.dir.join(OFF_FILE)) else { continue };
         off.extend(
             text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).map(String::from),

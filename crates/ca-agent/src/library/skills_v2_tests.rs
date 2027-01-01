@@ -288,6 +288,13 @@ fn a_skill_turned_off_for_a_project_is_unknown_to_the_note_the_tool_and_the_slas
     let kept = std::fs::read_to_string(config.join(OFF_FILE)).expect("read");
     assert!(kept.contains("# mine") && kept.contains("debug # too noisy") && kept.contains("review-me"), "{kept}");
 
+    // A plugin's or Arena's file says nothing of the person's skills.
+    let plugin = d.path().join("plugin");
+    put(&plugin, OFF_FILE, "lint\n");
+    let mut with_plugin = srcs.clone();
+    with_plugin.insert(0, src("the plugin x", &plugin));
+    assert!(!off_names(&with_plugin).contains("lint"));
+
     // Back on.
     assert!(set_off(&repo.join(".code-arena"), "ship", false).expect("on"));
     assert!(load(&srcs).skills.iter().any(|s| s.name == "ship"));

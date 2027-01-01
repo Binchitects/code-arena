@@ -215,18 +215,24 @@ struct Cli {
     max_cost: Option<ca_llm::money::Money>,
     /// With -p: end the run once its requests (and its sub-agents') have used this many tokens, prompts and answers
     /// together. Checked before each request. Exits 4 (limit), exit_reason "max_tokens" in the result.
-    #[arg(long = "max-tokens", value_name = "N", requires = "print")]
+    #[arg(long = "max-tokens", value_name = "N", requires = "print", conflicts_with = "keep_going")]
     max_tokens: Option<u64>,
     /// With -p: the run may load only these skills (comma-separated names); all others are off for it.
-    #[arg(long = "skills", value_name = "NAMES", requires = "print", value_delimiter = ',')]
+    #[arg(
+        long = "skills",
+        value_name = "NAMES",
+        requires = "print",
+        value_delimiter = ',',
+        conflicts_with = "keep_going"
+    )]
     skills: Option<Vec<String>>,
     /// With -p: a JSON file that says the job (keys prompt, skills, maxTokens, maxSeconds, maxTurns, maxCost,
     /// onlyTools, model, mode); a flag given here wins. With no -p the file's prompt is the prompt. See docs/headless.md.
-    #[arg(long = "job-file", value_name = "FILE")]
+    #[arg(long = "job-file", value_name = "FILE", conflicts_with = "keep_going")]
     job_file: Option<PathBuf>,
     /// With -p: write the result to this file, whole, when the run ends: the result body with `findings` (what the
     /// agent handed over with report_finding, which it is given), `checklist` (the plan's steps) and `transcript`.
-    #[arg(long = "result-file", value_name = "FILE", requires = "print")]
+    #[arg(long = "result-file", value_name = "FILE", requires = "print", conflicts_with = "keep_going")]
     result_file: Option<PathBuf>,
     /// With -p: when the run's program dies (killed, crashed), it is started again from its session, at most 3 times
     /// with longer and longer pauses, and the model is told which call gave no result. After a restart of the machine,

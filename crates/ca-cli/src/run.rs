@@ -782,7 +782,12 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         whole["duration_ms"] = json!(took());
         whole["max_tokens"] = json!(args.headless.max_tokens);
         whole["tokens_used"] = json!(meter.tokens_used());
-        let said = p.store.lock().ok().and_then(|s| session::model_history(&s, &p.session).ok()).map(|h| h.0);
+        // The whole run, not what the model reads after a compaction (a summary and the tail).
+        let said = p.store.lock().ok().and_then(|s| {
+            let turns = s.summary(&p.session).ok()?.turns.max(1);
+            let page = s.page(&p.session, turns, None).ok()?;
+            Some(page.messages.into_iter().map(|m| m.message).collect::<Vec<_>>())
+        });
         let found = findings.lock().map(|f| f.clone()).unwrap_or_default();
         if let Err(e) =
             crate::headless::write_result(file, Some(whole), &found, &p.agent.ctx.plan.get(), &said.unwrap_or_default())

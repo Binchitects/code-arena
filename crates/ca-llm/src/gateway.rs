@@ -533,6 +533,8 @@ impl Gateway {
         let mut reported: std::collections::HashMap<String, Vec<crate::thinking::Level>> = Default::default();
         // The window its list says a model is served with (vLLM's `max_model_len`, `context_length` elsewhere).
         let mut windows: std::collections::HashMap<String, u64> = Default::default();
+        // The longest answer Anthropic's list says (`max_tokens`).
+        let mut answers: std::collections::HashMap<String, u64> = Default::default();
         // Whether its list says a model sees pictures.
         let mut sight: std::collections::HashMap<String, bool> = Default::default();
         let ids: Vec<String> = if !p.models.is_empty() {
@@ -558,6 +560,11 @@ impl Gateway {
                 }
                 if let Some(s) = crate::pictures::listed_sight(m) {
                     sight.insert(id.clone(), s);
+                }
+                if p.kind == Kind::Anthropic
+                    && let Some(o) = m.get("max_tokens").and_then(Value::as_u64).filter(|o| *o > 0)
+                {
+                    answers.insert(id.clone(), o);
                 }
                 if p.kind == Kind::Anthropic
                     && let Some(l) = crate::thinking::anthropic_reported(&id, m)
@@ -586,7 +593,7 @@ impl Gateway {
                     vision_unsaid: sees.is_none(),
                     context: p.context.or(windows.get(&id).copied()).or(known.map(|l| l.context)),
                     id: format!("{}:{id}", p.name),
-                    max_output: known.and_then(|l| l.max_output),
+                    max_output: answers.get(&id).copied().or(known.and_then(|l| l.max_output)),
                     tools: true,
                     thinking: true,
                     thinking_levels: Some(levels),
@@ -1454,10 +1461,14 @@ impl Gateway {
 /// Ollama (by name or its port): it truncates a prompt past its own `num_ctx` without a word, whatever the model
 /// could hold, so a table's window would be wrong there and nothing would say so.
 /// The window a provider's model list gives a model, where it gives one: what the server was started with (vLLM's
-/// `max_model_len`) or the model's (`context_length`, as OpenRouter and others list it). Not llama.cpp's
+/// `max_model_len`) or the model's (`context_length`, as OpenRouter and others list it, `max_input_tokens` as Anthropic's
+/// list has it: a 1,000,000-token model is not taken for a 200,000 one). Not llama.cpp's
 /// `n_ctx_train`, which is the model's training length, not the server's window.
 fn listed_window(m: &Value) -> Option<u64> {
-    ["max_model_len", "context_length", "context_window"].iter().find_map(|k| m.get(*k)?.as_u64()).filter(|w| *w > 0)
+    ["max_model_len", "context_length", "context_window", "max_input_tokens"]
+        .iter()
+        .find_map(|k| m.get(*k)?.as_u64())
+        .filter(|w| *w > 0)
 }
 
 /// Whether a request's body holds a picture, as either kind of provider is sent one: a part of a message, or (Anthropic's)
@@ -3827,6 +3838,29 @@ mod tests {
         let (p, k) = provider("dash", &server, Some(8_192));
         let m = Gateway::standalone(vec![(p, k)], None).expect("gateway").models().await.expect("models");
         assert!(m.iter().all(|m| m.context == Some(8_192)));
+    }
+
+    /// Anthropic's list says each model's own window (`max_input_tokens`) and longest answer (`max_tokens`): a 1,000,000
+    /// token model is not taken for the 200,000 the table has for its name, and a model the table does not know has one.
+    #[tokio::test]
+    async fn anthropics_list_gives_the_models_own_window_over_the_table_and_a_model_the_table_lacks_one() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": [
+                {"id": "claude-sonnet-5-6", "max_input_tokens": 1_000_000, "max_tokens": 128_000},
+                {"id": "claude-fable-5-2", "max_input_tokens": 1_000_000},
+                {"id": "claude-haiku-5-5"}
+            ]})))
+            .mount(&server)
+            .await;
+        let (p, k) = provider("anthropic", &server, None);
+        let p = Provider { kind: Kind::Anthropic, ..p };
+        let m = Gateway::standalone(vec![(p, k)], None).expect("gateway").models().await.expect("models");
+        let by = |id: &str| m.iter().find(|m| m.id == format!("anthropic:{id}")).map(|m| (m.context, m.max_output));
+        assert_eq!(by("claude-sonnet-5-6"), Some((Some(1_000_000), Some(128_000))));
+        assert_eq!(by("claude-fable-5-2"), Some((Some(1_000_000), None)));
+        // Not said by the list: the table's, as before.
+        assert_eq!(by("claude-haiku-5-5"), Some((Some(200_000), Some(64_000))));
     }
 
     /// Arena's model list and its windows are asked for together: each is answered only once the other was asked.
