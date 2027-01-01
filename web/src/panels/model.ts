@@ -127,13 +127,13 @@ export type Data = {
 };
 
 /**
- * The `skill_off` messages that switch a skill: off, for where the skill lives (a project's own in the project, the
- * rest for every project); on, for every place that has it off.
+ * The `skill_off` messages that switch a skill: off, for this project (as `skill off NAME` does: one project's choice
+ * does not take a skill from the others); on, in every place that has it off.
  */
-export function switchMessages(s: Skill, group: string, on: boolean): Record<string, unknown>[] {
-  if (!on) return [{ type: "skill_off", name: s.name, scope: group === "project" ? "project" : "yours", off: true }];
+export function switchMessages(s: Skill, on: boolean): Record<string, unknown>[] {
+  if (!on) return [{ type: "skill_off", name: s.name, scope: "project", off: true }];
   const scopes = [s.off_project ? "project" : "", s.off_yours ? "yours" : ""].filter(Boolean);
-  return (scopes.length ? scopes : [group === "project" ? "project" : "yours"]).map((scope) => ({ type: "skill_off", name: s.name, scope, off: false }));
+  return (scopes.length ? scopes : ["project"]).map((scope) => ({ type: "skill_off", name: s.name, scope, off: false }));
 }
 
 export function empty(): Data {

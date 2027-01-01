@@ -15,6 +15,8 @@ use crate::session::Prepared;
 
 /// The job this process works on: set by `job resume` and by a job file's `id`.
 struct Want {
+    /// Taken up again (`job resume`): it runs now.
+    resume: bool,
     id: String,
     /// The goal, for a job the id of which is new (a job file's prompt).
     goal: Option<String>,
@@ -26,7 +28,12 @@ static ATTACHED: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
 
 /// This run works on job `id`; with `goal`, the job is made when it is not there.
 pub fn want(id: &str, goal: Option<&str>) {
-    let _ = WANT.set(Want { id: id.to_string(), goal: goal.map(str::to_string) });
+    let _ = WANT.set(Want { resume: false, id: id.to_string(), goal: goal.map(str::to_string) });
+}
+
+/// This run takes job `id` up again.
+pub fn want_resume(id: &str) {
+    let _ = WANT.set(Want { resume: true, id: id.to_string(), goal: None });
 }
 
 /// The folder whose `.code-arena/jobs` are meant: the nearest one above `cwd` that has jobs, else `cwd` itself.
@@ -101,13 +108,7 @@ pub fn command(cwd: Option<&Path>, args: &[String], terminal: bool) -> anyhow::R
             if j.status == Status::Done && steps.iter().all(|s| s.status == ca_tools::plan::DONE) {
                 anyhow::bail!("job {} is done: every step is. Set a step back to todo to go on.", j.id);
             }
-            store
-                .update(&j.id, |j| {
-                    j.status = Status::Running;
-                    j.note = None;
-                })
-                .map_err(anyhow::Error::msg)?;
-            want(&j.id, None);
+            want_resume(&j.id);
             let _ = terminal;
             Ok(Done::Resume(job::resume_prompt(&j, &steps)))
         }
@@ -160,11 +161,11 @@ fn skills_of(record: &ca_agent::skill_record::SkillRecord) -> Vec<String> {
 /// loaded again, and from now the job follows the session. Says what it did.
 pub fn attach_wanted(p: &mut Prepared) -> Option<Result<String, String>> {
     let w = WANT.get()?;
-    Some(attach(p, &w.id, w.goal.as_deref()))
+    Some(attach(p, &w.id, w.goal.as_deref(), w.resume))
 }
 
 /// Attaches `p` to job `id` (made from `goal` when it is not there and a goal is given).
-pub fn attach(p: &mut Prepared, id: &str, goal: Option<&str>) -> Result<String, String> {
+pub fn attach(p: &mut Prepared, id: &str, goal: Option<&str>, resume: bool) -> Result<String, String> {
     let root = p.agent.ctx.workspace.root().to_path_buf();
     let store = Store::at(&root);
     let j = match (store.get(id), goal) {
@@ -181,17 +182,45 @@ pub fn attach(p: &mut Prepared, id: &str, goal: Option<&str>) -> Result<String, 
         && let Some(plan) = store.plan(&j)?
     {
         let (done, total) = (plan.done(), plan.steps.len());
-        p.agent.ctx.plan.set(plan);
+        // The plan's file is the person's as it is: read before anything is written over it (else their version of it
+        // is kept beside as `.edited.md`), then the plan is kept as any change of it is.
+        let book = &p.agent.ctx.plan;
+        book.load(plan);
+        if let Some(f) = book.file() {
+            let _ = f.ensure(book);
+        }
+        book.set(book.get());
         said.push_str(&format!(", {done} of {total} steps done"));
     }
     load_skills(p, &j);
+    // Another job that this session worked on is let go: it is no longer followed.
+    if let Some(old) = p.job.clone().filter(|o| *o != j.id) {
+        let _ = store.update(&old, |o| {
+            if o.session.as_deref() == Some(p.session.as_str()) {
+                o.session = None;
+            }
+        });
+    }
+    if resume {
+        // The session is there now: the job runs (a job that was blocked or over is taken up).
+        store
+            .update(&j.id, |j| {
+                j.status = Status::Running;
+                j.note = None;
+            })
+            .map_err(|e| e.to_string())?;
+    }
     p.job = Some(j.id.clone());
     if let Ok(mut a) = ATTACHED.lock() {
         *a = Some((root.clone(), j.id.clone()));
     }
     let (id, session, record) = (j.id.clone(), p.session.clone(), p.skill_record.clone());
     p.agent.ctx.plan.watch(Arc::new(move |plan| {
-        let _ = Store::at(&root).follow(&id, plan.file.as_deref(), Some(&session), &skills_of(&record));
+        let store = Store::at(&root);
+        // Only while the job is this session's: another job taken up since is the one followed.
+        if store.get(&id).is_ok_and(|j| j.session.as_deref().is_none_or(|s| s == session)) {
+            let _ = store.follow(&id, plan.file.as_deref(), Some(&session), &skills_of(&record));
+        }
     }));
     follow(p);
     Ok(said)
@@ -241,7 +270,7 @@ pub fn ended(p: &Prepared, reason: &str) {
     let store = Store::at(p.agent.ctx.workspace.root());
     let steps = store.steps(&j).unwrap_or_default();
     let left = steps.iter().filter(|s| s.status != ca_tools::plan::DONE).count();
-    let (status, note) = outcome(reason, left);
+    let (status, note) = outcome(reason, left, steps.len());
     if j.status.over() && j.status != Status::Done {
         return;
     }
@@ -252,9 +281,11 @@ pub fn ended(p: &Prepared, reason: &str) {
 }
 
 /// The status a run that ended for `reason`, with `left` steps not done, gives its job.
-pub fn outcome(reason: &str, left: usize) -> (Status, Option<String>) {
+pub fn outcome(reason: &str, left: usize, total: usize) -> (Status, Option<String>) {
     match reason {
         "completed" if left == 0 => (Status::Done, None),
+        // The conversation was left: done when the plan is, else it waits to be taken up again.
+        "closed" if total > 0 && left == 0 => (Status::Done, None),
         "completed" => (Status::Blocked, Some(format!("the run ended with {left} steps not done"))),
         "error" | "unsaved" => (Status::Failed, Some(format!("the run ended: {reason}"))),
         other => (Status::Blocked, Some(format!("the run ended: {other}"))),

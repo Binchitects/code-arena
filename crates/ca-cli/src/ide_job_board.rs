@@ -24,6 +24,21 @@ use ca_agent::job::Store;
 
 use crate::ide_ext::{Area, Ctx, Rule, Shared, send};
 
+/// The job this session works on: kept here, so that `tasks` reads one file and not the folder's.
+#[derive(Default)]
+struct Attached(std::sync::Mutex<Option<String>>);
+
+impl Attached {
+    fn get(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|g| g.clone())
+    }
+    fn set(&self, id: Option<String>) {
+        if let Ok(mut g) = self.0.lock() {
+            *g = id;
+        }
+    }
+}
+
 /// This area in the driver.
 pub struct Here;
 
@@ -38,26 +53,36 @@ impl Area for Here {
         ("job_resume", Rule::Queue),
     ];
 
+    /// The session's job is another one (a new session, another folder): none is attached yet.
+    fn start(sh: &Shared) {
+        sh.kept.of::<Attached>().set(None);
+    }
+
     fn shared(sh: &Shared, m: &Value) -> bool {
-        let store = Store::at(sh.workspace.root());
-        let reply = answer(&store, m);
-        send(&sh.out, reply);
-        send(&sh.out, crate::ide::tasks(sh));
+        // Files are read and written: off the driver's loop.
+        let (sh, m) = (sh.clone(), m.clone());
+        tokio::spawn(async move {
+            let store = Store::at(sh.workspace.root());
+            let work = {
+                let (store, m, plan) = (store.clone(), m.clone(), sh.plan.clone());
+                tokio::task::spawn_blocking(move || answer(&store, &m, &plan))
+            };
+            if let Ok(reply) = work.await {
+                send(&sh.out, reply);
+            }
+            send(&sh.out, crate::ide::tasks(&sh));
+        });
         true
     }
 
     async fn idle(ctx: &mut Ctx<'_>, m: &Value) -> bool {
         let kind = crate::ide_ext::kind(m);
         let id = m["id"].as_str().unwrap_or("").trim().to_string();
-        let done = match crate::job::attach(ctx.p, &id, None) {
+        let done = match crate::job::attach(ctx.p, &id, None, kind == "job_resume") {
             Ok(said) if kind == "job_resume" => {
                 let store = Store::at(ctx.p.agent.ctx.workspace.root());
                 match store.get(&id).and_then(|j| store.steps(&j).map(|s| (j, s))) {
                     Ok((j, steps)) => {
-                        let _ = store.update(&id, |j| {
-                            j.status = ca_agent::job::Status::Running;
-                            j.note = None;
-                        });
                         ctx.p.said_next = Some(ca_agent::job::resume_prompt(&j, &steps));
                         Ok(said)
                     }
@@ -66,6 +91,9 @@ impl Area for Here {
             }
             other => other,
         };
+        if done.is_ok() {
+            ctx.sh.kept.of::<Attached>().set(Some(id.clone()));
+        }
         send(
             &ctx.sh.out,
             match done {
@@ -79,13 +107,13 @@ impl Area for Here {
 
     fn tasks(sh: &Shared, v: &mut Value) {
         let store = Store::at(sh.workspace.root());
-        let mine = store.list().into_iter().find(|j| j.session.as_deref() == Some(sh.session.as_str()));
+        let mine = sh.kept.of::<Attached>().get().and_then(|id| store.get(&id).ok());
         v["job"] = mine.map_or(Value::Null, |j| crate::job::view(&store, &j));
     }
 }
 
 /// The reply to one request that needs no session.
-fn answer(store: &Store, m: &Value) -> Value {
+fn answer(store: &Store, m: &Value, plan: &ca_tools::plan::PlanBook) -> Value {
     let kind = crate::ide_ext::kind(m);
     let text = |k: &str| m[k].as_str().unwrap_or("").trim().to_string();
     let id = text("id");
@@ -117,7 +145,16 @@ fn answer(store: &Store, m: &Value) -> Value {
             let (title, status) = (m["title"].as_str(), m["status"].as_str());
             let base = json!({"type": "job_step", "id": id, "number": number});
             match store.set_step(&id, number, title, status).and_then(|_| store.get(&id)) {
-                r @ Ok(_) => shown(r, base),
+                r @ Ok(_) => {
+                    // The session that works on this plan reads the person's edit now, so that its plan, its bar and
+                    // its next write are the file's (and the file is not kept beside as `.edited.md`).
+                    if let (Some(f), Ok(j)) = (plan.file(), store.get(&id))
+                        && f.rel().is_some_and(|r| Some(r.as_str()) == j.plan.as_deref())
+                    {
+                        let _ = f.reload_if_changed(plan);
+                    }
+                    shown(r, base)
+                }
                 Err(e) => shown(Err(e), base),
             }
         }

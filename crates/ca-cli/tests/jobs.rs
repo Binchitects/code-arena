@@ -209,9 +209,12 @@ async fn a_resumed_job_starts_a_session_with_the_goal_the_steps_left_and_the_ski
         .to_string(),
     )
     .expect("job");
-    // The step is changed by the person before the job is taken up again.
-    let (edit, _) = p.job(&["show", "j9"]);
-    assert_eq!(edit.status.code(), Some(0));
+    // From a folder below, the jobs of the project are those read.
+    std::fs::create_dir_all(dir.join("src/deep")).expect("sub");
+    let mut below = p.command();
+    below.arg("-C").arg(dir.join("src/deep")).args(["job", "list"]);
+    let listed = String::from_utf8_lossy(&below.output().expect("runs").stdout).into_owned();
+    assert!(listed.contains("job j9: Make the parser stream · blocked · 1/3"), "{listed}");
     let mut c = p.command();
     c.args(["--mode", "yolo", "-C"]).arg(dir).args(["job", "resume", "j9"]);
     let out = c.output().expect("runs");

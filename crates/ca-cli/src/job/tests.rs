@@ -2,14 +2,17 @@ use super::*;
 
 #[test]
 fn how_a_run_ended_is_the_jobs_status() {
-    assert_eq!(outcome("completed", 0), (Status::Done, None));
-    let (s, n) = outcome("completed", 2);
+    assert_eq!(outcome("completed", 0, 0), (Status::Done, None));
+    assert_eq!(outcome("closed", 0, 3).0, Status::Done);
+    assert_eq!(outcome("closed", 0, 0).0, Status::Blocked, "no plan was made: nothing says it is done");
+    assert_eq!(outcome("closed", 2, 3).0, Status::Blocked);
+    let (s, n) = outcome("completed", 2, 3);
     assert_eq!(s, Status::Blocked);
     assert!(n.is_some_and(|n| n.contains("2 steps")));
-    assert_eq!(outcome("error", 0).0, Status::Failed);
-    assert_eq!(outcome("unsaved", 0).0, Status::Failed);
+    assert_eq!(outcome("error", 0, 0).0, Status::Failed);
+    assert_eq!(outcome("unsaved", 0, 0).0, Status::Failed);
     for r in ["max_turns", "max_seconds", "max_cost", "needs_decision", "blocked", "unfinished", "stopped"] {
-        assert_eq!(outcome(r, 1).0, Status::Blocked, "{r}");
+        assert_eq!(outcome(r, 1, 1).0, Status::Blocked, "{r}");
     }
 }
 

@@ -198,9 +198,9 @@ run it. The skill's files stay where they are. It is read again at each message.
 
 The Skills view lists every skill, those that are off too (marked *off*), with a switch on each row: a checkbox in the
 browser and the editor, **Turn Off** / **Turn On** on the row's buttons in the window. It writes the same files as
-`skill off` and `skill on`: a skill of the project's group is switched in `.code-arena/skills-off.txt`, any other
-(yours, Arena's, built in) in the settings folder's `skills-off.txt`, so for every project; turning on takes the name
-out of every file that has it. The driver's messages (`ide_skills.rs`): `skills` gives each skill `off`, `off_project`
+`skill off` and `skill on`: turning a skill off writes `.code-arena/skills-off.txt` of the project (as `skill off NAME`
+does, so one project's choice does not take a skill from the others); turning on takes the name out of every file that has
+it, the settings folder's too (`skill off NAME --user` is the terminal's way to turn one off for every project). The driver's messages (`ide_skills.rs`): `skills` gives each skill `off`, `off_project`
 and `off_yours`; `skill_off{name, scope: project | yours, off}` answers `skill_off{…, changed}` or `{…, error}`.
 
 The skills' note in the system prompt is made when the session begins and is not rewritten mid-session (its text is

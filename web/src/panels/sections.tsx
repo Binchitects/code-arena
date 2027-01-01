@@ -116,7 +116,7 @@ export function SkillsSection() {
                             checked={!s.off}
                             onChange={(e) => {
                               const on = e.currentTarget.checked;
-                              for (const m of switchMessages(s, g.id, on)) ask(m, "skills");
+                              for (const m of switchMessages(s, on)) ask(m, "skills");
                               // Drawn as it is kept: the list comes again, and a refused change puts it back.
                               e.currentTarget.checked = !s.off;
                             }}

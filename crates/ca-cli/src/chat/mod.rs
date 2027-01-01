@@ -757,7 +757,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                     watch.take(told, ui);
                     continue;
                 }
-                Input::Leave => break,
+                Input::Leave => {
+                    crate::job::ended(&p, "closed");
+                    break;
+                }
             }
         };
         status_due = true;

@@ -66,19 +66,18 @@ impl Skill {
     }
 }
 
-/// The `skill_off` messages that switch a skill: off, where it lives (a project's own in the project, the rest for every
-/// project); on, in every place that has it off.
-pub fn switch_messages(k: &Skill, group: &str, on: bool) -> Vec<Value> {
-    let home = if group == "project" { "project" } else { "yours" };
+/// The `skill_off` messages that switch a skill: off, for this project (as `skill off NAME` does: one project's choice
+/// does not take a skill from the others); on, in every place that has it off.
+pub fn switch_messages(k: &Skill, on: bool) -> Vec<Value> {
     let scopes: Vec<&str> = if !on {
-        vec![home]
+        vec!["project"]
     } else {
         let off: Vec<&str> = [(k.off_project, "project"), (k.off_yours, "yours")]
             .into_iter()
             .filter(|(o, _)| *o)
             .map(|(_, s)| s)
             .collect();
-        if off.is_empty() { vec![home] } else { off }
+        if off.is_empty() { vec!["project"] } else { off }
     };
     scopes.into_iter().map(|s| json!({"type": "skill_off", "name": k.name, "scope": s, "off": !on})).collect()
 }
@@ -473,7 +472,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
             let on = k.off();
             vec![
                 tree::act(if on { "eye" } else { "eye-closed" }, if on { "Turn On" } else { "Turn Off" }, move || {
-                    for m in switch_messages(&switch_k, &g, on) {
+                    for m in switch_messages(&switch_k, on) {
                         switch_send(m);
                     }
                 }),
@@ -786,13 +785,12 @@ mod tests {
         let (a, b) = (&l.groups[0].skills[0], &l.groups[0].skills[1]);
         assert!(a.off() && !b.off());
         assert_eq!(
-            switch_messages(b, "project", false),
+            switch_messages(b, false),
             [json!({"type": "skill_off", "name": "b", "scope": "project", "off": true})]
         );
-        assert_eq!(switch_messages(b, "builtin", false)[0]["scope"], "yours");
-        let on: Vec<String> = switch_messages(a, "project", true).iter().map(|m| m["scope"].to_string()).collect();
+        let on: Vec<String> = switch_messages(a, true).iter().map(|m| m["scope"].to_string()).collect();
         assert_eq!(on, ["\"project\"", "\"yours\""], "on in every place that has it off");
-        assert_eq!(switch_messages(a, "project", true)[0]["off"], false);
+        assert_eq!(switch_messages(a, true)[0]["off"], false);
     }
 
     #[test]

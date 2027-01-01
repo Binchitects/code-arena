@@ -294,13 +294,12 @@ test("a message kept or refused is the panels' only when it is one the panels se
   assert.deepEqual(kept.waiting, []);
 });
 
-test("a skill's switch turns it off where it lives, and on where it is off", () => {
+test("a skill's switch turns it off for the project, and on where it is off", () => {
   const s = { name: "tagger", description: "", origin: "", open: null, off: true, off_project: true, off_yours: true };
-  assert.deepEqual(switchMessages({ ...s, off: false }, "project", false), [{ type: "skill_off", name: "tagger", scope: "project", off: true }]);
-  assert.deepEqual(switchMessages({ ...s, off: false }, "builtin", false), [{ type: "skill_off", name: "tagger", scope: "yours", off: true }]);
-  assert.deepEqual(switchMessages(s, "project", true).map((m) => m.scope), ["project", "yours"]);
-  assert.deepEqual(switchMessages({ ...s, off_project: false }, "project", true).map((m) => m.scope), ["yours"]);
-  assert.deepEqual(switchMessages({ ...s, off_project: false, off_yours: false }, "yours", true).map((m) => m.scope), ["yours"]);
+  assert.deepEqual(switchMessages({ ...s, off: false, off_project: false, off_yours: false }, false), [{ type: "skill_off", name: "tagger", scope: "project", off: true }]);
+  assert.deepEqual(switchMessages(s, true).map((m) => m.scope), ["project", "yours"]);
+  assert.deepEqual(switchMessages({ ...s, off_project: false }, true).map((m) => m.scope), ["yours"]);
+  assert.deepEqual(switchMessages({ ...s, off_project: false, off_yours: false }, true).map((m) => m.scope), ["project"]);
 });
 
 test("the skills list keeps what marks a skill off, and a refused switch is said", () => {

@@ -197,6 +197,22 @@ async fn the_page_lists_reads_edits_and_cancels_a_job_and_resumes_it_as_a_turn()
     let raw = std::fs::read_to_string(root.join(".code-arena/jobs/j9.json")).expect("job");
     assert!(raw.contains("\"session\""), "the job names the session that works on it: {raw}");
 
+    // The session works on the job now: a step changed on the page is the session's plan at once (not only the file's),
+    // and stays the file's after another turn.
+    let raw: Value = serde_json::from_str(&raw).expect("json");
+    assert_eq!(raw["status"], "running", "taken up: it runs");
+    say(&mut page, json!({"type": "job_step", "id": "j9", "number": 3, "status": "done", "title": "Remove the old reader for good"})).await;
+    let live = until(&mut page, |v| v["type"] == "tasks" && v["plan"]["steps"][2]["status"] == "done").await;
+    assert_eq!(live["plan"]["steps"][2]["title"], "Remove the old reader for good", "{live}");
+    assert_eq!(live["job"]["steps"][2]["status"], "done");
+    say(&mut page, json!({"type": "send", "text": "carry on"})).await;
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    let file = std::fs::read_to_string(root.join(".code-arena/plans/stream.md")).expect("plan");
+    assert!(file.contains("- [x] 3. Remove the old reader for good"), "{file}");
+    let beside: Vec<_> = std::fs::read_dir(root.join(".code-arena/plans")).expect("dir").flatten().collect();
+    let names: Vec<String> = beside.iter().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(beside.len(), 1, "the person's edit is not kept beside as .edited.md: {names:?}");
+
     say(&mut page, json!({"type": "job_cancel", "id": "j9", "why": "not needed"})).await;
     let cancelled = until(&mut page, |v| v["type"] == "job_cancel").await;
     assert_eq!(
