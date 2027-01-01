@@ -253,7 +253,7 @@ function Model(props: { item: Item }) {
       const asp = w / h;
       const rot = [cy, sy * sp, -sy * cp, 0, 0, cp, sp, 0, sy, -cy * sp, cy * cp, 0];
       const sx = k / Math.max(asp, 1);
-      const sy2 = (k * Math.max(asp, 1)) / asp;
+      const sy2 = (k * asp) / Math.max(asp, 1);
       const mat = new Float32Array([
         rot[0]! * sx, rot[1]! * sy2, rot[2]! * k * 0.5, 0,
         rot[4]! * sx, rot[5]! * sy2, rot[6]! * k * 0.5, 0,

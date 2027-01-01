@@ -34,7 +34,9 @@ export function loadPath(path: string): Promise<Item> {
         const bytes = fromBase64(String(m.data ?? ""));
         if (!bytes) return no("The file could not be read.");
         const name = path.split("/").pop() || path;
-        ok({ ...itemOf(blobUrl(bytes as BlobPart, name, m.mime), { name, mime: m.mime }) });
+        // An SVG file is shown as a picture made safe (a file without its namespace would not load as one).
+        const clean = /\.svg$/i.test(name) ? svgPicture(new TextDecoder().decode(bytes)) : undefined;
+        ok({ ...itemOf(blobUrl((clean ?? bytes) as BlobPart, name, m.mime), { name, mime: m.mime }) });
       },
       no: (why) => no(why),
     };
