@@ -774,8 +774,11 @@ esac; done; exit 0 ;; esac
         let list = until(&mut rx, |v| v["type"] == "remote_folders" && v["key"] == "k1").await;
         assert_eq!((&list["host"], &list["entries"]), (&json!("dev@box"), &json!([{"name": "app"}])));
         // A name of two lines is nowhere to go, and nothing for the host.
+        // (And one whose folder above it is not there: `mkdir` cannot make it, whoever runs this. It is not `/work`,
+        // which a root makes the first time, and the host's fake answer to its listing is then a `k1` one.)
+        let orphan = h.home().join("no such folder/new").display().to_string();
         for (kind, path) in
-            [("remote_folders", "/a\nb"), ("remote_folder_new", "/a\nb"), ("remote_folder_new", "/work")]
+            [("remote_folders", "/a\nb"), ("remote_folder_new", "/a\nb"), ("remote_folder_new", &orphan)]
         {
             say(json!({"type": kind, "host": "dev@box", "path": path, "key": "k2"}));
             // A list is matched by its key (the chooser's own): a list of the one before may still be on its way.
