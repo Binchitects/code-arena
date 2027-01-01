@@ -8,6 +8,7 @@ pub mod automation;
 pub mod broadcasts;
 pub mod capabilities;
 pub mod chats;
+pub mod compact;
 pub mod checklists;
 mod client;
 pub mod downloads;
