@@ -515,6 +515,11 @@ impl Tracker {
         })
     }
 
+    /// The command of the check that failed last, when code was written in the turn and none passed since.
+    pub fn failing(&self) -> Option<String> {
+        self.failed.as_ref().filter(|_| !self.written.is_empty()).map(|f| f.command.clone())
+    }
+
     /// What the person is told as the turn ends, once: the check that failed last, when none passed since.
     pub fn still_fails(&mut self) -> Option<String> {
         let f = self.failed.as_ref().filter(|_| !self.said && !self.written.is_empty())?;
@@ -683,11 +688,13 @@ mod tests {
         assert_eq!(note(&mut t), None);
         assert_eq!(t.still_fails().as_deref(), Some("The turn ends with `cargo test` failing: test a ... FAILED"));
         assert_eq!(t.still_fails(), None, "said once");
+        // What git.autoCommit waits on, though the person was told already.
+        assert_eq!(t.failing().as_deref(), Some("cargo test"));
         let many = format!("Exit code 1\n{}", "test a ... FAILED\n".repeat(20));
         assert_eq!(failing_lines(&many), vec!["test a ... FAILED"; FAILING_LINES], "without their numbers");
         // Passed since: nothing to say.
         let mut t = after(&[wrote(&["/p/a.rs"]), bad.clone(), wrote(&["/p/a.rs"]), sh("cargo test", 0)]);
-        assert_eq!((note(&mut t), t.still_fails()), (None, None));
+        assert_eq!((note(&mut t), t.still_fails(), t.failing()), (None, None, None));
         // Changed after it failed, and not run again: that case first.
         let mut t = after(&[wrote(&["/p/a.rs"]), bad.clone(), wrote(&["/p/a.rs"])]);
         assert!(note(&mut t).expect("not run").contains("ran nothing after"));

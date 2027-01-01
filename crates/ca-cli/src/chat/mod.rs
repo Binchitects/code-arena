@@ -1114,7 +1114,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             && !o.wrote.is_empty()
         {
             let review = app.settings.bool(&ca_settings::schema::AUTO_COMMIT_REVIEW);
-            if let Some(said) = crate::commit::after_turn(&mut p, &o.wrote, &dirty_before, review, ui).await {
+            if let Some(said) =
+                crate::commit::after_turn(&mut p, &o.wrote, &dirty_before, review, o.failing_check.as_deref(), ui).await
+            {
                 ui.say(&said);
             }
         }

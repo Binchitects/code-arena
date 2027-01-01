@@ -94,6 +94,8 @@ pub struct Prepared {
     pub ui: crate::ui::Ui,
     /// Commits the model proposed, waiting for `/commit yes`.
     pub pending_commits: Option<crate::commit::Pending>,
+    /// `git.commitTrailer`: the commits Code Arena makes end with its trailers (off: they are the message alone).
+    pub commit_trailer: bool,
     /// The project's hooks as `/hooks` last printed them in this chat, not trusted then: what `/hooks trust` may
     /// trust.
     pub hooks_shown: Option<serde_json::Value>,
@@ -3286,6 +3288,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         goals,
         ui,
         pending_commits: None,
+        commit_trailer: app.settings.bool(&schema::COMMIT_TRAILER),
         loops: vec![],
         loop_reports: Arc::new(Mutex::new(Vec::new())),
         project: Default::default(),

@@ -22,6 +22,8 @@ pub struct Pending {
     pub groups: Vec<ca_agent::commits::Group>,
     /// An entry for the changelog, and the changelog as it was when it was written.
     pub entry: Option<(Log, Entry)>,
+    /// Files left out (a secret, build output), with why.
+    pub left: Vec<String>,
 }
 
 /// The sessions whose person said no to an entry.
@@ -77,9 +79,14 @@ pub async fn propose(p: &Prepared, files: Option<Vec<String>>, what: &str, shown
     if p.agent.ctx.jobs.as_ref().is_some_and(|j| j.list().iter().any(|i| i.running)) {
         return Err("Commands of the session still run (/jobs): Code Arena commits once they end.".into());
     }
-    let hunks = commits::hunks(&top, files.as_deref()).await?;
+    // No secret and no build output goes in a commit made for the person, whoever proposed it.
+    let (hunks, left) = ca_agent::commits::keep_fit(commits::hunks(&top, files.as_deref()).await?);
     if hunks.is_empty() {
-        return Err("Nothing to commit.".into());
+        return Err(if left.is_empty() {
+            "Nothing to commit.".into()
+        } else {
+            format!("Nothing to commit: {} is left out.", left.join(", "))
+        });
     }
     let subjects = commits::subjects(&top, 20).await;
     let log = if shown && entry_wanted(&p.session) {
@@ -89,9 +96,30 @@ pub async fn propose(p: &Prepared, files: Option<Vec<String>>, what: &str, shown
     } else {
         None
     };
-    let (groups, entry) =
-        ca_agent::commits::propose(&p.agent.gateway, &p.agent.model, &hunks, &subjects, what, log.as_ref()).await;
-    Ok(Pending { top, hunks, groups, entry: log.zip(entry) })
+    // The person's own words: no message is, or holds, any of them.
+    let prompts = p
+        .agent
+        .history
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| m.role == ca_llm::Role::User && !p.agent.notes.get(*i).copied().unwrap_or(false))
+        .map(|(_, m)| m.content.clone())
+        .rev()
+        .take(8)
+        .collect();
+    let rules = ca_agent::commits::Rules { prompts, trailer: p.commit_trailer };
+    let (groups, entry) = ca_agent::commits::propose(
+        &p.agent.gateway,
+        &p.agent.model,
+        &hunks,
+        &subjects,
+        what,
+        log.as_ref(),
+        &p.sources,
+        &rules,
+    )
+    .await;
+    Ok(Pending { top, hunks, groups, entry: log.zip(entry), left })
 }
 
 pub fn show(pending: &Pending, ui: crate::ui::Ui) -> String {
@@ -108,6 +136,9 @@ pub fn show(pending: &Pending, ui: crate::ui::Ui) -> String {
             out.push(ui.dim(&format!("   {l}")));
         }
         out.push(ui.dim(&format!("   {} ({} hunks)", files.join(", "), g.hunks.len())));
+    }
+    if !pending.left.is_empty() {
+        out.push(ui.dim(&format!("Left out: {}.", pending.left.join(", "))));
     }
     if let Some((log, entry)) = &pending.entry {
         let of = if entry.section.is_empty() { String::new() } else { format!(", under {}", entry.section) };
@@ -145,7 +176,16 @@ pub async fn make(p: &Prepared, pending: &Pending) -> String {
         }
         // The entry goes in with the last one, when all before it were made.
         let entry = pending.entry.as_ref().filter(|_| i + 1 == pending.groups.len());
-        match commit_with(&pending.top, hunks, &g.message, entry, &p.session, &mut said).await {
+        match commit_with(
+            &pending.top,
+            hunks,
+            &g.message,
+            entry,
+            p.commit_trailer.then_some(p.session.as_str()),
+            &mut said,
+        )
+        .await
+        {
             Ok(sha) => said.push(format!("{sha} {}", g.message.lines().next().unwrap_or(""))),
             Err(e) => {
                 said.push(format!("Commit {} was not made: {e}", i + 1));
@@ -163,10 +203,10 @@ async fn commit_with(
     mut hunks: Vec<&Hunk>,
     message: &str,
     entry: Option<&(Log, Entry)>,
-    session: &str,
+    trailer: Option<&str>,
     said: &mut Vec<String>,
 ) -> Result<String, String> {
-    let Some((log, entry)) = entry else { return commits::commit(top, &hunks, message, session).await };
+    let Some((log, entry)) = entry else { return commits::commit(top, &hunks, message, trailer).await };
     let whole = Hunk {
         id: "changelog".into(),
         file: log.path.clone(),
@@ -179,7 +219,7 @@ async fn commit_with(
         Ok(()) => hunks.push(&whole),
         Err(e) => said.push(e.clone()),
     }
-    let made = commits::commit(top, &hunks, message, session).await;
+    let made = commits::commit(top, &hunks, message, trailer).await;
     if made.is_err() && added.is_ok() {
         let _ = ca_core::durable::write(&top.join(&log.path), log.text().as_bytes());
         // Nor staged, for a commit the person makes by hand next.
@@ -238,8 +278,15 @@ pub async fn after_turn(
     wrote: &[std::path::PathBuf],
     dirty_before: &[String],
     review: bool,
+    failing: Option<&str>,
     ui: crate::ui::Ui,
 ) -> Option<String> {
+    // A check for the turn's work is known to fail: nothing is committed (when-to-commit: tests pass first).
+    if let Some(check) = failing {
+        return Some(format!(
+            "Not committed: `{check}` failed and has not passed since. /commit makes the commits once it does, or when you ask."
+        ));
+    }
     let top = commits::top(p.agent.ctx.workspace.root()).await?;
     let now = commits::changed(&top).await.ok()?;
     let own: Vec<String> =
@@ -336,7 +383,7 @@ mod tests {
         let (second, again) = (id(), std::fs::File::open(top.join("CHANGELOG.md")).expect("open"));
         // A setting git does not know the value of: it makes no commit with it.
         git(&top, &["config", "commit.cleanup", "no-such-way"]);
-        let made = commit_with(&top, hunks.iter().collect(), "feat: a search", Some(&given), "s", &mut said).await;
+        let made = commit_with(&top, hunks.iter().collect(), "feat: a search", Some(&given), None, &mut said).await;
         assert!(made.is_err(), "{made:?}");
         assert_eq!(std::fs::read_to_string(top.join("CHANGELOG.md")).expect("read"), LOG);
         // Both are open still, so neither's number went to another file.
@@ -347,14 +394,14 @@ mod tests {
         }
         assert_eq!(git(&top, &["status", "--porcelain", "--", "CHANGELOG.md"]), "");
         git(&top, &["config", "--unset", "commit.cleanup"]);
-        commit_with(&top, hunks.iter().collect(), "feat: a search", Some(&given), "s", &mut said).await.expect("made");
+        commit_with(&top, hunks.iter().collect(), "feat: a search", Some(&given), None, &mut said).await.expect("made");
         assert_eq!(said, Vec::<String>::new());
         assert_eq!(git(&top, &["show", "HEAD:CHANGELOG.md"]), format!("{LOG}- A search."));
         assert_eq!(git(&top, &["status", "--porcelain"]), "");
         // Changed since: left alone, and the commit is made all the same.
         std::fs::write(top.join("a.rs"), "fn c() {}\n").expect("write");
         let hunks = commits::hunks(&top, None).await.expect("hunks");
-        commit_with(&top, hunks.iter().collect(), "feat: c", Some(&given), "s", &mut said).await.expect("made");
+        commit_with(&top, hunks.iter().collect(), "feat: c", Some(&given), None, &mut said).await.expect("made");
         assert!(said[0].contains("has changed since"), "{said:?}");
         assert_eq!(git(&top, &["show", "--name-only", "--format=", "HEAD"]), "a.rs");
     }
@@ -363,7 +410,8 @@ mod tests {
     fn it_is_shown_with_the_commits_and_a_no_is_kept_for_the_session() {
         let log = Log::of("CHANGELOG.md", LOG, &[]).expect("changelog");
         let group = ca_agent::commits::Group { message: "feat: a search".into(), hunks: vec![] };
-        let mut p = Pending { top: "/w".into(), hunks: vec![], groups: vec![group], entry: Some((log, entry())) };
+        let mut p =
+            Pending { top: "/w".into(), hunks: vec![], groups: vec![group], entry: Some((log, entry())), left: vec![] };
         let shown = show(&p, crate::ui::Ui::capture().ui);
         assert!(shown.contains("CHANGELOG.md") && shown.contains("- A search."), "{shown}");
         assert!(how(&p).contains("/commit no changelog"));

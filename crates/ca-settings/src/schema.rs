@@ -282,6 +282,16 @@ pub static AUTO_COMMIT_REVIEW: Setting = Setting {
     section: "Git",
 };
 
+pub static COMMIT_TRAILER: Setting = Setting {
+    key: "git.commitTrailer",
+    kind: Kind::Bool,
+    default: "false",
+    description: "End the commits Code Arena makes with its `Co-Authored-By` and `Code-Arena-Session` trailers. Off by default: a commit is its message alone.",
+    scope: Scope::User,
+    env: None,
+    section: "Git",
+};
+
 pub static FORGES: Setting = Setting {
     key: "git.forges",
     kind: Kind::Object,
@@ -1129,6 +1139,7 @@ pub static ALL: &[&Setting] = &[
     &PERMISSIONS,
     &AUTO_COMMIT,
     &AUTO_COMMIT_REVIEW,
+    &COMMIT_TRAILER,
     &FORGES,
     &PROJECT_FOLDER,
     &UPDATE_CHECK,
@@ -1236,6 +1247,7 @@ mod tests {
     #[test]
     fn auto_commit_is_off_by_default() {
         assert_eq!(AUTO_COMMIT.default_value(), Value::Bool(false));
+        assert_eq!(COMMIT_TRAILER.default_value(), Value::Bool(false));
     }
 
     #[test]

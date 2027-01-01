@@ -258,7 +258,9 @@ pub fn shown(hunks: &[Hunk], most_chars: usize) -> String {
 }
 
 /// One group staged by its hunks alone (the index gets exactly those lines) and committed with `message`. The commit.
-pub async fn commit(top: &Path, hunks: &[&Hunk], message: &str, session: &str) -> Result<String, String> {
+/// With `trailer` (the session's id, when the person's settings ask for Code Arena's trailers) the message ends with
+/// them; without, it is the message alone.
+pub async fn commit(top: &Path, hunks: &[&Hunk], message: &str, trailer: Option<&str>) -> Result<String, String> {
     // Nothing else staged: only this group's lines go in.
     git(top, &["reset", "-q"], None).await?;
     let mut patch = String::new();
@@ -283,10 +285,13 @@ pub async fn commit(top: &Path, hunks: &[&Hunk], message: &str, session: &str) -
         args.extend(whole);
         git(top, &args, None).await?;
     }
-    let text = format!(
-        "{}\n\nCo-Authored-By: Code Arena <noreply@code-arena.dev>\nCode-Arena-Session: {session}\n",
-        message.trim()
-    );
+    let text = match trailer {
+        Some(session) => format!(
+            "{}\n\nCo-Authored-By: Code Arena <noreply@code-arena.dev>\nCode-Arena-Session: {session}\n",
+            message.trim()
+        ),
+        None => format!("{}\n", message.trim()),
+    };
     git(top, &["commit", "-q", "-F", "-"], Some(&text)).await?;
     Ok(git(top, &["rev-parse", "--short", "HEAD"], None).await?.trim().to_string())
 }
@@ -325,9 +330,13 @@ mod tests {
         assert!(shown(&hs, 10_000).contains("### h1 · a.txt"));
         // The first group: the top of a.txt and the new file; the second: the bottom.
         let first: Vec<&Hunk> = hs.iter().filter(|h| h.id == "h1" || h.file == "new.txt").collect();
-        let c1 = commit(&top, &first, "feat: two\n\nWhy: the first.", "s1").await.expect("commit 1");
+        let c1 = commit(&top, &first, "feat: two\n\nWhy: the first.", Some("s1")).await.expect("commit 1");
         let rest: Vec<&Hunk> = hs.iter().filter(|h| h.id == "h2").collect();
-        commit(&top, &rest, "feat: thirty-eight", "s1").await.expect("commit 2");
+        commit(&top, &rest, "feat: thirty-eight", None).await.expect("commit 2");
+        // Without the setting asking, a commit is its message alone.
+        let last =
+            std::process::Command::new("git").args(["log", "-1", "--format=%B"]).current_dir(r).output().expect("log");
+        assert_eq!(String::from_utf8_lossy(&last.stdout).trim(), "feat: thirty-eight");
         let log = std::process::Command::new("git")
             .args(["log", "--format=%s%n%b", "-3"])
             .current_dir(r)
@@ -373,7 +382,7 @@ mod tests {
             now.sort();
             assert_eq!(now, ["a.txt", "b.txt"], "{told}");
             let hs = hunks(&top, Some(&now)).await.expect("hunks");
-            commit(&top, &hs.iter().collect::<Vec<_>>(), "refactor: rename", "s1").await.expect("commit");
+            commit(&top, &hs.iter().collect::<Vec<_>>(), "refactor: rename", Some("s1")).await.expect("commit");
             assert_eq!(changed(&top).await.expect("status"), Vec::<String>::new(), "{told}");
             assert_eq!(git(&top, &["ls-files"], None).await.expect("files").trim(), "b.txt");
         }
@@ -398,7 +407,7 @@ mod tests {
         let top = top(r).await.expect("top");
         let hs = hunks(&top, None).await.expect("hunks");
         assert!(!shown(&hs, 10_000).contains('\r'), "the model reads them without");
-        commit(&top, &hs.iter().collect::<Vec<_>>(), "fix: five", "s1").await.expect("commit");
+        commit(&top, &hs.iter().collect::<Vec<_>>(), "fix: five", Some("s1")).await.expect("commit");
         for (file, held) in [("HEAD:a.txt", edited.as_str()), ("HEAD:new.txt", "fresh\r\n")] {
             assert_eq!(git(&top, &["show", file], None).await.expect("show"), held);
         }
@@ -460,7 +469,7 @@ mod tests {
         let top = top(r).await.expect("top");
         let hs = hunks(&top, None).await.expect("hunks");
         let all: Vec<&Hunk> = hs.iter().collect();
-        commit(&top, &all, "fix: two", "s1").await.expect("commit");
+        commit(&top, &all, "fix: two", Some("s1")).await.expect("commit");
         assert!(changed(&top).await.expect("status").is_empty());
         assert!(!watched.exists(), "the repository's fsmonitor ran");
         assert!(!hooked.exists(), "the repository's pre-commit hook ran");

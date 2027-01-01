@@ -413,7 +413,7 @@ Control), commits are made like this:
 
 1. **What may go in.** Code Arena works out the turn's own changes: files the turn's tools
    wrote, minus files that held your own uncommitted changes when the turn began, as
-   today. `/commit` instead takes all of the working tree's changes that you choose.
+   today. Secrets and build output are never taken, and nothing is taken while the turn's last check failed. `/commit` instead takes all of the working tree's changes that you choose.
 2. **The model proposes.** It gets the diff, by hunk with ids, and the last 20 commit
    subjects so it can follow the repository's style (Conventional Commits or not). It
    answers with one tool call, `propose_commits`: a list of groups, each with a message
@@ -426,6 +426,9 @@ Control), commits are made like this:
    `Co-Authored-By: Code Arena <…>` trailer and `Code-Arena-Session:` are added. Hooks
    run as for any commit. A hook that refuses stops the series and says which group
    failed.
+   The model decides when and how through the built-in skills `when-to-commit` and `commit-message` (it loads them
+   with the `skill` tool; a project's skill of the name wins, see [skills](skills.md)). The trailers above are added
+   only when `git.commitTrailer` is on; a message is never the prompt, and one commit that mixes areas is split.
 5. **Review first** (`git.autoCommit.review`, on by default in the IDE): the groups show
    as a card. You can edit a message, move a hunk, or drop a group before **Commit**.
 

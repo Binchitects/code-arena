@@ -992,7 +992,7 @@ async fn commit(p: &mut Prepared, wrote: &[PathBuf], dirty: &[String], branch: &
     let mine: Vec<String> =
         commits::names(&top, wrote).iter().filter(|f| dirty.contains(f)).map(|f| visible(f)).collect();
     let cap = crate::ui::Ui::capture();
-    let said = crate::commit::after_turn(p, &all, dirty, false, cap.ui).await;
+    let said = crate::commit::after_turn(p, &all, dirty, false, None, cap.ui).await;
     if head().await == before {
         return Committed { said: None, mine, refused: said };
     }
