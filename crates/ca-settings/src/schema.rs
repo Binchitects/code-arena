@@ -502,6 +502,48 @@ pub static PROJECT_MEMORY: Setting = Setting {
     section: "Memory",
 };
 
+// --- The company's memory: what is shared with every agent in the company, and what is read of it -------------------
+
+pub static MEMORY_COMPANY_SHARE: Setting = Setting {
+    key: "memory.company.share",
+    kind: Kind::Bool,
+    default: "false",
+    description: "Lets you share memories with the company's other people and agents (code-arena memory share ID). Off: nothing of yours is ever sent to the company's memory, and sharing is refused. Sharing also needs the company's policy to allow it (Arena says so) and the project to opt in (memory.company.project); a memory goes only when you name it, and waits for an admin's approval where the policy asks for it (see docs/company-memory.md).",
+    scope: Scope::User,
+    env: None,
+    section: "Memory",
+};
+
+pub static MEMORY_COMPANY_PROJECT: Setting = Setting {
+    key: "memory.company.project",
+    kind: Kind::Bool,
+    default: "false",
+    description: "This project's memories may be shared with the company (needs memory.company.share on, in your own settings). Off: none of this project's memories is shared, whatever else is on.",
+    scope: Scope::Project,
+    env: None,
+    section: "Memory",
+};
+
+pub static MEMORY_COMPANY_READ: Setting = Setting {
+    key: "memory.company.read",
+    kind: Kind::Bool,
+    default: "true",
+    description: "Uses the company's approved memory as context (each line says who wrote it and who approved it, and Arena's request log names the ones a request used). It is read only where the company's policy allows it, and is not read without an Arena (or when Arena has no company memory yet). Off: none is fetched or given to the model.",
+    scope: Scope::User,
+    env: None,
+    section: "Memory",
+};
+
+pub static MEMORY_COMPANY_CHARS: Setting = Setting {
+    key: "memory.company.chars",
+    kind: Kind::Integer { min: 200, max: 8_000 },
+    default: "1500",
+    description: "The most characters of the company's approved memory the prompt carries at a session's start (whole items, the newest approved first).",
+    scope: Scope::User,
+    env: None,
+    section: "Memory",
+};
+
 // --- Memory v2: how much of the memory the prompt and each message may carry ---------------------------------------
 
 pub static MEMORY_INDEX_CHARS: Setting = Setting {
@@ -1156,6 +1198,10 @@ pub static ALL: &[&Setting] = &[
     &MEMORY_INDEX_CHARS,
     &MEMORY_RECALL_CHARS,
     &MEMORY_RECALL_COUNT,
+    &MEMORY_COMPANY_SHARE,
+    &MEMORY_COMPANY_PROJECT,
+    &MEMORY_COMPANY_READ,
+    &MEMORY_COMPANY_CHARS,
     &EDITOR_SHARE_CONTEXT,
     &WHILE_WORKING,
     &BUILTIN_SKILLS,
