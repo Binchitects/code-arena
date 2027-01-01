@@ -41,10 +41,6 @@ fn calls(id: &str, tool: &str, args: Value) -> String {
                 "arguments": args}}]}, "finish_reason": "tool_calls"}]}))
 }
 
-fn looks(id: &str) -> String {
-    calls(id, "list_dir", json!({"path": "."}))
-}
-
 struct Place {
     home: tempfile::TempDir,
     folder: tempfile::TempDir,
@@ -80,27 +76,10 @@ impl Place {
         c
     }
 
-    /// `-p PROMPT` with these arguments: how it ended, and its result.
-    fn run(&self, args: &[&str]) -> (Output, Value) {
-        let mut c = self.command();
-        c.args(["-p", "look around", "--mode", "yolo", "--output", "json"])
-            .args(args)
-            .arg("-C")
-            .arg(self.folder.path());
-        let out = c.output().expect("runs");
-        let v = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-        (out, v)
-    }
-
     /// The requests to the model, in order.
     async fn requests(&self) -> Vec<Request> {
         let all = self.gateway.received_requests().await.expect("kept");
         all.into_iter().filter(|r| r.url.path() == "/v1/chat/completions").collect()
-    }
-
-    async fn asked(&self) -> usize {
-        let all = self.gateway.received_requests().await.expect("kept");
-        all.iter().filter(|r| r.url.path() == "/v1/chat/completions").count()
     }
 }
 

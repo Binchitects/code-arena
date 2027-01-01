@@ -195,7 +195,7 @@ fn step(ui: Ui, send: Send, job: RwSignal<Option<Job>>, s: Step) -> impl IntoVie
     h_stack((
         mark,
         label(move || words.clone())
-            .style(|s| s.font_size(12.0).min_width(0.0).flex_grow(1.0).text_overflow(TextOverflow::Wrap)),
+            .style(|s| s.font_size(12.0).min_width(0.0).flex_grow(1.0_f32).text_overflow(TextOverflow::Wrap)),
         pencil,
     ))
     .style(|s| s.gap(6.0).items_center().padding_left(19.0))

@@ -86,14 +86,6 @@ async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
     }
 }
 
-/// What happens of itself, said once: it may have come before the reply that was waited for first.
-async fn event(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
-    match PASSED.with_borrow(|p| p.iter().find(|v| is(v)).cloned()) {
-        Some(v) => v,
-        None => until(page, is).await,
-    }
-}
-
 async fn say(page: &mut Page, m: Value) {
     page.send(Message::text(m.to_string())).await.expect("send");
 }

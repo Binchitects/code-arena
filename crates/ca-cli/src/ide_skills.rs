@@ -554,13 +554,22 @@ mod tests {
         std::fs::write(ca_agent::library::arena_dir(&p.data).join("mine.json"), "[\"mine\"]").expect("mine");
         skill(&ca_agent::library::builtin_dir(&p.data).join("skills"), "explain");
         let sources = sources(&p);
-        let got = groups(&load(&sources), &sources, &p);
+        std::fs::create_dir_all(p.root.join(".code-arena")).expect("dir");
+        std::fs::write(p.root.join(".code-arena/skills-off.txt"), "review\n").expect("off");
+        let got = groups(&ca_agent::library::load_including_off(&sources), &sources, &p, &off_of(&p));
         let ids: Vec<&str> = got.iter().filter_map(|g| g["id"].as_str()).collect();
         assert_eq!(ids, ["project", "yours", "arena", "builtin"]);
         let names = |i: usize| -> Vec<&str> {
             got[i]["skills"].as_array().expect("skills").iter().filter_map(|k| k["name"].as_str()).collect()
         };
         assert_eq!(names(0), ["release", "review"]);
+        // A skill that is off is listed, marked, for the switch to turn it on again.
+        assert_eq!(got[0]["skills"][1]["off"], true);
+        assert_eq!(got[0]["skills"][1]["off_project"], true);
+        assert_eq!(
+            (got[0]["skills"][0]["off"].clone(), got[1]["skills"][0]["off_yours"].clone()),
+            (json!(false), json!(false))
+        );
         assert_eq!(names(1), ["tests", "notes", "mine"]);
         assert_eq!(names(2), ["company"]);
         assert_eq!(names(3), ["explain"]);

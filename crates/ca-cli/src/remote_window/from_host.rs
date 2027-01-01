@@ -123,13 +123,13 @@ mod tests {
              ext_recommended ext_trust ext_uninstall extensions hooks import_done import_plan legacy_done legacy_found \
              memory metrics output_styles permissions plugins project_needed project_view projects provider_added \
              provider_removed providers sandbox servers skill_exported skill_import_preview skill_imported skill_made \
-             skills snippet_new snippets trust",
+             skill_off skills snippet_new snippets trust",
         ),
         (
             "the host's sessions, background work and account",
             "account agent agent_task agent_task_new agent_task_stop agent_tasks arena_agent_run arena_agent_run_get \
-             arena_agents arena_chat_opened arena_chats arena_tasks automation feedback job_answer job_open job_stop \
-             kept_runs schedule_history schedule_log schedule_words session_found session_notice session_sync \
+             arena_agents arena_chat_opened arena_chats arena_tasks automation feedback job_answer job_attach job_cancel job_list \
+             job_new job_open job_resume job_step job_stop kept_runs schedule_history schedule_log schedule_words session_found session_notice session_sync \
              session_window sessions sessions_all sessions_sent signed_out",
         ),
         (
