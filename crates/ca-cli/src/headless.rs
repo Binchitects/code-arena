@@ -20,6 +20,8 @@ const SEVERITIES: [&str; 5] = ["info", "low", "medium", "high", "critical"];
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Job {
+    /// The job's id, told to Arena's request log (`X-Arena-Job`) with each request.
+    pub id: Option<String>,
     pub prompt: Option<String>,
     /// Only these skills may be loaded (by name); the others are off for the run.
     pub skills: Option<Vec<String>>,
@@ -61,6 +63,17 @@ impl Headless {
             json!({"result": said, "is_error": true, "exit_reason": reason, "duration_ms": ms, "unfinished": said});
         let _ = write_result(file, Some(body), &found, &ca_tools::plan::Plan::default(), &[]);
     }
+}
+
+static JOB_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The job file's `id`, for this run: told to Arena with each request.
+pub fn set_job_id(id: String) {
+    let _ = JOB_ID.set(id);
+}
+
+pub fn job_id() -> Option<String> {
+    JOB_ID.get().cloned()
 }
 
 /// One finding, as the server's review takes it.

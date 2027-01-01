@@ -18,6 +18,7 @@ know is refused (exit 2) before anything is asked. With no `-p` (or `-p ""`) the
 
 | Key | Meaning |
 | --- | --- |
+| `id` | The job's id. Sent to Arena's gateway as `X-Arena-Job` on every request, so its request log says which job a request was for. |
 | `prompt` | What to do. |
 | `skills` | The names of the skills the run may load. Every other skill, the built-in ones too, is left out of the note and the `skill` tool. Without it all skills are as they are. |
 | `maxTokens` | The most tokens the run uses, prompts and answers together, its sub-agents' too. |
@@ -57,3 +58,11 @@ holds them (`code-arena --resume SESSION`), in the run's `CODE_ARENA_HOME`.
 `--keep-going` does not carry these options over to a start taken up again. The result file is not written where the program
 dies before the run begins (a prompt that is empty, a settings file that cannot be read): it then exits 1 with the reason on
 stderr and, with `--output json`, on stdout.
+
+## What Arena's request log is told
+
+Every request to Arena's gateway (not to a provider of yours) carries `X-Arena-Source: code-arena`, `X-Arena-Session` (the
+session's id), `X-Arena-Agent` and, for a run with a job `id`, `X-Arena-Job`. `X-Arena-Agent` is `main`, the sort of a
+sub-agent (`explore`, `verify`, `sub`, or the name of its kind), `compaction` (a summary), `review` (a second reading of
+a plan or the changes) or what the request was for (`commits`, `memory`, `quick`, `inline`, `completion`). Only these: no words of
+the conversation, no key, and the name a person gave an agent is never sent.

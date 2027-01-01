@@ -27,6 +27,10 @@ Sections used:
   `max_tokens`) and `--result-file`, which gets the result with the findings the agent handed over with `report_finding`, the
   plan's checklist and the transcript. See docs/headless.md.
 
+- **Arena's request log says whose a request was.** Every request to Arena's gateway carries `X-Arena-Source`,
+  `X-Arena-Session`, `X-Arena-Agent` (main, a sub-agent's sort, compaction, review, ...) and, in a headless job, `X-Arena-Job`.
+  Headers only; a provider of yours is sent none. Needs no new Arena version (one that does not know them ignores them).
+
 ### :bug: Bugs fixed
 
 - A chat compacts at 80% of the active model's own context window: 160,000 tokens of a 200,000 window, 800,000 of a

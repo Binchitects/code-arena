@@ -194,6 +194,9 @@ pub struct Gateway {
     /// The agent its requests are for when it is not the session's own: its sort, its process's mark and a number
     /// (`sub-3fa9c1-2`, `explore-3fa9c1-3`). Only the usage log reads it. Never a name the person gave.
     pub agent: Option<String>,
+    /// The job the requests are for (a headless run's `id`): sent to Arena's gateway as `X-Arena-Job`, with the source,
+    /// the session and the agent's sort, so that its request log says whose a request was. Never sent to a provider.
+    pub job: Option<String>,
     /// Which model answers a kind of request, how much it thinks, and what is asked when it fails (see [`crate::route`]).
     pub router: crate::route::Router,
     /// Whether each model sees pictures, as the list last taken said it; one it says nothing of is not in it. None: no
@@ -257,6 +260,7 @@ impl Gateway {
             usage_log: None,
             session: None,
             agent: None,
+            job: None,
             router: Default::default(),
             sight: Default::default(),
             learned: Default::default(),
@@ -999,7 +1003,8 @@ impl Gateway {
             }
             let tried = std::time::Instant::now();
             let mut open = self.meter.open(request);
-            let answered = self.stream_once(&url, &auth, &body, &names, sink, &mut open).await;
+            let marks = if self.route(&request.model).is_none() { self.source_marks(request.what) } else { Vec::new() };
+            let answered = self.stream_once(&url, &auth, (&body, &marks), &names, sink, &mut open).await;
             match &answered {
                 Ok((c, ..)) => open.answered(&c.usage, &c.message, c.finish),
                 // Refused, or failed before any of the answer came: nothing to pay for.
@@ -1218,10 +1223,10 @@ impl Gateway {
             body["metadata"] = serde_json::json!({"tags": tags});
         }
         let started = std::time::Instant::now();
-        let res = self
-            .http
-            .post(&url)
-            .json(&body)
+        let marks = if self.route(model).is_none() { self.source_marks(Some("completion")) } else { Vec::new() };
+        let res = marks
+            .iter()
+            .fold(self.http.post(&url).json(&body), |r, (n, v)| r.header(*n, v.as_str()))
             .bearer_auth(key.expose())
             .timeout(FILL_LIMIT)
             .send()
@@ -1273,13 +1278,13 @@ impl Gateway {
         &self,
         url: &str,
         auth: &Auth,
-        body: &Value,
+        (body, marks): (&Value, &[(&'static str, String)]),
         names: &[String],
         sink: &mut dyn Sink,
         open: &mut crate::money::Open<'_>,
     ) -> Result<(Completion, Said, Option<Duration>, Option<Duration>), Attempt> {
         let url = url.to_string();
-        let r = self.http.post(&url).json(body);
+        let r = marks.iter().fold(self.http.post(&url).json(body), |r, (n, v)| r.header(*n, v.as_str()));
         let r = match auth {
             Auth::Bearer(k, headers) => headers.iter().fold(r.bearer_auth(k.expose()), |r, (n, v)| r.header(*n, *v)),
             Auth::Anthropic(k) => r.header("x-api-key", k.expose()).header("anthropic-version", ANTHROPIC_VERSION),
@@ -1500,6 +1505,50 @@ enum Auth {
     /// The key, and the provider's own headers beside it.
     Bearer(Secret, &'static [(&'static str, &'static str)]),
     Anthropic(Secret),
+}
+
+/// A header's value: printable ASCII, cut short; none where nothing is left.
+fn mark_value(text: &str) -> Option<String> {
+    let v: String = text.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(128).collect();
+    let v = v.trim().to_string();
+    (!v.is_empty()).then_some(v)
+}
+
+/// The agent's sort as Arena's request log names it: a sub-agent's (without its process mark and number), or what the
+/// request is for (`compaction` for a summary, `review` for a second reading), else the session's own `main`.
+fn agent_sort(agent: Option<&str>, what: Option<&str>) -> String {
+    if let Some(a) = agent {
+        // `explore-3fa9c1-2`: the sort, this process's mark, a number.
+        let parts: Vec<&str> = a.rsplitn(3, '-').collect();
+        let sort = match parts.as_slice() {
+            [n, mark, sort] if n.chars().all(|c| c.is_ascii_digit()) && mark.len() == 6 => sort,
+            _ => a,
+        };
+        return sort.to_string();
+    }
+    match what {
+        Some("summary") => "compaction".into(),
+        Some("second-reading") => "review".into(),
+        Some("turn" | "wrapup") | None => "main".into(),
+        Some(other) => other.into(),
+    }
+}
+
+impl Gateway {
+    /// What Arena's request log is told of a request, as headers: `X-Arena-Source` (`code-arena`), `X-Arena-Session`,
+    /// `X-Arena-Agent` (`main`, a sub-agent's sort, `compaction`, `review`, …) and, where there is one, `X-Arena-Job`.
+    /// Never words of the conversation, never a key. Sent to Arena's gateway only: a provider is told none of it.
+    fn source_marks(&self, what: Option<&str>) -> Vec<(&'static str, String)> {
+        let mut marks = vec![("x-arena-source", "code-arena".to_string())];
+        if let Some(v) = self.session.as_deref().and_then(mark_value) {
+            marks.push(("x-arena-session", v));
+        }
+        marks.push(("x-arena-agent", agent_sort(self.agent.as_deref(), what)));
+        if let Some(v) = self.job.as_deref().and_then(mark_value) {
+            marks.push(("x-arena-job", v));
+        }
+        marks
+    }
 }
 
 /// A provider's refusal, in its own name: its key is not Arena's.
@@ -3641,6 +3690,69 @@ mod tests {
         assert_eq!(retry_after(&h), Some(Duration::from_secs(5)));
         h.insert(reqwest::header::RETRY_AFTER, "Wed, 21 Oct 2026 07:28:00 GMT".parse().expect("value"));
         assert_eq!(retry_after(&h), None);
+    }
+
+    #[test]
+    fn the_agent_is_named_by_its_sort_or_by_what_the_request_is_for() {
+        assert_eq!(agent_sort(Some("explore-3fa9c1-2"), Some("turn")), "explore");
+        assert_eq!(agent_sort(Some("quick"), None), "quick");
+        assert_eq!(agent_sort(Some("my-agent-3fa9c1-12"), None), "my-agent");
+        assert_eq!(agent_sort(None, Some("summary")), "compaction");
+        assert_eq!(agent_sort(None, Some("second-reading")), "review");
+        assert_eq!(agent_sort(None, Some("turn")), "main");
+        assert_eq!(agent_sort(None, None), "main");
+        assert_eq!(agent_sort(None, Some("commits")), "commits");
+        assert_eq!(mark_value("a\r\nb\u{e9}c"), Some("abc".into()));
+        assert_eq!(mark_value("  \n"), None);
+        assert_eq!(mark_value(&"x".repeat(300)).map(|v| v.len()), Some(128));
+    }
+
+    /// Arena's request log is told whose a request is (headers only), its gateway alone: a provider is told none of it.
+    #[tokio::test]
+    async fn arenas_gateway_gets_the_source_headers_and_a_provider_gets_none() {
+        let arena = MockServer::start().await;
+        let other = MockServer::start().await;
+        for s in [&arena, &other] {
+            let ev = serde_json::json!({"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]});
+            Mock::given(path("/v1/chat/completions"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[&ev.to_string(), "[DONE]"])))
+                .mount(s)
+                .await;
+        }
+        let (p, k) = provider("acme", &other, None);
+        let mut g = Gateway::new(&arena.uri(), Secret::new("sk-test"), None).expect("gateway");
+        g.providers.push((p, k));
+        g.session = Some("s-123".into());
+        g.job = Some("job 7".into());
+        let mut req =
+            Request { model: "m".into(), messages: vec![Message::user("secret words")], ..Default::default() };
+        g.complete(&req, &mut Quiet).await.expect("arena");
+        g.agent = Some("explore-3fa9c1-4".into());
+        req.what = Some("summary");
+        g.complete(&req, &mut Quiet).await.expect("arena again");
+        req.model = "acme:m".into();
+        g.complete(&req, &mut Quiet).await.expect("provider");
+        let head = |r: &wiremock::Request, n: &str| r.headers.get(n).and_then(|v| v.to_str().ok()).map(String::from);
+        let sent = arena.received_requests().await.expect("kept");
+        let chat: Vec<_> = sent.iter().filter(|r| r.url.path() == "/v1/chat/completions").collect();
+        assert_eq!(chat.len(), 2);
+        assert_eq!(
+            [
+                head(chat[0], "x-arena-source"),
+                head(chat[0], "x-arena-session"),
+                head(chat[0], "x-arena-agent"),
+                head(chat[0], "x-arena-job")
+            ],
+            [Some("code-arena".into()), Some("s-123".into()), Some("main".into()), Some("job 7".into())]
+        );
+        assert_eq!(head(chat[1], "x-arena-agent").as_deref(), Some("explore"));
+        let theirs = other.received_requests().await.expect("kept");
+        assert_eq!(theirs.len(), 1);
+        assert!(theirs[0].headers.keys().all(|k| !k.as_str().starts_with("x-arena")), "{:?}", theirs[0].headers);
+        // Only headers: nothing of the words.
+        for r in &chat {
+            assert!(r.headers.iter().all(|(_, v)| !v.to_str().unwrap_or("").contains("secret words")));
+        }
     }
 
     fn provider(name: &str, server: &MockServer, context: Option<u64>) -> (Provider, Secret) {

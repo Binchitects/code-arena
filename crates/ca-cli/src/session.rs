@@ -2779,6 +2779,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let session = if session.is_empty() { store.create(&folder, &model, mode.name())? } else { session };
     // A provider's prompt cache is keyed by the session (the sub-agents' requests, through its gateway, too).
     gateway.session = Some(session.clone());
+    gateway.job = crate::headless::job_id();
     store.set_model(&session, &model, mode.name())?;
     // The calls the session keeps, the model's summary of them too: a new call is given an id none of them has.
     let call_ids = store.call_ids(&session).unwrap_or_default();

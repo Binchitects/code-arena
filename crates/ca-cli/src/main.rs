@@ -824,6 +824,9 @@ fn apply_job(cli: &mut Cli) -> anyhow::Result<()> {
             anyhow::anyhow!("the job file {} has no prompt, and none was given with -p", path.display())
         })?);
     }
+    if let Some(id) = job.id.filter(|i| !i.trim().is_empty()) {
+        headless::set_job_id(id);
+    }
     cli.skills = cli.skills.take().or(job.skills);
     cli.max_tokens = cli.max_tokens.or(job.max_tokens);
     cli.max_seconds = cli.max_seconds.or(job.max_seconds);
