@@ -466,5 +466,5 @@ pub async fn skill_words(app: &App, cwd: Option<&Path>, args: &[String]) -> anyh
     let user = args.iter().any(|a| a == "--user");
     let mut rest = args.iter().filter(|a| *a != "--user");
     let Some(action) = rest.next() else { anyhow::bail!("skill: off NAME, on NAME, list, compact, merge or undo ID") };
-    account::skill_switch(app, cwd, action, rest.next().map(String::as_str), user).map(|()| 0)
+    crate::account::skill_switch(app, cwd, action, rest.next().map(String::as_str), user).map(|()| 0)
 }

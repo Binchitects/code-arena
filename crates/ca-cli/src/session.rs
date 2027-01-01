@@ -2883,7 +2883,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                     remembered.push_str(&memory.project_prompt());
                 }
                 if !company_text.is_empty() {
-                    remembered.push_str("\n");
+                    remembered.push('\n');
                     remembered.push_str(&company_text);
                 }
                 let env = Environment { model: model.to_string(), ..env.clone() };
