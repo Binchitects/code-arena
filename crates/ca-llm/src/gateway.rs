@@ -1316,7 +1316,18 @@ impl Gateway {
         let status = res.status();
         if !status.is_success() {
             let after = retry_after(res.headers());
+            let opens = res.headers().get("x-arena-opens-at").and_then(|v| v.to_str().ok()).map(str::to_string);
+            let no_retry = res
+                .headers()
+                .get("x-should-retry")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"));
             let text = res.text().await.unwrap_or_default();
+            // Arena's model is out of hours: asking again before it opens is refused again, so it is not asked again:
+            // the message says when it opens.
+            if let Some(why) = out_of_hours(status, no_retry, opens.as_deref(), after, &text) {
+                return Err(Attempt::Fail(LlmError::Refused(why)));
+            }
             if let LlmError::Refused(m) = failure(status, &text, &url)
                 && let Some(again) = busy(&m)
             {
@@ -1751,6 +1762,33 @@ fn stream_failure(err: &Value) -> LlmError {
     } else {
         LlmError::Refused(message)
     }
+}
+
+/// What to say of a refusal because the model is out of hours (Arena's 503 `model_out_of_hours`, or any answer that says
+/// `x-should-retry: false` with the time it opens again): its own message, and when it opens. None when it is not one.
+fn out_of_hours(
+    status: StatusCode,
+    no_retry: bool,
+    opens: Option<&str>,
+    after: Option<Duration>,
+    body: &str,
+) -> Option<String> {
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let code = parsed.pointer("/error/code").or_else(|| parsed.get("code")).and_then(Value::as_str).unwrap_or("");
+    if status != StatusCode::SERVICE_UNAVAILABLE || !(code == "model_out_of_hours" || (no_retry && opens.is_some())) {
+        return None;
+    }
+    let said = parsed
+        .pointer("/error/message")
+        .or_else(|| parsed.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("this model is out of hours");
+    let when = match (opens, after) {
+        (Some(t), _) => format!(" It opens at {}.", t.trim()),
+        (None, Some(a)) => format!(" It opens in about {} minutes.", a.as_secs().div_ceil(60)),
+        _ => String::new(),
+    };
+    Some(format!("{}{when} Nothing is asked again before then.", said.trim().trim_end_matches('.').to_string() + "."))
 }
 
 /// A server's `Retry-After`, in seconds (the date form is not read).
@@ -3861,6 +3899,28 @@ mod tests {
         assert_eq!(by("claude-fable-5-2"), Some((Some(1_000_000), None)));
         // Not said by the list: the table's, as before.
         assert_eq!(by("claude-haiku-5-5"), Some((Some(200_000), Some(64_000))));
+    }
+
+    /// A 503 `model_out_of_hours` is shown with the time it opens and is not asked again.
+    #[tokio::test]
+    async fn an_out_of_hours_model_is_refused_once_with_the_time_it_opens() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(503)
+                    .insert_header("retry-after", "3600")
+                    .insert_header("x-should-retry", "false")
+                    .insert_header("x-arena-opens-at", "2027-01-02T09:00:00Z")
+                    .set_body_json(serde_json::json!({"error": {"code": "model_out_of_hours", "message": "Working hours are over for this model"}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut sink = Collect::default();
+        let err = gateway(&server).complete(&hi(), &mut sink).await.expect_err("refused").to_string();
+        assert!(err.contains("2027-01-02T09:00:00Z") && err.contains("Working hours are over"), "{err}");
+        assert!(err.contains("Nothing is asked again"), "{err}");
+        assert!(sink.notices.is_empty(), "{:?}", sink.notices);
     }
 
     /// Arena's model list and its windows are asked for together: each is answered only once the other was asked.
