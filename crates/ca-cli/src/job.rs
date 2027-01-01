@@ -172,6 +172,10 @@ pub fn attach(p: &mut Prepared, id: &str, goal: Option<&str>) -> Result<String, 
         (Err(_), Some(g)) if !store.path(id).exists() => store.create(g, Some(id), Status::Running)?,
         (Err(e), _) => return Err(e),
     };
+    let have = p.agent.ctx.plan.get();
+    if !have.is_empty() && j.plan.is_some() && have.file != j.plan {
+        return Err(format!("This session has a plan of its own: take job {} up in a new session.", j.id));
+    }
     let mut said = format!("Job {}: {}", j.id, j.goal.lines().next().unwrap_or(""));
     if p.agent.ctx.plan.get().is_empty()
         && let Some(plan) = store.plan(&j)?

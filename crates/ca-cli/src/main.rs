@@ -60,6 +60,7 @@ mod ide_harness;
 mod ide_helper;
 mod ide_import;
 mod ide_inline;
+mod ide_job_board;
 mod ide_jobs;
 mod ide_left;
 mod ide_legacy;

@@ -813,6 +813,7 @@ macro_rules! listed {
             ide_helper,
             ide_import,
             ide_inline,
+            ide_job_board,
             ide_jobs,
             ide_legacy,
             ide_look,
