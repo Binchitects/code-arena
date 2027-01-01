@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.15.0 (2027-01-01)
+
+- No change of the extension itself. It works with Code Arena 2.15.0.
+
 ## 2.14.0 (2026-12-28)
 
 - No change of the extension itself. It works with Code Arena 2.14.0, which shows pictures to models that see them.

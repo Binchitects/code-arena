@@ -205,3 +205,18 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
 - Next: what users need to move from other agents (window size of unlisted models, own-provider setup, reasoning on follow-up calls).
 - Still open from 1.4.0: Windows resource, Windows taskbar code and everything macOS are only checked by CI; the router's thinking=off not run against a live model; GPU shots, HiDPI and a full keyboard walk not done; the Linux window icon under Wayland not tried.
 - Review findings of the 1.4.0 lanes left unfixed (all minor): the IDE's Run Doctor accepts session-only tools (task, plan) in a sub-agent's `tools`; a `followup` route that only names a model leaves the turn route's thinking to a sub-agent with its own model; a fallback that answers still feeds the session's token ratio; "not listed" is an exact id match; an accidentally indented front-matter key is glued to the previous value; a wrapup or summary route's model still replaces a sub-agent's own; activity bar: a view under "..." shows no badge, modified Enter/Space is swallowed on an icon; the commit placeholder drops the branch for names longer than 4 characters; macOS install leaves emptied folders, uninstall can leave `Contents` if Finder added files; the save question's wording differs from the other save questions. Foundation lane had no separate review.
+
+## 2.15.0: the Farzan batch of 2027-01 (branch claude/keen-almeida-2b7103)
+
+- Done: compaction at 80% of the active model's window, including an Anthropic provider's own window from its list;
+  `skill off|on|list`; headless (`--max-tokens`, `--skills`, `--job-file`, `--result-file`, `report_finding`); the
+  `X-Arena-*` source headers; built-in `when-to-commit` and `commit-message` skills with guards; memory and skill compaction
+  with preview and undo; the company-memory client; the web media viewer; the MSI source and its optional release job; the
+  503 `model_out_of_hours` refusal.
+- Not proven: the MSI was never built or run (checklist in docs/msi.md); company memory and compaction `--server` were only
+  run against stubs (the Farzan routes are not built yet); the media viewer was built and type-checked, not looked at in a
+  browser (WebGL, PDF frame); a model choosing the commit skills was tried against a mock gateway only.
+- Not fixed: the intermittent failure of `remote_window::connect::...signs_in_once...` (1 in 25 to 40 runs, cause not found);
+  chats of the user's own provider models that were never linked to an Arena chat on 10-11 Dec (cause not shown; the sync
+  code makes and sends them in a test); a skills toggle in the IDE and window; `skills_in_use_note` in compaction;
+  `/upgrade`'s own commit still has the Code Arena trailer.

@@ -15,9 +15,40 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v2.15.0 (2027-01-01)
+
+### :rocket: Epics and highlights
+
+- **Code Arena works for the company's tools.** It runs from a program (headless jobs with findings, a checklist and a
+  transcript), tells Arena's request log whose every request was, and can share memory with the company, with Arena's
+  policy and approval in charge. Memory and skills can be made smaller with a preview and an undo.
 
 ### :sparkles: New features & Enhancements
+
+- **One viewer for every picture, clip, sound, PDF and 3D model in the web chat.** A click opens it: zoom and pan, the
+  arrows between the pictures of a message, Copy, Save and Esc. STL and OBJ models turn with the mouse; other 3D formats
+  are saved. The window's own picture viewer is unchanged.
+
+- **Memory and skills made smaller.** `code-arena memory compact` and `skill compact|merge` show what would be merged or
+  dropped and change nothing until `--apply`, which makes a backup first; `memory undo ID` and `skill undo ID` put it back
+  byte for byte. Merged entries keep where they came from. `--server` asks Arena to do the same with its own stores
+  (an Arena without the routes says so). See docs/memory.md and docs/skills.md.
+
+- **Memory shared with the company.** `code-arena memory share ID`, `shared` and `unshare ID`, off until you switch on
+  `memory.company.share` and the project's opt-in. Arena's policy (off, limited by scope or tag, or with an admin's
+  approval) decides; a secret is never sent. Approved items of the company are read as labelled context with who wrote
+  and who approved each. See docs/company-memory.md. Needs an Arena that has the routes; without, it says so.
+
+- **Commits by the model's own judgment.** With `autoCommit` on, the model loads the built-in `when-to-commit` and
+  `commit-message` skills (a project's skill of the same name wins). A message never holds your prompt, a trailer is added
+  only with `git.commitTrailer`, a mixed change is split by area, secrets and build output stay out, and nothing commits
+  while the unit's tests fail.
+
+- **A Windows installer (MSI)**, built by an optional release job: per machine or per user, upgrade in place, PATH,
+  shortcut, silent `msiexec /qn`. It has not been run on Windows yet; see docs/msi.md for the checklist. A release does not
+  wait for it.
+
+- **Arena's model out of hours** (503 `model_out_of_hours`) is shown with the time it opens and is not asked again.
 
 - **Choose which skills the model may pick.** `code-arena skill off NAME` turns a skill off for the project (`--user`: for
   every project), `skill on` turns it on again, `skill list` says which are off. An off skill is not in the model's note, the
@@ -32,6 +63,9 @@ Sections used:
   Headers only; a provider of yours is sent none. Needs no new Arena version (one that does not know them ignores them).
 
 ### :bug: Bugs fixed
+
+- A model of your own Anthropic provider has the window its list says (`max_input_tokens`, and `max_tokens` for the longest
+  answer), where it was taken for 200,000 by its name.
 
 - A chat compacts at 80% of the active model's own context window: 160,000 tokens of a 200,000 window, 800,000 of a
   1,000,000 one. Before, a fixed ceiling of 200,000 tokens held a large window back. The window is read again from the
