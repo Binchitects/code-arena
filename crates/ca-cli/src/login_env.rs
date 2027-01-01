@@ -257,6 +257,12 @@ mod unix {
             ca_pty::contain::kill_group(child.id());
             let _ = child.kill();
             let _ = child.wait();
+            // Its group is killed, not yet gone: what the shell started is other processes of its own, which the
+            // kernel ends after this returns. Ended here means ended, so that nothing of it is left running on.
+            let by = Instant::now() + Duration::from_secs(2);
+            while ca_pty::contain::group_runs(child.id()) && Instant::now() < by {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         got
     }
