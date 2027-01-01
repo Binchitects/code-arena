@@ -409,8 +409,18 @@ pub fn only_skills(names: Vec<String>) {
 /// Reads every source; a file of more than 200 KB is not read. A skill named in a source's [`OFF_FILE`] is left out
 /// whole: the model's note, the `skill` tool and `/name` do not know it.
 pub fn load(sources: &[Source]) -> Library {
+    load_with(sources, true)
+}
+
+/// As [`load`], and the skills that are turned off are in the library too (for a view that lists them to turn them
+/// on again). Nothing that talks to the model reads this one.
+pub fn load_including_off(sources: &[Source]) -> Library {
+    load_with(sources, false)
+}
+
+fn load_with(sources: &[Source], honour_off: bool) -> Library {
     let mut lib = Library::default();
-    let off = off_names(sources);
+    let off = if honour_off { off_names(sources) } else { Default::default() };
     let read = |p: &Path| {
         std::fs::metadata(p).ok().filter(|m| m.len() <= 200_000).and_then(|_| std::fs::read_to_string(p).ok())
     };

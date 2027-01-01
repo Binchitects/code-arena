@@ -711,6 +711,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             // The person's status line, after each turn (not each time the prompt is drawn again).
             if status_due {
                 status_due = false;
+                if let Some(l) = crate::job::status_line(&p) {
+                    ui.say(&ui.dim(&l));
+                }
                 if let Some(cmd) = crate::statusline::command(app) {
                     let input = crate::statusline::input(&p, app, &session_usage);
                     if let Some(l) = crate::statusline::run(&cmd, &input, p.agent.ctx.workspace.cwd()).await {
@@ -754,7 +757,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                     watch.take(told, ui);
                     continue;
                 }
-                Input::Leave => break,
+                Input::Leave => {
+                    crate::job::ended(&p, "closed");
+                    break;
+                }
             }
         };
         status_due = true;

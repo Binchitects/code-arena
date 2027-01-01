@@ -4,6 +4,7 @@
 import { For, Match, Show, Switch, createEffect, createSignal, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { BacklogPanel } from "./backlog-view";
+import { JobPanel } from "./job-view";
 import { Frame, closePanel } from "./frame";
 import { Glyph } from "./glyph";
 import { type Goal, ask, listen, projectGate, send, session, setDetail, setItems, tasks, vscode } from "./stream";
@@ -104,6 +105,9 @@ export function Panels() {
           </Match>
           <Match when={p().id === "goal"}>
             <GoalPanel text={p().text ?? ""} />
+          </Match>
+          <Match when={p().id === "job"}>
+            <JobPanel />
           </Match>
           <Match when={p().id === "backlog"}>
             <BacklogPanel />

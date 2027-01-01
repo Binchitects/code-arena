@@ -67,7 +67,17 @@ export type Entry = {
   locked: string | null;
 };
 
-export type Skill = { name: string; description: string; origin: string; path?: string; open: { project?: string; user?: string } | null };
+export type Skill = {
+  name: string;
+  description: string;
+  origin: string;
+  path?: string;
+  open: { project?: string; user?: string } | null;
+  /** Turned off (`skills-off.txt`): the model does not know it. Listed all the same, to be turned on again. */
+  off?: boolean;
+  off_project?: boolean;
+  off_yours?: boolean;
+};
 export type SkillGroup = { id: string; title: string; skills: Skill[] };
 export type MemoryItem = { n: number; text: string; kind: string; where: string; pinned: boolean; own: boolean };
 export type Hook = { event: string; command: string; from: string };
@@ -116,6 +126,16 @@ export type Data = {
   file: { name: string; text: string; modified: number; error: string; saved: boolean; loading: boolean } | null;
 };
 
+/**
+ * The `skill_off` messages that switch a skill: off, for this project (as `skill off NAME` does: one project's choice
+ * does not take a skill from the others); on, in every place that has it off.
+ */
+export function switchMessages(s: Skill, on: boolean): Record<string, unknown>[] {
+  if (!on) return [{ type: "skill_off", name: s.name, scope: "project", off: true }];
+  const scopes = [s.off_project ? "project" : "", s.off_yours ? "yours" : ""].filter(Boolean);
+  return (scopes.length ? scopes : ["project"]).map((scope) => ({ type: "skill_off", name: s.name, scope, off: false }));
+}
+
 export function empty(): Data {
   return {
     settings: { known: false, entries: [], problems: [], files: {} },
@@ -162,6 +182,8 @@ export function patchOf(m: any, was: Data): Partial<Data> | null {
       return { settings: { known: true, entries: arr<Entry>(m.entries), problems: arr<string>(m.problems).map(String), files: m.files ?? {} } };
     case "skills":
       return { skills: { known: true, groups: arr<SkillGroup>(m.groups), can_arena: m.can_arena === true, builtin: m.builtin !== false } };
+    case "skill_off":
+      return m.error ? { said: { of: "skill_off", text: str(m.error), error: true } } : { said: null };
     case "skill_made":
       return { made: { name: str(m.name), scope: str(m.scope), error: str(m.error), open: m.open ?? null } };
     case "memory":

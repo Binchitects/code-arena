@@ -55,6 +55,31 @@ pub struct Skill {
     pub path: String,
     /// How it opens to edit: a path inside the project, or one of the person's files; neither: it is not theirs.
     pub open: Open,
+    /// Turned off in the project's or in the person's `skills-off.txt`: the model does not know it.
+    pub off_project: bool,
+    pub off_yours: bool,
+}
+
+impl Skill {
+    pub fn off(&self) -> bool {
+        self.off_project || self.off_yours
+    }
+}
+
+/// The `skill_off` messages that switch a skill: off, for this project (as `skill off NAME` does: one project's choice
+/// does not take a skill from the others); on, in every place that has it off.
+pub fn switch_messages(k: &Skill, on: bool) -> Vec<Value> {
+    let scopes: Vec<&str> = if !on {
+        vec!["project"]
+    } else {
+        let off: Vec<&str> = [(k.off_project, "project"), (k.off_yours, "yours")]
+            .into_iter()
+            .filter(|(o, _)| *o)
+            .map(|(_, s)| s)
+            .collect();
+        if off.is_empty() { vec!["project"] } else { off }
+    };
+    scopes.into_iter().map(|s| json!({"type": "skill_off", "name": k.name, "scope": s, "off": !on})).collect()
 }
 
 /// How a skill's SKILL.md is opened to edit.
@@ -126,6 +151,8 @@ pub fn list_of(m: &Value) -> List {
                         (_, Some(u)) => Open::User(u.into()),
                         _ => Open::None,
                     },
+                    off_project: k["off_project"] == true,
+                    off_yours: k["off_yours"] == true,
                 })
                 .collect(),
         })
@@ -145,7 +172,7 @@ pub fn rows(list: &List, folded: &BTreeSet<String>) -> Vec<Node> {
             for (i, k) in g.skills.iter().enumerate() {
                 let mut row = tree::leaf(&format!("s:{}:{}", g.id, k.name), 1);
                 // Drawn again when what it says changed.
-                row.stamp = stamp(&(i, &k.description, &k.origin, &k.path));
+                row.stamp = stamp(&(i, &k.description, &k.origin, &k.path, k.off()));
                 out.push(row);
             }
         }
@@ -441,8 +468,14 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
         .actions(move |node| {
             let Some(Row::Skill(g, name)) = row_of(&node.id) else { return vec![] };
             let Some(k) = skill_of(ui, &g, &name) else { return vec![] };
-            let (send, use_k) = (acting.clone(), k.clone());
+            let (send, use_k, switch_k, switch_send) = (acting.clone(), k.clone(), k.clone(), acting.clone());
+            let on = k.off();
             vec![
+                tree::act(if on { "eye" } else { "eye-closed" }, if on { "Turn On" } else { "Turn Off" }, move || {
+                    for m in switch_messages(&switch_k, on) {
+                        switch_send(m);
+                    }
+                }),
                 tree::act("export", "Export (.zip)", move || {
                     export(ui, &send, vec![k.name.clone()], &format!("{}.zip", k.name), "Export Skill")
                 }),
@@ -499,10 +532,15 @@ fn row_view(ui: Ui, node: &Node) -> floem::AnyView {
                 }
                 _ => format!("{} ({})\n{}", k.name, k.origin, k.path),
             };
+            let off = k.off();
             let (title, description) = (k.name.clone(), k.description.clone());
+            let shown = if off { format!("{title} (off)") } else { title };
             let line = h_stack((
-                icon("wand", 16.0).style(|s| s.flex_shrink(0.0_f32)),
-                label(move || title.clone()).style(|s| s.font_size(13.0).flex_shrink(0.0_f32)),
+                icon(if off { "eye-closed" } else { "wand" }, 16.0).style(|s| s.flex_shrink(0.0_f32)),
+                label(move || shown.clone()).style(move |s| {
+                    let s = s.font_size(13.0).flex_shrink(0.0_f32);
+                    if off { s.color(t.get().desc) } else { s }
+                }),
                 desc(said),
             ))
             .style(|s| s.items_center().gap(6.0).min_width(0.0));
@@ -642,6 +680,14 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             ask(send, false);
             true
         }
+        // A switch: the list comes again; a refusal is said.
+        "skill_off" => {
+            if let Some(e) = m["error"].as_str() {
+                toast::error(ui, e);
+            }
+            ask(send, false);
+            true
+        }
         "skill_exported" => {
             match m["error"].as_str() {
                 Some(e) => toast::error(ui, e),
@@ -729,6 +775,22 @@ mod tests {
         assert_eq!(origins(&l.groups[0]), ".code-arena/skills, .arena/skills");
         assert_eq!(names_in(&l, &["project", "yours"]), ["release", "review", "tests"]);
         assert_eq!(names_in(&l, &[]).len(), 4);
+    }
+
+    #[test]
+    fn a_skill_that_is_off_is_read_as_off_and_its_switch_goes_where_it_lives() {
+        let l = list_of(&json!({"groups": [{"id": "project", "title": "P", "skills": [
+            {"name": "a", "off_project": true, "off_yours": true, "open": null},
+            {"name": "b", "open": null}]}]}));
+        let (a, b) = (&l.groups[0].skills[0], &l.groups[0].skills[1]);
+        assert!(a.off() && !b.off());
+        assert_eq!(
+            switch_messages(b, false),
+            [json!({"type": "skill_off", "name": "b", "scope": "project", "off": true})]
+        );
+        let on: Vec<String> = switch_messages(a, true).iter().map(|m| m["scope"].to_string()).collect();
+        assert_eq!(on, ["\"project\"", "\"yours\""], "on in every place that has it off");
+        assert_eq!(switch_messages(a, true)[0]["off"], false);
     }
 
     #[test]

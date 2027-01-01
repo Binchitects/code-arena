@@ -20,6 +20,7 @@ import {
   providerRequest,
   serverState,
   skillNameProblem,
+  switchMessages,
   userFileOf,
   waitingLines,
   whereWords,
@@ -95,7 +96,7 @@ export function SkillsSection() {
           />
           <span>Use the skills that come with Code Arena</span>
         </label>
-        <Said of={["set_setting"]} />
+        <Said of={["set_setting", "skill_off"]} />
       </Show>
       <Show when={data.skills.known && data.skills.groups.length} fallback={<Empty known={data.skills.known} none="No skills." />}>
         <For each={data.skills.groups}>
@@ -108,6 +109,20 @@ export function SkillsSection() {
                     <li class="pn-item">
                       <div class="pn-row">
                         <strong class="pn-grow">{s.name}</strong>
+                        <label class="pn-switch" title={s.off ? `${s.name} is off: the model does not know it` : `Turn ${s.name} off`}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Use ${s.name}`}
+                            checked={!s.off}
+                            onChange={(e) => {
+                              const on = e.currentTarget.checked;
+                              for (const m of switchMessages(s, on)) ask(m, "skills");
+                              // Drawn as it is kept: the list comes again, and a refused change puts it back.
+                              e.currentTarget.checked = !s.off;
+                            }}
+                          />
+                          <span>{s.off ? "Off" : "On"}</span>
+                        </label>
                         <Show when={userFileOf(s) || (projectPathOf(s) && vscode)}>
                           <button class="pn-icon" title={`Edit ${s.name}`} aria-label={`Edit ${s.name}`} onClick={() => edit(s)}>
                             <Icon name="edit" />

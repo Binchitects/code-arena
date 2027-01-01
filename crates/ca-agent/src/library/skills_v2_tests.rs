@@ -300,3 +300,16 @@ fn a_skill_turned_off_for_a_project_is_unknown_to_the_note_the_tool_and_the_slas
     assert!(load(&srcs).skills.iter().any(|s| s.name == "ship"));
     assert!(set_off(&repo, "../x", true).is_err(), "a name that is no skill's is refused");
 }
+
+#[test]
+fn the_listing_for_the_switch_holds_the_skills_that_are_off_and_nothing_else_does() {
+    let d = tempfile::tempdir().expect("temp");
+    let (repo, config) = (d.path().join("repo"), d.path().join("config"));
+    put(&repo, ".code-arena/skills/ship/SKILL.md", "---\nname: ship\ndescription: Cuts a release.\n---\nShip it.\n");
+    let srcs = sources(&repo, &config, None, None, &Default::default());
+    assert!(set_off(&repo.join(".code-arena"), "ship", true).expect("off"));
+    assert!(!load(&srcs).skills.iter().any(|s| s.name == "ship"));
+    let all = load_including_off(&srcs);
+    assert!(all.skills.iter().any(|s| s.name == "ship"), "listed, to be turned on again");
+    assert!(off_names(&srcs).contains("ship"));
+}

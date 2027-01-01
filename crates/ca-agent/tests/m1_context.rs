@@ -201,3 +201,25 @@ async fn a_large_results_view_is_within_the_result_budget() {
         assert!(!errors || view.contains("error: in the middle"), "{view}");
     }
 }
+
+/// A skill the session loaded is said again in the summary note of a compaction, so its instructions are followed
+/// after the messages that held them were summarized away: the request after the compaction carries them.
+#[tokio::test]
+async fn a_loaded_skills_instructions_survive_a_compaction_in_the_next_request() {
+    let answers = vec![ended("## Goal\n- a parser", "stop"), ended("Going on.", "stop")];
+    let (_s, mut a, _d, seen) = small(answers, 7_500).await;
+    let record = ca_agent::skill_record::SkillRecord::default();
+    record.record("gate-fix", "Always run the gate before any commit. SKILL-BODY-MARK-91", 1);
+    a.skill_record = Some(record);
+    two_turns(&mut a);
+    a.compact(&mut Quiet, true).await.expect("compaction").expect("a summary");
+    let note = &a.history[0].content;
+    assert!(note.contains("Skills in use") && note.contains("SKILL-BODY-MARK-91"), "{note}");
+    // The next request the model gets carries it, though the messages that held the skill are summarized away.
+    a.turn("Go on with the parser.", &mut Quiet).await.expect("turn");
+    let seen = seen.lock().expect("lock");
+    assert_eq!(seen.len(), 2, "the summary's request, then the turn's");
+    let next = seen[1].to_string();
+    assert!(next.contains("SKILL-BODY-MARK-91") && next.contains("Go on with the parser."), "{next}");
+    assert!(!seen[0].to_string().contains("SKILL-BODY-MARK-91"), "the summary's own request is not told of it");
+}

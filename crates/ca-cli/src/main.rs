@@ -60,6 +60,7 @@ mod ide_harness;
 mod ide_helper;
 mod ide_import;
 mod ide_inline;
+mod ide_job_board;
 mod ide_jobs;
 mod ide_left;
 mod ide_legacy;
@@ -105,6 +106,7 @@ mod import;
 mod import_legacy;
 mod index_cli;
 mod installed;
+mod job;
 mod memory_cmds;
 mod overview;
 mod own;
@@ -349,6 +351,14 @@ enum Command {
     /// What Code Arena sees: its folders, the Arena and what that Arena has, feature by feature, and a check of the
     /// folder's skills, sub-agents, commands and instruction files.
     Doctor,
+    /// Jobs: the work of a goal with its steps, kept in `.code-arena/jobs` and taken up again: `job list`, `job show ID`,
+    /// `job resume ID` (a session with the goal, the steps left and the skills; with no terminal it runs as -p),
+    /// `job cancel ID [WHY]`, `job new GOAL`; --json for list and show. `-p --job-file F` with an id in F records a job.
+    /// See docs/jobs.md.
+    Job {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Turn a skill off or on for this project (`skill off NAME`) or for every project (`skill off NAME --user`); `skill
     /// list` says which are off. `skill compact|merge [--apply]` makes skills smaller (a preview, and a backup before
     /// it changes anything) and `skill undo ID` puts them back.
@@ -838,6 +848,10 @@ fn apply_job(cli: &mut Cli) -> anyhow::Result<()> {
         })?);
     }
     if let Some(id) = job.id.filter(|i| !i.trim().is_empty()) {
+        // A job file with an id is a job: recorded under .code-arena/jobs, from its prompt.
+        if let Some(clean) = ca_agent::job::clean_id(&id) {
+            self::job::want(&clean, cli.print.as_deref());
+        }
         headless::set_job_id(id);
     }
     cli.skills = cli.skills.take().or(job.skills);
@@ -1038,7 +1052,23 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
     if let Some(names) = cli.skills {
         ca_agent::library::only_skills(names);
     }
-    match cli.command {
+    let mut cli_common = cli_common;
+    let mut command = cli.command;
+    if let Some(Command::Job { args }) = &command {
+        let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
+        match job::command(cli_common.cwd.as_deref(), args, terminal)? {
+            job::Done::Code(c) => return Ok(c),
+            // A terminal takes the job up in a conversation; without one it runs as -p does.
+            job::Done::Resume(prompt) if terminal && cli_common.print.is_none() => {
+                command = Some(Command::Chat { prompt: Some(prompt) });
+            }
+            job::Done::Resume(prompt) => {
+                cli_common.print = Some(prompt);
+                command = None;
+            }
+        }
+    }
+    match command {
         Some(Command::Login { provider, kind, url, user, gateway, ca }) => {
             account::login(&app, account::LoginArgs { provider, kind, url, user, gateway, ca }).await.map(|()| 0)
         }
@@ -1318,6 +1348,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             println!("{}", installed::current().describe());
             Ok(0)
         }
+        // Answered above: a job command is a code or a prompt for the chat or -p.
+        Some(Command::Job { .. }) => Ok(0),
         Some(Command::Chat { prompt }) => chat(&mut app, &cli_opts(&cli_common), prompt, &cli_common).await,
         None => match cli_common.print.clone() {
             Some(prompt) => {

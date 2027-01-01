@@ -167,10 +167,13 @@ how many went (`+3 more: skill{query}`). Skills with `disable-model-invocation` 
 
 - The skills loaded in a session (by the model or by `/name`, in order, each once, the last load counted) are kept in
   a record the session shares with the model's tool and the person's commands. `skills_in_use_note(max_chars)` turns
-  it into the text that could keep their instructions through a compaction or a fresh start: the newest ones, each
-  cut to a quarter of `max_chars`, the oldest left out first. The note is built and tested, but a turn does not add
-  it to the context yet: until it does, a compaction drops a loaded skill's instructions as before. Whoever wires it
-  sizes `max_chars` from the window (a small share of it), not a fixed figure.
+  it into the text that keeps their instructions through a compaction or a fresh start: the newest ones, each cut to
+  a quarter of `max_chars`, the oldest left out first. The turn puts it after the plan in the summary note each time
+  it compacts or starts afresh, so a skill loaded earlier is still followed after its messages were summarized away.
+  `max_chars` is a twentieth of the window in characters, between 600 and 25,000 (a small window keeps the plan first).
+  A skill that runs in a sub-agent (`context: fork`) is not kept: its instructions never were in the session. The
+  test `a_loaded_skills_instructions_survive_a_compaction_in_the_next_request` (`crates/ca-agent/tests/m1_context.rs`)
+  compacts a session after a skill was loaded and reads the note in the history the next request is made from.
 - `skills-usage.json` in the data folder keeps `{name: {count, last}}`. `code-arena doctor` lists the skills it knows
   were last used more than 60 days ago. A skill not in the file is not listed. The file is written whole (a new file
   moved over the old), and counts are kept by each session on its own, so sessions that run at the same moment may
@@ -189,8 +192,20 @@ comment.
     code-arena skill list
 
 An off skill is not in the model's note, the `skill` tool does not find it (by name or by query) and `/name` does not
-run it. The skill's files stay where they are. It is read again at each message. The Skills view of the IDE does not
-show the switch yet.
+run it. The skill's files stay where they are. It is read again at each message.
+
+### The switch in the IDE and the window
+
+The Skills view lists every skill, those that are off too (marked *off*), with a switch on each row: a checkbox in the
+browser and the editor, **Turn Off** / **Turn On** on the row's buttons in the window. It writes the same files as
+`skill off` and `skill on`: turning a skill off writes `.code-arena/skills-off.txt` of the project (as `skill off NAME`
+does, so one project's choice does not take a skill from the others); turning on takes the name out of every file that has
+it, the settings folder's too (`skill off NAME --user` is the terminal's way to turn one off for every project). The driver's messages (`ide_skills.rs`): `skills` gives each skill `off`, `off_project`
+and `off_yours`; `skill_off{name, scope: project | yours, off}` answers `skill_off{…, changed}` or `{…, error}`.
+
+The skills' note in the system prompt is made when the session begins and is not rewritten mid-session (its text is
+what the provider's cache holds), so a skill switched off in a session that runs is still named in the model's note;
+the `skill` tool and `/name` refuse it from the next message, and a session begun after the switch does not name it.
 
 ## Setting
 

@@ -57,6 +57,7 @@ impl Headless {
     /// The result of a run that was ended from outside, before it could say its own: what it had found, and why it
     /// ended. Nothing where no result file was asked for.
     pub fn ended_from_outside(&self, said: &str, reason: &str, ms: Option<u64>) {
+        crate::job::ended_outside(reason);
         let Some(file) = &self.result_file else { return };
         let found = self.findings.lock().map(|f| f.clone()).unwrap_or_default();
         let body =

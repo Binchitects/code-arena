@@ -18,6 +18,7 @@ pub mod hooks;
 mod hosts;
 pub mod inline_edit;
 pub mod instructions;
+pub mod job;
 pub mod keep_plan;
 pub mod library;
 pub mod mend;

@@ -11,6 +11,11 @@
 //!   path inside the project) or `{user: "skills/NAME/SKILL.md"}` (one of the person's files, `user_file`), else
 //!   null. The built-in skills are written again first as `skills.builtIn` says; `fresh` reads Arena's again too.
 //!   `can_arena`: the Arena signed in to keeps skills (feature `skills`).
+//! - `skill_off{name, scope, off}` (scope `project` or `yours`; `off` false turns it on) → `skill_off{name, scope, off,
+//!   changed}` or `{…, error}`: a line in that scope's `skills-off.txt` (`.code-arena/skills-off.txt`, or the settings
+//!   folder's), the file `code-arena skill off` writes. A skill that is off is not in the model's note, the `skill` tool
+//!   or `/name`; the next message reads the files again. `skills` lists the skills that are off too, each with `off`
+//!   (true when either scope has it off), `off_project` and `off_yours`.
 //! - `skill_new{name, scope}` (scope `project`, `yours` or `arena`) → `skill_made{name, scope, open}` or
 //!   `{name, scope, error}`: a SKILL.md to fill, in `.code-arena/skills` of the project, the settings folder's
 //!   `skills`, or Arena.
@@ -37,6 +42,7 @@ pub struct Here;
 impl Area for Here {
     const MESSAGES: &'static [(&'static str, Rule)] = &[
         ("skills", Rule::Turn),
+        ("skill_off", Rule::Turn),
         ("skill_new", Rule::Turn),
         ("skill_export", Rule::Turn),
         ("skill_import_preview", Rule::Turn),
@@ -119,8 +125,38 @@ async fn answer(sh: &Shared, m: &Value) -> Value {
             let (sources, can) = (sh.sources.clone(), can_arena(sh));
             blocking(move || {
                 let _ = ca_agent::library::keep_builtin(&places.data, &crate::session::arena_off(&places.data), builtin);
-                let library = load(&sources);
-                json!({"type": "skills", "groups": groups(&library, &sources, &places), "can_arena": can, "builtin": builtin})
+                // The skills turned off are listed too, marked `off`, for the switch to turn them on again.
+                let library = ca_agent::library::load_including_off(&sources);
+                let off = off_of(&places);
+                json!({"type": "skills", "groups": groups(&library, &sources, &places, &off), "can_arena": can, "builtin": builtin})
+            })
+            .await
+        }
+        "skill_off" => {
+            let (name, scope) = (text("name"), text("scope"));
+            let off = m["off"] != false;
+            let reply = move |extra: Value| {
+                let mut v = json!({"type": "skill_off", "name": name, "scope": scope, "off": off});
+                if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+                    o.extend(e.clone());
+                }
+                v
+            };
+            let dir = match text("scope").as_str() {
+                "project" => places.root.join(".code-arena"),
+                "yours" => places.config.clone(),
+                _ => return reply(json!({"error": "A skill is turned off for project or yours."})),
+            };
+            let (sources, name) = (sh.sources.clone(), text("name"));
+            blocking(move || {
+                let known = ca_agent::library::load_including_off(&sources).skills.iter().any(|s| s.name == name);
+                if !known {
+                    return reply(json!({"error": format!("No skill named {name}.")}));
+                }
+                match ca_agent::library::set_off(&dir, &name, off) {
+                    Ok(changed) => reply(json!({"changed": changed})),
+                    Err(e) => reply(json!({"error": e.to_string()})),
+                }
             })
             .await
         }
@@ -252,7 +288,20 @@ fn group_of(source: &Source, places: &Places) -> (&'static str, String) {
 }
 
 /// The view's groups, from what the session reads.
-fn groups(library: &Library, sources: &[Source], places: &Places) -> Vec<Value> {
+/// The names turned off, by where: `(project, yours)`, as the two `skills-off.txt` files say.
+fn off_of(places: &Places) -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+    let of = |label: &str, dir: &Path| {
+        ca_agent::library::off_names(&[Source { label: label.into(), dir: dir.to_path_buf() }])
+    };
+    (of("this project", &places.root.join(".code-arena")), of("yours", &places.config))
+}
+
+fn groups(
+    library: &Library,
+    sources: &[Source],
+    places: &Places,
+    off: &(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>),
+) -> Vec<Value> {
     let mine = arena_mine(&places.data);
     let mut by: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for k in &library.skills {
@@ -267,6 +316,10 @@ fn groups(library: &Library, sources: &[Source], places: &Places) -> Vec<Value> 
             "origin": origin,
             "path": places.shown(&k.path),
             "open": open_of(k, source, places),
+            // Turned off for the project, for every project, or both: the switch in the view.
+            "off": off.0.contains(&k.name) || off.1.contains(&k.name),
+            "off_project": off.0.contains(&k.name),
+            "off_yours": off.1.contains(&k.name),
         }));
     }
     [("project", "This project"), ("yours", "Yours"), ("arena", "From Arena"), ("builtin", "Built in")]
@@ -501,13 +554,22 @@ mod tests {
         std::fs::write(ca_agent::library::arena_dir(&p.data).join("mine.json"), "[\"mine\"]").expect("mine");
         skill(&ca_agent::library::builtin_dir(&p.data).join("skills"), "explain");
         let sources = sources(&p);
-        let got = groups(&load(&sources), &sources, &p);
+        std::fs::create_dir_all(p.root.join(".code-arena")).expect("dir");
+        std::fs::write(p.root.join(".code-arena/skills-off.txt"), "review\n").expect("off");
+        let got = groups(&ca_agent::library::load_including_off(&sources), &sources, &p, &off_of(&p));
         let ids: Vec<&str> = got.iter().filter_map(|g| g["id"].as_str()).collect();
         assert_eq!(ids, ["project", "yours", "arena", "builtin"]);
         let names = |i: usize| -> Vec<&str> {
             got[i]["skills"].as_array().expect("skills").iter().filter_map(|k| k["name"].as_str()).collect()
         };
         assert_eq!(names(0), ["release", "review"]);
+        // A skill that is off is listed, marked, for the switch to turn it on again.
+        assert_eq!(got[0]["skills"][1]["off"], true);
+        assert_eq!(got[0]["skills"][1]["off_project"], true);
+        assert_eq!(
+            (got[0]["skills"][0]["off"].clone(), got[1]["skills"][0]["off_yours"].clone()),
+            (json!(false), json!(false))
+        );
         assert_eq!(names(1), ["tests", "notes", "mine"]);
         assert_eq!(names(2), ["company"]);
         assert_eq!(names(3), ["explain"]);
