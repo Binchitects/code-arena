@@ -258,9 +258,58 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # The Windows installer (code-arena-VERSION-win-x64.msi, docs/msi.md), made from the win-x64 archive the build job
+  # made. Optional: the job may fail or not run at all and the release still becomes public, because
+  # scripts/release-complete.sh does not list the MSI (scripts/msi-test.sh holds this). It is signed with signtool only
+  # where the secrets CODE_ARENA_WINDOWS_CERT (a .pfx, base64) and CODE_ARENA_WINDOWS_CERT_PASSWORD exist; without
+  # them it is unsigned, and says so. The release job takes it along when it is there.
+  msi:
+    name: Windows installer (optional)
+    needs: [build]
+    if: ${{ !cancelled() }}
+    continue-on-error: true
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-win-x64
+          path: ${{ runner.temp }}/win
+      - name: WiX
+        run: dotnet tool install --global wix --version 4.0.5 && wix extension add --global WixToolset.UI.wixext/4.0.5
+      - name: The installer
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          sh scripts/build-msi.sh "$version" "$RUNNER_TEMP/win/code-arena-$version-win-x64.zip"
+      - name: Its signature
+        shell: bash
+        env:
+          CERT: ${{ secrets.CODE_ARENA_WINDOWS_CERT }}
+          PASSWORD: ${{ secrets.CODE_ARENA_WINDOWS_CERT_PASSWORD }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          msi="dist/code-arena-$version-win-x64.msi"
+          if [ -z "$CERT" ] || [ -z "$PASSWORD" ]; then
+            echo "::warning::No Windows signing certificate in the secrets: the installer is not signed."
+            exit 0
+          fi
+          printf '%s' "$CERT" | base64 -d > "$RUNNER_TEMP/cert.pfx"
+          signtool=$(ls /c/Program\ Files\ \(x86\)/Windows\ Kits/10/bin/*/x64/signtool.exe | sort -V | tail -n 1)
+          "$signtool" sign //f "$(cygpath -w "$RUNNER_TEMP/cert.pfx")" //p "$PASSWORD" //fd SHA256 \
+            //tr http://timestamp.digicert.com //td SHA256 "$(cygpath -w "$msi")"
+          "$signtool" verify //pa "$(cygpath -w "$msi")"
+          rm -f "$RUNNER_TEMP/cert.pfx"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: msi-win-x64
+          path: dist/*.msi
+          if-no-files-found: error
+          overwrite: true
+
   release:
     name: GitHub release
-    needs: [build, vsix, packages, android]
+    needs: [build, vsix, packages, android, msi]
     # Also when a job before it failed: what was built goes to the draft, which stays one.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -298,6 +347,14 @@ jobs:
         continue-on-error: true
         with:
           pattern: packages-*
+          path: dist
+          merge-multiple: true
+      # The Windows installer, when the job "msi" made one: listed in SHA256SUMS and signed with the rest. A release
+      # without it is whole (scripts/release-complete.sh does not ask for it).
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: msi-*
           path: dist
           merge-multiple: true
       # The Android app, signed here with the owner's key and put among the files only once every signature on it is by the
@@ -353,7 +410,7 @@ jobs:
   # reads what the step "The package repositories" came to, and scripts/release-again.sh whether the attempt is the last.
   after:
     name: What follows a later attempt
-    needs: [build, vsix, packages, android, release]
+    needs: [build, vsix, packages, android, msi, release]
     if: ${{ !cancelled() && github.run_attempt > 1 }}
     # The release stands without it. Where it fails, packages.yml does the work if GitHub tells it of this attempt.
     continue-on-error: true

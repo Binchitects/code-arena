@@ -552,7 +552,7 @@ check "a release is begun by a tag alone" is "$(sed -n '/^on:$/,/^$/p' "$flows/r
 check "  and neither it nor the try-out runs for a pull request" is "$(grep -v '^ *#' "$flows/release.yml" "$flows/android.yml" | count 'pull_request')" 0
 check "the job that builds the app has no key, no environment and only reads" is \
   "$(job release android | count 'secrets\.\|environment:\|: write')$(job release android | count 'contents: read')" 01
-check "the release waits for the app's job" is "$(job release release | sed -n 's/^    needs: //p')" "[build, vsix, packages, android]"
+check "the release waits for the app's job" is "$(job release release | sed -n 's/^    needs: //p')" "[build, vsix, packages, android, msi]"
 check "  signs before the checksums are made" [ "$(at 'android-sign.sh sign' release)" -lt "$(at 'name: Checksums' release)" ]
 check "  from a folder that is not dist/" is "$(job release release | grep -A 1 'name: android-unsigned' | count 'path: ${{ runner.temp }}/android$')" 1
 check "  into dist/, under its name" is "$(job release release | count 'unsigned.apk" "$version" "dist/$apk"$')" 1
