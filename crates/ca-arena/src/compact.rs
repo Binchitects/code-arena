@@ -10,8 +10,6 @@ use serde_json::{Value, json};
 
 use crate::client::{ArenaClient, ArenaError};
 
-const API: &str = "/api/code-arena";
-
 /// What is compacted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Store {
@@ -20,12 +18,15 @@ pub enum Store {
 }
 
 impl Store {
-    fn path(self, what: &str) -> String {
-        let s = match self {
-            Store::Memories => "memories",
-            Store::Skills => "skills",
-        };
-        format!("{API}/{s}/compact/{what}")
+    fn path(self, what: &str) -> &'static str {
+        match (self, what) {
+            (Store::Memories, "preview") => "/api/code-arena/memories/compact/preview",
+            (Store::Memories, "apply") => "/api/code-arena/memories/compact/apply",
+            (Store::Memories, _) => "/api/code-arena/memories/compact/undo",
+            (Store::Skills, "preview") => "/api/code-arena/skills/compact/preview",
+            (Store::Skills, "apply") => "/api/code-arena/skills/compact/apply",
+            (Store::Skills, _) => "/api/code-arena/skills/compact/undo",
+        }
     }
 }
 
@@ -178,7 +179,7 @@ impl ArenaClient {
     /// What compacting would do. Nothing is changed.
     pub async fn compact_preview(&self, store: Store, req: &PreviewRequest) -> Result<Preview, ArenaError> {
         let body = serde_json::to_value(req).unwrap_or(Value::Null);
-        self.call(Method::POST, &store.path("preview"), Some(&body)).await
+        self.call(Method::POST, store.path("preview"), Some(&body)).await
     }
 
     /// Makes the preview's changes (only those at the indexes of `only`, when given). Gives the backup's id.
@@ -192,12 +193,12 @@ impl ArenaClient {
         if let Some(o) = only {
             body["only"] = json!(o);
         }
-        self.call(Method::POST, &store.path("apply"), Some(&body)).await
+        self.call(Method::POST, store.path("apply"), Some(&body)).await
     }
 
     /// Puts back what the backup kept.
     pub async fn compact_undo(&self, store: Store, backup_id: &str) -> Result<Undone, ArenaError> {
-        self.call(Method::POST, &store.path("undo"), Some(&json!({"backupId": backup_id}))).await
+        self.call(Method::POST, store.path("undo"), Some(&json!({"backupId": backup_id}))).await
     }
 }
 
