@@ -771,19 +771,20 @@ esac; done; exit 0 ;; esac
         say(json!({"type": "remote_install", "host": "dev@box"}));
         until(&mut rx, step("ready")).await;
         say(json!({"type": "remote_folders", "host": "dev@box", "path": "/work", "key": "k1"}));
-        let list = until(&mut rx, |v| v["type"] == "remote_folders").await;
+        let list = until(&mut rx, |v| v["type"] == "remote_folders" && v["key"] == "k1").await;
         assert_eq!((&list["host"], &list["entries"]), (&json!("dev@box"), &json!([{"name": "app"}])));
         // A name of two lines is nowhere to go, and nothing for the host.
         for (kind, path) in
             [("remote_folders", "/a\nb"), ("remote_folder_new", "/a\nb"), ("remote_folder_new", "/work")]
         {
             say(json!({"type": kind, "host": "dev@box", "path": path, "key": "k2"}));
-            let e = until(&mut rx, |v| v["type"] == "remote_folders").await;
-            assert!(e["error"].is_string() && e["key"] == "k2", "{e}");
+            // A list is matched by its key (the chooser's own): a list of the one before may still be on its way.
+            let e = until(&mut rx, |v| v["type"] == "remote_folders" && v["key"] == "k2").await;
+            assert!(e["error"].is_string(), "{e}");
         }
         let new = h.home().join("it's new");
         say(json!({"type": "remote_folder_new", "host": "dev@box", "path": new.display().to_string(), "key": "k1"}));
-        assert!(until(&mut rx, |v| v["type"] == "remote_folders").await["error"].is_null());
+        assert!(until(&mut rx, |v| v["type"] == "remote_folders" && v["key"] == "k1").await["error"].is_null());
         assert!(new.is_dir());
         say(json!({"type": "remote_start", "host": "dev@box", "folder": "/work/app"}));
         until(&mut rx, link_is("up")).await;
