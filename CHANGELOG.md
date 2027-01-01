@@ -23,6 +23,10 @@ Sections used:
   every project), `skill on` turns it on again, `skill list` says which are off. An off skill is not in the model's note, the
   `skill` tool or `/NAME`. See docs/skills.md.
 
+- **Run Code Arena from a program.** `-p` takes `--job-file` (prompt, skills, limits), `--skills`, `--max-tokens` (exit 4,
+  `max_tokens`) and `--result-file`, which gets the result with the findings the agent handed over with `report_finding`, the
+  plan's checklist and the transcript. See docs/headless.md.
+
 ### :bug: Bugs fixed
 
 - A chat compacts at 80% of the active model's own context window: 160,000 tokens of a 200,000 window, 800,000 of a

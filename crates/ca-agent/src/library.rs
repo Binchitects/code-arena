@@ -396,6 +396,14 @@ pub fn set_off(dir: &Path, name: &str, off: bool) -> std::io::Result<bool> {
     Ok(true)
 }
 
+static ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// For this run only: the skills named are the only ones (`-p --skills`); every other is left out of what [`load`]
+/// reads, as if it were off. Set once, before the session reads its skills.
+pub fn only_skills(names: Vec<String>) {
+    let _ = ONLY.set(names);
+}
+
 /// Reads every source; a file of more than 200 KB is not read. A skill named in a source's [`OFF_FILE`] is left out
 /// whole: the model's note, the `skill` tool and `/name` do not know it.
 pub fn load(sources: &[Source]) -> Library {
@@ -434,7 +442,11 @@ pub fn load(sources: &[Source]) -> Library {
                     .get("name")
                     .cloned()
                     .unwrap_or_else(|| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                if name.is_empty() || off.contains(&name) || lib.skills.iter().any(|s| s.name == name) {
+                if name.is_empty()
+                    || off.contains(&name)
+                    || ONLY.get().is_some_and(|only| !only.contains(&name))
+                    || lib.skills.iter().any(|s| s.name == name)
+                {
                     continue;
                 }
                 lib.skills.push(Skill {

@@ -29,6 +29,7 @@ mod export;
 mod flaky_cli;
 mod forge;
 mod goals;
+mod headless;
 mod hook_trust;
 mod ide;
 mod ide_account;
@@ -212,6 +213,21 @@ struct Cli {
     /// "max_cost" in the result.
     #[arg(long = "max-cost", value_name = "N", requires = "print", value_parser = |s: &str| cost::amount(s, "--max-cost"))]
     max_cost: Option<ca_llm::money::Money>,
+    /// With -p: end the run once its requests (and its sub-agents') have used this many tokens, prompts and answers
+    /// together. Checked before each request. Exits 4 (limit), exit_reason "max_tokens" in the result.
+    #[arg(long = "max-tokens", value_name = "N", requires = "print")]
+    max_tokens: Option<u64>,
+    /// With -p: the run may load only these skills (comma-separated names); all others are off for it.
+    #[arg(long = "skills", value_name = "NAMES", requires = "print", value_delimiter = ',')]
+    skills: Option<Vec<String>>,
+    /// With -p: a JSON file that says the job (keys prompt, skills, maxTokens, maxSeconds, maxTurns, maxCost,
+    /// onlyTools, model, mode); a flag given here wins. With no -p the file's prompt is the prompt. See docs/headless.md.
+    #[arg(long = "job-file", value_name = "FILE")]
+    job_file: Option<PathBuf>,
+    /// With -p: write the result to this file, whole, when the run ends: the result body with `findings` (what the
+    /// agent handed over with report_finding, which it is given), `checklist` (the plan's steps) and `transcript`.
+    #[arg(long = "result-file", value_name = "FILE", requires = "print")]
+    result_file: Option<PathBuf>,
     /// With -p: when the run's program dies (killed, crashed), it is started again from its session, at most 3 times
     /// with longer and longer pauses, and the model is told which call gave no result. After a restart of the machine,
     /// too, where `code-arena schedule install` set the system's timer. A run that ends by itself, reaches a limit or
@@ -695,7 +711,11 @@ fn main() {
         print!("{}", installed::version_text());
         return;
     }
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if let Err(e) = apply_job(&mut cli) {
+        eprintln!("{}", format_error(&e));
+        std::process::exit(2);
+    }
     // The PET's own processes: a desktop's loop belongs on this thread, the program's first, before any runtime.
     if let Some(Command::Pet { what: Some(sub) }) = &cli.command
         && let Some(code) = pet_cli::first_thread(sub)
@@ -792,6 +812,31 @@ struct Common {
     max_seconds: Option<u64>,
     no_notice: bool,
     max_cost: Option<ca_llm::money::Money>,
+    headless: headless::Headless,
+}
+
+/// The job file's keys, where the command line gave none of its own.
+fn apply_job(cli: &mut Cli) -> anyhow::Result<()> {
+    let Some(path) = cli.job_file.clone() else { return Ok(()) };
+    let job = headless::Job::read(&path)?;
+    if cli.print.as_deref().is_none_or(|p| p.trim().is_empty()) {
+        cli.print = Some(job.prompt.clone().filter(|p| !p.trim().is_empty()).ok_or_else(|| {
+            anyhow::anyhow!("the job file {} has no prompt, and none was given with -p", path.display())
+        })?);
+    }
+    cli.skills = cli.skills.take().or(job.skills);
+    cli.max_tokens = cli.max_tokens.or(job.max_tokens);
+    cli.max_seconds = cli.max_seconds.or(job.max_seconds);
+    cli.max_turns = cli.max_turns.or(job.max_turns);
+    if cli.max_cost.is_none()
+        && let Some(c) = job.max_cost
+    {
+        cli.max_cost = Some(cost::amount(&c, "maxCost").map_err(anyhow::Error::msg)?);
+    }
+    cli.only_tools = cli.only_tools.take().or(job.only_tools);
+    cli.model = cli.model.take().or(job.model);
+    cli.mode = cli.mode.take().or(job.mode);
+    Ok(())
 }
 
 fn cli_opts(c: &Common) -> session::Opts {
@@ -968,7 +1013,15 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         max_seconds: cli.max_seconds,
         no_notice: cli.no_notice,
         max_cost: cli.max_cost,
+        headless: headless::Headless {
+            max_tokens: cli.max_tokens,
+            result_file: cli.result_file,
+            findings: Default::default(),
+        },
     };
+    if let Some(names) = cli.skills {
+        ca_agent::library::only_skills(names);
+    }
     match cli.command {
         Some(Command::Login { provider, kind, url, user, gateway, ca }) => {
             account::login(&app, account::LoginArgs { provider, kind, url, user, gateway, ca }).await.map(|()| 0)
@@ -1284,6 +1337,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                     max_seconds: cli_common.max_seconds,
                     notice: !cli_common.no_notice,
                     max_cost: cli_common.max_cost,
+                    headless: cli_common.headless.clone(),
                     kept: None,
                 };
                 if keep_going {

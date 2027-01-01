@@ -335,6 +335,9 @@ struct State {
     turn: Spent,
     /// The run's limit (`--max-cost`).
     run: Purse,
+    /// The run's limit in tokens, prompts and answers together (`--max-tokens`), and what it has used.
+    token_limit: Option<u64>,
+    tokens_used: u64,
     /// The goal's: what its budget has left as its turn begins, and what was spent since that was last taken.
     goal: Purse,
     /// No goal is worked on: what is asked is not a goal's.
@@ -442,6 +445,7 @@ impl Meter {
         (spent, approx)
     }
 
+    /// A limit in money holds (a limit in tokens needs no prices).
     pub fn limited(&self) -> bool {
         let s = self.state();
         s.run.limit.is_some() || s.goal.limit.is_some()
@@ -452,10 +456,31 @@ impl Meter {
         self.state().run.full()
     }
 
+    /// The most tokens the run may use, its prompts and its answers together (`--max-tokens`). What the run used
+    /// before this program took it up is given with `used`.
+    pub fn limit_tokens(&self, limit: u64, used: u64) {
+        let mut s = self.state();
+        s.token_limit = Some(limit);
+        s.tokens_used = used;
+    }
+
+    /// The tokens the run has used, where it has a limit in tokens.
+    pub fn tokens_used(&self) -> u64 {
+        self.state().tokens_used
+    }
+
+    /// The run's limit in tokens is reached.
+    pub fn tokens_are_spent(&self) -> bool {
+        let s = self.state();
+        s.token_limit.is_some_and(|l| s.tokens_used >= l)
+    }
+
     /// Why no request may be sent any more, where a limit is reached.
     pub fn is_spent(&self) -> Option<String> {
         let s = self.state();
-        if s.run.full() {
+        if let Some(limit) = s.token_limit.filter(|l| s.tokens_used >= *l) {
+            Some(format!("the run's token limit of {limit} is reached"))
+        } else if s.run.full() {
             let limit = s.run.limit.unwrap_or_default();
             Some(format!("the run's cost limit of {} is reached", limit.words(s.prices.currency())))
         } else if s.goal.full() {
@@ -491,6 +516,7 @@ impl Meter {
     fn charge(&self, model: &str, usage: &Usage, approx: bool) {
         let mut held = self.state();
         let s = &mut *held;
+        s.tokens_used = s.tokens_used.saturating_add(usage.prompt).saturating_add(usage.completion);
         match s.prices.of(model) {
             Some(p) => {
                 let money = p.of(usage);
@@ -827,6 +853,21 @@ mod tests {
         }
         let kept = serde_json::to_string(&meter.take_goal().0).expect("kept");
         assert_eq!(serde_json::from_str::<Money>(&kept).expect("read again").to_string(), "1000000000000");
+    }
+
+    #[test]
+    fn a_limit_in_tokens_counts_prompts_and_answers_needs_no_prices_and_says_so() {
+        let meter = Meter::new(prices(json!({"models": {}})));
+        meter.limit_tokens(2500, 0);
+        let said = Usage { prompt: 1000, completion: 100, ..Default::default() };
+        let ask = || meter.open(&asked("unpriced")).answered(&said, &Message::assistant("a"), Finish::Stop);
+        ask();
+        ask();
+        assert_eq!((meter.tokens_used(), meter.is_spent(), meter.tokens_are_spent()), (2200, None, false));
+        ask();
+        assert!(meter.tokens_are_spent() && !meter.run_is_spent());
+        assert_eq!(meter.is_spent().as_deref(), Some("the run's token limit of 2500 is reached"));
+        assert!(!meter.limited(), "a limit in tokens asks for no prices");
     }
 
     #[test]

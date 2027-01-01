@@ -116,6 +116,7 @@ impl Asked {
             max_seconds: self.max_seconds,
             notice: self.notice,
             max_cost: self.max_cost,
+            headless: Default::default(),
             kept: Some(kept),
         }
     }

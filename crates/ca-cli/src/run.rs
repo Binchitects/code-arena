@@ -83,6 +83,8 @@ pub struct RunArgs {
     pub notice: bool,
     /// `--max-cost N`: the run ends once its requests have cost this much (see `crate::cost`).
     pub max_cost: Option<ca_llm::money::Money>,
+    /// `--max-tokens`, `--result-file` (see `headless`).
+    pub headless: crate::headless::Headless,
     /// A start of a run that is kept going (`--keep-going`): what it keeps for a start after it.
     pub kept: Option<Arc<crate::keep_going::record::Kept>>,
 }
@@ -358,6 +360,7 @@ async fn stoppable(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         }
     };
     let (output, limit) = (args.output, args.max_seconds);
+    let headless = args.headless.clone();
     // The starts before this one had their part of the time.
     let left = limit.map(|s| args.kept.as_ref().map_or(std::time::Duration::from_secs(s), |k| k.time_left(s)));
     let late = async {
@@ -370,9 +373,13 @@ async fn stoppable(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let meter = std::sync::Mutex::new(None);
     tokio::select! {
         r = run(app, args, &meter) => r,
-        Some(sig) = asked => Ok(128 + sig),
+        Some(sig) = asked => {
+            headless.ended_from_outside(&format!("the run was stopped by signal {sig}"), "stopped", None);
+            Ok(128 + sig)
+        }
         () = late => {
             let said = format!("the run was ended after {} seconds (--max-seconds)", limit.unwrap_or_default());
+            headless.ended_from_outside(&said, "max_seconds", limit.map(|s| s * 1000));
             if output == OutputFormat::Text {
                 ui.say(&said);
             } else {
@@ -506,6 +513,18 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     }
     if let Some(k) = &kept_going {
         k.meters(&meter);
+    }
+    // A limit in tokens needs no prices.
+    if let Some(limit) = args.headless.max_tokens {
+        meter.limit_tokens(limit, 0);
+    }
+    // The agent of a run whose result is read by a program is given the tool to hand its findings over.
+    let findings = args.headless.findings.clone();
+    if args.headless.result_file.is_some() {
+        p.agent.tools.push(Arc::new(crate::headless::ReportFinding {
+            findings: findings.clone(),
+            root: PathBuf::from(&p.folder),
+        }));
     }
     let mut progress = Progress::new(ui, args.output == OutputFormat::Text);
     progress.plan = vec![p.agent.ctx.plan.clone()];
@@ -726,6 +745,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     let reason = match code {
         0 => "completed",
         NEEDS_DECISION => "needs_decision",
+        LIMIT if cost_ended && meter.tokens_are_spent() => "max_tokens",
         LIMIT if cost_ended => "max_cost",
         LIMIT => "max_turns",
         UNFINISHED if blocked => "blocked",
@@ -736,13 +756,13 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     // Counted over all starts of a run that is kept going (its money is, in the meter).
     let before = kept_going.as_ref().map(|k| k.before().clone()).unwrap_or_default();
     let took = || began.elapsed().as_millis() as u64 + before.ran_ms;
-    let mut body = (args.output != OutputFormat::Text).then(|| {
+    let make_body = |output: OutputFormat| {
         let (answer, is_error, usage) = match &result {
             Ok(o) => (o.answer.clone(), false, o.usage),
             Err(e) => (e.to_string(), true, Default::default()),
         };
         result_body(
-            args.output,
+            output,
             &answer,
             is_error,
             Some(&p.session),
@@ -755,7 +775,21 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
             unfinished.as_deref(),
             Some(&meter),
         )
-    });
+    };
+    let mut body = (args.output != OutputFormat::Text).then(|| make_body(args.output));
+    if let Some(file) = &args.headless.result_file {
+        let mut whole = make_body(OutputFormat::Json);
+        whole["duration_ms"] = json!(took());
+        whole["max_tokens"] = json!(args.headless.max_tokens);
+        whole["tokens_used"] = json!(meter.tokens_used());
+        let said = p.store.lock().ok().and_then(|s| session::model_history(&s, &p.session).ok()).map(|h| h.0);
+        let found = findings.lock().map(|f| f.clone()).unwrap_or_default();
+        if let Err(e) =
+            crate::headless::write_result(file, Some(whole), &found, &p.agent.ctx.plan.get(), &said.unwrap_or_default())
+        {
+            ui.say(&ui.red(&format!("The result file {} could not be written: {e}", file.display())));
+        }
+    }
     // The work is over. What comes yet takes seconds (Arena, the servers), and a program that dies in them has a run
     // that ended: it is not started again, and its parent says the result where it could not.
     if let Some(k) = &kept_going {
