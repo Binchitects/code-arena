@@ -220,3 +220,21 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
   chats of the user's own provider models that were never linked to an Arena chat on 10-11 Dec (cause not shown; the sync
   code makes and sends them in a test); a skills toggle in the IDE and window; `skills_in_use_note` in compaction;
   `/upgrade`'s own commit still has the Code Arena trailer.
+
+## After 2.15.0: gap-closing batch (unreleased, branch claude/keen-almeida-2b7103)
+
+- Done: real job object (`.code-arena/jobs/<id>.json`, CLI, status line, web Jobs view, native job bar, docs/jobs.md);
+  skills on/off in the web and native views; `skills_in_use_note` kept through compaction, with a test; the account of each
+  chat link is stored and a chat of another account is told as theirs (cause of the user's 404 chats: they belong to the
+  account `test`, the user is now `admin`); direct test that nothing is committed while a check fails; the SSH and
+  `login_env` flakes fixed at the cause; media viewer gaps closed in the web (SVG, Mermaid, editor tabs, tool results, PDF
+  links) and the native window (one viewer for every kind).
+- Checks: fmt and clippy clean; web 445 of 445, `tsc` and build ok; Rust tests all ok except the Docker-only failures below.
+  The complete Rust run output was cut at 40 lines, so the count of `pet_stay` failures is not complete.
+- Not proven: the Jobs view and job bar never rendered; the MSI was never built; company memory and compaction `--server`
+  ran only against stubs; the native viewer never seen on a screen; the three repro chats made on llm.dev have no delete route.
+- Known limits of jobs: cancel does not stop a running turn; resume rebuilds the plan from the file (check results lost); a
+  mid-session skill toggle does not reach the model's skill note.
+- Environment-only failures, same on clean `origin/main`: `pet_stay` (no desktop or tray in Docker), `sandbox_*` (tools
+  missing), `ca-tools` secrets scan of the ignored `.claude/target-seed` folder.
+- Not released: waiting for the user's word in chat.

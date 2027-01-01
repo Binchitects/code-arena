@@ -15,6 +15,27 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Jobs.** A job is a file, `.code-arena/jobs/<id>.json`, that points at the plan. `code-arena job list|show|resume|cancel|new`
+  manage it, `-p --job-file <id>` runs it, and the chat status line, the web Jobs view and the native job bar show it.
+  A step edited in the IDE is saved to the plan file. See `docs/jobs.md`.
+- **Skills on and off in the IDE and the window.** The web Skills view and the native Skills view have a switch. Off applies
+  to the project by default, as the command line does; On clears every place that has the skill off.
+- **One viewer for sounds, videos, PDFs, 3D files and pictures in the native window.** It has Open in system player, Save as
+  and Copy path. The web chat also shows inline SVG and Mermaid diagrams, media in editor tabs and in tool results.
+- **A chat of another Arena account is said to be theirs.** When a session's chat answers "gone" and it was made under
+  another account than the one signed in, the message names both accounts and says the chat is not deleted.
+
+### :bug: Bugs fixed
+
+- A skill in use is kept in the model's notes after a compaction (the note was wired; a test now proves it with a real next turn).
+- The SSH connect test no longer depends on running as root, and the login shell's process group is waited for after a
+  time-out, so neither fails at random.
+- A commit is not made while a check of the turn's work fails (tested directly).
+
 ## v2.15.0 (2027-01-01)
 
 ### :rocket: Epics and highlights
