@@ -72,6 +72,9 @@ export function MoreButton() {
           <button role="menuitem" onClick={() => { setOpen(false); setView({ id: "backlog" }); }}>
             <Icon name="book" /> Backlog
           </button>
+          <button role="menuitem" onClick={() => { setOpen(false); setView({ id: "job" }); }}>
+            <Icon name="check" /> Jobs
+          </button>
         </div>
       </Show>
     </span>

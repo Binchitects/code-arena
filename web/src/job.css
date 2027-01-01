@@ -1,0 +1,12 @@
+/* The jobs' view (job-view.tsx). The page's own variables only, which follow the theme and, in VS Code, the editor. */
+
+.jb-card { border: 1px solid var(--line); border-radius: 4px; background: var(--input); padding: 6px 8px; margin-bottom: 8px; }
+.jb-goal { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.jb-status { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; flex: 0 0 auto; }
+.jb-running, .jb-done { border-color: var(--accent); }
+.jb-failed, .jb-blocked { border-color: var(--danger, var(--line)); }
+.jb-facts { margin: 2px 0 6px; font-size: 12px; overflow-wrap: anywhere; }
+.jb-steps { margin: 0 0 6px; padding: 0; }
+.jb-step { display: flex; gap: 6px; align-items: center; margin-bottom: 3px; }
+.jb-step select { font-size: 12px; flex: 0 0 auto; }
+.jb-words { flex: 1 1 auto; min-width: 0; }

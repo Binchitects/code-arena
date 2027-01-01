@@ -26,6 +26,7 @@ import {
   shown,
   skillNameProblem,
   sourceWords,
+  switchMessages,
   titleOf,
   waitingLines,
 } from "./model.ts";
@@ -291,4 +292,22 @@ test("a message kept or refused is the panels' only when it is one the panels se
   assert.deepEqual((patchOf({ type: "deferred", of: "set_setting" }, was) as Partial<Data>).waiting, ["set_setting"]);
   const kept = patchOf({ type: "setting_kept", key: "a" }, { ...was, waiting: ["set_setting"] }) as Partial<Data>;
   assert.deepEqual(kept.waiting, []);
+});
+
+test("a skill's switch turns it off where it lives, and on where it is off", () => {
+  const s = { name: "tagger", description: "", origin: "", open: null, off: true, off_project: true, off_yours: true };
+  assert.deepEqual(switchMessages({ ...s, off: false }, "project", false), [{ type: "skill_off", name: "tagger", scope: "project", off: true }]);
+  assert.deepEqual(switchMessages({ ...s, off: false }, "builtin", false), [{ type: "skill_off", name: "tagger", scope: "yours", off: true }]);
+  assert.deepEqual(switchMessages(s, "project", true).map((m) => m.scope), ["project", "yours"]);
+  assert.deepEqual(switchMessages({ ...s, off_project: false }, "project", true).map((m) => m.scope), ["yours"]);
+  assert.deepEqual(switchMessages({ ...s, off_project: false, off_yours: false }, "yours", true).map((m) => m.scope), ["yours"]);
+});
+
+test("the skills list keeps what marks a skill off, and a refused switch is said", () => {
+  const was = empty();
+  const listed = patchOf({ type: "skills", groups: [{ id: "project", title: "This project", skills: [{ name: "a", description: "", origin: "", open: null, off: true, off_project: true }] }] }, was) as Partial<Data>;
+  assert.equal(listed.skills?.groups[0]?.skills[0]?.off, true);
+  const refused = patchOf({ type: "skill_off", name: "a", scope: "world", error: "A skill is turned off for project or yours." }, was) as Partial<Data>;
+  assert.deepEqual(refused.said, { of: "skill_off", text: "A skill is turned off for project or yours.", error: true });
+  assert.equal((patchOf({ type: "skill_off", name: "a", scope: "project", off: true, changed: true }, was) as Partial<Data>).said, null);
 });
