@@ -5,6 +5,7 @@
 //! repository (`.remember/`). An Arena that denies the person `feature.memory` gets nothing remembered or recalled.
 
 pub mod auto;
+pub mod company;
 pub mod guard;
 pub mod keys;
 pub mod local;
@@ -715,6 +716,8 @@ async fn fetch(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_company;
 #[cfg(test)]
 mod tests_manage;
 #[cfg(test)]
