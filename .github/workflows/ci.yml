@@ -63,6 +63,8 @@ jobs:
       - run: sh scripts/install-test.sh
       # What makes a release public or tries it again, against made-up releases.
       - run: sh scripts/release-test.sh
+      # The Windows installer's source, version and place in the release (it is built only by release.yml, on Windows).
+      - run: sh scripts/msi-test.sh
       # The action's script (action.yml), with stand-ins for all it runs.
       - run: sh scripts/action-test.sh
       # The package-manager packaging (winget, deb, apt repository, rpm, Homebrew, Scoop, Chocolatey, AUR, Nix) against a
