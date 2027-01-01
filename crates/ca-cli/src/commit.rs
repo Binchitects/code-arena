@@ -272,6 +272,13 @@ pub async fn command(rest: &str, p: &mut Prepared, ui: crate::ui::Ui) -> String 
     }
 }
 
+/// Why nothing is committed after a turn while a check of its work is known to fail (`None`: nothing holds it back).
+fn held_for_failing(failing: Option<&str>) -> Option<String> {
+    failing.map(|check| {
+        format!("Not committed: `{check}` failed and has not passed since. /commit makes the commits once it does, or when you ask.")
+    })
+}
+
 /// After a turn, with `git.autoCommit` on: its own changes proposed (shown first when `git.autoCommit.review` is on).
 pub async fn after_turn(
     p: &mut Prepared,
@@ -282,10 +289,8 @@ pub async fn after_turn(
     ui: crate::ui::Ui,
 ) -> Option<String> {
     // A check for the turn's work is known to fail: nothing is committed (when-to-commit: tests pass first).
-    if let Some(check) = failing {
-        return Some(format!(
-            "Not committed: `{check}` failed and has not passed since. /commit makes the commits once it does, or when you ask."
-        ));
+    if let Some(said) = held_for_failing(failing) {
+        return Some(said);
     }
     let top = commits::top(p.agent.ctx.workspace.root()).await?;
     let now = commits::changed(&top).await.ok()?;
@@ -333,6 +338,13 @@ mod tests {
 
     fn entry() -> Entry {
         Entry { section: "Added".into(), text: "A search.".into() }
+    }
+
+    #[test]
+    fn nothing_is_committed_while_a_check_of_the_turns_work_fails_and_the_way_is_free_once_it_passes() {
+        let said = held_for_failing(Some("cargo test")).expect("held");
+        assert!(said.contains("Not committed") && said.contains("`cargo test`") && said.contains("/commit"), "{said}");
+        assert_eq!(held_for_failing(None), None);
     }
 
     #[tokio::test]
