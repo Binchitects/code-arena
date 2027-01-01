@@ -354,9 +354,53 @@ pub(crate) fn md_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)
     }
 }
 
-/// Reads every source; a file of more than 200 KB is not read.
+/// The file in a source's folder that names the skills turned off there, one name a line (`#` starts a comment).
+/// In the project's `.code-arena` it turns a skill off for that project; in the person's folder, for every project.
+pub const OFF_FILE: &str = "skills-off.txt";
+
+/// The names of the skills turned off, as every source's [`OFF_FILE`] says (their union).
+pub fn off_names(sources: &[Source]) -> std::collections::BTreeSet<String> {
+    let mut off = std::collections::BTreeSet::new();
+    for src in sources {
+        let Ok(text) = std::fs::read_to_string(src.dir.join(OFF_FILE)) else { continue };
+        off.extend(
+            text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).map(String::from),
+        );
+    }
+    off
+}
+
+/// Turns the skill `name` off or on in `dir`'s [`OFF_FILE`], keeping the file's other lines and comments as they
+/// are. Returns whether the file changed.
+pub fn set_off(dir: &Path, name: &str, off: bool) -> std::io::Result<bool> {
+    if !good_skill_name(name) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("\"{name}\" is not a skill's name")));
+    }
+    let path = dir.join(OFF_FILE);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let names = |l: &str| l.split('#').next().unwrap_or("").trim() == name;
+    let has = text.lines().any(names);
+    if has == off {
+        return Ok(false);
+    }
+    let mut out: Vec<String> = text.lines().filter(|l| off || !names(l)).map(String::from).collect();
+    if off {
+        out.push(name.to_string());
+    }
+    std::fs::create_dir_all(dir)?;
+    let mut body = out.join("\n");
+    if !body.is_empty() {
+        body.push('\n');
+    }
+    std::fs::write(&path, body)?;
+    Ok(true)
+}
+
+/// Reads every source; a file of more than 200 KB is not read. A skill named in a source's [`OFF_FILE`] is left out
+/// whole: the model's note, the `skill` tool and `/name` do not know it.
 pub fn load(sources: &[Source]) -> Library {
     let mut lib = Library::default();
+    let off = off_names(sources);
     let read = |p: &Path| {
         std::fs::metadata(p).ok().filter(|m| m.len() <= 200_000).and_then(|_| std::fs::read_to_string(p).ok())
     };
@@ -390,7 +434,7 @@ pub fn load(sources: &[Source]) -> Library {
                     .get("name")
                     .cloned()
                     .unwrap_or_else(|| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                if name.is_empty() || lib.skills.iter().any(|s| s.name == name) {
+                if name.is_empty() || off.contains(&name) || lib.skills.iter().any(|s| s.name == name) {
                     continue;
                 }
                 lib.skills.push(Skill {

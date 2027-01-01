@@ -17,6 +17,12 @@ Sections used:
 
 ## Unreleased
 
+### :sparkles: New features & Enhancements
+
+- **Choose which skills the model may pick.** `code-arena skill off NAME` turns a skill off for the project (`--user`: for
+  every project), `skill on` turns it on again, `skill list` says which are off. An off skill is not in the model's note, the
+  `skill` tool or `/NAME`. See docs/skills.md.
+
 ### :bug: Bugs fixed
 
 - A chat compacts at 80% of the active model's own context window: 160,000 tokens of a 200,000 window, 800,000 of a

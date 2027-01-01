@@ -257,3 +257,39 @@ fn a_skill_used_by_the_persons_slash_is_recorded_and_a_command_is_not() {
     assert!(lib.slash_recorded("/nothing", &rec, 8).is_none());
     assert_eq!(rec.list().len(), 1);
 }
+
+#[test]
+fn a_skill_turned_off_for_a_project_is_unknown_to_the_note_the_tool_and_the_slash_and_back_on_again() {
+    let d = tempfile::tempdir().expect("temp");
+    let (repo, config, data) = (d.path().join("repo"), d.path().join("config"), d.path().join("data"));
+    put(&repo, ".code-arena/skills/ship/SKILL.md", "---\nname: ship\ndescription: Cuts a release.\n---\nShip it.\n");
+    put(&repo, ".code-arena/skills/lint/SKILL.md", "---\nname: lint\ndescription: Lints.\n---\nLint it.\n");
+    keep_builtin(&data, &[], true).expect("kept");
+    let srcs = sources(&repo, &config, None, Some(&data), &Default::default());
+    assert!(load(&srcs).skills_note().expect("note").contains("- ship: Cuts a release."));
+
+    // Off in the project: gone for the model's note, the tool and `/ship`; the other skill stays.
+    assert!(set_off(&repo.join(".code-arena"), "ship", true).expect("off"));
+    assert!(!set_off(&repo.join(".code-arena"), "ship", true).expect("again"), "already off: no change");
+    let lib = load(&srcs);
+    let note = lib.skills_note().expect("note");
+    assert!(!note.contains("ship") && note.contains("- lint: Lints."), "{note}");
+    assert!(lib.slash("/ship now").is_none());
+    let gone = futures_block(SkillTool::new(srcs.clone()).run(json!({"name": "ship"}), &ctx(&repo)));
+    assert!(gone.is_error || !gone.text.contains("Ship it."), "{}", gone.text);
+
+    // Off in the person's folder: off in every project, a built-in skill too; comments and other lines are kept.
+    std::fs::create_dir_all(&config).expect("mk");
+    std::fs::write(config.join(OFF_FILE), "# mine\ndebug # too noisy\n").expect("write");
+    let names = off_names(&srcs);
+    assert!(names.contains("ship") && names.contains("debug") && !names.contains("lint"), "{names:?}");
+    assert!(!load(&srcs).skills.iter().any(|s| s.name == "debug"));
+    assert!(set_off(&config, "review-me", true).expect("add"));
+    let kept = std::fs::read_to_string(config.join(OFF_FILE)).expect("read");
+    assert!(kept.contains("# mine") && kept.contains("debug # too noisy") && kept.contains("review-me"), "{kept}");
+
+    // Back on.
+    assert!(set_off(&repo.join(".code-arena"), "ship", false).expect("on"));
+    assert!(load(&srcs).skills.iter().any(|s| s.name == "ship"));
+    assert!(set_off(&repo, "../x", true).is_err(), "a name that is no skill's is refused");
+}

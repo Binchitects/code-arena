@@ -294,6 +294,55 @@ fn update_policy(app: &App) -> crate::ide_update::Policy {
     crate::ide_update::Policy::of(&app.settings, crate::ide_update::own_exe().as_deref(), true)
 }
 
+/// `skill off|on NAME [--user]` and `skill list`: which skills are turned off (see `ca_agent::library::OFF_FILE`).
+pub fn skill_switch(
+    app: &App,
+    cwd: Option<&std::path::Path>,
+    action: &str,
+    name: Option<&str>,
+    user: bool,
+) -> anyhow::Result<()> {
+    let folder = match cwd {
+        Some(c) => c.to_path_buf(),
+        None => std::env::current_dir()?,
+    };
+    let project = folder.join(".code-arena");
+    let sources = crate::session::library_sources(app, &folder);
+    match (action, name) {
+        ("list", _) => {
+            for (label, dir) in [("this project", &project), ("yours", &app.paths.config)] {
+                let off = ca_agent::library::off_names(&[ca_agent::library::Source {
+                    label: label.into(),
+                    dir: dir.clone(),
+                }]);
+                println!(
+                    "{label}: {}",
+                    if off.is_empty() { "none off".into() } else { off.into_iter().collect::<Vec<_>>().join(", ") }
+                );
+            }
+            Ok(())
+        }
+        ("off" | "on", Some(n)) => {
+            let known = ca_agent::library::load(&sources).skills.iter().any(|s| s.name == n)
+                || ca_agent::library::off_names(&sources).contains(n);
+            if !known {
+                anyhow::bail!("no skill named {n} (code-arena doctor lists them)");
+            }
+            let dir = if user { app.paths.config.clone() } else { project };
+            let off = action == "off";
+            let changed = ca_agent::library::set_off(&dir, n, off)?;
+            println!(
+                "{n} is {} {}{}.",
+                if off { "off" } else { "on" },
+                if user { "for every project" } else { "for this project" },
+                if changed { "" } else { " (as it was)" }
+            );
+            Ok(())
+        }
+        _ => anyhow::bail!("use: skill off NAME, skill on NAME or skill list (add --user for every project)"),
+    }
+}
+
 pub async fn doctor(app: &App, cwd: Option<&std::path::Path>) -> anyhow::Result<()> {
     let folder = match cwd {
         Some(c) => c.to_path_buf(),

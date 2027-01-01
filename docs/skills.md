@@ -136,6 +136,22 @@ how many went (`+3 more: skill{query}`). Skills with `disable-model-invocation` 
   moved over the old), and counts are kept by each session on its own, so sessions that run at the same moment may
   lose a count.
 
+## Turning skills off, for a project or for all
+
+The model chooses a skill itself: it reads the note of names and descriptions and loads the one a task needs with the
+`skill` tool. You choose which skills it may choose from. A line in `skills-off.txt` turns a skill off: in the project's
+`.code-arena/skills-off.txt` for that project, in your settings folder for every project. One name a line; `#` starts a
+comment.
+
+    code-arena skill off ship             # this project
+    code-arena skill off debug --user     # every project (a built-in skill too)
+    code-arena skill on ship
+    code-arena skill list
+
+An off skill is not in the model's note, the `skill` tool does not find it (by name or by query) and `/name` does not
+run it. The skill's files stay where they are. It is read again at each message. The Skills view of the IDE does not
+show the switch yet.
+
 ## Setting
 
 `skills.listChars`: whole number, `0` (the default) is automatic as above.
