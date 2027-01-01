@@ -14,6 +14,7 @@ renders them (version, date, the archives' hashes) into `dist/packaging/TOOL/`; 
 | `scoop/` | Scoop manifest | package-manifests.sh |
 | `chocolatey/` | Chocolatey package | package-manifests.sh |
 | `aur/` | Arch: PKGBUILD and .SRCINFO | package-manifests.sh |
+| `msi/` | Windows: the MSI (WiX v4), optional | `scripts/build-msi.sh`, release.yml's job `msi` |
 | `nix/` | Nix: default.nix and flake.nix | package-manifests.sh |
 
 `sh scripts/packaging-test.sh` tests all of it against a made-up release. `docs/packaging-owner-steps.md` lists what

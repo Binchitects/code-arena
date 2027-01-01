@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Code Arena's Windows installer (WiX v4). Built by scripts/build-msi.sh; docs/msi.md says what it does and what is
+  verified. Variables from the command line (wix build -d NAME=VALUE):
+    Version  x.y.z.0, from Cargo.toml's version (scripts/build-msi.sh)
+    SourceDir    the folder with code-arena.exe and LICENSE (and code-arena-ide.exe when the build has one)
+    HasIde       1 when SourceDir holds code-arena-ide.exe, else 0
+    Gui          the program the shortcut and Explorer's item start: code-arena-ide.exe, or code-arena.exe without one
+    IconFile     assets/icon/code-arena.ico
+    LicenseRtf   the licence as RTF, for the installer's page
+  The UpgradeCode never changes: a new one would make every release a second program beside the old one.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Code Arena" Manufacturer="Binchitects" Version="$(Version)"
+           UpgradeCode="229c3a96-615b-4f81-be0f-a9c6ee057e17" Language="1033" InstallerVersion="500"
+           Scope="perUserOrMachine" Compressed="yes">
+    <SummaryInformation Description="Code Arena, Farzan Arena's coding agent" />
+    <MajorUpgrade DowngradeErrorMessage="A newer Code Arena is installed. Remove it first to go back." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- No restart, ever: the installer is told not to ask for one. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+
+    <!-- The scope: ALLUSERS=1 for everyone (the default for an elevated install), ALLUSERS=2 MSIINSTALLPERUSER=1 for
+         the user alone. WixUI_Advanced asks; a silent install is told by those properties. -->
+    <Property Id="ApplicationFolderName" Value="Code Arena" />
+    <Property Id="WixAppFolder" Value="WixPerMachineFolder" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+    <ui:WixUI Id="WixUI_Advanced" />
+
+    <Icon Id="code-arena.ico" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="code-arena.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Binchitects/code-arena" />
+    <Property Id="ARPNOREPAIR" Value="yes" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="APPLICATIONFOLDER" Name="Code Arena" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="StartMenuDir" Name="Code Arena" />
+    </StandardDirectory>
+
+    <!-- The scope as a condition: everyone's, or the user's alone. -->
+    <?define Machine = "ALLUSERS=1 OR (ALLUSERS=2 AND NOT MSIINSTALLPERUSER)" ?>
+
+    <Feature Id="Main" Title="Code Arena" Level="1" AllowAdvertise="no" Display="expand" ConfigurableDirectory="APPLICATIONFOLDER">
+      <Feature Id="Program" Title="The program" Level="1" AllowAdvertise="no" Absent="disallow">
+        <ComponentGroupRef Id="ProgramFiles" />
+      </Feature>
+      <Feature Id="Path" Title="Add to PATH" Level="1" AllowAdvertise="no">
+        <ComponentRef Id="PathMachine" />
+        <ComponentRef Id="PathUser" />
+      </Feature>
+      <Feature Id="StartMenu" Title="Start menu shortcut" Level="1" AllowAdvertise="no">
+        <ComponentRef Id="StartMenuShortcut" />
+      </Feature>
+      <!-- Level 2 is above INSTALLLEVEL (1): off unless asked for (ADDLOCAL=...,Associations or the customise page). -->
+      <Feature Id="Associations" Title="Open in Code Arena on folders in Explorer" Level="2" AllowAdvertise="no">
+        <ComponentRef Id="ExplorerFolders" />
+      </Feature>
+    </Feature>
+
+    <ComponentGroup Id="ProgramFiles" Directory="APPLICATIONFOLDER">
+      <Component Id="CodeArenaExe">
+        <File Id="CodeArenaExe" Source="$(SourceDir)\code-arena.exe" KeyPath="yes" />
+      </Component>
+      <?if $(HasIde) = 1 ?>
+      <Component Id="CodeArenaIdeExe">
+        <File Id="CodeArenaIdeExe" Source="$(SourceDir)\code-arena-ide.exe" KeyPath="yes" />
+      </Component>
+      <?endif?>
+      <Component Id="License">
+        <File Id="License" Source="$(SourceDir)\LICENSE" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- PATH, by scope: the system's for an install for everyone, the user's otherwise. The registry value is each
+         component's key (the files are in the components above). -->
+    <DirectoryRef Id="APPLICATIONFOLDER">
+      <Component Id="PathMachine" Condition="$(Machine)">
+        <RegistryValue Root="HKLM" Key="Software\Binchitects\Code Arena" Name="PathMachine" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="PathMachineEntry" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set" Part="last" System="yes" Permanent="no" />
+      </Component>
+      <Component Id="PathUser" Condition="NOT ($(Machine))">
+        <RegistryValue Root="HKCU" Key="Software\Binchitects\Code Arena" Name="PathUser" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="PathUserEntry" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set" Part="last" System="no" Permanent="no" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- The Start menu: the window when there is one, else the program in a console. -->
+    <DirectoryRef Id="StartMenuDir">
+      <Component Id="StartMenuShortcut">
+        <Shortcut Id="AppShortcut" Name="Code Arena" Description="Code Arena" Target="[APPLICATIONFOLDER]$(Gui)" WorkingDirectory="APPLICATIONFOLDER" />
+        <RemoveFolder Id="RemoveStartMenuDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Binchitects\Code Arena" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- The optional feature: Explorer's "Open in Code Arena" on folders and their backgrounds. HKMU is HKLM for
+         everyone's install and HKCU for the user's. -->
+    <DirectoryRef Id="APPLICATIONFOLDER">
+      <Component Id="ExplorerFolders">
+        <RegistryValue Root="HKMU" Key="Software\Classes\Directory\shell\CodeArena" Value="Open in Code Arena" Type="string" KeyPath="yes" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Directory\shell\CodeArena" Name="Icon" Value="[APPLICATIONFOLDER]code-arena.exe" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Directory\shell\CodeArena\command" Value="&quot;[APPLICATIONFOLDER]$(Gui)&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Directory\Background\shell\CodeArena" Value="Open in Code Arena" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Directory\Background\shell\CodeArena" Name="Icon" Value="[APPLICATIONFOLDER]code-arena.exe" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Directory\Background\shell\CodeArena\command" Value="&quot;[APPLICATIONFOLDER]$(Gui)&quot; &quot;%V&quot;" Type="string" />
+      </Component>
+    </DirectoryRef>
+  </Package>
+</Wix>
