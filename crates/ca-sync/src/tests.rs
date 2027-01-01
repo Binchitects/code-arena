@@ -1465,3 +1465,37 @@ async fn a_session_with_no_chat_says_why_there_is_none_to_share() {
     assert!(matches!(sync.share(Duration::from_secs(5)).await, Share::NoChat(_)));
     sending.abort();
 }
+
+/// A chat of a session on a model of the person's own provider (`anthropic:claude-...`) is made and sent like any other:
+/// where the list of chats on this machine shows it, Arena's shows it too, and it does not wait for the model to be one
+/// of Arena's.
+#[tokio::test]
+async fn a_chat_on_a_providers_model_is_made_and_sent_like_any_other() {
+    let (server, seen) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = store.lock().expect("store").create("/w", "anthropic:claude-sonnet-5-6", "ask").expect("create");
+    {
+        let s = store.lock().expect("store");
+        s.append(&id, &Message::user("read the parser"), true).expect("u");
+        s.append(&id, &Message::assistant("It parses."), false).expect("a");
+    }
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let s2 = Arc::clone(&said);
+    let notice: Notice = Arc::new(move |_, w| s2.lock().expect("said").push(w));
+    let arena = ArenaClient::new(&server.uri(), Some(Secret::new("sk-test")), None).expect("client");
+    let sync = ChatSync::new(
+        arena,
+        Arc::clone(&store),
+        id.clone(),
+        "/w".into(),
+        None,
+        "anthropic:claude-sonnet-5-6".into(),
+        notice,
+    );
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(store.lock().expect("store").chat_link(&id).expect("link").chat.as_deref(), Some("chat-1"));
+    let seen = seen.lock().expect("seen");
+    assert_eq!(seen[0]["messages"].as_array().map(Vec::len), Some(2));
+    assert_eq!(seen[0]["messages"][1]["model"], json!("anthropic:claude-sonnet-5-6"));
+    assert!(said.lock().expect("said").is_empty(), "{:?}", said.lock().expect("said"));
+}
