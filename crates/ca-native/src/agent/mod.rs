@@ -33,6 +33,7 @@ pub mod diffs;
 pub mod goal_bar;
 pub mod goal_form;
 pub mod header;
+pub mod job_bar;
 pub mod jobs_bar;
 pub mod media;
 pub mod mentions;

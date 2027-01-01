@@ -31,6 +31,7 @@ know is refused (exit 2) before anything is asked. With no `-p` (or `-p ""`) the
 - `--max-tokens N`: checked before each request, so the last one may pass it. Needs no prices. Exit 4, `exit_reason` `max_tokens`.
 - `--skills a,b`: as the job's `skills`.
 - `--job-file FILE`, `--result-file FILE`.
+- A job file with an `id` also makes the run a recorded job, `.code-arena/jobs/ID.json`, that `code-arena job show ID` reads and `job resume ID` takes up again: see [jobs](jobs.md).
 
 ## Exit codes and `exit_reason`
 
