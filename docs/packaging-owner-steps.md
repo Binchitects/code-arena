@@ -19,6 +19,15 @@ The version below is 2.1.0 as an example. "Render" means `sh scripts/package-man
 - The Android app's key (`CODE_ARENA_ANDROID_KEY`, `keys/android-cert.pem`) is made by `scripts/android-key.sh`, once and for good:
   `docs/releasing.md`, "The app's key".
 
+## Windows installer (MSI): its signing certificate
+
+The release's job `msi` builds `code-arena-VERSION-win-x64.msi` ([docs/msi.md](msi.md)). Without a certificate it is
+unsigned, which is fine for the release and not for an IT department. To sign it, the owner needs a code-signing
+certificate (an OV or EV one from a CA), exported as `.pfx`, and puts two repository secrets:
+`CODE_ARENA_WINDOWS_CERT` (`base64 -w0 cert.pfx`) and `CODE_ARENA_WINDOWS_CERT_PASSWORD`. Nothing else changes. The
+exe files in the zips stay unsigned. The first run of the job has never been seen on a Windows runner: after the next
+release, read the job's log and walk through the checklist in docs/msi.md.
+
 ## 1. winget
 
 Needs: a GitHub account (the owner's); nothing else.
