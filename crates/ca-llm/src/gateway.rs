@@ -194,6 +194,9 @@ pub struct Gateway {
     /// The agent its requests are for when it is not the session's own: its sort, its process's mark and a number
     /// (`sub-3fa9c1-2`, `explore-3fa9c1-3`). Only the usage log reads it. Never a name the person gave.
     pub agent: Option<String>,
+    /// The ids of the company's memory this session's prompt carries, sent to Arena's gateway only as
+    /// `X-Arena-Memory: id,id` so its request log shows the sources (see [`memory_header`]). Never to a provider.
+    pub memory_ids: Vec<String>,
     /// Which model answers a kind of request, how much it thinks, and what is asked when it fails (see [`crate::route`]).
     pub router: crate::route::Router,
     /// Whether each model sees pictures, as the list last taken said it; one it says nothing of is not in it. None: no
@@ -257,6 +260,7 @@ impl Gateway {
             usage_log: None,
             session: None,
             agent: None,
+            memory_ids: Vec::new(),
             router: Default::default(),
             sight: Default::default(),
             learned: Default::default(),
@@ -950,7 +954,11 @@ impl Gateway {
                 {
                     body["chat_template_kwargs"] = k;
                 }
-                (format!("{}/v1/chat/completions", self.base), Auth::Bearer(self.key.clone(), &[]), body)
+                (
+                    format!("{}/v1/chat/completions", self.base),
+                    Auth::Arena(self.key.clone(), memory_header(&self.memory_ids)),
+                    body,
+                )
             }
         };
         let provider = self.route(&request.model).map(|(p, _, _)| p);
@@ -1282,6 +1290,13 @@ impl Gateway {
         let r = self.http.post(&url).json(body);
         let r = match auth {
             Auth::Bearer(k, headers) => headers.iter().fold(r.bearer_auth(k.expose()), |r, (n, v)| r.header(*n, *v)),
+            Auth::Arena(k, memory) => {
+                let r = r.bearer_auth(k.expose());
+                match memory {
+                    Some(m) => r.header(MEMORY_HEADER, m.as_str()),
+                    None => r,
+                }
+            }
             Auth::Anthropic(k) => r.header("x-api-key", k.expose()).header("anthropic-version", ANTHROPIC_VERSION),
         };
         let anthropic = matches!(auth, Auth::Anthropic(_));
@@ -1496,7 +1511,36 @@ fn local_engine(p: &Provider) -> bool {
 /// The Anthropic API version Code Arena speaks.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+/// The header that names the company memory a request used.
+pub const MEMORY_HEADER: &str = "X-Arena-Memory";
+/// The longest value of [`MEMORY_HEADER`].
+const MEMORY_HEADER_MAX: usize = 128;
+
+/// The value of [`MEMORY_HEADER`] for these ids: `id,id`, printable ASCII only, at most 128 characters, cut by whole ids
+/// (an id that is empty, has a space, comma or other character than printable ASCII is left out, as is a repeat).
+pub fn memory_header(ids: &[String]) -> Option<String> {
+    let mut out = String::new();
+    for id in ids {
+        let ok = !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic() && b != b',');
+        let seen = out.split(',').any(|o| o == id);
+        if !ok || seen {
+            continue;
+        }
+        let more = if out.is_empty() { id.len() } else { id.len() + 1 };
+        if out.len() + more > MEMORY_HEADER_MAX {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(id);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 enum Auth {
+    /// Arena's gateway: the key, and the company memory's ids the prompt carries.
+    Arena(Secret, Option<String>),
     /// The key, and the provider's own headers beside it.
     Bearer(Secret, &'static [(&'static str, &'static str)]),
     Anthropic(Secret),
@@ -4058,6 +4102,53 @@ mod tests {
         assert_eq!(sent["prompt_cache_key"], providers::cache_key("session:20261201-1"));
         let sent = first(arena.received_requests().await.expect("kept"));
         assert_eq!(sent, ask("qwen").to_wire(), "Arena's request is as it was: no key, no session");
+    }
+
+    #[test]
+    fn the_memory_header_is_whole_ids_of_printable_ascii_within_128() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(memory_header(&[]), None);
+        assert_eq!(memory_header(&ids(&["c1", "c2"])).as_deref(), Some("c1,c2"));
+        // Left out: empty, a space, a comma, not ASCII, a repeat.
+        assert_eq!(memory_header(&ids(&["", "a b", "a,b", "caf\u{e9}", "c1", "c1"])).as_deref(), Some("c1"));
+        let long: Vec<String> = (0..40).map(|n| format!("mem-{n:05}")).collect();
+        let h = memory_header(&long).expect("some");
+        assert!(h.len() <= 128, "{}", h.len());
+        assert!(h.split(',').all(|id| long.iter().any(|l| l == id)), "cut by whole ids: {h}");
+        assert_eq!(h.split(',').count(), 12);
+    }
+
+    #[tokio::test]
+    async fn the_memory_header_goes_to_arenas_gateway_and_never_to_a_provider() {
+        let ok = || {
+            ResponseTemplate::new(200)
+                .set_body_string(sse(&[r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#, "[DONE]"]))
+        };
+        let arena = MockServer::start().await;
+        let theirs = MockServer::start().await;
+        for s in [&arena, &theirs] {
+            Mock::given(method("POST")).and(path("/v1/chat/completions")).respond_with(ok()).mount(s).await;
+        }
+        let mut g = gateway(&arena);
+        let p = Provider::parse("oa", &serde_json::json!({"url": theirs.uri(), "cache": "openai-key"})).expect("p");
+        g.set_providers(vec![(p, Secret::new("sk-oa"))]);
+        g.memory_ids = vec!["c1".into(), "c2".into()];
+        let ask = |model: &str| Request {
+            model: model.into(),
+            messages: vec![Message::system("sys"), Message::user("hi")],
+            ..Default::default()
+        };
+        g.complete(&ask("oa:gpt-x"), &mut Quiet).await.expect("theirs");
+        g.complete(&ask("qwen"), &mut Quiet).await.expect("Arena's");
+        let sent = arena.received_requests().await.expect("kept");
+        assert_eq!(sent[0].headers.get("x-arena-memory").map(|v| v.to_str().unwrap_or("")), Some("c1,c2"));
+        let sent = theirs.received_requests().await.expect("kept");
+        assert!(sent[0].headers.get("x-arena-memory").is_none(), "a provider is never told of it");
+        // None used: no header at all.
+        g.memory_ids.clear();
+        g.complete(&ask("qwen"), &mut Quiet).await.expect("Arena's");
+        let sent = arena.received_requests().await.expect("kept");
+        assert!(sent[1].headers.get("x-arena-memory").is_none());
     }
 
     #[tokio::test]
