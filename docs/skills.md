@@ -104,6 +104,32 @@ over the file tools, tries the edit on two files and shows their diff, runs the 
 files skipped, the matches left and what the tests said. `refactor` points to it. `performance-investigation` uses the
 [`profile`](profile.md) tool.
 
+## Compacting skills
+
+`code-arena skill compact` (and `skill merge`, which only merges) makes your skills and the project's smaller. It is a
+**preview unless you say `--apply`**; Arena's skills, a plugin's and the built-in ones are not read.
+
+```
+code-arena skill compact                  # the plan
+code-arena skill compact --apply          # makes it, after a backup
+code-arena skill compact --drop-unused 90 # also drops skills not used for 90 days (skills-usage.json)
+code-arena skill undo skills-1798761600   # puts every folder back, byte for byte
+```
+
+| Change | What it is |
+|---|---|
+| `merge` | Skills that overlap (name, description and body alike, `--near`, default 0.55). The one used most (by `skills-usage.json`) stays; what the others say that it does not is added under `## From NAME`; a `metadata: merged_from=...` line says where it came from. Never merged: a skill with files beside its SKILL.md, a different `context`, `agent`, `model` or `allowed-tools`, or one with a parameter the stayer lacks. |
+| `drop` | A skill that is the same as another but for its name; with `--drop-unused DAYS`, a skill the usage file says was last used longer ago than that. |
+| `summarise` | A body with repeated paragraphs, blank runs or trailing spaces is trimmed (no model). A body over 6,000 characters is listed for a model to shorten with `--summarise`; the summary is refused when it is not shorter or lacks a `{{parameter}}`, `${SKILL_DIR}` or `$ARGUMENTS` the body had. |
+
+Usage is of a whole skill, so it picks what stays and what is unused; it does not say which part of a skill is used, so
+bodies are trimmed of repetition, not of rarely used sections. **The front matter is never trimmed:** `apply` checks
+that every line of the old front matter (parameters included) is still in the new file, and skips a change that would
+lose one. Backups are in `<data>/tidy-backups/ID/`, whole skill folders, and `skill undo ID` puts them back.
+
+`--server` asks Arena to do the same for its own skills (`POST /api/code-arena/skills/compact/preview|apply|undo`); an
+Arena without the routes is told plainly (exit 3, nothing changed).
+
 ## What the model sees
 
 The note in the system prompt has a line `- name: description when_to_use` for each skill of the project's, yours,

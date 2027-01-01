@@ -171,7 +171,10 @@ pub fn plan_lines(all: &[Line], o: &Options) -> Plan {
                 ids: vec![l.id.clone()],
                 keep: None,
                 into: None,
-                reason: format!("{} characters: a summary would be shorter (a model writes it)", l.text.chars().count()),
+                reason: format!(
+                    "{} characters: a summary would be shorter (a model writes it)",
+                    l.text.chars().count()
+                ),
                 saves: 0,
             });
         }
@@ -257,7 +260,14 @@ enum Act {
 /// Makes the changes of `plan` (only those of `only`, by index, when given). A backup of every file that may change is
 /// made first; when it cannot be made nothing is written. Changes whose lines are not all there any more (the files
 /// changed after the plan) are skipped and said.
-pub fn apply(files: &Files, data: &Path, o: &Options, plan: &Plan, only: Option<&[usize]>, now: i64) -> io::Result<Applied> {
+pub fn apply(
+    files: &Files,
+    data: &Path,
+    o: &Options,
+    plan: &Plan,
+    only: Option<&[usize]>,
+    now: i64,
+) -> io::Result<Applied> {
     let all = lines(files, o.scope);
     let mut acts: BTreeMap<(PathBuf, usize), Act> = BTreeMap::new();
     let mut skipped = Vec::new();
@@ -287,7 +297,8 @@ pub fn apply(files: &Files, data: &Path, o: &Options, plan: &Plan, only: Option<
                 }
             }
             Kind::Merge | Kind::Summarise => {
-                let Some(into) = c.into.as_deref().map(|t| t.replace(['\n', '\r'], " ")).filter(|t| !t.trim().is_empty())
+                let Some(into) =
+                    c.into.as_deref().map(|t| t.replace(['\n', '\r'], " ")).filter(|t| !t.trim().is_empty())
                 else {
                     skipped.push(format!("{} {}: no summary written yet", c.kind.word(), c.ids.join(" ")));
                     continue;
@@ -303,7 +314,10 @@ pub fn apply(files: &Files, data: &Path, o: &Options, plan: &Plan, only: Option<
                         kind: c.kind,
                         on: day(now),
                         backup: String::new(),
-                        from: found.iter().map(|l| Source { id: l.id.clone(), text: l.text.clone(), updated: None }).collect(),
+                        from: found
+                            .iter()
+                            .map(|l| Source { id: l.id.clone(), text: l.text.clone(), updated: None })
+                            .collect(),
                     },
                 ));
             }
@@ -372,7 +386,8 @@ mod tests {
         std::fs::create_dir_all(f.person.parent().expect("p")).expect("d");
         std::fs::write(&f.person, PERSON).expect("w");
         std::fs::create_dir_all(f.project.parent().expect("p")).expect("d");
-        std::fs::write(&f.project, "# project\n\n- Answers in short sentences\n- Deploys go through argo\n").expect("w");
+        std::fs::write(&f.project, "# project\n\n- Answers in short sentences\n- Deploys go through argo\n")
+            .expect("w");
         f
     }
 
@@ -418,7 +433,10 @@ mod tests {
         assert_eq!(done.applied, 2, "{done:?}");
         assert!(backups_dir(&data).join(&done.backup).join("manifest.json").is_file());
         let now = std::fs::read_to_string(&f.person).expect("r");
-        assert!(now.starts_with("# What Code Arena remembers about you\r\n\r\n- Answers in short sentences\r\n"), "{now:?}");
+        assert!(
+            now.starts_with("# What Code Arena remembers about you\r\n\r\n- Answers in short sentences\r\n"),
+            "{now:?}"
+        );
         assert!(now.contains("- Prefers tabs\n\n  - Indented note stays\n"), "{now:?}");
         assert_eq!(now.matches("short sentences").count(), 1);
         assert_eq!(now.matches("nextest").count(), 1);
@@ -428,7 +446,9 @@ mod tests {
         let (id, p) = prov.iter().next().expect("one");
         assert!(id.starts_with("L:") && p.kind == Kind::Merge && p.on == "2023-11-14" && p.backup == done.backup);
         assert_eq!(p.from.len(), 2);
-        assert!(p.from.iter().any(|s| s.text.contains("--no-fail-fast")) && p.from.iter().all(|s| s.id.starts_with("L:")));
+        assert!(
+            p.from.iter().any(|s| s.text.contains("--no-fail-fast")) && p.from.iter().all(|s| s.id.starts_with("L:"))
+        );
         // A second plan finds nothing left.
         assert!(plan(&f, &o).is_empty());
     }

@@ -27,7 +27,10 @@ fn docs(d: &Path) -> Vec<SkillDoc> {
 fn snapshot(d: &Path) -> Vec<(String, Vec<u8>)> {
     let mut v = Vec::new();
     for e in std::fs::read_dir(d.join("skills")).expect("dir").flatten() {
-        v.push((e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path().join("SKILL.md")).unwrap_or_default()));
+        v.push((
+            e.file_name().to_string_lossy().into_owned(),
+            std::fs::read(e.path().join("SKILL.md")).unwrap_or_default(),
+        ));
     }
     v.sort();
     v
@@ -55,7 +58,10 @@ fn overlapping_skills_merge_into_the_one_used_most_with_where_they_came_from() {
     let p = plan(&docs, &Options { shrink: false, ..Options::default() }, 1_800_000_000);
     assert_eq!(p.changes.len(), 1, "{p:?}");
     let c = &p.changes[0];
-    assert_eq!((c.kind, c.ids.as_slice(), c.keep.as_deref()), (Kind::Merge, &["ship".to_string(), "release".to_string()][..], Some("ship")));
+    assert_eq!(
+        (c.kind, c.ids.as_slice(), c.keep.as_deref()),
+        (Kind::Merge, &["ship".to_string(), "release".to_string()][..], Some("ship"))
+    );
     let into = c.into.as_deref().expect("text");
     assert!(into.contains("metadata: merged_from=release on 2027-01-15"), "{into}");
     assert!(into.contains("## From release") && into.contains("Write the release notes"), "{into}");
@@ -131,7 +137,10 @@ fn a_change_that_would_lose_a_parameter_or_a_line_of_the_front_matter_is_refused
 #[test]
 fn a_summary_is_taken_only_when_shorter_and_with_its_placeholders() {
     let d = tempfile::tempdir().expect("t");
-    let long = format!("---\nname: big\ndescription: Big one.\nparameters: [topic]\n---\nAbout {{{{topic}}}}. {}\n", "Many details follow here. ".repeat(300).trim_end());
+    let long = format!(
+        "---\nname: big\ndescription: Big one.\nparameters: [topic]\n---\nAbout {{{{topic}}}}. {}\n",
+        "Many details follow here. ".repeat(300).trim_end()
+    );
     write(d.path(), "big", &long);
     let docs = read_docs(&source(d.path()), &BTreeMap::new());
     let mut p = plan(&docs, &Options::default(), 0);
@@ -157,7 +166,10 @@ fn an_exact_copy_is_dropped_and_an_unused_skill_only_when_asked() {
     assert_eq!(p.changes.len(), 1);
     assert_eq!((p.changes[0].kind, p.changes[0].keep.as_deref()), (Kind::Drop, Some("pets")));
     let p = plan(&docs, &Options { drop_unused: Some(60), ..Options::default() }, 1_800_000_000);
-    assert!(p.changes.iter().any(|c| c.kind == Kind::Drop && c.ids == ["old"] && c.reason.contains("not used for")), "{p:?}");
+    assert!(
+        p.changes.iter().any(|c| c.kind == Kind::Drop && c.ids == ["old"] && c.reason.contains("not used for")),
+        "{p:?}"
+    );
 }
 
 #[test]
@@ -169,7 +181,10 @@ fn a_skill_with_files_beside_it_or_other_parameters_is_never_merged_away() {
     let p = plan(&docs_a, &Options { shrink: false, ..Options::default() }, 0);
     // `release` asks for a parameter `ship` lacks, so `ship` cannot stand for both when it is the one that stays; the
     // other way round it can.
-    assert!(p.changes.iter().all(|c| c.kind != Kind::Merge || c.keep.as_deref() == Some("release") || c.ids.len() == 1), "{p:?}");
+    assert!(
+        p.changes.iter().all(|c| c.kind != Kind::Merge || c.keep.as_deref() == Some("release") || c.ids.len() == 1),
+        "{p:?}"
+    );
     std::fs::write(d.path().join("skills/release/notes.md"), "beside").expect("w");
     let docs_b = read_docs(&source(d.path()), &BTreeMap::new());
     assert!(plan(&docs_b, &Options { shrink: false, ..Options::default() }, 0).is_empty());

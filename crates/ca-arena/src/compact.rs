@@ -51,7 +51,8 @@ impl Scope {
         } else if let Some(p) = rest("project:") {
             Some(Scope::Project(p))
         } else {
-            rest("ids:").map(|l| Scope::Ids(l.split(',').map(|i| i.trim().to_string()).filter(|i| !i.is_empty()).collect()))
+            rest("ids:")
+                .map(|l| Scope::Ids(l.split(',').map(|i| i.trim().to_string()).filter(|i| !i.is_empty()).collect()))
         }
     }
 }

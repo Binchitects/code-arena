@@ -153,6 +153,7 @@ mod stream_json;
 mod telemetry;
 mod test_strength;
 mod tests_cli;
+mod tidy_cli;
 mod trackers;
 mod ui;
 mod undo_store;
@@ -649,6 +650,16 @@ enum Command {
     Pet {
         #[command(subcommand)]
         what: Option<pet_cli::PetSub>,
+    },
+    /// Memory files made smaller: compact (a preview; --apply after a backup) and undo ID.
+    Memory {
+        #[command(subcommand)]
+        what: tidy_cli::MemorySub,
+    },
+    /// Your skills made smaller: compact and merge (a preview; --apply after a backup), and undo ID.
+    Skill {
+        #[command(subcommand)]
+        what: tidy_cli::SkillSub,
     },
     /// Phones that connect to this computer with the Android app: on, off, add, list, remove NAME, status. Off until you switch it on
     Phone {
@@ -1212,6 +1223,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Pet { what: None }) => pet_cli::toggle(&app),
         Some(Command::Pet { what: Some(sub) }) => Ok(pet_cli::run(&app, &sub)),
         Some(Command::Phone { what }) => Ok(phone_cli::run(&what)),
+        Some(Command::Memory { what }) => tidy_cli::memory_command(&app, cli_common.cwd.as_deref(), what).await,
+        Some(Command::Skill { what }) => tidy_cli::skill_command(&app, cli_common.cwd.as_deref(), what).await,
         Some(Command::Update { background: true, .. }) => Ok(ide_update::auto::background(&app).await),
         Some(Command::Update { check, .. }) => ide_update::command(&app, check).await,
         Some(Command::Install) => {

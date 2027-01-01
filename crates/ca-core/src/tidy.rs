@@ -72,10 +72,7 @@ pub fn tokens(text: &str) -> u64 {
 
 /// The words of `text`: lower case, letters and digits, a single letter left out.
 pub fn words(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() > 1)
-        .map(str::to_lowercase)
-        .collect()
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 1).map(str::to_lowercase).collect()
 }
 
 /// `text` as it is compared for an exact match: its words in order, lower case, punctuation and spacing gone.
@@ -322,12 +319,19 @@ mod tests {
         assert!(alike("The tests run with cargo nextest", "tests run with cargo nextest.") >= 0.8);
         assert!(alike("Use tabs in the Makefile", "Answers in short sentences") < 0.2);
         // A short text wholly inside a long one.
-        assert!(alike("prefer small commits always", "I prefer small commits always, with a body that says why") >= 0.9);
+        assert!(
+            alike("prefer small commits always", "I prefer small commits always, with a body that says why") >= 0.9
+        );
     }
 
     #[test]
     fn clusters_chain_and_keep_scopes_apart() {
-        let t = ["run cargo nextest for tests", "run cargo nextest for the tests", "deploy goes through argo", "run cargo nextest for tests"];
+        let t = [
+            "run cargo nextest for tests",
+            "run cargo nextest for the tests",
+            "deploy goes through argo",
+            "run cargo nextest for tests",
+        ];
         let g = clusters(&t, 0.7, &|_, _| true);
         assert_eq!(g, vec![vec![0, 1, 3]]);
         let apart = clusters(&t, 0.7, &|i, j| (i == 3) == (j == 3));
@@ -338,8 +342,15 @@ mod tests {
     fn merged_text_keeps_the_longest_and_what_only_another_says() {
         let m = merged_text(&["Run tests with nextest.", "Run tests with nextest. Use --no-fail-fast in CI."]);
         assert_eq!(m, "Run tests with nextest. Use --no-fail-fast in CI.");
-        let m = merged_text(&["Staging deploys use argo and an approval step by the lead", "Staging deploys use argo. Prod needs two reviewers."]);
-        assert!(m.starts_with("Staging deploys use argo and an approval step by the lead.") && m.ends_with("Prod needs two reviewers."), "{m}");
+        let m = merged_text(&[
+            "Staging deploys use argo and an approval step by the lead",
+            "Staging deploys use argo. Prod needs two reviewers.",
+        ]);
+        assert!(
+            m.starts_with("Staging deploys use argo and an approval step by the lead.")
+                && m.ends_with("Prod needs two reviewers."),
+            "{m}"
+        );
     }
 
     #[test]

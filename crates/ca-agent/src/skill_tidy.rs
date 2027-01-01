@@ -77,7 +77,8 @@ pub fn read_docs(sources: &[Source], usage: &BTreeMap<String, Use>) -> Vec<Skill
             if name.is_empty() || out.iter().any(|o| o.name == name) {
                 continue;
             }
-            let beside = std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_name() != "SKILL.md").count();
+            let beside =
+                std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_name() != "SKILL.md").count();
             out.push(SkillDoc { usage: usage.get(&name).copied(), name, dir: d, text, beside });
         }
     }
@@ -215,7 +216,10 @@ fn mergeable(a: &SkillDoc, b: &SkillDoc) -> bool {
     }
     let (ka, kb) = (keys_of(a), keys_of(b));
     let same = |k: &str| ka.get(k) == kb.get(k);
-    if !["context", "agent", "model", "allowed-tools", "disable-model-invocation", "user-invocable"].iter().all(|k| same(k)) {
+    if !["context", "agent", "model", "allowed-tools", "disable-model-invocation", "user-invocable"]
+        .iter()
+        .all(|k| same(k))
+    {
         return false;
     }
     let pa = param_names(a);
@@ -334,13 +338,18 @@ pub fn plan(docs: &[SkillDoc], o: &Options, now: i64) -> Plan {
         let rest: Vec<usize> = (0..docs.len()).filter(|&i| !taken[i]).collect();
         // What is alike is decided by `same` (which reads the skills); the texts here only stand for their places.
         let texts: Vec<&str> = vec![""; rest.len()];
-        let same = |a: usize, b: usize| mergeable(&docs[rest[a]], &docs[rest[b]]) && similar(&docs[rest[a]], &docs[rest[b]]) >= o.near;
+        let same = |a: usize, b: usize| {
+            mergeable(&docs[rest[a]], &docs[rest[b]]) && similar(&docs[rest[a]], &docs[rest[b]]) >= o.near
+        };
         for group in clusters(&texts, 0.0, &same) {
             let mut members: Vec<usize> = group.iter().map(|&g| rest[g]).collect();
             // The one used most stays (then the longer, then the name); it is the first.
             members.sort_by(|&a, &b| {
                 let uses = |i: usize| docs[i].usage.map_or(0, |u| u.count);
-                uses(b).cmp(&uses(a)).then(docs[b].text.len().cmp(&docs[a].text.len())).then(docs[a].name.cmp(&docs[b].name))
+                uses(b)
+                    .cmp(&uses(a))
+                    .then(docs[b].text.len().cmp(&docs[a].text.len()))
+                    .then(docs[a].name.cmp(&docs[b].name))
             });
             // The one that stays must take what the rest ask for (their parameters).
             if !members[1..].iter().all(|&i| mergeable(&docs[members[0]], &docs[i])) {
@@ -401,7 +410,8 @@ pub fn plan(docs: &[SkillDoc], o: &Options, now: i64) -> Plan {
                     keep: None,
                     saves: tokens(&d.text).saturating_sub(tokens(&into)),
                     into: Some(into),
-                    reason: "trimmed: repeated paragraphs and blank lines taken out (front matter and parameters kept)".into(),
+                    reason: "trimmed: repeated paragraphs and blank lines taken out (front matter and parameters kept)"
+                        .into(),
                 });
             }
         }
@@ -413,7 +423,10 @@ pub fn plan(docs: &[SkillDoc], o: &Options, now: i64) -> Plan {
                     ids: vec![d.name.clone()],
                     keep: None,
                     into: None,
-                    reason: format!("{} characters of instructions: a summary would be shorter (a model writes it)", body.chars().count()),
+                    reason: format!(
+                        "{} characters of instructions: a summary would be shorter (a model writes it)",
+                        body.chars().count()
+                    ),
                     saves: 0,
                 });
             }
@@ -486,7 +499,10 @@ pub fn apply(docs: &[SkillDoc], data: &Path, plan: &Plan, only: Option<&[usize]>
             continue;
         }
         // The file on disk must be the one planned from.
-        if found.iter().any(|d| std::fs::read_to_string(d.dir.join("SKILL.md")).ok().as_deref() != Some(d.text.as_str())) {
+        if found
+            .iter()
+            .any(|d| std::fs::read_to_string(d.dir.join("SKILL.md")).ok().as_deref() != Some(d.text.as_str()))
+        {
             skipped.push(format!("{what}: a skill changed since it was read"));
             continue;
         }
