@@ -3038,3 +3038,134 @@ code.inline {
   flex: 1 1 auto;
   min-width: 0;
 }
+
+/* The media viewer: one modal for every picture, clip, sound, 3D file and PDF. */
+.media-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  background: rgb(0 0 0 / 0.82);
+  color: var(--text);
+}
+
+.media-modal header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.media-modal .media-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-modal .media-said,
+.media-modal .media-count {
+  opacity: 0.7;
+  font-size: 12px;
+}
+
+.media-modal button {
+  color: inherit;
+  background: rgb(255 255 255 / 0.1);
+  border: 0;
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.media-modal button:hover {
+  background: rgb(255 255 255 / 0.2);
+}
+
+.media-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.media-picture {
+  cursor: grab;
+  touch-action: none;
+}
+
+.media-picture img {
+  max-width: none;
+  transform-origin: center;
+  user-select: none;
+}
+
+.media-stage video,
+.media-stage audio {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.media-stage iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
+.media-model canvas {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.media-zoom {
+  position: absolute;
+  bottom: 12px;
+  display: flex;
+  gap: 4px;
+}
+
+.media-hint,
+.media-note {
+  position: absolute;
+  bottom: 12px;
+  margin: 0;
+  opacity: 0.7;
+  font-size: 12px;
+}
+
+.media-note {
+  position: static;
+  align-self: center;
+  margin: auto;
+  font-size: 14px;
+}
+
+.media-prev,
+.media-next {
+  position: absolute;
+  top: 50%;
+  font-size: 24px;
+}
+
+.media-prev {
+  left: 12px;
+}
+
+.media-next {
+  right: 12px;
+}
+
+img {
+  cursor: zoom-in;
+}
+.media-modal img {
+  cursor: inherit;
+}

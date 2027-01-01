@@ -2,6 +2,7 @@
 // the questions the agent asks are cards in the thread. Coding mode (`coder.tsx`) has the same chat in its workbench.
 import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
+import { MediaModal } from "./media-modal";
 import { type Command, type FileChange, type Several, aloneCalls, commandWords, comparable, commands, groups, lineOf, liveLine, noLines, pinned, severalWords, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
 import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./answer";
 import { type Change, asks, choices, mark, more, moreLines, riskLine, said, shownArguments, waits } from "./ask";
@@ -1327,6 +1328,7 @@ export function App() {
   return (
     <div class="app" classList={{ waiting: vscode && !workbenchMode() }}>
       <TrustDialogs />
+      <MediaModal />
       <Show when={panel()}>{(p) => <StatePanel panel={p()} />}</Show>
       <Show when={!panel()}>
       <Show when={vscode && hostStatus().state !== "ready"}>
