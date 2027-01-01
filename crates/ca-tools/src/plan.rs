@@ -745,6 +745,8 @@ pub struct PlanBook {
     /// The checklist on, as last heard from Arena (none: none is on, or the session is not kept there).
     checklist: Mutex<Option<Checklist>>,
     on_change: Mutex<Option<OnChange>>,
+    /// Others that want to hear of a change too (a job that follows the plan): told after `on_change`.
+    watchers: Mutex<Vec<OnChange>>,
     /// The plan's file in the folder, written after each change (none: plans are not kept as files).
     file: Mutex<Option<Arc<file::PlanFile>>>,
     /// A step began: the checkpoints keep what its writes change, for `/plan undo N`.
@@ -791,6 +793,17 @@ impl PlanBook {
         }
         if let Some(f) = self.on_change.lock().ok().and_then(|g| g.clone()) {
             f(&plan);
+        }
+        let watchers: Vec<OnChange> = self.watchers.lock().map(|w| w.clone()).unwrap_or_default();
+        for w in watchers {
+            w(&plan);
+        }
+    }
+
+    /// Also tells `f` of each change, beside the session's own `on_change`.
+    pub fn watch(&self, f: OnChange) {
+        if let Ok(mut w) = self.watchers.lock() {
+            w.push(f);
         }
     }
 

@@ -753,6 +753,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         UNSAVED => "unsaved",
         _ => "error",
     };
+    crate::job::ended(&p, reason);
     // Counted over all starts of a run that is kept going (its money is, in the meter).
     let before = kept_going.as_ref().map(|k| k.before().clone()).unwrap_or_default();
     let took = || began.elapsed().as_millis() as u64 + before.ran_ms;

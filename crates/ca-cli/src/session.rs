@@ -68,6 +68,8 @@ pub struct Prepared {
     pub sources: Vec<ca_agent::library::Source>,
     /// The skills loaded in this session (by the model, by the person's `/name`), and counted in the usage file.
     pub skill_record: ca_agent::skill_record::SkillRecord,
+    /// The job this session works on (see `crate::job`).
+    pub job: Option<String>,
     /// Tools turned off for this session (`/tools off`).
     pub disabled: Vec<Arc<dyn ca_tools::Tool>>,
     /// The tools an assistant's tool groups set aside (in `disabled`), by name: back with `/assistant off`.
@@ -3286,6 +3288,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         servers,
         sources,
         skill_record,
+        job: None,
         disabled: vec![],
         sync,
         notices,
@@ -3351,6 +3354,12 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                 ui.say(&ui.dim(&said));
                 ui.say(&render_plan(&prepared.agent.ctx.plan.get(), ui));
             }
+            Err(why) => ui.say(&ui.yellow(&why)),
+        }
+    }
+    if let Some(done) = crate::job::attach_wanted(&mut prepared) {
+        match done {
+            Ok(said) => ui.say(&ui.dim(&said)),
             Err(why) => ui.say(&ui.yellow(&why)),
         }
     }

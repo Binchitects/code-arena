@@ -347,20 +347,26 @@ impl Store {
             }
             None => self.steps(&job).unwrap_or_default(),
         };
-        self.update(id, |j| {
-            if let Some(p) = plan {
-                j.plan = Some(p.to_string());
+        let mut next = job.clone();
+        if let Some(p) = plan {
+            next.plan = Some(p.to_string());
+        }
+        if let Some(s) = session {
+            next.session = Some(s.to_string());
+        }
+        for s in skills {
+            if !next.skills.contains(s) {
+                next.skills.push(s.clone());
             }
-            if let Some(s) = session {
-                j.session = Some(s.to_string());
-            }
-            for s in skills {
-                if !j.skills.contains(s) {
-                    j.skills.push(s.clone());
-                }
-            }
-            j.status = settled(j.status, &steps);
-        })
+        }
+        next.status = settled(next.status, &steps);
+        // Nothing is written where nothing changed: a session asks after each plan change.
+        if next == job {
+            return Ok(job);
+        }
+        next.updated_at = now();
+        self.save(&next)?;
+        Ok(next)
     }
 }
 
