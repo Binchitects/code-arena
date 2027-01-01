@@ -415,6 +415,8 @@ pub struct TurnOutcome {
     pub unfinished: Option<String>,
     /// The model said it could not go on (`BLOCKED:`): `unfinished` has its words.
     pub blocked: bool,
+    /// The last check of the turn's work failed and none passed since (its command): what `git.autoCommit` waits for.
+    pub failing_check: Option<String>,
 }
 
 impl TurnOutcome {
@@ -1718,6 +1720,7 @@ impl Agent {
                 events.notice(&said);
             }
             out.refused = std::mem::take(&mut self.refused);
+            out.failing_check = tracker.failing();
             return Ok(out);
         }
     }

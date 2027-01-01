@@ -37,6 +37,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("threat-model", include_str!("../skills/threat-model/SKILL.md")),
     ("translate", include_str!("../skills/translate/SKILL.md")),
     ("user-stories", include_str!("../skills/user-stories/SKILL.md")),
+    ("when-to-commit", include_str!("../skills/when-to-commit/SKILL.md")),
     ("write-email", include_str!("../skills/write-email/SKILL.md")),
     ("write-tests", include_str!("../skills/write-tests/SKILL.md")),
 ];

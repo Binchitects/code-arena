@@ -104,6 +104,21 @@ over the file tools, tries the edit on two files and shows their diff, runs the 
 files skipped, the matches left and what the tests said. `refactor` points to it. `performance-investigation` uses the
 [`profile`](profile.md) tool.
 
+## Commits: `when-to-commit` and `commit-message`
+
+With `git.autoCommit` on (it is off by default), and on `/commit`, the commit step gives the model the `skill` tool and
+tells it to load two built-in skills first: `when-to-commit` (commit at a finished, working, self-contained point; split
+a big change into logical commits; no half-done edits, secrets or build output) and `commit-message` (a Conventional-style
+subject in the imperative, a body of what and why, the change itself and never the prompt, no trailer). The model chooses
+to load them; Code Arena does not match words. A skill of the same name in the project (`.code-arena/skills/commit-message/`)
+or yours wins over the built-in one, so a team can set its own commit style.
+
+What holds whatever the model does: a subject over 72 characters, a past or continuous verb first ("added", "adding"),
+a message that is or holds your words, and any `Co-Authored-By`, `Signed-off-by` or "Generated with" line are refused and
+asked again; secrets (`.env`, keys, credentials) and build output (`target/`, `node_modules/`, `dist/`…) are left out; one
+commit that mixes areas (two crates, or a crate and a web app) is split by area, docs and tests going with the first;
+and nothing is committed while the turn's last check failed. Trailers are added only with `git.commitTrailer`.
+
 ## What the model sees
 
 The note in the system prompt has a line `- name: description when_to_use` for each skill of the project's, yours,

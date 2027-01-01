@@ -544,7 +544,7 @@ pub async fn commit_turn(ctx: &mut Ctx<'_>, outcome: Option<&ca_agent::TurnOutco
     {
         let review = ctx.app.settings.bool(&ca_settings::schema::AUTO_COMMIT_REVIEW);
         let cap = Ui::capture();
-        let said = crate::commit::after_turn(ctx.p, &o.wrote, &dirty, review, cap.ui).await;
+        let said = crate::commit::after_turn(ctx.p, &o.wrote, &dirty, review, o.failing_check.as_deref(), cap.ui).await;
         let mut lines = cap.lines();
         lines.extend(said);
         if !lines.is_empty() {
