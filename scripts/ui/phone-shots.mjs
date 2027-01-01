@@ -174,7 +174,7 @@ export const SCREENS = {
   "work-away-key-refused": { w: { app: { ...AWAY, top: "SHOP-PC is away since 14:02. Arena does not take this phone's key any more. Sign in again.", arena: { known: true, refused: true, name: "llm.example" } }, old: true, rows: rows.map((r) => ({ ...r, way: "kept", follow: false, ask: undefined })) }, until: has("Sign in") },
   "work-key-refused": { w: { app: { ...APP, top: "Arena does not take this phone's key any more. Sign in again.", arena: { known: true, refused: true } } } },
   "work-arena-only": { w: { app: { ...APP, computer: { known: false }, computers: [], can: [], rights: [] }, rows: rows.filter((r) => r.way === "arena") } },
-  "work-two-computers": { w: { app: { ...APP, computers: [{ id: "a", name: "SHOP-PC", shown: true }, { id: "b", name: "Sara's notebook" }], newer: "2.15.0" }, rows: rows.slice(2, 5) } },
+  "work-two-computers": { w: { app: { ...APP, computers: [{ id: "a", name: "SHOP-PC", shown: true }, { id: "b", name: "Sara's notebook" }], newer: "2.16.0" }, rows: rows.slice(2, 5) } },
   history: { at: "#history" },
   "history-far": { at: "#history", do: async (p) => { for (let i = 0; i < 6; i++) { await p.evaluate("document.querySelector('.ph-screen:not([hidden]) .ph-scroll').scrollBy(0, 2500)"); await p.until("document.querySelectorAll('.ph-row').length > 10"); } } },
   search: { at: "#search", do: async (p) => { await type("coupon", ".ph-search input")(p); await p.until("document.querySelector('.ph-hit')"); } },
